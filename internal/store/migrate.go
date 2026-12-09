@@ -24,14 +24,19 @@ type migration struct {
 }
 
 func migrations() []migration {
-	data, err := scripts.ReadFile("migrations/001_settings.sql")
-	if err != nil {
-		panic(err)
-	}
-	if schema.Current().Max != 1 {
+	names := []string{"001_settings.sql", "002_business.sql"}
+	if schema.Current().Max != len(names) {
 		panic("schema compatibility differs from embedded migrations")
 	}
-	return []migration{{1, string(data), fmt.Sprintf("%x", sha256.Sum256(data))}}
+	steps := make([]migration, 0, len(names))
+	for index, name := range names {
+		data, err := scripts.ReadFile("migrations/" + name)
+		if err != nil {
+			panic(err)
+		}
+		steps = append(steps, migration{index + 1, string(data), fmt.Sprintf("%x", sha256.Sum256(data))})
+	}
+	return steps
 }
 
 func migrate(ctx context.Context, db *sql.DB, steps []migration) error {

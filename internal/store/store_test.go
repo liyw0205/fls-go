@@ -54,7 +54,7 @@ func TestCreateReopenAndURIPath(t *testing.T) {
 	if err := s.DB.QueryRow("SELECT revision, value_json FROM settings WHERE singleton=1").Scan(&revision, &value); err != nil || revision != 2 || value != `{"test":"persisted"}` {
 		t.Fatalf("lost persisted settings: %d %s %v", revision, value, err)
 	}
-	if err := s.DB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 1 {
+	if err := s.DB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != schema.Current().Max {
 		t.Fatalf("reapplied migration: %d %v", count, err)
 	}
 	info, err := os.Stat(filepath.Join(root, "data", "panel.sqlite"))
@@ -125,7 +125,7 @@ func TestSettingsConstraints(t *testing.T) {
 }
 
 func TestMigrationHistoryRejectedWithoutOverwriting(t *testing.T) {
-	for _, change := range []string{"UPDATE schema_migrations SET checksum='drift'", "PRAGMA user_version=99", "DELETE FROM schema_migrations", "UPDATE schema_migrations SET version=2"} {
+	for _, change := range []string{"UPDATE schema_migrations SET checksum='drift'", "PRAGMA user_version=99", "DELETE FROM schema_migrations", "UPDATE schema_migrations SET version=99 WHERE version=1"} {
 		t.Run(change, func(t *testing.T) {
 			root := t.TempDir()
 			s := openTest(t, root)

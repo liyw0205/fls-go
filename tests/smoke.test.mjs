@@ -4,10 +4,22 @@ import { mkdtempSync, rmSync, existsSync, mkdirSync, copyFileSync, writeFileSync
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ROOT, command, goTool, jsonFile, webSnapshot } from '../packaging/release-common.mjs';
+import { ROOT, command, goTool, jsonFile, webSnapshot, assertSchemaUpgrade, schemaCompatibility } from '../packaging/release-common.mjs';
 import { assertNative, nativePlatform, runtimeSmoke, runJSON } from '../packaging/smoke-release.mjs';
 import { assertNativeHost, collectNativeHost, inspectHostExecutable } from '../packaging/native-host.mjs';
 import { nativeHostFixture } from './fixtures/native-host.mjs';
+import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
+
+test('released schema upgrade evidence requires the pinned baseline and preserved data',()=>{
+  for(const id of ['linux_amd64','linux_arm64','windows_amd64']) {
+    const target={id};const report=schemaUpgradeFixture(target);
+    assertSchemaUpgrade(report,target,schemaCompatibility());
+    for(const mutate of [r=>r.from_tag='v0.1.0-dev.3',r=>r.from_commit='0'.repeat(40),r=>r.archive_sha256='0'.repeat(64),r=>r.from_schema=0,r=>r.to_schema++,r=>r.settings_preserved=false,r=>delete r.key_preserved]) {
+      const bad=structuredClone(report);mutate(bad);assert.throws(()=>assertSchemaUpgrade(bad,target,schemaCompatibility()));
+    }
+    assert.throws(()=>assertSchemaUpgrade(null,target,schemaCompatibility()));
+  }
+});
 
 test('Android relabeled as Linux is not a native release runner',{skip:process.platform!=='android'},()=>{
   const original=process.platform;

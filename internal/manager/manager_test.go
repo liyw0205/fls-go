@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"fls-go/internal/app"
 	"fls-go/internal/platform"
 	"fls-go/internal/releasearchive"
+	"fls-go/internal/schema"
 )
 
 func TestVersionOrder(t *testing.T) {
@@ -155,8 +157,8 @@ func buildFixtures(t *testing.T) fixtures {
 		manifest.Platform.ID = host
 		manifest.Platform.OS = parts[0]
 		manifest.Platform.Arch = parts[1]
-		manifest.Schema.Min = 0
-		manifest.Schema.Max = 1
+		manifest.Schema.Min = schema.Current().Min
+		manifest.Schema.Max = schema.Current().Max
 		manifest.Toolchains.Go = strings.TrimPrefix(commandForTest(t, source, nil, goTool, "env", "GOVERSION"), "go")
 		manifest.Toolchains.Node = "24.15.0"
 		manifest.Toolchains.NPM = "11.17.0"
@@ -250,6 +252,35 @@ func TestOfflineLifecycle(t *testing.T) {
 	install := Options{Action: "install", PackageDir: f.firstDir, NoStart: true}
 	update := Options{Action: "update", Archive: f.archive, Checksums: f.sums, NoStart: true, Yes: true}
 	uninstall := Options{Action: "uninstall", NoStart: true, Yes: true}
+	t.Run("database-schema-gate-preserves-program-and-data", func(t *testing.T) {
+		for _, dry := range []bool{true, false} {
+			m := testManager(t, f)
+			first := apply(t, m, install, 0)
+			before, err := os.ReadFile(filepath.Join(first.ProgramDir, binaryName("fls-go", f.host)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			header := make([]byte, 100)
+			copy(header, "SQLite format 3\x00")
+			binary.BigEndian.PutUint32(header[60:64], uint32(schema.Current().Max+1))
+			path := filepath.Join(first.DataDir, "data/panel.sqlite")
+			writeTestFile(t, path, header, 0600)
+			options := update
+			options.DryRun = dry
+			apply(t, m, options, 3)
+			after, err := os.ReadFile(filepath.Join(first.ProgramDir, binaryName("fls-go", f.host)))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("schema rejection switched the program", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(data, header) {
+				t.Fatal("schema rejection changed the database", err)
+			}
+			if _, err := os.Stat(filepath.Join(m.Paths.Root, "journal.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("schema rejection created a transaction", err)
+			}
+		}
+	})
 	t.Run("install-update-uninstall-retain-and-reinstall", func(t *testing.T) {
 		m := testManager(t, f)
 		first := apply(t, m, install, 0)
@@ -338,7 +369,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		apply(t, m, update, 0)
 	})
 	t.Run("manifest-binary-and-web-tampering-refused", func(t *testing.T) {
-		for _, mutate := range []func(*Manifest){func(m *Manifest) { m.Format = 2 }, func(m *Manifest) { m.Version = "9.9.9-dev.1"; m.Tag = "v" + m.Version }, func(m *Manifest) { m.Commit = strings.Repeat("0", 40) }, func(m *Manifest) { m.Schema.Max = 2 }, func(m *Manifest) { m.WebSHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.WebFiles[0].SHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.Toolchains.Go = "1.26.3" }, func(m *Manifest) { m.Platform.Arch = "invalid" }, func(m *Manifest) { delete(m.Files, "RUNNING.md") }} {
+		for _, mutate := range []func(*Manifest){func(m *Manifest) { m.Format = 2 }, func(m *Manifest) { m.Version = "9.9.9-dev.1"; m.Tag = "v" + m.Version }, func(m *Manifest) { m.Commit = strings.Repeat("0", 40) }, func(m *Manifest) { m.Schema.Max = schema.Current().Max + 1 }, func(m *Manifest) { m.WebSHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.WebFiles[0].SHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.Toolchains.Go = "1.26.3" }, func(m *Manifest) { m.Platform.Arch = "invalid" }, func(m *Manifest) { delete(m.Files, "RUNNING.md") }} {
 			data, _ := json.Marshal(f.first.Manifest)
 			var manifest Manifest
 			json.Unmarshal(data, &manifest)

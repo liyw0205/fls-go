@@ -9,14 +9,15 @@ import { ROOT, jsonFile, parseTag, platformMatrix, releaseTargets, assetName, sh
 import { SMOKE_CHECKS } from '../packaging/verify-release.mjs';
 import { localAssets, assertPublication, githubAPI, prepareDraft, publishDraft, latestStable } from '../packaging/publish-release.mjs';
 import { nativeHostFixture } from './fixtures/native-host.mjs';
+import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 
 function publication(t) {
   const directory=mkdtempSync(join(tmpdir(),'fls-publish-test-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const identity={...parseTag('v0.1.0-dev.1'),commit:'a'.repeat(40)};
+  const identity={...parseTag('v0.1.0-dev.5'),commit:'a'.repeat(40)};
   const selected=releaseTargets(platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))),'dev');
   const targets=selected.map(target=>{
     const asset=assetName(identity,target);const data=Buffer.from('Mock archive for '+target.id);writeFileSync(join(directory,asset),data);
-    return {id:target.id,asset,format:target.format,size:data.length,sha256:sha256(data),schema:schemaCompatibility(),verification:{status:target.native_smoke?'smoke_tested':'build_only',commit:identity.commit,checks:target.native_smoke?SMOKE_CHECKS:[],...(target.native_smoke?{native_host:nativeHostFixture(target.goos,target.goarch),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}}:{})}};
+    return {id:target.id,asset,format:target.format,size:data.length,sha256:sha256(data),schema:schemaCompatibility(),verification:{status:target.native_smoke?'smoke_tested':'build_only',commit:identity.commit,checks:target.native_smoke?SMOKE_CHECKS:[],...(target.native_smoke?{native_host:nativeHostFixture(target.goos,target.goarch),schema_upgrade:schemaUpgradeFixture(target),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}}:{})}};
   });
   const manifest={format_version:1,...identity,web_sha256:'b'.repeat(64),schema:schemaCompatibility(),targets,excluded:[],publishable:true,missing_native_smoke:[]};
   writeFileSync(join(directory,'release-manifest.json'),JSON.stringify(manifest));
@@ -71,7 +72,7 @@ async function mockAPI(t, manifest) {
 
 test('publication gate rejects incomplete targets, stale identity and invalid checksums',t=>{
   const p=publication(t);
-  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.checks=[],m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max=2,m=>m.missing_native_smoke=['linux_arm64'],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>delete m.targets[2].verification.native_host.windows,m=>m.targets[2].verification.native_host.executable.format='elf',m=>m.targets[3].verification.status='smoke_tested']) {
+  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.checks=[],m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max++,m=>m.missing_native_smoke=['linux_arm64'],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>delete m.targets[2].verification.native_host.windows,m=>m.targets[2].verification.native_host.executable.format='elf',m=>m.targets[3].verification.status='smoke_tested']) {
     const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest));
   }
   const path=join(p.directory,p.manifest.targets[0].asset);const original=readFileSync(path);

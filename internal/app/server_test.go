@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"fls-go/internal/platform"
+	"fls-go/internal/store"
 )
 
 type addressLog struct{ ready chan string }
@@ -154,5 +155,31 @@ func TestDatabaseFailureDoesNotStartServiceAndReleasesLock(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "synthetic corrupt database" {
 		t.Fatal("startup overwrote bad database", err)
+	}
+}
+
+func TestMissingSecretKeyDoesNotListenAndReleasesLock(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	path := filepath.Join(dir, "secrets/instance.key")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+	if !errors.Is(err, store.ErrSecretKey) || len(ready) != 0 {
+		t.Fatal("unrecoverable secrets exposed a healthy service", err)
+	}
+	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
+	if err != nil {
+		t.Fatal("secret failure leaked instance lock", err)
+	}
+	lock.Close()
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("startup replaced the missing key", err)
 	}
 }

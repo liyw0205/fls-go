@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, appendFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ROOT, parseTag, context, platformMatrix, releaseTargets, assetName, readRegular, sha256, jsonFile, schemaCompatibility } from './release-common.mjs';
+import { ROOT, parseTag, context, platformMatrix, releaseTargets, assetName, readRegular, sha256, jsonFile, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
 import { SMOKE_CHECKS, assertUpdateFixture } from './verify-release.mjs';
 import { assertNativeHost } from './native-host.mjs';
 
@@ -30,6 +30,7 @@ export function assertPublication(manifest, identity) {
       assert.ok(['smoke_tested','supported'].includes(row.verification.status),'Native smoke has not passed');
       assert.ok(Array.isArray(row.verification.checks) && SMOKE_CHECKS.every(check=>row.verification.checks.includes(check)),'Incomplete publication smoke');
       assertUpdateFixture(row.verification.update_fixture,manifest,row.sha256);
+      assertSchemaUpgrade(row.verification.schema_upgrade,target,manifest.schema);
     }
   }
 }

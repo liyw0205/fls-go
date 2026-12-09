@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, join, relative } from 'node:path';
-import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility } from './release-common.mjs';
+import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
 import { assertNativeHost } from './native-host.mjs';
 
-export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','install_no_start','update_preserves_data','uninstall_preserves_data'];
+export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','schema_upgrade','install_no_start','update_preserves_data','uninstall_preserves_data'];
 export function assertUpdateFixture(fixture,identity,archiveSHA) {
   assert.ok(fixture && /^[a-f0-9]{40}$/.test(fixture.commit) && fixture.commit!==identity.commit,'Missing independent upgrade fixture commit');
   assert.ok(/^[a-f0-9]{64}$/.test(fixture.archive_sha256) && fixture.archive_sha256!==archiveSHA,'Missing independent upgrade archive digest');
@@ -66,7 +66,8 @@ export function verifyRelease(root,options) {
       assertNativeHost(target,smoke.native_host);
       assert.ok(Array.isArray(smoke.checks) && new Set(smoke.checks).size===smoke.checks.length && SMOKE_CHECKS.every(check=>smoke.checks.includes(check)),'Incomplete installer smoke');
       assertUpdateFixture(smoke.update_fixture,identity,sha256(content));
-      verification={status:'smoke_tested',commit:identity.commit,checks:smoke.checks,native_host:smoke.native_host,update_fixture:smoke.update_fixture};
+      assertSchemaUpgrade(smoke.schema_upgrade,target,manifest.schema);
+      verification={status:'smoke_tested',commit:identity.commit,checks:smoke.checks,native_host:smoke.native_host,update_fixture:smoke.update_fixture,schema_upgrade:smoke.schema_upgrade};
     } else if(target.native_smoke || identity.channel==='stable') missing.push(target.id);
     rows.push({id:target.id,asset,format:target.format,size:content.length,sha256:sha256(content),verification,schema:manifest.schema});
   }
@@ -75,7 +76,7 @@ export function verifyRelease(root,options) {
   const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,web_sha256:web.sha256,schema:schemaCompatibility(root),targets:rows,excluded,publishable:missing.length===0,missing_native_smoke:missing};
   writeExclusive(join(directory,'SHA256SUMS'),rows.map(row=>`${row.sha256}  ${row.asset}\n`).sort().join(''));
   writeExclusive(join(directory,'release-manifest.json'),JSON.stringify(manifest,null,2)+'\n');
-  writeExclusive(join(directory,'RELEASES.md'),`# fls-go ${identity.tag}\n\nVersion, isolated service health, SQLite settings storage with transactional migrations, and offline user/no-start install, update and uninstall are available. Data is retained by default. Online updates, service control, authentication, tasks and other panel business are not yet delivered. Windows offline changes require an external manager, not the installed active executable.\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\nBuild-only assets are experimental, not supported deployments.\n`);
+  writeExclusive(join(directory,'RELEASES.md'),`# fls-go ${identity.tag}\n\nVersion, isolated service health, SQLite business tables with transactional migrations, an independent AES-256-GCM secret key, and offline user/no-start install, update and uninstall are available. Released schema 1 upgrades preserve settings; use the verified candidate's external manager for cross-schema updates. Data and secrets are retained by default. Online updates, service control, authentication, task execution and other business APIs are not yet delivered.\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\nBuild-only assets are experimental, not supported deployments.\n`);
   return manifest;
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/verify-release.mjs')) {

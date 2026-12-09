@@ -1,0 +1,10 @@
+{
+  "tag": "v0.1.0-dev.4",
+  "commit": "772c8717ec57cb47f46b418fe40c5ad8c1ae08a4",
+  "schema": {"min": 0, "max": 1},
+  "assets": {
+    "linux_amd64": {"name": "fls-go_0.1.0-dev.4_linux_amd64.tar.gz", "size": 12473005, "sha256": "eb49aadbc0e682bad5fb919e4f251b61cb3e3181588ada640831a7c814831069"},
+    "linux_arm64": {"name": "fls-go_0.1.0-dev.4_linux_arm64.tar.gz", "size": 11599575, "sha256": "6b86ebb82085081ac41dc7e364cfdf7b129a545e2071bda94dd06dd237e83a68"},
+    "windows_amd64": {"name": "fls-go_0.1.0-dev.4_windows_amd64.zip", "size": 12788525, "sha256": "2c7a2025fb718daa69a6708dbec763d7a33f4e7480ee9b30cb815b3a91f077ad"}
+  }
+}

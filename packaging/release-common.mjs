@@ -14,6 +14,12 @@ export function schemaCompatibility(root=ROOT) {
   assert.ok(Number.isSafeInteger(value.min) && Number.isSafeInteger(value.max) && value.min>=0 && value.max>=value.min,'Invalid schema range');
   return value;
 }
+export function assertSchemaUpgrade(report,target,schema) {
+  const baseline=jsonFile(join(ROOT,'packaging/schema-baseline.json'));
+  const asset=baseline.assets[target.id];
+  assert.ok(asset && report,'Missing released schema upgrade evidence');
+  assert.deepEqual([report.from_tag,report.from_commit,report.archive_sha256,report.from_schema,report.to_schema,report.settings_preserved,report.key_preserved],[baseline.tag,baseline.commit,asset.sha256,baseline.schema.max,schema.max,true,true],'Released schema upgrade evidence mismatch');
+}
 export function command(program, args, options = {}) {
   if(program==='npm' && process.platform==='win32') {
     const cli=npmCLI([process.env.npm_config_prefix,process.env.APPDATA && join(process.env.APPDATA,'npm'),...(process.env.PATH??'').split(delimiter),dirname(process.execPath)]);

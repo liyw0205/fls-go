@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,7 +17,10 @@ import (
 
 var ErrUnsafePath = errors.New("database path must be private and contain only regular files and real directories")
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB      *sql.DB
+	secrets cipher.AEAD
+}
 
 func (s *Store) Close() error { return s.DB.Close() }
 
@@ -59,7 +63,11 @@ func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
 	if err := migrate(ctx, db, migrations()); err != nil {
 		return fail(fmt.Errorf("migrate database: %w", err))
 	}
-	return &Store{db}, nil
+	secrets, err := loadSecrets(ctx, runtimeRoot, db)
+	if err != nil {
+		return fail(fmt.Errorf("load instance secrets: %w", err))
+	}
+	return &Store{DB: db, secrets: secrets}, nil
 }
 
 func private(info os.FileInfo) bool {

@@ -10,6 +10,7 @@ import { buildWeb } from '../packaging/build-web.mjs';
 import { buildSmokeCandidate } from '../packaging/smoke-candidate.mjs';
 import { smokeRelease, nativePlatform } from '../packaging/smoke-release.mjs';
 import { nativeHostFixture } from './fixtures/native-host.mjs';
+import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 
 function fixture(parent=tmpdir()) {
   mkdirSync(parent,{recursive:true});
@@ -24,8 +25,8 @@ function fixture(parent=tmpdir()) {
   assert.notEqual(realpathSync(root),realpathSync(ROOT));
   git(['add','--',...names]);
   git(['-c','user.name=Release Fixture','-c','user.email=fixture@example.invalid','commit','-m','Synthetic release fixture']);
-  git(['tag','v0.1.0-dev.1']);
-  return {root,git,tag:'v0.1.0-dev.1',commit:git(['rev-parse','HEAD'])};
+  git(['tag','v0.1.0-dev.5']);
+  return {root,git,tag:'v0.1.0-dev.5',commit:git(['rev-parse','HEAD'])};
 }
 
 test('strict Tag grammar and channel selection',()=>{
@@ -176,7 +177,7 @@ test('four actual core archives reuse one Web build and reject incorrect inputs'
     const target=identity.selected[0];const row=rows.find(row=>row.target===target.id);
     const reports=join(f.root,'dist/invalid-native-reports');mkdirSync(reports);
     const path=join(reports,target.id+'.json');
-    const report={format_version:1,target:target.id,tag:f.tag,commit:f.commit,archive_sha256:row.sha256,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:nativeHostFixture(target.goos,target.goarch),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}};
+    const report={format_version:1,target:target.id,tag:f.tag,commit:f.commit,archive_sha256:row.sha256,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:nativeHostFixture(target.goos,target.goarch),schema_upgrade:schemaUpgradeFixture(target),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}};
     try {
       for(const mutate of [r=>delete r.native_host,r=>r.native_host.os_release='6.6.118-android15',r=>r.native_host.executable.interpreter='/system/bin/linker64',r=>r.native_host.kernel.tracer_pid=123,r=>r.native_host.os_machine='aarch64']) {
         const bad=structuredClone(report);mutate(bad);writeFileSync(path,JSON.stringify(bad));

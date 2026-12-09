@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync
 import { join, resolve, relative, sep, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArchive, command, readRegular, releaseDirectory, writeExclusive, sha256, schemaCompatibility } from './release-common.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArchive, command, readRegular, releaseDirectory, writeExclusive, sha256, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
 import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
 import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
@@ -26,7 +27,7 @@ export function runJSON(binary,args,env) {
   return JSON.parse(result.stdout);
 }
 function assertVersion(version,identity,web) {
-  const schema=schemaCompatibility();
+  const schema=identity.schema??schemaCompatibility();
   assert.deepEqual([version.version,version.commit,version.build_time,version.web_sha256,version.platform,version.schema_min,version.schema_max],[identity.version,identity.commit,identity.build_time,web.sha256,nativePlatform(),schema.min,schema.max],'Runtime binary identity mismatch');
 }
 async function stop(child,closed) {
@@ -80,6 +81,48 @@ function validatePackage(root,archive,identity,target,go) {
   const manifest=verifyArchive(root,identity,target,web,dependencies(root,goModules(root,go)),inspectArchive(root,archive,join(root,'web/dist'),go));
   return {web,manifest};
 }
+async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go) {
+  const baseline=JSON.parse(readRegular(join(root,'packaging/schema-baseline.json')));
+  const asset=baseline.assets[target.id];assert.ok(asset,'No released schema baseline for this target');
+  const response=await fetch(`https://github.com/liyw0205/fls-go/releases/download/${baseline.tag}/${asset.name}`,{signal:AbortSignal.timeout(60000)});
+  assert.equal(response.status,200,'Released schema baseline download failed');
+  const chunks=[];let size=0;
+  for await(const chunk of response.body) {size+=chunk.length;assert.ok(size<=asset.size,'Oversized released schema baseline');chunks.push(chunk);}
+  const content=Buffer.concat(chunks);assert.equal(content.length,asset.size);assert.equal(sha256(content),asset.sha256,'Released schema baseline digest changed');
+  const archive=join(scratch,asset.name);writeFileSync(archive,content,{flag:'wx',mode:0o600});
+  const oldPackage=unpack(root,archive,join(scratch,'schema-baseline'),go);
+  const oldManifest=JSON.parse(readRegular(join(oldPackage,'manifest.json')));
+  assert.deepEqual([oldManifest.tag,oldManifest.commit,oldManifest.schema],[baseline.tag,baseline.commit,baseline.schema]);
+  const oldIdentity={...oldManifest,schema:baseline.schema};const oldWeb={sha256:oldManifest.web_sha256,files:oldManifest.web_files};
+  const home=join(scratch,'schema-upgrade-home');mkdirSync(home);
+  const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_BIN_HOME:join(home,'.local/bin')};
+  mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
+  const suffix=target.goos==='windows'?'.exe':'';const dataDir=join(home,'runtime');
+  const installed=runJSON(join(oldPackage,'fls-goctl'+suffix),['install','--user','--package-dir',oldPackage,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+  within(home,installed.program_dir);within(home,dataDir);
+  await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,oldIdentity,oldWeb,env);
+  const path=join(dataDir,'data/panel.sqlite');const settings='{"synthetic_upgrade_setting":true}';
+  const db=new DatabaseSync(path);
+  try {db.prepare('UPDATE settings SET revision=7,value_json=? WHERE singleton=1').run(settings);} finally {db.close();}
+  const updated=runJSON(join(packageDir,'fls-goctl'+suffix),['update','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+  assert.deepEqual([updated.version,updated.previous_version],[identity.version,oldManifest.version]);
+  const current=join(updated.program_dir,'fls-go'+suffix);
+  await runtimeSmoke(current,dataDir,identity,web,env);
+  const key=readRegular(join(dataDir,'secrets/instance.key'));assert.equal(key.length,32);
+  await runtimeSmoke(current,dataDir,identity,web,env);
+  assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Restart replaced the instance key');
+  const inspected=new DatabaseSync(path,{readOnly:true});
+  try {
+    const row=inspected.prepare('SELECT revision,value_json FROM settings WHERE singleton=1').get();
+    assert.deepEqual([row.revision,row.value_json],[7,settings],'Released schema upgrade lost settings');
+    assert.equal(inspected.prepare('PRAGMA user_version').get().user_version,schemaCompatibility(root).max);
+    assert.equal(inspected.prepare('SELECT count(*) AS n FROM schema_migrations').get().n,schemaCompatibility(root).max);
+  } finally {inspected.close();}
+  runJSON(join(packageDir,'fls-goctl'+suffix),['uninstall','--user','--yes','--json'],env);
+  assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Uninstall changed retained secrets');
+  const report={from_tag:baseline.tag,from_commit:baseline.commit,archive_sha256:asset.sha256,from_schema:baseline.schema.max,to_schema:schemaCompatibility(root).max,settings_preserved:true,key_preserved:true};
+  assertSchemaUpgrade(report,target,schemaCompatibility(root));return report;
+}
 export async function smokeRelease(root,options) {
   const identity=context(root,options.tag,options.commit);
   const target=identity.selected.find(target=>target.id===options.target);assert.ok(target,'Smoke target is not selected');const host=assertNative(target);
@@ -92,6 +135,7 @@ export async function smokeRelease(root,options) {
     mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
     const packageDir=unpack(root,archive,join(scratch,'current'),go);const suffix=target.goos==='windows'?'.exe':'';
     const manager=join(packageDir,'fls-goctl'+suffix);assertVersion(runJSON(manager,['version','--json'],env),identity,web);
+    const schemaUpgrade=await releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go);
     await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env);
     const dataDir=join(home,'runtime');
     const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
@@ -111,7 +155,7 @@ export async function smokeRelease(root,options) {
     assert.deepEqual([removed.action,removed.state,removed.data_dir,removed.retained_data],['uninstall','success',dataDir,true]);
     for(const name of ['fls-go'+suffix,'fls-goctl'+suffix])assert.ok(!existsSync(join(installed.program_dir,name)),'Uninstall retained the program');
     assert.deepEqual(readFileSync(sentinel),retained,'Uninstall removed or changed retained data');
-    const report={format_version:1,target:target.id,tag:identity.tag,commit:identity.commit,archive_sha256:digest,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:host,update_fixture:{version:next.version,commit:next.commit,archive_sha256:sha256(readRegular(candidate.archive))}};
+    const report={format_version:1,target:target.id,tag:identity.tag,commit:identity.commit,archive_sha256:digest,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:host,schema_upgrade:schemaUpgrade,update_fixture:{version:next.version,commit:next.commit,archive_sha256:sha256(readRegular(candidate.archive))}};
     const reports=releaseDirectory(root,options.reports??'dist/smoke-reports',true);mkdirSync(reports,{recursive:true});
     writeExclusive(join(reports,target.id+'.json'),JSON.stringify(report,null,2)+'\n');return report;
   } finally {rmSync(scratch,{recursive:true,force:true});}

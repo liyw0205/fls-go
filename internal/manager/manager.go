@@ -148,6 +148,11 @@ func (m *Manager) execute(options Options, result *Result) error {
 		return err
 	}
 	if options.DryRun {
+		if options.Action != "uninstall" {
+			if err := checkDatabaseSchema(paths.Data, pkg.Manifest.Schema); err != nil {
+				return err
+			}
+		}
 		if state != nil {
 			root, err := os.OpenRoot(paths.Root)
 			if err != nil {
@@ -259,6 +264,11 @@ func (m *Manager) execute(options Options, result *Result) error {
 		}
 		if containsPath(filepath.Join(paths.Root, "current"), executable) {
 			return fail(4, "unsupported", "Windows offline replacement requires an external fls-goctl, not the installed active executable")
+		}
+	}
+	if options.Action != "uninstall" {
+		if err := checkDatabaseSchema(paths.Data, pkg.Manifest.Schema); err != nil {
+			return err
 		}
 	}
 	pending, err := readJournal(root)
