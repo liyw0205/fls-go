@@ -65,7 +65,7 @@ func TestVersionOneUpgradePreservesSettings(t *testing.T) {
 	}
 	s.DB.QueryRow("PRAGMA user_version").Scan(&version)
 	s.DB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count)
-	if version != schema.Current().Max || count != 2 {
+	if version != schema.Current().Max || count != schema.Current().Max {
 		t.Fatalf("not upgraded: %d %d", version, count)
 	}
 	taskTest(t, s.DB, "preserved-task")

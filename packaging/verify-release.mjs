@@ -5,7 +5,7 @@ import { resolve, join, relative } from 'node:path';
 import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
 import { assertNativeHost } from './native-host.mjs';
 
-export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','schema_upgrade','migration_checkpoint','isolated_database_recovery','install_no_start','update_preserves_data','uninstall_preserves_data'];
+export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','authentication','schema_upgrade','migration_checkpoint','isolated_database_recovery','install_no_start','update_preserves_data','uninstall_preserves_data'];
 export function assertUpdateFixture(fixture,identity,archiveSHA) {
   assert.ok(fixture && /^[a-f0-9]{40}$/.test(fixture.commit) && fixture.commit!==identity.commit,'Missing independent upgrade fixture commit');
   assert.ok(/^[a-f0-9]{64}$/.test(fixture.archive_sha256) && fixture.archive_sha256!==archiveSHA,'Missing independent upgrade archive digest');
@@ -76,7 +76,7 @@ export function verifyRelease(root,options) {
   const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,web_sha256:web.sha256,schema:schemaCompatibility(root),targets:rows,excluded,publishable:missing.length===0,missing_native_smoke:missing};
   writeExclusive(join(directory,'SHA256SUMS'),rows.map(row=>`${row.sha256}  ${row.asset}\n`).sort().join(''));
   writeExclusive(join(directory,'release-manifest.json'),JSON.stringify(manifest,null,2)+'\n');
-  writeExclusive(join(directory,'RELEASES.md'),`# fls-go ${identity.tag}\n\nVersion, isolated service health, SQLite business tables with transactional migrations, an independent AES-256-GCM secret key, and offline user/no-start install, update and uninstall are available. Released schema 1 upgrades preserve settings; use the verified candidate's external manager for cross-schema updates. Data and secrets are retained by default. Online updates, service control, authentication, task execution and other business APIs are not yet delivered.\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\nBuild-only assets are experimental, not supported deployments.\n`);
+  writeExclusive(join(directory,'RELEASES.md'),`# fls-go ${identity.tag}\n\n已交付独立健康诊断、SQLite 事务迁移与检查点、隔离数据库恢复、AES-256-GCM 秘密边界、一次性本机引导、Argon2id 管理凭证、Cookie/Bearer 会话及基础离线 user/no-start 安装、更新、卸载。已发布 schema 2 升级到 schema 3 保留设置与密钥；跨 schema 更新须使用新包内、安装根外的管理器。验证码/TOTP、登录界面、任务执行、在线更新与服务控制尚未交付，保持本机监听，不接入真实工作负载。\n\nStandalone health, transactional SQLite storage, migration checkpoints, isolated recovery, encrypted secrets, local bootstrap, Argon2id credentials, Cookie/Bearer sessions and basic offline management are available. MFA, login UI, task execution and production deployment are not yet delivered.\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\nBuild-only assets are experimental, not supported deployments.\n`);
   return manifest;
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/verify-release.mjs')) {

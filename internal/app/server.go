@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"fls-go/internal/auth"
 	"fls-go/internal/httpapi"
 	"fls-go/internal/platform"
 	"fls-go/internal/store"
@@ -45,6 +46,10 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return err
 	}
 	defer database.Close()
+	authentication, err := auth.New(ctx, database, cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -54,7 +59,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	if _, err := rand.Read(identity); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	logger.Info("listening", "address", listener.Addr().String())

@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"fls-go/internal/auth"
 	"fls-go/internal/buildinfo"
 	"fls-go/web"
 )
@@ -19,7 +20,7 @@ type Health struct {
 	Status     string `json:"status"`
 }
 
-func NewRouter(instanceID string, started time.Time) http.Handler {
+func NewRouter(instanceID string, started time.Time, authenticationService *auth.Service) http.Handler {
 	router := chi.NewRouter()
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,6 +30,8 @@ func NewRouter(instanceID string, started time.Time) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	})
+	router.Use(authentication(authenticationService))
+	registerAuth(router, authenticationService)
 	health := Health{Info: buildinfo.Current(), InstanceID: instanceID, StartedAt: started.UTC().Format(time.RFC3339Nano), Status: "ok"}
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

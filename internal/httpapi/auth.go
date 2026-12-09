@@ -1,0 +1,284 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"fls-go/internal/auth"
+)
+
+const sessionCookie = "fls_session"
+
+type sessionKey struct{}
+
+func authError(w http.ResponseWriter, err error) {
+	status, code, message := 503, "storage_busy", "Authentication storage unavailable"
+	switch {
+	case errors.Is(err, auth.ErrInitialized):
+		status, code, message = 409, "already_initialized", "Already initialized"
+	case errors.Is(err, auth.ErrSetupRequired):
+		status, code, message = 409, "setup_required", "Setup required"
+	case errors.Is(err, auth.ErrBootstrap):
+		status, code, message = 403, "invalid_bootstrap", "Invalid bootstrap token"
+	case errors.Is(err, auth.ErrInvalid):
+		status, code, message = 400, "invalid_request", "Invalid authentication input"
+	case errors.Is(err, auth.ErrUnauthenticated):
+		status, code, message = 401, "unauthenticated", "Authentication required"
+	case errors.Is(err, auth.ErrExpired):
+		status, code, message = 401, "session_expired", "Session expired"
+	case errors.Is(err, auth.ErrBusy):
+		status, code, message = 429, "rate_limited", "Authentication capacity reached"
+	case errors.Is(err, auth.ErrCredentialHash):
+		code, message = "maintenance_required", "Credential storage requires maintenance"
+	}
+	if status == 429 || status == 503 {
+		w.Header().Set("Retry-After", "5")
+	}
+	apiError(w, status, code, message)
+}
+
+func apiError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{"ok": false, "error": map[string]string{"code": code, "message": message}})
+}
+
+func decodeAuth(w http.ResponseWriter, r *http.Request, value any) bool {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
+		apiError(w, 400, "invalid_request", "JSON content type required")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(value)
+	if err == nil {
+		var extra any
+		err = decoder.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		apiError(w, 413, "body_too_large", "Authentication body exceeds 16 KiB")
+	} else {
+		apiError(w, 400, "invalid_request", "Invalid JSON request")
+	}
+	return false
+}
+
+func sameOrigin(r *http.Request, required bool) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return !required
+	}
+	if len(r.Header.Values("Origin")) != 1 {
+		return false
+	}
+	u, err := url.Parse(origin)
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func requestCredential(r *http.Request) (string, string, error) {
+	if values, present := r.Header["Authorization"]; present {
+		if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") || strings.ContainsAny(values[0][7:], " \t\r\n") {
+			return "", "", auth.ErrUnauthenticated
+		}
+		return values[0][7:], "bearer", nil
+	}
+	var token string
+	count := 0
+	for _, cookie := range r.Cookies() {
+		if cookie.Name == sessionCookie {
+			token = cookie.Value
+			count++
+		}
+	}
+	if count != 1 {
+		return "", "", auth.ErrUnauthenticated
+	}
+	return token, "cookie", nil
+}
+
+func requireSession(w http.ResponseWriter, r *http.Request, service *auth.Service) (auth.Session, string, string, bool) {
+	token, kind, err := requestCredential(r)
+	if err != nil || service == nil {
+		authError(w, auth.ErrUnauthenticated)
+		return auth.Session{}, "", "", false
+	}
+	session, err := service.Authenticate(r.Context(), token, kind)
+	if err != nil {
+		authError(w, err)
+		return auth.Session{}, "", "", false
+	}
+	if kind == "cookie" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		csrf := r.Header.Get("X-CSRF-Token")
+		if !sameOrigin(r, true) || len(r.Header.Values("X-CSRF-Token")) != 1 || len(csrf) != 64 || subtle.ConstantTimeCompare([]byte(csrf), []byte(session.CSRFToken)) != 1 {
+			apiError(w, 403, "csrf_failed", "Same-origin CSRF validation required")
+			return auth.Session{}, "", "", false
+		}
+	}
+	return session, token, kind, true
+}
+
+func authentication(service *auth.Service) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			r = r.WithContext(ctx)
+			switch r.URL.Path {
+			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout":
+			default:
+				session, _, _, ok := requireSession(w, r, service)
+				if !ok {
+					return
+				}
+				r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func registerAuth(router chi.Router, service *auth.Service) {
+	available := func(w http.ResponseWriter) bool {
+		if service == nil {
+			authError(w, errors.New("authentication unavailable"))
+			return false
+		}
+		return true
+	}
+	attempt := func(w http.ResponseWriter, r *http.Request) bool {
+		if !available(w) {
+			return false
+		}
+		peer, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			peer = "unknown"
+		}
+		if ip := net.ParseIP(peer); ip != nil {
+			peer = ip.String()
+		}
+		allowed, retry := service.AllowAttempt(peer)
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retry))
+			apiError(w, 429, "rate_limited", "Too many authentication attempts")
+		}
+		return allowed
+	}
+	router.Get("/api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		if !available(w) {
+			return
+		}
+		status, err := service.Status(r.Context())
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": status})
+	})
+	router.Post("/api/v1/auth/setup", func(w http.ResponseWriter, r *http.Request) {
+		if !attempt(w, r) {
+			return
+		}
+		var input struct {
+			Bootstrap string `json:"bootstrap_token"`
+			Admin     string `json:"admin_token"`
+		}
+		if !sameOrigin(r, false) {
+			apiError(w, 403, "csrf_failed", "Same-origin request required")
+			return
+		}
+		if !decodeAuth(w, r, &input) {
+			return
+		}
+		if err := service.Setup(r.Context(), input.Bootstrap, input.Admin); err != nil {
+			authError(w, err)
+			return
+		}
+		writeJSON(w, 201, map[string]any{"ok": true, "data": map[string]bool{"initialized": true}})
+	})
+	router.Post("/api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		if !attempt(w, r) {
+			return
+		}
+		var input struct {
+			Admin    string `json:"admin_token"`
+			Remember bool   `json:"remember"`
+			Mode     string `json:"mode"`
+		}
+		if !decodeAuth(w, r, &input) {
+			return
+		}
+		if input.Mode == "" {
+			input.Mode = "cookie"
+		}
+		if !sameOrigin(r, input.Mode == "cookie") {
+			apiError(w, 403, "csrf_failed", "Same-origin login required")
+			return
+		}
+		credentials, err := service.Login(r.Context(), input.Admin, input.Remember, input.Mode)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		data := map[string]any{"session": credentials.Session}
+		if input.Mode == "cookie" {
+			cookie := &http.Cookie{Name: sessionCookie, Value: credentials.Token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}
+			if input.Remember {
+				cookie.Expires = credentials.Session.ExpiresAt
+				cookie.MaxAge = 30 * 24 * 60 * 60
+			}
+			http.SetCookie(w, cookie)
+		} else {
+			data["session_token"] = credentials.Token
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": data})
+	})
+	router.Get("/api/v1/auth/session", func(w http.ResponseWriter, r *http.Request) {
+		session, _, _, ok := requireSession(w, r, service)
+		if ok {
+			writeJSON(w, 200, map[string]any{"ok": true, "data": session})
+		}
+	})
+	router.Post("/api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		_, token, kind, ok := requireSession(w, r, service)
+		if !ok {
+			return
+		}
+		if err := service.Logout(r.Context(), token, kind); err != nil {
+			authError(w, err)
+			return
+		}
+		if kind == "cookie" {
+			http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
+	})
+}

@@ -37,6 +37,36 @@ async function stop(child,closed) {
   if(await wait(5000))return;
   child.kill('SIGKILL');assert.ok(await wait(5000),'Smoke child did not terminate');
 }
+async function authenticationSmoke(url,dataDir) {
+  const request=(path,options={})=>fetch(url+path,{...options,signal:AbortSignal.timeout(5000)});
+  const post=(path,body,headers={})=>request(path,{method:'POST',headers:{'Content-Type':'application/json',Origin:url,...headers},body:JSON.stringify(body)});
+  const status=await request('/api/v1/auth/setup');assert.equal(status.status,200);
+  assert.equal(status.headers.get('cache-control'),'no-store');
+  const setup=(await status.json()).data;const admin='synthetic-release-admin-credential';
+  if(setup.required) {
+    assert.equal(setup.bootstrap_ready,true);
+    const bootstrap=readRegular(join(dataDir,'secrets/bootstrap.token')).toString('utf8').trim();
+    assert.match(bootstrap,/^[a-f0-9]{64}$/);
+    assert.equal((await post('/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,201);
+    assert.equal((await post('/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,409);
+  }
+  assert.equal((await request('/api/v1/tasks')).status,401);
+  const login=await post('/api/v1/auth/login',{admin_token:admin});assert.equal(login.status,200);
+  const cookieHeader=login.headers.get('set-cookie');assert.match(cookieHeader,/HttpOnly/);assert.match(cookieHeader,/SameSite=Lax/);
+  const cookie=cookieHeader.split(';')[0];const data=(await login.json()).data;
+  assert.equal(data.session_token,undefined);assert.match(data.session.csrf_token,/^[a-f0-9]{64}$/);
+  assert.equal((await request('/api/v1/auth/session',{headers:{Cookie:cookie}})).status,200);
+  assert.equal((await request('/api/v1/tasks',{headers:{Cookie:cookie}})).status,404);
+  assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie})).status,403);
+  assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie,'X-CSRF-Token':data.session.csrf_token})).status,200);
+  assert.equal((await request('/api/v1/auth/session',{headers:{Cookie:cookie}})).status,401);
+  const bearer=await post('/api/v1/auth/login',{admin_token:admin,mode:'bearer'});assert.equal(bearer.status,200);
+  assert.equal(bearer.headers.get('set-cookie'),null);
+  const token=(await bearer.json()).data.session_token;assert.match(token,/^[a-f0-9]{64}$/);
+  assert.equal((await request('/api/v1/auth/session',{headers:{Authorization:'Bearer '+token}})).status,200);
+  assert.equal((await post('/api/v1/auth/logout',{}, {Authorization:'Bearer '+token})).status,200);
+  assert.equal((await request('/api/v1/auth/session',{headers:{Authorization:'Bearer '+token}})).status,401);
+}
 export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env) {
   const version=runJSON(binary,['version','--json'],env);assertVersion(version,identity,web);
   const child=spawn(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,stdio:['ignore','ignore','pipe']});
@@ -68,6 +98,7 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env) 
     }
     const duplicate=spawnSync(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,timeout:3000,encoding:'utf8'});
     assert.equal(duplicate.status,6,'Installed instance lock was not exclusive');
+    if(version.schema_max>=3)await authenticationSmoke(url,dataDir);
     return {version,instance_id:health.instance_id};
   } finally {clearTimeout(timer);lines.close();await stop(child,closed);}
 }
@@ -101,6 +132,7 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const installed=runJSON(join(oldPackage,'fls-goctl'+suffix),['install','--user','--package-dir',oldPackage,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
   within(home,installed.program_dir);within(home,dataDir);
   await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,oldIdentity,oldWeb,env);
+  const originalKey=readRegular(join(dataDir,'secrets/instance.key'));assert.equal(originalKey.length,32);
   const path=join(dataDir,'data/panel.sqlite');const settings='{"synthetic_upgrade_setting":true}';
   const db=new DatabaseSync(path);
   try {db.prepare('UPDATE settings SET revision=7,value_json=? WHERE singleton=1').run(settings);} finally {db.close();}
@@ -109,6 +141,7 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const current=join(updated.program_dir,'fls-go'+suffix);
   await runtimeSmoke(current,dataDir,identity,web,env);
   const key=readRegular(join(dataDir,'secrets/instance.key'));assert.equal(key.length,32);
+  assert.deepEqual(key,originalKey,'Schema upgrade replaced the released instance key');
   await runtimeSmoke(current,dataDir,identity,web,env);
   assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Restart replaced the instance key');
   const inspected=new DatabaseSync(path,{readOnly:true});

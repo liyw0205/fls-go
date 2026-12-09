@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -60,19 +60,36 @@ try {
     assert.ok((await response.arrayBuffer()).byteLength > 0);
   }
   const missing = await fetch(first.url + '/api/v1/tasks');
-  assert.equal(missing.status, 404);
-  assert.equal((await missing.json()).error.code, 'not_found');
+  assert.equal(missing.status, 401);
+  assert.equal((await missing.json()).error.code, 'unauthenticated');
+  const admin='synthetic-service-smoke-credential';
+  const bootstrap=readFileSync(join(dataDir,'secrets/bootstrap.token'),'utf8').trim();
+  const post=(url,path,body,headers={})=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json','Origin':url,...headers},body:JSON.stringify(body),signal:AbortSignal.timeout(5000)});
+  assert.equal((await post(first.url,'/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,201);
+  const login=await post(first.url,'/api/v1/auth/login',{admin_token:admin});assert.equal(login.status,200);
+  const cookie=login.headers.get('set-cookie').split(';')[0];const csrf=(await login.json()).data.session.csrf_token;
+  const bearerLogin=await post(first.url,'/api/v1/auth/login',{admin_token:admin,mode:'bearer'});assert.equal(bearerLogin.status,200);
+  const bearer=(await bearerLogin.json()).data.session_token;
+  const session=(url,headers)=>fetch(url+'/api/v1/auth/session',{headers,signal:AbortSignal.timeout(3000)});
+  assert.equal((await session(first.url,{Cookie:cookie})).status,200);
+  assert.equal((await post(first.url,'/api/v1/auth/logout',{}, {Cookie:cookie})).status,403);
   const duplicate = spawnSync(binary, ['serve', '--listen', '127.0.0.1:0', '--data-dir', dataDir], { timeout: 3000, encoding: 'utf8' });
   assert.equal(duplicate.status, 6);
   assert.equal((await (await fetch(first.url + '/healthz')).json()).data.instance_id, first.health.instance_id);
   await stop(first.child, 'SIGTERM');
   const second = await start(dataDir);
   assert.notEqual(second.health.instance_id, first.health.instance_id);
+  assert.equal((await session(second.url,{Cookie:cookie})).status,200);
+  assert.equal((await post(second.url,'/api/v1/auth/logout',{}, {Cookie:cookie,'X-CSRF-Token':csrf})).status,200);
+  assert.equal((await session(second.url,{Cookie:cookie})).status,401);
   await stop(second.child, 'SIGKILL');
   const third = await start(dataDir);
   assert.notEqual(third.health.instance_id, second.health.instance_id);
+  assert.equal((await session(third.url,{Authorization:'Bearer '+bearer})).status,200);
+  assert.equal((await post(third.url,'/api/v1/auth/logout',{}, {Authorization:'Bearer '+bearer})).status,200);
+  assert.equal((await session(third.url,{Authorization:'Bearer '+bearer})).status,401);
   await stop(third.child, 'SIGTERM');
-  console.log(JSON.stringify({ result: 'passed', version, checks: ['both CLI versions agree', 'real health', 'embedded JS/CSS nonempty', 'missing business API returns JSON 404', 'duplicate process exits 6', 'graceful shutdown releases lock', 'forced shutdown releases lock', 'restart uses new instance identity'] }, null, 2));
+  console.log(JSON.stringify({ result: 'passed', version, checks: ['both CLI versions agree', 'real health', 'embedded JS/CSS nonempty', 'unauthenticated business API returns JSON 401', 'one-time setup', 'Cookie login and CSRF', 'Cookie session survives graceful restart', 'Bearer session survives forced restart', 'logout revokes both transports', 'duplicate process exits 6', 'graceful shutdown releases lock', 'forced shutdown releases lock', 'restart uses new instance identity'] }, null, 2));
 } finally {
   await Promise.all([...children].map(child => stop(child, 'SIGKILL')));
   rmSync(root, { recursive: true, force: true });

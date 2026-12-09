@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"fls-go/internal/schema"
 )
 
 func versionOneTest(t *testing.T, root string) *sql.DB {
@@ -49,7 +51,7 @@ func TestVersionUpgradeCreatesVerifiedCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var manifest map[string]any
-	if err := json.Unmarshal(data, &manifest); err != nil || manifest["from_schema"] != float64(1) || manifest["to_schema"] != float64(2) || manifest["source_root"] != root {
+	if err := json.Unmarshal(data, &manifest); err != nil || manifest["from_schema"] != float64(1) || manifest["to_schema"] != float64(schema.Current().Max) || manifest["source_root"] != root {
 		t.Fatal("invalid checkpoint metadata", manifest, err)
 	}
 	backup, err := sql.Open("sqlite", filepath.Join(base, entries[0].Name(), "panel.sqlite"))

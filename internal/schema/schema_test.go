@@ -3,7 +3,7 @@ package schema
 import "testing"
 
 func TestCurrentMatchesImplementedSchema(t *testing.T) {
-	if Current() != (Range{Min: 0, Max: 2}) {
+	if Current() != (Range{Min: 0, Max: 3}) {
 		t.Fatal("compatibility must match the implemented migrations")
 	}
 }

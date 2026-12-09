@@ -15,7 +15,7 @@ import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 function fixture(parent=tmpdir()) {
   mkdirSync(parent,{recursive:true});
   const root=realpathSync.native(mkdtempSync(join(parent,'fls-release-test-')));
-  const names=['.gitignore','README.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
+  const names=['.gitignore','README.md','README.en.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
   for(const name of names) {
     cpSync(join(ROOT,name),join(root,name),{recursive:true,filter:path=>!['node_modules','dist','test-results','playwright-report'].includes(basename(path))});
   }
@@ -24,6 +24,8 @@ function fixture(parent=tmpdir()) {
   assert.equal(realpathSync(git(['rev-parse','--show-toplevel'])),realpathSync(root));
   assert.notEqual(realpathSync(root),realpathSync(ROOT));
   git(['add','--',...names]);
+  assert.match(readFileSync(join(root,'README.md'),'utf8'),/\[English\]\(README\.en\.md\)/);
+  assert.match(readFileSync(join(root,'README.en.md'),'utf8'),/\]\(README\.md\)/);
   git(['-c','user.name=Release Fixture','-c','user.email=fixture@example.invalid','commit','-m','Synthetic release fixture']);
   git(['tag','v0.1.0-dev.5']);
   return {root,git,tag:'v0.1.0-dev.5',commit:git(['rev-parse','HEAD'])};

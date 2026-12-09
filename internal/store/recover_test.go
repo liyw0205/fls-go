@@ -11,7 +11,29 @@ import (
 	"testing"
 
 	"fls-go/internal/platform"
+	"fls-go/internal/schema"
 )
+
+func versionStoreTest(t *testing.T, root string, version int) *Store {
+	t.Helper()
+	path, err := databasePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", databaseURI(path, "rw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := migrate(context.Background(), db, migrations()[:version]); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := loadSecrets(context.Background(), root, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Store{DB: db, secrets: secrets}
+}
 
 func checkpointTest(t *testing.T, root string, version int) MigrationCheckpoint {
 	t.Helper()
@@ -19,7 +41,7 @@ func checkpointTest(t *testing.T, root string, version int) MigrationCheckpoint 
 	if version == 1 {
 		db = versionOneTest(t, root)
 	} else {
-		db = openTest(t, root).DB
+		db = versionStoreTest(t, root, version).DB
 	}
 	var checkpoint MigrationCheckpoint
 	err := migrateWithCheckpoint(context.Background(), db, append(migrations()[:version], migration{version: version + 1, checksum: "fixture", sql: "invalid fixture SQL"}), func(conn *sql.Conn, from int) error {
@@ -38,12 +60,12 @@ func checkpointTest(t *testing.T, root string, version int) MigrationCheckpoint 
 }
 
 func TestRecoverCheckpointToNewRoot(t *testing.T) {
-	for _, version := range []int{1, 2} {
+	for _, version := range []int{1, 2, schema.Current().Max} {
 		t.Run(string(rune('0'+version)), func(t *testing.T) {
 			root := t.TempDir()
 			var plain []byte
-			if version == 2 {
-				s := openTest(t, root)
+			if version >= 2 {
+				s := versionStoreTest(t, root, version)
 				plain, _ = secretRow(t, s)
 				s.Close()
 			}
@@ -69,7 +91,7 @@ func TestRecoverCheckpointToNewRoot(t *testing.T) {
 				t.Fatal("recovery upgraded the checkpoint", restored, err)
 			}
 			db.Close()
-			if version == 2 {
+			if version >= 2 {
 				s := openTest(t, target)
 				var cipher []byte
 				if err := s.DB.QueryRow("SELECT value_cipher FROM environment WHERE key='TEST_SECRET'").Scan(&cipher); err != nil {

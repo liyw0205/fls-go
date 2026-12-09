@@ -13,11 +13,12 @@ The Go backend does not replace Python, Node.js, or other user script runtimes.
 This is a development release. It provides standalone health diagnostics,
 version queries, and exclusive locking for each runtime directory. Implemented
 features include SQLite business tables and transactional migrations, migration
-checkpoints and isolated database recovery, independent AES-256-GCM keys, and
-basic offline installation, updates, and uninstallation in user/no-start mode.
-Authentication, task execution, and other business APIs are not implemented yet.
+checkpoints and isolated database recovery, independent AES-256-GCM keys, local
+one-time bootstrap, Argon2id admin credentials, Cookie/Bearer sessions, and basic
+offline installation, updates, and uninstallation in user/no-start mode.
+MFA, the login UI, task execution, and other business APIs are not implemented yet.
 Public prereleases are available, but production Linux/Windows deployment has
-not been accepted. Do not connect real workloads.
+not been accepted. Keep the loopback binding and do not connect real workloads.
 
 This repository does not continue development of the old FLS Android app and
 does not directly modify the old FLS repository or its runtime data.
