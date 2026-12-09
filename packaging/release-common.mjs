@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, realpathSync, writeFileSync, appendFileSync, copyFileSync, constants, unlinkSync, existsSync, openSync, fsyncSync, closeSync } from 'node:fs';
-import { resolve, join, relative, dirname, sep } from 'node:path';
+import { resolve, join, relative, dirname, sep, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,7 +15,18 @@ export function schemaCompatibility(root=ROOT) {
   return value;
 }
 export function command(program, args, options = {}) {
+  if(program==='npm' && process.platform==='win32') {
+    const cli=npmCLI([process.env.npm_config_prefix,process.env.APPDATA && join(process.env.APPDATA,'npm'),...(process.env.PATH??'').split(delimiter),dirname(process.execPath)]);
+    program=process.execPath;args=[cli,...args];
+  }
   return execFileSync(program, args, { encoding: 'utf8', stdio:['pipe','pipe','pipe'], timeout: 180000, maxBuffer: 4*1024*1024, cwd: ROOT, ...options });
+}
+export function npmCLI(prefixes) {
+  for(const prefix of prefixes.filter(Boolean)) {
+    const cli=join(prefix,'node_modules/npm/bin/npm-cli.js');
+    if(existsSync(cli) && lstatSync(cli).isFile())return cli;
+  }
+  throw new Error('npm CLI source is not installed; install the pinned npm toolchain');
 }
 export function parseTag(tag) {
   assert.equal(typeof tag, 'string', 'Tag is required');

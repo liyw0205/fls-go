@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, renameSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, basename } from 'node:path';
-import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs } from '../packaging/release-common.mjs';
+import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs, npmCLI } from '../packaging/release-common.mjs';
 import { buildRelease } from '../packaging/build-release.mjs';
 import { verifyRelease, SMOKE_CHECKS } from '../packaging/verify-release.mjs';
 import { buildWeb } from '../packaging/build-web.mjs';
@@ -13,7 +13,7 @@ import { nativeHostFixture } from './fixtures/native-host.mjs';
 
 function fixture(parent=tmpdir()) {
   mkdirSync(parent,{recursive:true});
-  const root=mkdtempSync(join(parent,'fls-release-test-'));
+  const root=realpathSync.native(mkdtempSync(join(parent,'fls-release-test-')));
   const names=['.gitignore','README.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
   for(const name of names) {
     cpSync(join(ROOT,name),join(root,name),{recursive:true,filter:path=>!['node_modules','dist','test-results','playwright-report'].includes(basename(path))});
@@ -37,6 +37,20 @@ test('strict Tag grammar and channel selection',()=>{
   for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[4].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false]) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
   }
+});
+
+test('npm CLI resolution uses an installed JavaScript entry point, not a command shim',t=>{
+  const prefix=mkdtempSync(join(tmpdir(),'fls-npm-prefix-'));t.after(()=>rmSync(prefix,{recursive:true,force:true}));
+  const bin=join(prefix,'node_modules/npm/bin');mkdirSync(bin,{recursive:true});
+  const cli=join(bin,'npm-cli.js');writeFileSync(cli,'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+  assert.equal(npmCLI([null,join(prefix,'missing'),prefix]),cli);
+  assert.throws(()=>npmCLI([join(prefix,'missing')]),/npm CLI source is not installed/);
+  const args=['space value','x&echo unexpected'];
+  assert.deepEqual(JSON.parse(command(process.execPath,[npmCLI([prefix]),...args])),args);
+});
+
+test('npm command wrapper runs the pinned installed CLI on the actual host',()=>{
+  assert.equal(command('npm',['--version']).trim(),jsonFile(join(ROOT,'packaging/toolchains.json')).npm);
 });
 
 test('release identity is bound to clean Tag checkout and main history',t=>{

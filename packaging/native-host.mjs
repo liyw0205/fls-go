@@ -42,8 +42,8 @@ function windowsKernel() {
   assert.ok(process.env.SystemRoot && isAbsolute(process.env.SystemRoot),'Missing Windows system root');
   const shell=join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
   const script="$os=Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop; @{caption=$os.Caption;version=$os.Version;cpu_arch=@(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | ForEach-Object { [int]$_.Architecture })} | ConvertTo-Json -Compress";
-  const result=spawnSync(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:10000,maxBuffer:64*1024,windowsHide:true});
-  assert.equal(result.status,0,'Cannot read native Windows kernel/CPU evidence');
+  const result=spawnSync(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',timeout:30000,maxBuffer:64*1024,windowsHide:true});
+  assert.equal(result.status,0,'Cannot read native Windows kernel/CPU evidence: '+(result.error?.code??result.status));
   return JSON.parse(result.stdout.replace(/^\uFEFF/,''));
 }
 export function collectNativeHost() {
