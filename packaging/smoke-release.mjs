@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync } from 'node:fs';
 import { join, resolve, relative, sep, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -118,9 +118,33 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
     assert.equal(inspected.prepare('PRAGMA user_version').get().user_version,schemaCompatibility(root).max);
     assert.equal(inspected.prepare('SELECT count(*) AS n FROM schema_migrations').get().n,schemaCompatibility(root).max);
   } finally {inspected.close();}
+  const checkpointBase=join(dataDir,'data/migration-checkpoints');
+  const checkpoints=readdirSync(checkpointBase);assert.equal(checkpoints.length,1,'Upgrade/restart did not retain exactly one checkpoint');
+  const checkpointID=checkpoints[0];assert.match(checkpointID,/^[a-f0-9]{32}$/);
+  const checkpointPath=join(checkpointBase,checkpointID);
+  const checkpoint=JSON.parse(readRegular(join(checkpointPath,'manifest.json')));
+  const snapshot=readRegular(join(checkpointPath,'panel.sqlite'));
+  assert.deepEqual([checkpoint.id,checkpoint.source_root,checkpoint.from_schema,checkpoint.to_schema,checkpoint.database_size,checkpoint.database_sha256],[checkpointID,dataDir,baseline.schema.max,schemaCompatibility(root).max,snapshot.length,sha256(snapshot)]);
+  const rollback=new DatabaseSync(join(checkpointPath,'panel.sqlite'),{readOnly:true});
+  try {
+    assert.equal(rollback.prepare('PRAGMA user_version').get().user_version,baseline.schema.max);
+    const row=rollback.prepare('SELECT revision,value_json FROM settings WHERE singleton=1').get();
+    assert.deepEqual([row.revision,row.value_json],[7,settings],'Checkpoint lost pre-upgrade settings');
+  } finally {rollback.close();}
+  const manager=join(packageDir,'fls-goctl'+suffix);
+  const verified=runJSON(manager,['database','verify','--data-dir',dataDir,'--checkpoint',checkpointID,'--json'],env);
+  assert.deepEqual([verified.action,verified.state,verified.checkpoint],['database_verify','success',checkpoint]);
+  const before=sha256(readRegular(path));const recoveredRoot=join(home,'recovered-schema');
+  const recovered=runJSON(manager,['database','recover','--data-dir',dataDir,'--checkpoint',checkpointID,'--target-dir',recoveredRoot,'--yes','--json'],env);
+  assert.deepEqual([recovered.action,recovered.state,recovered.target_dir,recovered.checkpoint],['database_recover','success',recoveredRoot,checkpoint]);
+  assert.equal(sha256(readRegular(join(recoveredRoot,'data/panel.sqlite'))),checkpoint.database_sha256,'Recovery changed snapshot bytes');
+  assert.ok(!existsSync(join(recoveredRoot,'.fls-go-recovery.pending')) && existsSync(join(recoveredRoot,'.fls-go-recovery.json')),'Recovery did not commit its readiness marker');
+  await runtimeSmoke(join(oldPackage,'fls-go'+suffix),recoveredRoot,oldIdentity,oldWeb,env);
+  assert.equal(sha256(readRegular(path)),before,'Isolated recovery changed the original database');
+  assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Recovery changed the original key');
   runJSON(join(packageDir,'fls-goctl'+suffix),['uninstall','--user','--yes','--json'],env);
   assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Uninstall changed retained secrets');
-  const report={from_tag:baseline.tag,from_commit:baseline.commit,archive_sha256:asset.sha256,from_schema:baseline.schema.max,to_schema:schemaCompatibility(root).max,settings_preserved:true,key_preserved:true};
+  const report={from_tag:baseline.tag,from_commit:baseline.commit,archive_sha256:asset.sha256,from_schema:baseline.schema.max,to_schema:schemaCompatibility(root).max,settings_preserved:true,key_preserved:true,checkpoint:{id:checkpointID,database_sha256:checkpoint.database_sha256,from_schema:checkpoint.from_schema,verified:true,recovered:true,original_preserved:true}};
   assertSchemaUpgrade(report,target,schemaCompatibility(root));return report;
 }
 export async function smokeRelease(root,options) {

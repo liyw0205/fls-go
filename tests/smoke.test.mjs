@@ -14,7 +14,7 @@ test('released schema upgrade evidence requires the pinned baseline and preserve
   for(const id of ['linux_amd64','linux_arm64','windows_amd64']) {
     const target={id};const report=schemaUpgradeFixture(target);
     assertSchemaUpgrade(report,target,schemaCompatibility());
-    for(const mutate of [r=>r.from_tag='v0.1.0-dev.3',r=>r.from_commit='0'.repeat(40),r=>r.archive_sha256='0'.repeat(64),r=>r.from_schema=0,r=>r.to_schema++,r=>r.settings_preserved=false,r=>delete r.key_preserved]) {
+    for(const mutate of [r=>r.from_tag='v0.1.0-dev.3',r=>r.from_commit='0'.repeat(40),r=>r.archive_sha256='0'.repeat(64),r=>r.from_schema=0,r=>r.to_schema++,r=>r.settings_preserved=false,r=>delete r.key_preserved,r=>delete r.checkpoint,r=>r.checkpoint.id='../invalid',r=>r.checkpoint.database_sha256='invalid',r=>r.checkpoint.from_schema++,r=>r.checkpoint.verified=false,r=>r.checkpoint.recovered=false,r=>r.checkpoint.original_preserved=false]) {
       const bad=structuredClone(report);mutate(bad);assert.throws(()=>assertSchemaUpgrade(bad,target,schemaCompatibility()));
     }
     assert.throws(()=>assertSchemaUpgrade(null,target,schemaCompatibility()));

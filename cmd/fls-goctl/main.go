@@ -14,7 +14,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH [--data-dir PATH] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--data-dir PATH] [--dry-run] [--json]")
+		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH [--data-dir PATH] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--data-dir PATH] [--dry-run] [--json]\nfls-goctl database verify --data-dir PATH --checkpoint ID [--json]\nfls-goctl database recover --data-dir PATH --checkpoint ID --target-dir NEW_PATH --yes [--json]")
 		return 0
 	}
 	if args[0] == "version" {
@@ -30,6 +30,9 @@ func run(args []string, out, stderr io.Writer) int {
 		}
 		fmt.Fprintln(out, buildinfo.Current().Version)
 		return 0
+	}
+	if args[0] == "database" {
+		return databaseCommand(args[1:], out, stderr)
 	}
 	if args[0] == "install" || args[0] == "update" || args[0] == "uninstall" {
 		jsonRequested := false

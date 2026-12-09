@@ -19,6 +19,9 @@ export function assertSchemaUpgrade(report,target,schema) {
   const asset=baseline.assets[target.id];
   assert.ok(asset && report,'Missing released schema upgrade evidence');
   assert.deepEqual([report.from_tag,report.from_commit,report.archive_sha256,report.from_schema,report.to_schema,report.settings_preserved,report.key_preserved],[baseline.tag,baseline.commit,asset.sha256,baseline.schema.max,schema.max,true,true],'Released schema upgrade evidence mismatch');
+  const checkpoint=report.checkpoint;
+  assert.ok(checkpoint && /^[a-f0-9]{32}$/.test(checkpoint.id) && /^[a-f0-9]{64}$/.test(checkpoint.database_sha256),'Missing migration checkpoint evidence');
+  assert.deepEqual([checkpoint.from_schema,checkpoint.verified,checkpoint.recovered,checkpoint.original_preserved],[baseline.schema.max,true,true,true],'Isolated checkpoint recovery evidence mismatch');
 }
 export function command(program, args, options = {}) {
   if(program==='npm' && process.platform==='win32') {

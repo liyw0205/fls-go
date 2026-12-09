@@ -40,58 +40,39 @@ func migrations() []migration {
 }
 
 func migrate(ctx context.Context, db *sql.DB, steps []migration) error {
-	tx, err := db.BeginTx(ctx, nil)
+	return migrateWithCheckpoint(ctx, db, steps, nil)
+}
+
+func migrateWithCheckpoint(ctx context.Context, db *sql.DB, steps []migration, checkpoint func(*sql.Conn, int) error) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var version, tables, ledger int
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	applied, err := migrationVersion(ctx, tx, steps)
+	if err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
-		return err
+	if applied == len(steps) {
+		return tx.Commit()
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").Scan(&ledger); err != nil {
-		return err
-	}
-	if version < 0 || version > schema.Current().Max || ledger == 0 && (version != 0 || tables != 0) {
-		return ErrSchema
+	// Back up this same read transaction before writing to the source database.
+	if applied > 0 && checkpoint != nil {
+		if err := checkpoint(conn, applied); err != nil {
+			return fmt.Errorf("prepare migration checkpoint: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 version INTEGER PRIMARY KEY CHECK(version > 0), checksum TEXT NOT NULL,
 applied_at TEXT NOT NULL) STRICT`); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
-	if err != nil {
-		return err
-	}
-	applied := 0
-	for rows.Next() {
-		var number int
-		var checksum string
-		if err := rows.Scan(&number, &checksum); err != nil {
-			rows.Close()
-			return err
-		}
-		if applied >= len(steps) || number != applied+1 || number != steps[applied].version || checksum != steps[applied].checksum {
-			rows.Close()
-			return ErrSchema
-		}
-		applied++
-	}
-	err = errors.Join(rows.Err(), rows.Close())
-	if err != nil {
-		return err
-	}
-	if applied != version {
-		return ErrSchema
-	}
 	for index, step := range steps {
-		if step.version != index+1 {
-			return ErrSchema
-		}
 		if index < applied {
 			continue
 		}
@@ -106,4 +87,59 @@ applied_at TEXT NOT NULL) STRICT`); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+type migrationReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func migrationVersion(ctx context.Context, reader migrationReader, steps []migration) (int, error) {
+	for index, step := range steps {
+		if step.version != index+1 {
+			return 0, ErrSchema
+		}
+	}
+	var version, tables, ledger int
+	if err := reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if err := reader.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&tables); err != nil {
+		return 0, err
+	}
+	if err := reader.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").Scan(&ledger); err != nil {
+		return 0, err
+	}
+	if version < 0 || version > len(steps) || ledger == 0 && (version != 0 || tables != 0) {
+		return 0, ErrSchema
+	}
+	if ledger == 0 {
+		return 0, nil
+	}
+	rows, err := reader.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
+	if err != nil {
+		return 0, err
+	}
+	applied := 0
+	for rows.Next() {
+		var number int
+		var checksum string
+		if err := rows.Scan(&number, &checksum); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if applied >= len(steps) || number != applied+1 || number != steps[applied].version || checksum != steps[applied].checksum {
+			rows.Close()
+			return 0, ErrSchema
+		}
+		applied++
+	}
+	err = errors.Join(rows.Err(), rows.Close())
+	if err != nil {
+		return 0, err
+	}
+	if applied != version {
+		return 0, ErrSchema
+	}
+	return applied, nil
 }

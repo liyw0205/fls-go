@@ -30,18 +30,13 @@ func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("prepare database: %w", err)
 	}
-	query := url.Values{"mode": {"rw"}, "cache": {"private"}, "_pragma": {"foreign_keys(ON)", "busy_timeout(1000)", "synchronous(FULL)"}}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query.Encode()}
-	if runtime.GOOS == "windows" {
-		uri.Path = "/" + uri.Path
-	}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := sql.Open("sqlite", databaseURI(path, "rw"))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	fail := func(err error) (*Store, error) { return nil, errors.Join(err, db.Close()) }
 	if err := db.PingContext(ctx); err != nil {
@@ -60,7 +55,11 @@ func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
 	if integrity != "ok" {
 		return fail(errors.New("database integrity check failed"))
 	}
-	if err := migrate(ctx, db, migrations()); err != nil {
+	steps := migrations()
+	if err := migrateWithCheckpoint(ctx, db, steps, func(conn *sql.Conn, from int) error {
+		_, err := createMigrationCheckpoint(ctx, runtimeRoot, conn, from, len(steps), nil)
+		return err
+	}); err != nil {
 		return fail(fmt.Errorf("migrate database: %w", err))
 	}
 	secrets, err := loadSecrets(ctx, runtimeRoot, db)
@@ -70,22 +69,31 @@ func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
 	return &Store{DB: db, secrets: secrets}, nil
 }
 
+func databaseURI(path, mode string) string {
+	query := url.Values{"mode": {mode}, "cache": {"private"}, "_pragma": {"foreign_keys(ON)", "busy_timeout(1000)", "synchronous(FULL)"}}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query.Encode()}
+	if runtime.GOOS == "windows" {
+		uri.Path = "/" + uri.Path
+	}
+	return uri.String()
+}
+
 func private(info os.FileInfo) bool {
 	return runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0
 }
 
-func databasePath(root string) (string, error) {
+func openRuntimeRoot(root string) (*os.Root, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for path := absolute; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", ErrUnsafePath
+			return nil, ErrUnsafePath
 		}
 		if filepath.Dir(path) == path {
 			break
@@ -93,25 +101,37 @@ func databasePath(root string) (string, error) {
 	}
 	dir, err := os.OpenRoot(absolute)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer dir.Close()
 	rootFile, err := dir.Open(".")
 	if err != nil {
-		return "", err
+		dir.Close()
+		return nil, err
 	}
 	rootErr := checkSecretRoot(rootFile)
 	if err := errors.Join(rootErr, rootFile.Close()); err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func databasePath(root string) (string, error) {
+	dir, err := openRuntimeRoot(root)
+	if err != nil {
 		return "", err
 	}
-	info, err := os.Stat(absolute)
-	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
-		return "", errors.Join(ErrUnsafePath, err)
+	defer dir.Close()
+	absolute := dir.Name()
+	if _, err := dir.Lstat(recoveryPending); err == nil {
+		return "", ErrRecoveryIncomplete
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	if err := dir.Mkdir("data", 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
-	info, err = dir.Lstat("data")
+	info, err := dir.Lstat("data")
 	if err != nil || !info.IsDir() || !private(info) {
 		return "", errors.Join(ErrUnsafePath, err)
 	}
