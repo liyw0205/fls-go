@@ -10,6 +10,12 @@ import { assertNativeHost, collectNativeHost, inspectHostExecutable } from '../p
 import { nativeHostFixture } from './fixtures/native-host.mjs';
 import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 
+test('lifecycle JSON failures retain bounded diagnostics without echoing unknown stdout',()=>{
+  assert.throws(()=>runJSON(process.execPath,['-e',`process.stdout.write(JSON.stringify({error:'synthetic archive validation failed'}));process.exit(3)`],process.env),/synthetic archive validation failed/);
+  assert.throws(()=>runJSON(process.execPath,['-e',`process.stdout.write('unrecognized response body');process.exit(3)`],process.env),error=>error.message.includes('exited 3') && !error.message.includes('unrecognized response body'));
+  assert.throws(()=>runJSON(process.execPath,['-e',`process.stdout.write(JSON.stringify({error:{private:'unexpected object'}}));process.exit(3)`],process.env),error=>error.message.includes('exited 3') && !error.message.includes('unexpected object'));
+});
+
 test('released schema upgrade evidence requires the pinned baseline and preserved data',()=>{
   for(const id of ['linux_amd64','linux_arm64','windows_amd64']) {
     const target={id};const report=schemaUpgradeFixture(target);

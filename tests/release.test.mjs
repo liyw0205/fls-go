@@ -27,9 +27,21 @@ function fixture(parent=tmpdir()) {
   assert.match(readFileSync(join(root,'README.md'),'utf8'),/\[English\]\(README\.en\.md\)/);
   assert.match(readFileSync(join(root,'README.en.md'),'utf8'),/\]\(README\.md\)/);
   git(['-c','user.name=Release Fixture','-c','user.email=fixture@example.invalid','commit','-m','Synthetic release fixture']);
-  git(['tag','v0.1.0-dev.5']);
-  return {root,git,tag:'v0.1.0-dev.5',commit:git(['rev-parse','HEAD'])};
+  const baseline=jsonFile(join(ROOT,'packaging/schema-baseline.json'));
+  const tag=baseline.tag.replace(/-dev\.([0-9]+)$/,(_,sequence)=>'-dev.'+(BigInt(sequence)+1n));
+  assert.notEqual(tag,baseline.tag,'Synthetic release needs a higher dev version than the schema baseline');
+  git(['tag',tag]);
+  return {root,git,tag,commit:git(['rev-parse','HEAD'])};
 }
+
+test('synthetic release is strictly newer than the pinned schema baseline',t=>{
+  const f=fixture();t.after(()=>rmSync(f.root,{recursive:true,force:true}));
+  const baseline=parseTag(jsonFile(join(ROOT,'packaging/schema-baseline.json')).tag);
+  const candidate=parseTag(f.tag);
+  assert.equal(candidate.base,baseline.base);
+  assert.equal(candidate.channel,'dev');
+  assert.ok(BigInt(f.tag.match(/-dev\.([0-9]+)$/)[1])>BigInt(baseline.tag.match(/-dev\.([0-9]+)$/)[1]));
+});
 
 test('strict Tag grammar and channel selection',()=>{
   for(const tag of ['v0.1.0','v0.1.0-dev.1','v12.34.56-rc.7'])assert.equal(parseTag(tag).version,tag.slice(1));

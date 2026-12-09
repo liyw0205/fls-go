@@ -23,7 +23,11 @@ const within=(parent,path)=>{
 };
 export function runJSON(binary,args,env) {
   const result=spawnSync(binary,args,{encoding:'utf8',env,timeout:30000,maxBuffer:1024*1024});
-  assert.equal(result.status,0,`Lifecycle command ${args[0]} exited ${result.status}: ${result.stderr?.trim()||result.error?.message||''}`);
+  let diagnostic=result.stderr?.trim()||result.error?.message||'';
+  if(result.status!==0 && !diagnostic) {
+    try {const error=JSON.parse(result.stdout).error;if(typeof error==='string')diagnostic=error;} catch {}
+  }
+  assert.equal(result.status,0,`Lifecycle command ${args[0]} exited ${result.status}: ${diagnostic.slice(0,12*1024)}`);
   return JSON.parse(result.stdout);
 }
 function assertVersion(version,identity,web) {
