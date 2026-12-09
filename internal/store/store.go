@@ -1,0 +1,120 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var ErrUnsafePath = errors.New("database path must be private and contain only regular files and real directories")
+
+type Store struct{ DB *sql.DB }
+
+func (s *Store) Close() error { return s.DB.Close() }
+
+// Open is called while the service holds the runtime root's instance.lock.
+func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
+	path, err := databasePath(runtimeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("prepare database: %w", err)
+	}
+	query := url.Values{"mode": {"rw"}, "cache": {"private"}, "_pragma": {"foreign_keys(ON)", "busy_timeout(1000)", "synchronous(FULL)"}}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query.Encode()}
+	if runtime.GOOS == "windows" {
+		uri.Path = "/" + uri.Path
+	}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	fail := func(err error) (*Store, error) { return nil, errors.Join(err, db.Close()) }
+	if err := db.PingContext(ctx); err != nil {
+		return fail(fmt.Errorf("open database: %w", err))
+	}
+	var mode, integrity string
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return fail(fmt.Errorf("inspect database: %w", err))
+	}
+	if mode != "delete" {
+		return fail(errors.New("database journal mode is not validated; expected DELETE"))
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil {
+		return fail(fmt.Errorf("check database integrity: %w", err))
+	}
+	if integrity != "ok" {
+		return fail(errors.New("database integrity check failed"))
+	}
+	if err := migrate(ctx, db, migrations()); err != nil {
+		return fail(fmt.Errorf("migrate database: %w", err))
+	}
+	return &Store{db}, nil
+}
+
+func private(info os.FileInfo) bool {
+	return runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0
+}
+
+func databasePath(root string) (string, error) {
+	absolute, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", err
+	}
+	if resolved != absolute {
+		return "", ErrUnsafePath
+	}
+	dir, err := os.OpenRoot(absolute)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	info, err := os.Stat(absolute)
+	if err != nil || !info.IsDir() || !private(info) {
+		return "", errors.Join(ErrUnsafePath, err)
+	}
+	if err := dir.Mkdir("data", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err = dir.Lstat("data")
+	if err != nil || !info.IsDir() || !private(info) {
+		return "", errors.Join(ErrUnsafePath, err)
+	}
+	data, err := dir.OpenRoot("data")
+	if err != nil {
+		return "", err
+	}
+	defer data.Close()
+	for _, name := range []string{"panel.sqlite", "panel.sqlite-journal", "panel.sqlite-wal", "panel.sqlite-shm"} {
+		info, err := data.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || !private(info) {
+			return "", errors.Join(ErrUnsafePath, err)
+		}
+	}
+	file, err := data.OpenFile("panel.sqlite", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err == nil {
+		if err := file.Close(); err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	return filepath.Join(absolute, "data", "panel.sqlite"), nil
+}

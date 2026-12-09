@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { join, resolve, relative, sep, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parseArgs } from 'node:util';
+import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArchive, command, readRegular, releaseDirectory, writeExclusive, sha256, schemaCompatibility } from './release-common.mjs';
+import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
+import { buildSmokeCandidate } from './smoke-candidate.mjs';
+import { collectNativeHost, assertNativeHost } from './native-host.mjs';
+
+export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
+export function assertNative(target) {
+  assert.equal(target.goos+'_'+target.goarch,nativePlatform(),'Native smoke requires the actual target host');
+  assert.ok(target.native_smoke,'This target has no native smoke runner');
+  return assertNativeHost(target,collectNativeHost());
+}
+const within=(parent,path)=>{
+  const child=relative(realpathSync(parent),realpathSync(path));
+  assert.ok(child!=='' && child!=='..' && !child.startsWith('..'+sep) && !isAbsolute(child),'Lifecycle path escaped the isolated test root');
+};
+export function runJSON(binary,args,env) {
+  const result=spawnSync(binary,args,{encoding:'utf8',env,timeout:30000,maxBuffer:1024*1024});
+  assert.equal(result.status,0,`Lifecycle command ${args[0]} exited ${result.status}: ${result.stderr?.trim()||result.error?.message||''}`);
+  return JSON.parse(result.stdout);
+}
+function assertVersion(version,identity,web) {
+  const schema=schemaCompatibility();
+  assert.deepEqual([version.version,version.commit,version.build_time,version.web_sha256,version.platform,version.schema_min,version.schema_max],[identity.version,identity.commit,identity.build_time,web.sha256,nativePlatform(),schema.min,schema.max],'Runtime binary identity mismatch');
+}
+async function stop(child,closed) {
+  if(!child.pid || child.exitCode!==null || child.signalCode!==null)return;
+  const wait=async ms=>{let timer;try{return await Promise.race([closed.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}finally{clearTimeout(timer);}};
+  child.kill('SIGTERM');
+  if(await wait(5000))return;
+  child.kill('SIGKILL');assert.ok(await wait(5000),'Smoke child did not terminate');
+}
+export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env) {
+  const version=runJSON(binary,['version','--json'],env);assertVersion(version,identity,web);
+  const child=spawn(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,stdio:['ignore','ignore','pipe']});
+  let closedResolve;const closed=new Promise(resolve=>{closedResolve=resolve;});
+  child.once('close',closedResolve);
+  const lines=createInterface({input:child.stderr});
+  let timer;
+  try {
+    const address=await new Promise((resolve,reject)=>{
+      timer=setTimeout(()=>reject(new Error('Smoke startup timeout')),10000);
+      child.once('error',reject);child.once('exit',code=>reject(new Error('Smoke startup exited: '+code)));
+      lines.on('line',line=>{let record;try{record=JSON.parse(line);}catch{return;}if(record.address)resolve(record.address);});
+    });
+    clearTimeout(timer);
+    assert.ok(/^127\.0\.0\.1:[1-9][0-9]*$/.test(address),'Smoke service did not bind loopback');
+    const url='http://'+address;
+    const response=await fetch(url+'/healthz',{signal:AbortSignal.timeout(3000)});assert.equal(response.status,200);
+    const health=(await response.json()).data;
+    assert.deepEqual([health.version,health.commit,health.web_sha256],[identity.version,identity.commit,web.sha256],'Health identity mismatch');
+    assert.ok(/^[a-f0-9]{32}$/.test(health.instance_id),'Invalid service instance identity');
+    const database=readRegular(join(dataDir,'data','panel.sqlite'));
+    assert.ok(database.length>=100 && database.subarray(0,16).equals(Buffer.from('SQLite format 3\0')),'Service did not create a SQLite database');
+    assert.equal(database.readUInt32BE(60),version.schema_max,'Database schema differs from binary compatibility');
+    // build.json is embedded metadata, not a public route. Its bytes are
+    // covered by the binary inspection and the runtime Web digest above.
+    for(const file of web.files.filter(file=>file.path==='index.html' || file.path.startsWith('assets/'))) {
+      const asset=await fetch(url+'/'+(file.path==='index.html'?'':file.path),{signal:AbortSignal.timeout(3000)});assert.equal(asset.status,200);
+      const data=Buffer.from(await asset.arrayBuffer());assert.equal(data.length,file.size);assert.equal(sha256(data),file.sha256,'Served Web content mismatch');
+    }
+    const duplicate=spawnSync(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,timeout:3000,encoding:'utf8'});
+    assert.equal(duplicate.status,6,'Installed instance lock was not exclusive');
+    return {version,instance_id:health.instance_id};
+  } finally {clearTimeout(timer);lines.close();await stop(child,closed);}
+}
+function unpack(root,archive,directory,go) {
+  mkdirSync(directory,{recursive:true});
+  const result=JSON.parse(command(go,['run','./packaging/archive','extract','--archive',archive,'--out',directory],{cwd:root}));
+  return join(directory,result.root);
+}
+function validatePackage(root,archive,identity,target,go) {
+  const web=webSnapshot(root,join(root,'web/dist'),identity);
+  const manifest=verifyArchive(root,identity,target,web,dependencies(root,goModules(root,go)),inspectArchive(root,archive,join(root,'web/dist'),go));
+  return {web,manifest};
+}
+export async function smokeRelease(root,options) {
+  const identity=context(root,options.tag,options.commit);
+  const target=identity.selected.find(target=>target.id===options.target);assert.ok(target,'Smoke target is not selected');const host=assertNative(target);
+  const go=goTool(root,identity.toolchains.go);const archive=resolve(root,options.archive);
+  const digest=sha256(readRegular(archive));const {web,manifest}=validatePackage(root,archive,identity,target,go);
+  const scratch=mkdtempSync(join(tmpdir(),'fls-release-smoke-'));
+  try {
+    const home=join(scratch,'home');mkdirSync(home);
+    const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_CONFIG_HOME:join(home,'.config'),XDG_STATE_HOME:join(home,'.local/state'),XDG_CACHE_HOME:join(home,'.cache'),XDG_BIN_HOME:join(home,'.local/bin')};
+    mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
+    const packageDir=unpack(root,archive,join(scratch,'current'),go);const suffix=target.goos==='windows'?'.exe':'';
+    const manager=join(packageDir,'fls-goctl'+suffix);assertVersion(runJSON(manager,['version','--json'],env),identity,web);
+    await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env);
+    const dataDir=join(home,'runtime');
+    const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+    assert.deepEqual([installed.action,installed.state,installed.version,installed.data_dir],['install','success',identity.version,dataDir]);
+    within(home,installed.program_dir);assert.ok(lstatSync(dataDir).isDirectory() && !lstatSync(dataDir).isSymbolicLink());within(home,dataDir);
+    for(const name of ['fls-go'+suffix,'fls-goctl'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),manifest.files[name].sha256,'Installed binary differs from archive');
+    await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,identity,web,env);
+    const sentinel=join(dataDir,'smoke-sentinel.json');const retained=Buffer.from(JSON.stringify({value:'synthetic data',version:identity.version}));writeFileSync(sentinel,retained,{mode:0o600});
+    const candidate=buildSmokeCandidate(root,identity,target);const next=context(candidate.root,candidate.tag,candidate.commit);
+    const candidateTarget=next.selected.find(row=>row.id===target.id);const candidatePackage=validatePackage(candidate.root,candidate.archive,next,candidateTarget,go);
+    const updated=runJSON(manager,['update','--user','--archive',candidate.archive,'--checksums',candidate.checksums,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+    assert.deepEqual([updated.action,updated.state,updated.version,updated.previous_version,updated.program_dir,updated.data_dir],['update','success',next.version,identity.version,installed.program_dir,dataDir]);
+    assert.deepEqual(readFileSync(sentinel),retained,'Update changed retained data');
+    for(const name of ['fls-go'+suffix,'fls-goctl'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),candidatePackage.manifest.files[name].sha256,'Update did not switch the actual binary');
+    await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,next,candidatePackage.web,env);
+    const removed=runJSON(manager,['uninstall','--user','--data-dir',dataDir,'--yes','--json'],env);
+    assert.deepEqual([removed.action,removed.state,removed.data_dir,removed.retained_data],['uninstall','success',dataDir,true]);
+    for(const name of ['fls-go'+suffix,'fls-goctl'+suffix])assert.ok(!existsSync(join(installed.program_dir,name)),'Uninstall retained the program');
+    assert.deepEqual(readFileSync(sentinel),retained,'Uninstall removed or changed retained data');
+    const report={format_version:1,target:target.id,tag:identity.tag,commit:identity.commit,archive_sha256:digest,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:host,update_fixture:{version:next.version,commit:next.commit,archive_sha256:sha256(readRegular(candidate.archive))}};
+    const reports=releaseDirectory(root,options.reports??'dist/smoke-reports',true);mkdirSync(reports,{recursive:true});
+    writeExclusive(join(reports,target.id+'.json'),JSON.stringify(report,null,2)+'\n');return report;
+  } finally {rmSync(scratch,{recursive:true,force:true});}
+}
+if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/smoke-release.mjs')) {
+  try {const {values}=parseArgs({options:{tag:{type:'string'},commit:{type:'string'},target:{type:'string'},archive:{type:'string'},reports:{type:'string'}},allowPositionals:false});console.log(JSON.stringify(await smokeRelease(ROOT,values),null,2));}
+  catch(error){console.error(error.message);process.exitCode=1;}
+}

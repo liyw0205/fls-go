@@ -1,0 +1,31 @@
+:root { font-family: "Geist", system-ui, sans-serif; color: #202124; background: #f7f8fa; font-synthesis: none; letter-spacing: 0; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.title-3 { font-size: 16px; line-height: 24px; font-weight: 500; }
+.heading-6 { font-size: 20px; line-height: 28px; font-weight: 600; }
+.caption-2, .body-6 { font-size: 14px; line-height: 20px; font-weight: 400; }
+.body-5 { font-size: 14px; line-height: 20px; font-weight: 500; }
+.button-sm { font-size: 14px; line-height: 20px; font-weight: 600; }
+.topbar { min-height: 64px; padding: 16px 24px; display: flex; align-items: center; gap: 16px; background: #fff; }
+.topbar .caption-2 { color: #60646c; }
+main { width: min(100%, 880px); padding: 32px 24px; margin: 0 auto; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+h1 { margin: 0; text-wrap: balance; }
+button { min-height: 44px; min-width: 88px; border: 1px solid #cfd2d8; border-radius: 4px; color: #202124; background: #fff; padding: 8px 12px; cursor: pointer; font-family: inherit; }
+button:hover:not(:disabled) { background: #ecedf0; }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:focus-visible { outline: 2px solid #057a65; outline-offset: 4px; }
+button:disabled { opacity: .6; cursor: default; }
+.status { display: flex; align-items: center; gap: 8px; margin: 0 0 24px; }
+.status-indicator { display: block; width: 8px; height: 8px; border-radius: 50%; background: #787d85; }
+[data-state="ready"] .status-indicator { background: #05866d; }
+[data-state="read_error"] .status-indicator, [data-state="offline"] .status-indicator { background: #c23649; }
+.error { color: #a0263b; overflow-wrap: anywhere; margin: 0 0 24px; }
+dl { margin: 0; font-size: 14px; line-height: 20px; }
+dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 16px; padding: 12px 0; }
+dt { color: #60646c; }
+dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.mono { font-family: "Geist Mono", ui-monospace, monospace; }
+.skeleton { display: grid; gap: 16px; max-width: 480px; }
+.skeleton span { height: 20px; background: #e2e4e8; }
+@media (max-width: 480px) { main { padding: 24px 16px; } .topbar { padding: 16px; } dl > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; } }

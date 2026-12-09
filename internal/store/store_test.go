@@ -1,0 +1,282 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"fls-go/internal/schema"
+)
+
+func openTest(t *testing.T, root string) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func execTest(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateReopenAndURIPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "space # percent% question?")
+	if runtime.GOOS == "windows" {
+		root = filepath.Join(t.TempDir(), "space # percent%")
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var version, revision, count int
+	var value, checksum string
+	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schema.Current().Max {
+		t.Fatalf("schema: %d %v", version, err)
+	}
+	if err := s.DB.QueryRow("SELECT checksum FROM schema_migrations WHERE version=1").Scan(&checksum); err != nil || checksum != migrations()[0].checksum {
+		t.Fatalf("checksum: %q %v", checksum, err)
+	}
+	execTest(t, s.DB, "UPDATE settings SET revision=2, value_json=? WHERE singleton=1", `{"test":"persisted"}`)
+	s.Close()
+	s = openTest(t, root)
+	if err := s.DB.QueryRow("SELECT revision, value_json FROM settings WHERE singleton=1").Scan(&revision, &value); err != nil || revision != 2 || value != `{"test":"persisted"}` {
+		t.Fatalf("lost persisted settings: %d %s %v", revision, value, err)
+	}
+	if err := s.DB.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("reapplied migration: %d %v", count, err)
+	}
+	info, err := os.Stat(filepath.Join(root, "data", "panel.sqlite"))
+	if err != nil || !private(info) {
+		t.Fatal("database permissions", err)
+	}
+}
+
+func TestPragmasSurviveConnectionReplacement(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	execTest(t, s.DB, "CREATE TABLE parent(id INTEGER PRIMARY KEY)")
+	execTest(t, s.DB, "CREATE TABLE child(parent_id INTEGER REFERENCES parent(id))")
+	for index := 0; index < 2; index++ {
+		var enabled, timeout, synchronous int
+		for query, destination := range map[string]*int{"PRAGMA foreign_keys": &enabled, "PRAGMA busy_timeout": &timeout, "PRAGMA synchronous": &synchronous} {
+			if err := s.DB.QueryRow(query).Scan(destination); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if enabled != 1 || timeout != 1000 || synchronous != 2 {
+			t.Fatalf("unsafe connection settings: %d %d %d", enabled, timeout, synchronous)
+		}
+		if _, err := s.DB.Exec("INSERT INTO child VALUES (42)"); err == nil {
+			t.Fatal("foreign key enforcement disabled")
+		}
+		s.DB.SetMaxIdleConns(0)
+		s.DB.SetMaxIdleConns(1)
+	}
+}
+
+func TestSettingsConstraints(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	for _, query := range []string{"INSERT INTO settings VALUES(2,1,'{}')", "UPDATE settings SET revision=0", "UPDATE settings SET value_json='invalid'", "UPDATE settings SET value_json='[]'"} {
+		if _, err := s.DB.Exec(query); err == nil {
+			t.Fatalf("accepted invalid settings: %s", query)
+		}
+	}
+}
+
+func TestMigrationHistoryRejectedWithoutOverwriting(t *testing.T) {
+	for _, change := range []string{"UPDATE schema_migrations SET checksum='drift'", "PRAGMA user_version=99", "DELETE FROM schema_migrations", "UPDATE schema_migrations SET version=2"} {
+		t.Run(change, func(t *testing.T) {
+			root := t.TempDir()
+			s := openTest(t, root)
+			execTest(t, s.DB, "UPDATE settings SET value_json=?", `{"retain":true}`)
+			execTest(t, s.DB, change)
+			s.Close()
+			if _, err := Open(context.Background(), root); !errors.Is(err, ErrSchema) {
+				t.Fatalf("accepted migration history: %v", err)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(root, "data", "panel.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var value string
+			if err := db.QueryRow("SELECT value_json FROM settings").Scan(&value); err != nil || value != `{"retain":true}` {
+				t.Fatalf("rewrote incompatible database: %q %v", value, err)
+			}
+		})
+	}
+}
+
+func TestMigrationFailureRollsBackDDLAndLedger(t *testing.T) {
+	root := t.TempDir()
+	path, err := databasePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	steps := []migration{{1, "CREATE TABLE provisional(id INTEGER); INSERT INTO missing VALUES(1)", "test"}}
+	if err := migrate(context.Background(), db, steps); err == nil {
+		t.Fatal("invalid migration succeeded")
+	}
+	var count, version int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE type='table'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("partial migration survived: %d %v", count, err)
+	}
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("partial schema version survived: %d %v", version, err)
+	}
+	if err := migrate(context.Background(), db, migrations()); err != nil {
+		t.Fatal("failed migration could not be retried", err)
+	}
+}
+
+func TestUnknownDatabaseIsNotAdopted(t *testing.T) {
+	root := t.TempDir()
+	path, err := databasePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, db, "CREATE TABLE unrelated(id INTEGER)")
+	db.Close()
+	if _, err := Open(context.Background(), root); !errors.Is(err, ErrSchema) {
+		t.Fatalf("adopted an unrecognized database: %v", err)
+	}
+}
+
+func TestCorruptDatabasePreserved(t *testing.T) {
+	root := t.TempDir()
+	path, err := databasePath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "synthetic corrupt database"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), root); err == nil || !strings.Contains(err.Error(), "database") {
+		t.Fatalf("missing bad database diagnosis: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != content {
+		t.Fatal("corrupt database overwritten", err)
+	}
+}
+
+func TestUnsafeDatabaseFilesRejected(t *testing.T) {
+	for _, name := range []string{"data", "data/panel.sqlite", "data/panel.sqlite-journal", "data/panel.sqlite-wal", "data/panel.sqlite-shm"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if name != "data" {
+				if err := os.Mkdir(filepath.Join(root, "data"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(root, filepath.FromSlash(name))
+			if name == "data" {
+				if err := os.WriteFile(path, []byte("unchanged"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(context.Background(), root); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("accepted special path: %v", err)
+			}
+		})
+	}
+}
+
+func TestDatabaseSymlinksAndPermissionsRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions and unprivileged symlink creation do not apply")
+	}
+	for _, name := range []string{"data", "data/panel.sqlite", "data/panel.sqlite-journal", "data/panel.sqlite-wal", "data/panel.sqlite-shm"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if name != "data" {
+				os.Mkdir(filepath.Join(root, "data"), 0700)
+			}
+			if err := os.Symlink(t.TempDir(), filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(context.Background(), root); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("accepted symlink: %v", err)
+			}
+		})
+	}
+	for _, name := range []string{"", "data", "data/panel.sqlite"} {
+		t.Run("permissions-"+name, func(t *testing.T) {
+			root := t.TempDir()
+			path, err := databasePath(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name != "data/panel.sqlite" {
+				path = filepath.Join(root, name)
+			}
+			if err := os.Chmod(path, 0777); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(context.Background(), root); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("accepted public database path: %v", err)
+			}
+		})
+	}
+}
+
+func TestBusyWriteIsBoundedAndDoesNotCommit(t *testing.T) {
+	root := t.TempDir()
+	s := openTest(t, root)
+	other, err := sql.Open("sqlite", filepath.Join(root, "data", "panel.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	execTest(t, other, "BEGIN IMMEDIATE")
+	defer other.Exec("ROLLBACK")
+	started := time.Now()
+	if _, err := s.DB.Exec("UPDATE settings SET revision=99"); err == nil {
+		t.Fatal("concurrent write bypassed lock")
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("unbounded busy wait: %s", elapsed)
+	}
+	var revision int
+	if err := s.DB.QueryRow("SELECT revision FROM settings").Scan(&revision); err != nil || revision != 1 {
+		t.Fatalf("failed write committed: %d %v", revision, err)
+	}
+}
+
+func TestCancelledOpenAndUnvalidatedWAL(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Open(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled startup: %v", err)
+	}
+	root := t.TempDir()
+	s := openTest(t, root)
+	execTest(t, s.DB, "PRAGMA journal_mode=WAL")
+	s.Close()
+	if _, err := Open(context.Background(), root); err == nil || !strings.Contains(err.Error(), "journal mode") {
+		t.Fatalf("unvalidated WAL accepted: %v", err)
+	}
+}

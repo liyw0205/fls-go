@@ -1,0 +1,12 @@
+{
+  "go": "1.26.12",
+  "node": "24.15.0",
+  "npm": "11.17.0",
+  "playwright": "1.65.2",
+  "govulncheck": "v1.10.0",
+  "actionlint": "v1.7.12",
+  "go_source": {"url": "https://go.dev/dl/go1.26.12.src.tar.gz", "sha256": "7ba849c2d7d0c485c79be44670a3693106e6c16adb373d8d50f92f5bd1003c01"},
+  "runners": {"linux_amd64": "ubuntu-24.04", "linux_arm64": "ubuntu-24.04-arm", "windows_amd64": "windows-2022"},
+  "android_ndk": null,
+  "container_image": null
+}

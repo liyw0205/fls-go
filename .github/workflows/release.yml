@@ -1,0 +1,441 @@
+name: Release
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+      dry_run:
+        description: Build and verify without publishing
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  GOMAXPROCS: "4"
+  CI: "true"
+jobs:
+  validate-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      commit: ${{ steps.validate.outputs.commit }}
+      epoch: ${{ steps.validate.outputs.epoch }}
+      channel: ${{ steps.validate.outputs.channel }}
+      matrix: ${{ steps.validate.outputs.matrix }}
+      smoke_matrix: ${{ steps.validate.outputs.smoke_matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - id: validate
+        run: node packaging/validate-tag.mjs
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  quality-web:
+    needs:
+      - validate-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - name: Web typecheck
+        run: npm --prefix web run typecheck
+      - name: Web tests
+        run: npm --prefix web run test
+      - name: Dependency audit
+        run: npm --prefix web audit --audit-level=low
+      - name: Workflow and publication boundaries
+        run: node --test tests/workflows.test.mjs tests/release.test.mjs tests/publisher.test.mjs tests/smoke.test.mjs
+  build-web:
+    needs:
+      - validate-tag
+      - quality-web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - name: Build release Web once
+        run: node packaging/build-web.mjs --tag "$TAG" --commit "$COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 14
+  quality-go:
+    needs:
+      - validate-tag
+      - quality-web
+      - build-web
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux_amd64
+          - runner: ubuntu-24.04-arm
+            target: linux_arm64
+          - runner: windows-2022
+            target: windows_amd64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Go tests
+        run: go test -count=1 ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Workflow schema
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/release.yml
+      - name: Go race
+        run: go test -race -count=1 ./...
+        env:
+          CGO_ENABLED: "1"
+      - name: Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Isolated service restart and lock smoke
+        run: node tests/service-smoke.mjs
+      - name: Native smoke helper regression
+        run: node --test tests/smoke.test.mjs
+        env:
+          FLS_NATIVE_SMOKE_TESTS: "1"
+      - name: Release packaging integration
+        if: matrix.target == 'linux_amd64'
+        run: node --test tests/release.test.mjs
+        env:
+          FLS_RELEASE_INTEGRATION: "1"
+      - name: Install Chromium
+        if: matrix.target == 'linux_amd64'
+        run: npm --prefix web exec -- playwright install --with-deps chromium
+      - name: Browser health and recovery
+        if: matrix.target == 'linux_amd64'
+        run: npm --prefix web run test:e2e
+  build-matrix:
+    needs:
+      - validate-tag
+      - build-web
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-tag.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - id: build
+        run: node packaging/build-release.mjs --tag "$TAG" --commit "$COMMIT" --target "$TARGET" --out dist/release
+        env:
+          TARGET: ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: asset-${{ matrix.target }}
+          path: ${{ steps.build.outputs.asset_paths }}
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 14
+  smoke-matrix:
+    needs:
+      - validate-tag
+      - build-web
+      - build-matrix
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate-tag.outputs.smoke_matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: asset-${{ matrix.target }}
+          path: dist/release
+      - name: Native archive lifecycle smoke
+        run: node packaging/smoke-release.mjs --tag "$TAG" --commit "$COMMIT" --target "$TARGET" --archive "$ARCHIVE" --reports dist/smoke-reports
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: dist/release/fls-go_${{ needs.validate-tag.outputs.version }}_${{ matrix.target }}${{ matrix.target == 'windows_amd64' && '.zip' || '.tar.gz' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: smoke-${{ matrix.target }}
+          path: dist/smoke-reports/${{ matrix.target }}.json
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 14
+  verify-assets:
+    needs:
+      - validate-tag
+      - quality-web
+      - quality-go
+      - build-web
+      - build-matrix
+      - smoke-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: asset-*
+          path: dist/release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: smoke-*
+          path: dist/smoke-reports
+          merge-multiple: true
+      - id: verify
+        run: node packaging/verify-release.mjs --tag "$TAG" --commit "$COMMIT" --out dist/release --reports dist/smoke-reports --require-smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-release
+          path: ${{ steps.verify.outputs.asset_paths }}
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 14
+  create-draft:
+    needs:
+      - validate-tag
+      - build-web
+      - verify-assets
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    outputs:
+      release_id: ${{ steps.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-release
+          path: dist/release
+      - id: prepare
+        run: node packaging/publish-release.mjs --phase prepare --directory dist/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+  publish-release:
+    needs:
+      - validate-tag
+      - verify-assets
+      - create-draft
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.validate-tag.outputs.tag }}
+      COMMIT: ${{ needs.validate-tag.outputs.commit }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate-tag.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate-tag.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-release
+          path: dist/release
+      - name: Publish verified draft
+        run: node packaging/publish-release.mjs --phase publish --directory dist/release --id "$RELEASE_ID"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-draft.outputs.release_id }}

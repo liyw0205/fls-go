@@ -1,0 +1,26 @@
+{
+  "name": "fls-go-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": "24.15.0", "npm": "11.17.0"},
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {"vue": "3.5.47"},
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.10.1",
+    "@vitejs/plugin-vue": "6.1.1",
+    "jsdom": "31.0.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.2",
+    "vitest": "5.1.2",
+    "vue-tsc": "3.4.1",
+    "yaml": "2.9.1"
+  }
+}

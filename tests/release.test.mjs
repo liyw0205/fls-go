@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, renameSync, existsSync, realpathSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, basename } from 'node:path';
+import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs } from '../packaging/release-common.mjs';
+import { buildRelease } from '../packaging/build-release.mjs';
+import { verifyRelease, SMOKE_CHECKS } from '../packaging/verify-release.mjs';
+import { buildWeb } from '../packaging/build-web.mjs';
+import { buildSmokeCandidate } from '../packaging/smoke-candidate.mjs';
+import { smokeRelease, nativePlatform } from '../packaging/smoke-release.mjs';
+import { nativeHostFixture } from './fixtures/native-host.mjs';
+
+function fixture(parent=tmpdir()) {
+  mkdirSync(parent,{recursive:true});
+  const root=mkdtempSync(join(parent,'fls-release-test-'));
+  const names=['.gitignore','README.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
+  for(const name of names) {
+    cpSync(join(ROOT,name),join(root,name),{recursive:true,filter:path=>!['node_modules','dist','test-results','playwright-report'].includes(basename(path))});
+  }
+  const git=args=>command('git',args,{cwd:root,env:{...process.env,GIT_AUTHOR_DATE:'2026-12-09T00:00:00Z',GIT_COMMITTER_DATE:'2026-12-09T00:00:00Z'}}).trim();
+  git(['init','-b','main']);
+  assert.equal(realpathSync(git(['rev-parse','--show-toplevel'])),realpathSync(root));
+  assert.notEqual(realpathSync(root),realpathSync(ROOT));
+  git(['add','--',...names]);
+  git(['-c','user.name=Release Fixture','-c','user.email=fixture@example.invalid','commit','-m','Synthetic release fixture']);
+  git(['tag','v0.1.0-dev.1']);
+  return {root,git,tag:'v0.1.0-dev.1',commit:git(['rev-parse','HEAD'])};
+}
+
+test('strict Tag grammar and channel selection',()=>{
+  for(const tag of ['v0.1.0','v0.1.0-dev.1','v12.34.56-rc.7'])assert.equal(parseTag(tag).version,tag.slice(1));
+  for(const tag of ['',null,'0.1.0','v01.1.0','v1.01.0','v1.0.01','v1.0.0-dev.0','v1.0.0-dev.01','v1.0.0-beta.1','v1.0.0+sha','v1.0.0\n','v1.0.0;id'])assert.throws(()=>parseTag(tag));
+  const matrix=jsonFile(join(ROOT,'packaging/platforms.json'));
+  assert.equal(releaseTargets(platformMatrix(matrix),'dev').length,4);
+  assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
+  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[4].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false]) {
+    const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
+  }
+});
+
+test('release identity is bound to clean Tag checkout and main history',t=>{
+  const f=fixture();t.after(()=>rmSync(f.root,{recursive:true,force:true}));
+  assert.equal(context(f.root,f.tag,f.commit).commit,f.commit);
+  assert.throws(()=>context(f.root,f.tag,'0'.repeat(40)),/mismatch/);
+  writeFileSync(join(f.root,'untracked'),'dirty');
+  assert.throws(()=>context(f.root,f.tag,f.commit),/clean/);rmSync(join(f.root,'untracked'));
+  f.git(['tag','v0.2.0-dev.1']);
+  assert.throws(()=>context(f.root,'v0.2.0-dev.1',f.commit),/version/);
+  f.git(['checkout','-b','off-main']);
+  writeFileSync(join(f.root,'branch-only'),'x');f.git(['add','branch-only']);
+  f.git(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Unmerged fixture']);f.git(['tag','v0.1.0-dev.2']);
+  assert.throws(()=>context(f.root,'v0.1.0-dev.2',f.git(['rev-parse','HEAD'])));
+  f.git(['checkout','main']);
+  assert.throws(()=>context(f.root,'v0.1.0-dev.2',f.git(['rev-parse','off-main'])),/Checkout/);
+});
+
+test('generated output is confined and existing assets cannot be overwritten or linked',t=>{
+  const root=mkdtempSync(join(tmpdir(),'fls-output-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'dist'));const file=join(root,'dist','asset');
+  writeExclusive(file,Buffer.from('one'));writeExclusive(file,Buffer.from('one'));
+  assert.throws(()=>writeExclusive(file,Buffer.from('two')),/overwrite/);
+  assert.throws(()=>releaseDirectory(root,'../escaped',true),/inside dist/);
+  if(process.platform!=='win32') {
+    symlinkSync(file,join(root,'dist','linked'));assert.throws(()=>writeExclusive(join(root,'dist','linked'),Buffer.from('one')),/linked/);
+    symlinkSync(root,join(root,'dist','outside'),'dir');assert.throws(()=>releaseDirectory(root,'dist/outside/result',true),/Linked/);
+  }
+});
+
+test('workflow outputs preserve multiline values without allowing command-file injection',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'fls-outputs-test-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const previous=process.env.GITHUB_OUTPUT;const path=join(directory,'outputs');process.env.GITHUB_OUTPUT=path;
+  try {
+    const value='asset-one\nasset-two\nNEXT=untrusted';githubOutputs({asset_paths:value,commit:'a'.repeat(40)});
+    const text=readFileSync(path,'utf8');const delimiter=text.split('\n')[0].split('<<')[1];
+    assert.ok(delimiter.startsWith('FLS_GO_'));assert.ok(text.startsWith(`asset_paths<<${delimiter}\n${value}\n${delimiter}\n`));
+    assert.throws(()=>githubOutputs({'invalid\nname':'value'}),/output name/);assert.throws(()=>githubOutputs({tag:'bad\0value'}),/output value/);
+  } finally {if(previous===undefined)delete process.env.GITHUB_OUTPUT;else process.env.GITHUB_OUTPUT=previous;}
+});
+
+test('four actual core archives reuse one Web build and reject incorrect inputs', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
+  const f=fixture(process.env.FLS_RELEASE_TEST_ROOT??tmpdir());
+  t.after(()=>{if(process.env.FLS_KEEP_RELEASE_FIXTURE!=='1')rmSync(f.root,{recursive:true,force:true});});
+  writeFileSync(join(f.root,'.git/info/exclude'),'/web/node_modules\n');
+  symlinkSync(join(ROOT,'web/node_modules'),join(f.root,'web/node_modules'),'junction');
+  buildWeb(f.root,{tag:f.tag,commit:f.commit});
+  const options={tag:f.tag,commit:f.commit};
+  const identity=context(f.root,f.tag,f.commit);const web=webSnapshot(f.root,join(f.root,'web/dist'),identity);
+  const rows=buildRelease(f.root,options);assert.equal(rows.length,4);
+  const rerun=buildRelease(f.root,options);assert.deepEqual(rerun,rows,'Build is not deterministic');
+  const directory=join(f.root,'dist/release');
+  const verified=verifyRelease(f.root,options);
+  assert.equal(verified.web_sha256,web.sha256);assert.equal(verified.publishable,false);
+  assert.deepEqual(verified.missing_native_smoke,['linux_amd64','linux_arm64','windows_amd64']);
+  assert.throws(()=>verifyRelease(f.root,{...options,'require-smoke':true}),/smoke is required/);
+  for(const name of ['SHA256SUMS','release-manifest.json','RELEASES.md'])assert.ok(existsSync(join(directory,name)));
+  await t.test('missing archive, private artifact, empty and modified bytes are rejected',()=>{
+    const name=rows[0].asset;const path=join(directory,name);const original=readFileSync(path);
+    renameSync(path,path+'.removed');assert.throws(()=>verifyRelease(f.root,options));renameSync(path+'.removed',path);
+    mkdirSync(join(directory,'doc'));assert.throws(()=>verifyRelease(f.root,options),/leaked/);rmSync(join(directory,'doc'),{recursive:true});
+    writeFileSync(path,Buffer.alloc(0));assert.throws(()=>verifyRelease(f.root,options),/Empty/);
+    writeFileSync(path,Buffer.from('corrupt'));assert.throws(()=>verifyRelease(f.root,options));writeFileSync(path,original);
+    writeFileSync(join(directory,'SHA256SUMS'),'wrong');assert.throws(()=>verifyRelease(f.root,options),/overwrite/);
+    rmSync(join(directory,'SHA256SUMS'));verifyRelease(f.root,options);
+  });
+  await t.test('Web identity, symlink, and output boundary failures',()=>{
+    const path=join(f.root,'web/dist/build.json');const original=readFileSync(path);const metadata=JSON.parse(original);
+    writeFileSync(path,JSON.stringify({...metadata,commit:'0'.repeat(40)}));assert.throws(()=>buildRelease(f.root,options),/Web build identity/);writeFileSync(path,original);
+    if(process.platform!=='win32') {symlinkSync(path,join(f.root,'web/dist/linked.json'));assert.throws(()=>buildRelease(f.root,options),/Linked Web/);rmSync(join(f.root,'web/dist/linked.json'));}
+    assert.throws(()=>buildRelease(f.root,{...options,out:'../outside'}),/inside dist/);
+    assert.throws(()=>buildRelease(f.root,{...options,target:'termux_arm64'}),/not enabled/);
+  });
+  await t.test('validly repacked archives cannot lie about identity, dependencies, schema or members',()=>{
+    const target=identity.selected[0];const path=join(directory,rows[0].asset);const original=readFileSync(path);
+    const staging=join(f.root,'dist/repacked');mkdirSync(staging);
+    const report=JSON.parse(command(process.env.GO??'go',['run','./packaging/archive','extract','--archive',path,'--out',staging],{cwd:f.root}));
+    const packageDir=join(staging,report.root);const manifestPath=join(packageDir,'manifest.json');const manifest=JSON.parse(readFileSync(manifestPath));
+    const repacked=join(staging,'mutated.'+target.format);
+    try {
+      for(const mutate of [m=>m.format_version=2,m=>m.commit='0'.repeat(40),m=>m.schema.max=99,m=>m.dependencies.go=[],m=>m.dependencies.web=[],m=>m.files['fls-go'].sha256='f'.repeat(64),m=>m.web_sha256='0'.repeat(64)]) {
+        const modified=structuredClone(manifest);mutate(modified);writeFileSync(manifestPath,JSON.stringify(modified));
+        command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root});
+        writeFileSync(path,readFileSync(repacked));rmSync(repacked);
+        assert.throws(()=>verifyRelease(f.root,options),'Accepted modified manifest');
+      }
+      const executable=join(packageDir,'fls-go');const originalBinary=readFileSync(executable);
+      command(process.env.GO??'go',['build','-trimpath','-ldflags',ldflags({...identity,version:'9.9.9-dev.1'}),'-o',executable,'./cmd/fls-go'],{cwd:f.root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:'0'}});
+      const wrongBinary=readFileSync(executable);const modified=structuredClone(manifest);modified.files['fls-go']={size:wrongBinary.length,sha256:sha256(wrongBinary),mode:0o755};
+      writeFileSync(manifestPath,JSON.stringify(modified));
+      command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root});
+      writeFileSync(path,readFileSync(repacked));rmSync(repacked);
+      assert.throws(()=>verifyRelease(f.root,options),/Linked binary/);
+      writeFileSync(executable,originalBinary);
+      writeFileSync(manifestPath,JSON.stringify(manifest));writeFileSync(join(packageDir,'doc.txt'),'private');
+      assert.throws(()=>command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root}));
+    } finally {writeFileSync(path,original);rmSync(staging,{recursive:true,force:true});}
+    verifyRelease(f.root,options);
+  });
+  await t.test('one matrix compilation failure leaves no publishable subset',()=>{
+    if(process.platform==='win32')return;
+    const go=process.env.GO??'go';const wrapper=join(f.root,'dist/failing-go');
+    writeFileSync(wrapper,`#!${process.execPath}\nimport {spawnSync} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args[0]==='build' && process.env.GOOS==='windows' && process.env.GOARCH==='arm64'){console.error('simulated arm64 matrix build failure');process.exit(42);}\nconst result=spawnSync(${JSON.stringify(go)},args,{stdio:'inherit'});process.exit(result.status??1);\n`);
+    chmodSync(wrapper,0o755);
+    try {
+      process.env.GO=wrapper;
+      assert.throws(()=>buildRelease(f.root,{...options,out:'dist/matrix-failure'}),/simulated arm64/);
+      assert.throws(()=>verifyRelease(f.root,{...options,out:'dist/matrix-failure'}),/Missing release target/);
+      assert.ok(!existsSync(join(f.root,'dist/matrix-failure/release-manifest.json')));
+    } finally {if(go==='go')delete process.env.GO;else process.env.GO=go;rmSync(wrapper,{force:true});}
+  });
+  await t.test('upgrade candidate has a separate real commit, Tag, frontend and binary version',()=>{
+    const target=identity.selected[0];const candidate=buildSmokeCandidate(f.root,identity,target);
+    const next=context(candidate.root,candidate.tag,candidate.commit);assert.equal(next.version,'0.1.1-dev.1');assert.notEqual(next.commit,f.commit);
+    const report=JSON.parse(command(process.env.GO??'go',['run','./packaging/archive','inspect','--archive',candidate.archive,'--web-dist',join(candidate.root,'web/dist')],{cwd:candidate.root}));
+    assert.equal(report.manifest.version,next.version);assert.equal(report.manifest.commit,next.commit);
+    assert.notEqual(report.manifest.web_sha256,web.sha256);
+    for(const binary of Object.values(report.binaries))assert.equal(binary.identity.version,next.version);
+    assert.equal(readFileSync(candidate.checksums,'utf8'),`${sha256(readFileSync(candidate.archive))}  ${report.root}.tar.gz\n`);
+    assert.equal(context(f.root,f.tag,f.commit).commit,f.commit,'Candidate changed the release source');
+  });
+  await t.test('native report with missing or contradictory host evidence cannot verify',()=>{
+    const target=identity.selected[0];const row=rows.find(row=>row.target===target.id);
+    const reports=join(f.root,'dist/invalid-native-reports');mkdirSync(reports);
+    const path=join(reports,target.id+'.json');
+    const report={format_version:1,target:target.id,tag:f.tag,commit:f.commit,archive_sha256:row.sha256,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:nativeHostFixture(target.goos,target.goarch),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}};
+    try {
+      for(const mutate of [r=>delete r.native_host,r=>r.native_host.os_release='6.6.118-android15',r=>r.native_host.executable.interpreter='/system/bin/linker64',r=>r.native_host.kernel.tracer_pid=123,r=>r.native_host.os_machine='aarch64']) {
+        const bad=structuredClone(report);mutate(bad);writeFileSync(path,JSON.stringify(bad));
+        assert.throws(()=>verifyRelease(f.root,{...options,reports}),/native host evidence|Android|Bionic|Traced|CPU mismatch/);
+      }
+    } finally {rmSync(reports,{recursive:true,force:true});}
+    assert.equal(jsonFile(join(directory,'release-manifest.json')).publishable,false,'Rejected evidence modified publication state');
+  });
+  await t.test('real lifecycle smoke succeeds only on the actual archive host',async()=>{
+    const target=identity.selected.find(target=>target.id===nativePlatform())??identity.selected[0];const row=rows.find(row=>row.target===target.id);
+    if(target.id===nativePlatform() && target.native_smoke) {
+      const report=await smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/native-smoke'});
+      assert.equal(report.result,'passed');assert.equal(report.update_fixture.version,'0.1.1-dev.1');
+      assert.equal(report.native_host.os_type,target.goos==='linux'?'Linux':'Windows_NT');
+      assert.ok(existsSync(join(f.root,'dist/native-smoke',target.id+'.json')));
+    } else {
+      await assert.rejects(smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/rejected-smoke'}),/actual target host|no native smoke/);
+      assert.ok(!existsSync(join(f.root,'dist/rejected-smoke',target.id+'.json')));
+      if(process.platform==='android') {
+        const original=process.platform;const foreign=identity.selected.find(target=>target.id==='linux_arm64');
+        const archive=rows.find(row=>row.target===foreign.id);
+        try {
+          Object.defineProperty(process,'platform',{value:'linux'});
+          await assert.rejects(smokeRelease(f.root,{...options,target:foreign.id,archive:join(directory,archive.asset),reports:'dist/rejected-spoof'}),/Android kernel|Bionic/);
+          assert.ok(!existsSync(join(f.root,'dist/rejected-spoof')),'Relabeled Android wrote a native report');
+        } finally {Object.defineProperty(process,'platform',{value:original});}
+      }
+    }
+  });
+  console.log(JSON.stringify({fixture:f.root,tag:f.tag,commit:f.commit,web_sha256:web.sha256,archives:rows,verification:verified}));
+});

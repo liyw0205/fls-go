@@ -1,0 +1,81 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+
+	"fls-go/internal/buildinfo"
+	"fls-go/internal/manager"
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, out, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH [--data-dir PATH] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--data-dir PATH] [--dry-run] [--json]")
+		return 0
+	}
+	if args[0] == "version" {
+		if len(args) == 2 && args[1] == "--json" {
+			if err := json.NewEncoder(out).Encode(buildinfo.Current()); err != nil {
+				return 1
+			}
+			return 0
+		}
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "invalid version arguments")
+			return 2
+		}
+		fmt.Fprintln(out, buildinfo.Current().Version)
+		return 0
+	}
+	if args[0] == "install" || args[0] == "update" || args[0] == "uninstall" {
+		jsonRequested := false
+		for _, arg := range args[1:] {
+			if arg == "--json" {
+				jsonRequested = true
+			}
+		}
+		options, err := manager.Parse(args[0], args[1:])
+		if err != nil {
+			failure := err.(*manager.Failure)
+			return report(manager.Result{Action: args[0], State: failure.State, Platform: buildinfo.Current().Platform, Service: "none", Error: failure.Message}, failure.Code, options.JSON || jsonRequested, out, stderr)
+		}
+		controller, err := manager.New()
+		if err != nil {
+			code, state := 3, "failed"
+			if value, ok := err.(*manager.Failure); ok {
+				code, state = value.Code, value.State
+			}
+			return report(manager.Result{Action: args[0], State: state, Platform: buildinfo.Current().Platform, Service: "none", Error: err.Error()}, code, options.JSON, out, stderr)
+		}
+		result, code := controller.Run(options)
+		return report(result, code, options.JSON, out, stderr)
+	}
+	if args[0] == "service" {
+		jsonOutput := false
+		for _, arg := range args[1:] {
+			if arg == "--json" {
+				jsonOutput = true
+			}
+		}
+		return report(manager.Result{Action: "service", State: "unsupported", Platform: buildinfo.Current().Platform, Service: "none", Error: "service management is not available in this build"}, 4, jsonOutput, out, stderr)
+	}
+	fmt.Fprintln(stderr, "unknown command")
+	return 2
+}
+
+func report(result manager.Result, code int, jsonOutput bool, out, stderr io.Writer) int {
+	if jsonOutput {
+		if err := json.NewEncoder(out).Encode(result); err != nil {
+			return 1
+		}
+	} else if code != 0 {
+		fmt.Fprintln(stderr, result.State+": "+result.Error)
+	} else {
+		fmt.Fprintln(out, result.Action+" "+result.State+": "+result.Version+"; program="+result.ProgramDir+"; retained data="+result.DataDir)
+	}
+	return code
+}

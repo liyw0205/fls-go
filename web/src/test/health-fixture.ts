@@ -1,0 +1,1 @@
+export const record = { status: 'ok', version: '0.1.0-dev.1', commit: 'a'.repeat(40), platform: 'linux_arm64', instance_id: 'i'.repeat(32), started_at: '2026-12-09T00:00:00Z', web_sha256: 'f'.repeat(64), go_version: 'go1.26.12', build_time: '2026-12-09T00:00:00Z', schema_min: 0, schema_max: 0 }

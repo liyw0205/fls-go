@@ -1,0 +1,149 @@
+package manager
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+type Options struct {
+	Action, PackageDir, Archive, Checksums, DataDir string
+	User, System, NoStart, Yes, DryRun, JSON        bool
+}
+type Result struct {
+	Action          string `json:"action"`
+	State           string `json:"state"`
+	Version         string `json:"version"`
+	PreviousVersion string `json:"previous_version"`
+	Platform        string `json:"platform"`
+	ProgramDir      string `json:"program_dir"`
+	DataDir         string `json:"data_dir"`
+	Service         string `json:"service"`
+	RetainedData    bool   `json:"retained_data"`
+	Error           string `json:"error,omitempty"`
+	DryRun          bool   `json:"dry_run"`
+}
+type Failure struct {
+	Code           int
+	State, Message string
+}
+
+func (e *Failure) Error() string                 { return e.Message }
+func fail(code int, state, message string) error { return &Failure{code, state, message} }
+func failure(err error) *Failure {
+	var value *Failure
+	if errors.As(err, &value) {
+		return value
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return &Failure{5, "failed", err.Error()}
+	}
+	return &Failure{3, "failed", err.Error()}
+}
+func Parse(action string, args []string) (Options, error) {
+	options := Options{Action: action, NoStart: true}
+	flags := flag.NewFlagSet(action, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&options.PackageDir, "package-dir", "", "verified unpacked release directory")
+	flags.StringVar(&options.Archive, "archive", "", "offline archive")
+	flags.StringVar(&options.Checksums, "checksums", "", "SHA256SUMS for this archive")
+	flags.StringVar(&options.DataDir, "data-dir", "", "isolated runtime root")
+	flags.BoolVar(&options.User, "user", false, "user installation (default)")
+	flags.BoolVar(&options.System, "system", false, "system installation")
+	flags.BoolVar(&options.NoStart, "no-start", true, "keep the instance stopped")
+	flags.BoolVar(&options.Yes, "yes", false, "confirm update or uninstall")
+	flags.BoolVar(&options.DryRun, "dry-run", false, "validate without writing")
+	flags.BoolVar(&options.JSON, "json", false, "JSON result")
+	repo := flags.String("repo", "", "online repository")
+	version := flags.String("version", "", "online version")
+	channel := flags.String("channel", "", "online channel")
+	module := flags.String("module", "", "module manager")
+	purge := flags.Bool("purge-data", false, "remove retained data")
+	if err := flags.Parse(args); err != nil {
+		return options, fail(2, "failed", err.Error())
+	}
+	if flags.NArg() != 0 || options.User && options.System {
+		return options, fail(2, "failed", "unexpected arguments or mutually exclusive modes")
+	}
+	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || *repo != "") || options.Archive != "" && *repo != "" {
+		return options, fail(2, "failed", "package inputs are mutually exclusive")
+	}
+	if options.System || *module != "" || *repo != "" || *version != "" || *channel != "" || *purge || !options.NoStart {
+		return options, fail(4, "unsupported", "only offline user/no-start management with retained data is available")
+	}
+	if action == "uninstall" {
+		if options.PackageDir != "" || options.Archive != "" || options.Checksums != "" {
+			return options, fail(2, "failed", "uninstall does not accept package input")
+		}
+	} else if options.PackageDir == "" && (options.Archive == "" || options.Checksums == "") || options.PackageDir != "" && options.Checksums != "" {
+		return options, fail(2, "failed", "provide --package-dir or --archive with --checksums")
+	}
+	if action != "install" && !options.Yes && !options.DryRun {
+		return options, fail(2, "failed", "update and uninstall require --yes")
+	}
+	return options, nil
+}
+
+type Paths struct{ Root, Data, Bin, Home string }
+
+func DefaultPaths() (Paths, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Paths{}, err
+	}
+	if runtime.GOOS == "windows" {
+		local := os.Getenv("LOCALAPPDATA")
+		if local == "" {
+			return Paths{}, errors.New("LOCALAPPDATA is not set")
+		}
+		return Paths{Root: filepath.Join(local, "Programs", "fls-go"), Data: filepath.Join(local, "fls-go"), Home: home}, nil
+	}
+	if runtime.GOOS != "linux" {
+		return Paths{}, fail(4, "unsupported", "native offline release packages are available only for Linux and Windows")
+	}
+	return Paths{Root: filepath.Join(home, ".local", "lib", "fls-go"), Data: filepath.Join(home, ".local", "share", "fls-go"), Bin: filepath.Join(home, ".local", "bin"), Home: home}, nil
+}
+func safePath(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("empty path")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	for current := absolute; ; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("linked path is forbidden: %s", current)
+			}
+			if current != absolute && !info.IsDir() {
+				return "", errors.New("path parent is not a directory")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if filepath.Dir(current) == current {
+			break
+		}
+	}
+	return absolute, nil
+}
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+func overlaps(a, b string) bool {
+	return containsPath(a, b) || containsPath(b, a)
+}
+func containsPath(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}

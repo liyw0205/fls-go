@@ -1,0 +1,158 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"fls-go/internal/platform"
+)
+
+type addressLog struct{ ready chan string }
+
+func (log addressLog) Write(data []byte) (int, error) {
+	var record struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return 0, err
+	}
+	if record.Address != "" {
+		select {
+		case log.ready <- record.Address:
+		default:
+		}
+	}
+	return len(data), nil
+}
+
+func TestServerLifecycleAndSharedLock(t *testing.T) {
+	dir := t.TempDir()
+	start := func() (string, context.CancelFunc, <-chan error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		ready := make(chan string, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- Run(ctx, Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+		}()
+		t.Cleanup(cancel)
+		select {
+		case address := <-ready:
+			return address, cancel, done
+		case err := <-done:
+			t.Fatalf("startup failed: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("startup timeout")
+		}
+		return "", cancel, done
+	}
+	readIdentity := func(address string) string {
+		client := &http.Client{Timeout: time.Second}
+		response, err := client.Get("http://" + address + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var payload struct {
+			Data struct {
+				ID string `json:"instance_id"`
+			} `json:"data"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Data.ID
+	}
+	address, cancel, done := start()
+	id := readIdentity(address)
+	if id == "" {
+		t.Fatal("missing instance identity")
+	}
+	if _, err := platform.AcquireLock(filepath.Join(dir, "instance.lock")); !errors.Is(err, platform.ErrBusy) {
+		t.Fatalf("management can lock running service: %v", err)
+	}
+	if err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); !errors.Is(err, platform.ErrBusy) {
+		t.Fatalf("duplicate service: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("shutdown timeout")
+	}
+	address, cancel, done = start()
+	if readIdentity(address) == id {
+		t.Fatal("restart retained old process identity")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedListenReleasesLock(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	dir := t.TempDir()
+	if err := Run(context.Background(), Config{Listen: listener.Addr().String(), DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("bound occupied port")
+	}
+	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
+	if err != nil {
+		t.Fatal("startup failure leaked lock", err)
+	}
+	lock.Close()
+}
+
+func TestFailedRuntimeDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: path}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+		t.Fatal("accepted file as data-dir")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "untouched" {
+		t.Fatal("changed existing file")
+	}
+}
+
+func TestDatabaseFailureDoesNotStartServiceAndReleasesLock(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "data", "panel.sqlite")
+	if err := os.WriteFile(path, []byte("synthetic corrupt database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+	if err == nil || len(ready) != 0 {
+		t.Fatal("database failure exposed a healthy service", err)
+	}
+	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
+	if err != nil {
+		t.Fatal("database startup failure leaked instance lock", err)
+	}
+	lock.Close()
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "synthetic corrupt database" {
+		t.Fatal("startup overwrote bad database", err)
+	}
+}

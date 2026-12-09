@@ -1,0 +1,124 @@
+name: CI
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  GOMAXPROCS: "4"
+  CI: "true"
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - name: Web typecheck
+        run: npm --prefix web run typecheck
+      - name: Web tests
+        run: npm --prefix web run test
+      - name: Dependency audit
+        run: npm --prefix web audit --audit-level=low
+      - name: Workflow and publication boundaries
+        run: node --test tests/workflows.test.mjs tests/release.test.mjs tests/publisher.test.mjs tests/smoke.test.mjs
+      - name: Build Web once
+        run: node packaging/build-web.mjs --ci --commit "$COMMIT"
+        env:
+          COMMIT: ${{ github.sha }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 14
+  go:
+    needs:
+      - web
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux_amd64
+          - runner: ubuntu-24.04-arm
+            target: linux_arm64
+          - runner: windows-2022
+            target: windows_amd64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Go tests
+        run: go test -count=1 ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Workflow schema
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/release.yml
+      - name: Go race
+        run: go test -race -count=1 ./...
+        env:
+          CGO_ENABLED: "1"
+      - name: Go vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - name: Isolated service restart and lock smoke
+        run: node tests/service-smoke.mjs
+      - name: Native smoke helper regression
+        run: node --test tests/smoke.test.mjs
+        env:
+          FLS_NATIVE_SMOKE_TESTS: "1"
+      - name: Release packaging integration
+        if: matrix.target == 'linux_amd64'
+        run: node --test tests/release.test.mjs
+        env:
+          FLS_RELEASE_INTEGRATION: "1"
+      - name: Install Chromium
+        if: matrix.target == 'linux_amd64'
+        run: npm --prefix web exec -- playwright install --with-deps chromium
+      - name: Browser health and recovery
+        if: matrix.target == 'linux_amd64'
+        run: npm --prefix web run test:e2e

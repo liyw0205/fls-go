@@ -1,0 +1,24 @@
+# Local development specifications and evidence must never be published.
+/doc/
+/.ai-memory/
+
+# Runtime data and local configuration.
+/data/
+/log/
+/.test-fls-go/
+.env
+.env.*
+!.env.example
+
+# Generated build and test output.
+/bin/
+/dist/
+/coverage/
+/web/node_modules/
+/web/dist/
+/web/playwright-report/
+/web/test-results/
+*.test
+*.prof
+__pycache__/
+*.pyc

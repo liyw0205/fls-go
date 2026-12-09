@@ -1,0 +1,63 @@
+package app
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"fls-go/internal/platform"
+)
+
+func TestConfigPrecedence(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FLS_GO_DATA_DIR", filepath.Join(root, "env"))
+	t.Setenv("FLS_GO_LISTEN", "127.0.0.1:5900")
+	cfg, err := ParseConfig([]string{"--data-dir", filepath.Join(root, "cli"), "--listen", "127.0.0.1:0"})
+	if err != nil || cfg.DataDir != filepath.Join(root, "cli") || cfg.Listen != "127.0.0.1:0" {
+		t.Fatalf("CLI precedence: %+v %v", cfg, err)
+	}
+	cfg, err = ParseConfig(nil)
+	if err != nil || cfg.DataDir != filepath.Join(root, "env") || cfg.Listen != "127.0.0.1:5900" {
+		t.Fatalf("environment precedence: %+v %v", cfg, err)
+	}
+}
+
+func TestManagedConfigBindsDataRoot(t *testing.T) {
+	root := t.TempDir()
+	directory := filepath.Join(root, "current")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(directory, "fls-go")
+	if err := os.WriteFile(executable, []byte("synthetic"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	binding := platform.RuntimeBinding{ID: "0123456789abcdef0123456789abcdef", Root: root, DataDir: filepath.Join(t.TempDir(), "bound")}
+	data, _ := json.Marshal(binding)
+	if err := os.WriteFile(filepath.Join(directory, platform.BindingName), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLS_GO_DATA_DIR", filepath.Join(t.TempDir(), "ignored"))
+	cfg, err := parseConfig(nil, executable)
+	if err != nil || cfg.DataDir != binding.DataDir || cfg.InstallationRoot != root {
+		t.Fatal(cfg, err)
+	}
+	if _, err := parseConfig([]string{"--data-dir", filepath.Join(t.TempDir(), "other")}, executable); err == nil {
+		t.Fatal("managed service escaped its shared instance lock")
+	}
+	if err := os.WriteFile(filepath.Join(root, "journal.json"), []byte("pending transaction"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.CheckInstallationReady(root); err != platform.ErrBusy {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigRejectsInvalid(t *testing.T) {
+	for _, args := range [][]string{{"--listen", "garbage"}, {"--listen", "127.0.0.1:65536"}, {"--listen", "127.0.0.1:http"}, {"--data-dir", "/"}, {"extra"}, {"--unknown"}} {
+		if _, err := ParseConfig(args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
