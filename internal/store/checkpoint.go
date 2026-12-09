@@ -43,6 +43,14 @@ func hexValue(value string, size int) bool {
 }
 
 func privateDirectory(parent *os.Root, name string, create bool) (*os.Root, error) {
+	return checkedDirectory(parent, name, create, true)
+}
+
+func runtimeDataDirectory(root *os.Root) (*os.Root, error) {
+	return checkedDirectory(root, "data", false, false)
+}
+
+func checkedDirectory(parent *os.Root, name string, create, secret bool) (*os.Root, error) {
 	info, err := parent.Lstat(name)
 	created := false
 	if create && errors.Is(err, os.ErrNotExist) {
@@ -64,8 +72,16 @@ func privateDirectory(parent *os.Root, name string, create bool) (*os.Root, erro
 	if err != nil || !os.SameFile(info, actual) {
 		return nil, errors.Join(ErrUnsafePath, err)
 	}
-	if err := protectSecret(filepath.Join(parent.Name(), name), file, created, true); err != nil {
-		return nil, err
+	if secret {
+		if err := protectSecret(filepath.Join(parent.Name(), name), file, created, true); err != nil {
+			return nil, err
+		}
+	} else {
+		// Older Windows data directories may have inherited read-only ACEs.
+		// Verify that they are not writable by others without rewriting the ACL.
+		if err := checkSecretRoot(file); err != nil || !private(actual) {
+			return nil, errors.Join(ErrUnsafePath, err)
+		}
 	}
 	if created {
 		if err := platform.SyncDirectory(parent); err != nil {
@@ -242,7 +258,7 @@ func createMigrationCheckpoint(ctx context.Context, runtimeRoot string, conn *sq
 	if _, err := readCheckpointKey(root, checkpoint.KeySHA256); err != nil {
 		return checkpoint, err
 	}
-	data, err := privateDirectory(root, "data", false)
+	data, err := runtimeDataDirectory(root)
 	if err != nil {
 		return checkpoint, err
 	}
@@ -391,7 +407,7 @@ func verifyMigrationCheckpoint(ctx context.Context, root *os.Root, id string) (M
 	if !hexValue(id, 16) {
 		return checkpoint, ErrCheckpoint
 	}
-	data, err := privateDirectory(root, "data", false)
+	data, err := runtimeDataDirectory(root)
 	if err != nil {
 		return checkpoint, errors.Join(ErrCheckpoint, err)
 	}
