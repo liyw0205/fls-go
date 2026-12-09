@@ -11,6 +11,7 @@ import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
 import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
 import { mfaSmoke } from './mfa-smoke.mjs';
+import { notificationSmoke } from './notification-smoke.mjs';
 
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 export function assertNative(target) {
@@ -107,6 +108,8 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{
     if(verifyMFA) {
       assert.ok(version.schema_max>=4,'MFA smoke requires the implemented schema');
       await mfaSmoke(url,'synthetic-release-admin-credential');
+      assert.ok(version.schema_max>=5,'Notification smoke requires the implemented schema');
+      await notificationSmoke(url,'synthetic-release-admin-credential');
     }
     return {version,instance_id:health.instance_id};
   } finally {clearTimeout(timer);lines.close();await stop(child,closed);}

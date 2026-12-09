@@ -25,6 +25,7 @@ type sessionKey struct{}
 
 func authError(w http.ResponseWriter, err error) {
 	status, code, message := 503, "storage_busy", "Authentication storage unavailable"
+	var cooldown *auth.CooldownError
 	switch {
 	case errors.Is(err, auth.ErrInitialized):
 		status, code, message = 409, "already_initialized", "Already initialized"
@@ -54,6 +55,18 @@ func authError(w http.ResponseWriter, err error) {
 		status, code, message = 409, "totp_already_enabled", "TOTP already enabled"
 	case errors.Is(err, auth.ErrTOTPDisabled):
 		status, code, message = 409, "verification_not_configured", "TOTP not configured"
+	case errors.Is(err, auth.ErrNotificationConfig):
+		status, code, message = 409, "verification_not_configured", "Notification verification is not configured"
+	case errors.Is(err, auth.ErrNotificationEnabled):
+		status, code, message = 409, "notification_already_enabled", "Notification verification already enabled"
+	case errors.Is(err, auth.ErrDeliveryFailed):
+		status, code, message = 502, "notification_failed", "Verification notification was rejected"
+	case errors.Is(err, auth.ErrDeliveryUnknown):
+		code, message = "notification_unknown", "Verification notification delivery is unknown"
+	case errors.Is(err, auth.ErrResendLimit):
+		status, code, message = 429, "send_attempts_exhausted", "Verification notification send budget exhausted"
+	case errors.As(err, &cooldown):
+		status, code, message = 429, "resend_cooldown", "Verification notification cooldown"
 	case errors.Is(err, auth.ErrFactor):
 		code, message = "maintenance_required", "Verification storage requires maintenance"
 	case errors.Is(err, auth.ErrCredentialHash):
@@ -61,6 +74,9 @@ func authError(w http.ResponseWriter, err error) {
 	}
 	if status == 429 || status == 503 {
 		w.Header().Set("Retry-After", "5")
+	}
+	if cooldown != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(cooldown.Seconds))
 	}
 	apiError(w, status, code, message)
 }
@@ -169,7 +185,7 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 			defer cancel()
 			r = r.WithContext(ctx)
 			switch r.URL.Path {
-			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/verify", "/api/v1/auth/session", "/api/v1/auth/logout":
+			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/verify", "/api/v1/auth/resend-code", "/api/v1/auth/session", "/api/v1/auth/logout":
 			default:
 				session, _, _, ok := requireSession(w, r, service)
 				if !ok {

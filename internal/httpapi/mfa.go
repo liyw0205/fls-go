@@ -35,6 +35,33 @@ func authChanged(w http.ResponseWriter, r *http.Request, kind string) {
 }
 
 func registerMFA(router chi.Router, service *auth.Service, attempt func(http.ResponseWriter, *http.Request) bool) {
+	registerNotificationAuth(router, service, attempt)
+	router.Post("/api/v1/auth/resend-code", func(w http.ResponseWriter, r *http.Request) {
+		if !attempt(w, r) {
+			return
+		}
+		var input struct {
+			ID string `json:"challenge_id"`
+		}
+		if !decodeAuth(w, r, &input) {
+			return
+		}
+		kind, err := service.VerificationKind(r.Context(), input.ID)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		if !sameOrigin(r, kind == "cookie") {
+			apiError(w, 403, "csrf_failed", "Same-origin verification required")
+			return
+		}
+		credentials, err := service.ResendCode(r.Context(), input.ID)
+		if err != nil {
+			authError(w, err)
+			return
+		}
+		writeCredentials(w, r, credentials)
+	})
 	router.Post("/api/v1/auth/verify", func(w http.ResponseWriter, r *http.Request) {
 		if !attempt(w, r) {
 			return

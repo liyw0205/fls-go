@@ -41,6 +41,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 | POST `/api/v1/auth/setup` | JSON `bootstrap_token/admin_token`；成功 201 |
 | POST `/api/v1/auth/login` | JSON `admin_token/remember/mode`；默认 `mode=cookie`，要求同源 Origin |
 | POST `/api/v1/auth/verify` | JSON `challenge_id/code`；通过后创建对应模式会话 |
+| POST `/api/v1/auth/resend-code` | JSON `challenge_id`；通知登录挑战冷却后显式重新发送，保留原期限与尝试预算 |
 | GET `/api/v1/auth/session` | 返回 `subject/verification/csrf_token/expires_at`；verification 为 `not_configured` 或 `verified` |
 | POST `/api/v1/auth/logout` | 撤销当前会话；Cookie 请求要求同源 Origin 与 `X-CSRF-Token`，无 GET 退出 |
 
@@ -48,13 +49,13 @@ Cookie 设置 HttpOnly、SameSite=Lax、Path=/api/v1；服务所见连接为 TLS
 
 认证写入只接收 JSON，请求体最多 16 KiB，不接受未知字段或多个 JSON 值。Cookie 写请求要求 Origin 精确匹配服务所见协议/Host 与正确的会话 CSRF；Bearer 请求不使用 Cookie 权限。每 TCP 来源每分钟 5 次引导/登录请求、全局每分钟 60 次；最多同时 2 个 Argon2 运算，超限返回 429/Retry-After。限流状态在进程内，重启重置，不是分布式防护。
 
-当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。通知验证码和登录界面仍未交付，不应开放公网。
+当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。登录界面和其余通知渠道仍未交付，不应开放公网。
 
 ### TOTP 与凭证轮换
 
 | 方法/路径 | JSON 请求/行为 |
 | --- | --- |
-| GET `/api/v1/settings/auth` | 已认证查询 `revision/totp_enabled`，不返回秘密 |
+| GET `/api/v1/settings/auth` | 已认证查询 `revision/totp_enabled/notification_configured/notification_enabled`，不返回秘密 |
 | POST `/api/v1/settings/admin-token` | `current_admin_token/new_token/revision`；启用 TOTP 时另需 `code`，成功后撤销全部会话 |
 | POST `/api/v1/settings/totp/enrollment` | `current_admin_token/revision`；返回 `enrollment_id/secret/uri/expires_at`，秘密仅此响应展示，不自动启用 |
 | POST `/api/v1/settings/totp/confirm` | `enrollment_id/code`；验证后启用并撤销全部会话 |
@@ -64,7 +65,22 @@ Cookie 设置 HttpOnly、SameSite=Lax、Path=/api/v1；服务所见连接为 TLS
 
 TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录验证和敏感操作会持久化消费代码计数器，已用代码不能再用；应等待新的代码，不能连续复用登录代码来禁用或轮换凭证。确认/禁用/轮换原子提升管理员 revision，清空所有 Cookie/Bearer 会话与未完成登录挑战，成功后必须重新登录。
 
-启用后 `/auth/login` 返回 202 与 `verification_required:true`、`challenge.challenge_id/method/expires_at`，不返回会话或 Cookie。挑战有效 5 分钟、最多 5 次尝试、最多 32 个，正常重启可继续；`/auth/verify` 通过后才生成会话，模式和 remember 来自原挑战，不能在验证请求中切换。Cookie 挑战验证要求同源 Origin；Bearer 验证不回退 Cookie。错误代码返回 400 `invalid_code`，过期 410 `challenge_expired`，尝试耗尽 429 `verification_attempts_exhausted`，已消费/不存在挑战 401 `invalid_challenge`。没有通知验证码渠道或 TOTP 恢复码流程，不应删除库或密钥来绕过 MFA。
+启用后 `/auth/login` 返回 202 与 `verification_required:true`、`challenge.challenge_id/method/expires_at`，不返回会话或 Cookie。挑战有效 5 分钟、最多 5 次尝试、最多 32 个，正常重启可继续；`/auth/verify` 通过后才生成会话，模式和 remember 来自原挑战，不能在验证请求中切换。Cookie 挑战验证要求同源 Origin；Bearer 验证不回退 Cookie。错误代码返回 400 `invalid_code`，过期 410 `challenge_expired`，尝试耗尽 429 `verification_attempts_exhausted`，已消费/不存在挑战 401 `invalid_challenge`。没有 TOTP 恢复码流程，不应删除库或密钥来绕过 MFA。
+
+### Telegram 通知验证码
+
+| 方法/路径 | JSON 请求/行为 |
+| --- | --- |
+| PUT `/api/v1/settings/auth/notification` | `current_admin_token/revision/telegram`；telegram 含 `chat_id/bot_token/api_base`，仅通知验证停用时可保存，成功撤销全部会话；已启用 TOTP 时另需新 `code` |
+| POST `/api/v1/settings/auth/notification/enrollment` | `current_admin_token/revision`；给已保存渠道发送确认码，返回绑定发起会话的 challenge，不启用验证 |
+| POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
+| POST `/api/v1/settings/auth/notification/disable` | `current_admin_token/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
+
+配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。通用渠道管理、其他12渠道和投递历史尚未交付。
+
+`api_base` 可省略，默认 `https://api.telegram.org`；自托管 API 只允许无用户信息/查询/片段/路径的 HTTPS 原点，或用于本机测试的字面量 loopback HTTP。发送不使用环境代理、不跟随重定向、不自动重试，最长3秒、响应最多16KiB。202 的 `challenge.delivery_status` 为 `sent/failed/unknown`，只有明确协议确认才为 sent；失败/未知不能验证登录，分别返回502 `notification_failed`、503 `notification_unknown`。响应丢失或强制重启不会自动再发。
+
+通知码随机6位，SQLite只保存加密摘要及有界加密历史。渠道60秒持久冷却，`challenge.resend_at` 给出下一次允许时间；提前操作返回429 `resend_cooldown` 和实际 Retry-After。显式重新发送保留原登录challenge和原5分钟期限、模式及remember，不增加5次验证预算，每挑战最多5次发送；所有旧码立即作废且不重用。注册确认挑战不能用作登录或公共重新发送；需要重新注册时在原认证会话中、冷却后发起。
 
 ## 配置
 
@@ -111,7 +127,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前 schema 为 4，包含认证凭证与会话、TOTP 与登录挑战、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、变量、任务环境、代理密码和通知秘密使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前 schema 为 5，包含认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码和通知秘密使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 迁移检查点
 
@@ -128,6 +144,6 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 两条命令必须取得源实例锁，不会停止活动服务。恢复目标必须不存在、父目录已存在且路径无链接，不能位于源运行根内。恢复只复制检查点数据库和所需原密钥，不覆盖源数据，不安装程序、不自动启动，保留快照的旧 schema；确认与旧 schema 兼容的程序后才能启动。新程序启动旧 schema 会再次执行迁移。
 
-schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
+schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战，schema 5 包含通知验证状态与代码摘要。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
 
 恢复失败的目标保留 `.fls-go-recovery.pending`，服务拒绝启动；不要删除标记来绕过校验，应保留该目录并恢复到另一个新目录。成功后生成 `.fls-go-recovery.json`。数据库命令退出码为 0 成功、2 参数或确认缺失、5 权限失败、6 源实例占用、7 校验或恢复失败。Windows 已同步数据库和密钥文件，但不宣称普通目录 fsync 或物理断电恢复已验。

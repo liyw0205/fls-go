@@ -24,14 +24,18 @@ var (
 )
 
 type AuthState struct {
-	Revision    int64 `json:"revision"`
-	TOTPEnabled bool  `json:"totp_enabled"`
+	Revision               int64 `json:"revision"`
+	TOTPEnabled            bool  `json:"totp_enabled"`
+	NotificationConfigured bool  `json:"notification_configured"`
+	NotificationEnabled    bool  `json:"notification_enabled"`
 }
 
 type Challenge struct {
-	ID        string    `json:"challenge_id"`
-	Method    string    `json:"method"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID        string     `json:"challenge_id"`
+	Method    string     `json:"method"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	Delivery  string     `json:"delivery_status,omitempty"`
+	ResendAt  *time.Time `json:"resend_at,omitempty"`
 }
 
 type Enrollment struct {
@@ -47,7 +51,7 @@ func (s *Service) AuthState(ctx context.Context, token, kind string) (AuthState,
 		return AuthState{}, err
 	}
 	var state AuthState
-	err = s.db.QueryRowContext(ctx, "SELECT a.revision,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton) FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&state.Revision, &state.TOTPEnabled)
+	err = s.db.QueryRowContext(ctx, "SELECT a.revision,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton AND enabled=1) FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&state.Revision, &state.TOTPEnabled, &state.NotificationConfigured, &state.NotificationEnabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrUnauthenticated
 	}
@@ -215,6 +219,12 @@ func (s *Service) EnrollTOTP(ctx context.Context, token, kind, current string, r
 	if enabled {
 		return Enrollment{}, ErrTOTPEnabled
 	}
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_notification WHERE enabled=1)").Scan(&enabled); err != nil {
+		return Enrollment{}, err
+	}
+	if enabled {
+		return Enrollment{}, ErrNotificationEnabled
+	}
 	sessionHash, _ := tokenDigest(token)
 	if _, err = tx.ExecContext(ctx, "DELETE FROM auth_enrollments WHERE session_hash=? OR expires_at<=?", sessionHash, s.now().Unix()); err != nil {
 		return Enrollment{}, err
@@ -366,7 +376,7 @@ func (s *Service) VerificationKind(ctx context.Context, id string) (string, erro
 		return "", ErrChallenge
 	}
 	var kind string
-	err = s.db.QueryRowContext(ctx, "SELECT c.kind FROM auth_challenges c JOIN auth_admin a ON a.singleton=c.admin_id AND a.revision=c.admin_revision WHERE c.id_hash=?", digest).Scan(&kind)
+	err = s.db.QueryRowContext(ctx, "SELECT c.kind FROM auth_challenges c JOIN auth_admin a ON a.singleton=c.admin_id AND a.revision=c.admin_revision WHERE c.id_hash=? AND c.purpose='login'", digest).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrChallenge
 	}
@@ -383,11 +393,11 @@ func (s *Service) Verify(ctx context.Context, id, code string) (Credentials, err
 		return Credentials{}, err
 	}
 	defer tx.Rollback()
-	var kind string
+	var kind, method string
 	var remember bool
 	var revision, expires int64
 	var attempts int
-	err = tx.QueryRowContext(ctx, "SELECT c.kind,c.remember,c.admin_revision,c.expires_at,c.attempts FROM auth_challenges c JOIN auth_admin a ON a.singleton=c.admin_id AND a.revision=c.admin_revision WHERE c.id_hash=?", digest).Scan(&kind, &remember, &revision, &expires, &attempts)
+	err = tx.QueryRowContext(ctx, "SELECT c.kind,c.remember,c.admin_revision,c.expires_at,c.attempts,c.method FROM auth_challenges c JOIN auth_admin a ON a.singleton=c.admin_id AND a.revision=c.admin_revision WHERE c.id_hash=? AND c.purpose='login'", digest).Scan(&kind, &remember, &revision, &expires, &attempts, &method)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Credentials{}, ErrChallenge
 	}
@@ -400,7 +410,11 @@ func (s *Service) Verify(ctx context.Context, id, code string) (Credentials, err
 	if attempts >= 5 {
 		return Credentials{}, ErrChallengeAttempts
 	}
-	err = s.consumeTOTP(ctx, tx, code)
+	if method == "notification" {
+		err = s.consumeNotification(ctx, tx, digest, code, false)
+	} else {
+		err = s.consumeTOTP(ctx, tx, code)
+	}
 	if errors.Is(err, ErrCode) {
 		return Credentials{}, failedCode(ctx, tx, false, digest, attempts)
 	}

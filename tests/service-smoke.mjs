@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { mfaSmoke } from '../packaging/mfa-smoke.mjs';
+import { notificationSmoke } from '../packaging/notification-smoke.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'fls-go-smoke-'));
 const binary = join(root, process.platform === 'win32' ? 'fls-go.exe' : 'fls-go');
@@ -91,8 +92,9 @@ try {
   assert.equal((await session(third.url,{Authorization:'Bearer '+bearer})).status,401);
   let active=third;
   await mfaSmoke(active.url,admin,{restart:async()=>{await stop(active.child,'SIGKILL');active=await start(dataDir);return active.url;}});
+  await notificationSmoke(active.url,admin,{restart:async()=>{await stop(active.child,'SIGKILL');active=await start(dataDir);return active.url;}});
   await stop(active.child, 'SIGTERM');
-  console.log(JSON.stringify({ result: 'passed', version, checks: ['both CLI versions agree', 'real health', 'embedded JS/CSS nonempty', 'unauthenticated business API returns JSON 401', 'one-time setup', 'Cookie login and CSRF', 'Cookie session survives graceful restart', 'Bearer session survives forced restart', 'logout revokes both transports', 'duplicate process exits 6', 'graceful shutdown releases lock', 'forced shutdown releases lock', 'restart uses new instance identity','TOTP enrollment and pending challenge','TOTP challenge survives forced restart','TOTP one-time verification and disable','credential rotation revokes all sessions'] }, null, 2));
+  console.log(JSON.stringify({ result: 'passed', version, checks: ['both CLI versions agree', 'real health', 'embedded JS/CSS nonempty', 'unauthenticated business API returns JSON 401', 'one-time setup', 'Cookie login and CSRF', 'Cookie session survives graceful restart', 'Bearer session survives forced restart', 'logout revokes both transports', 'duplicate process exits 6', 'graceful shutdown releases lock', 'forced shutdown releases lock', 'restart uses new instance identity','TOTP enrollment and pending challenge','TOTP challenge survives forced restart','TOTP one-time verification and disable','credential rotation revokes all sessions','Telegram enrollment and received-code confirmation','unknown notification challenge survives forced restart without resend','explicit resend invalidates old code and notification disable revokes sessions'] }, null, 2));
 } finally {
   await Promise.all([...children].map(child => stop(child, 'SIGKILL')));
   rmSync(root, { recursive: true, force: true });

@@ -15,9 +15,12 @@ version queries, and exclusive locking for each runtime directory. Implemented
 features include SQLite business tables and transactional migrations, migration
 checkpoints and isolated database recovery, independent AES-256-GCM keys, local
 one-time bootstrap, Argon2id admin credentials, Cookie/Bearer sessions, TOTP
-enrollment and login challenges, credential rotation, and basic
+enrollment and login challenges, credential rotation, Telegram notification
+codes with persistent cooldown and explicit resend, and basic
 offline installation, updates, and uninstallation in user/no-start mode.
-Notification codes, the login UI, task execution, and other business APIs are not implemented yet.
+Notification verification requires received-code confirmation and cannot bypass
+enabled TOTP. Failed or unknown delivery never grants a session. Other notification
+channels, the login UI, task execution, and other business APIs are not implemented yet.
 Public prereleases are available, but production Linux/Windows deployment has
 not been accepted. Keep the loopback binding and do not connect real workloads.
 

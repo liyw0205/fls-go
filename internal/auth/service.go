@@ -10,6 +10,7 @@ import (
 	"errors"
 	"time"
 
+	"fls-go/internal/notify"
 	"fls-go/internal/store"
 )
 
@@ -33,6 +34,7 @@ type Service struct {
 	work      chan struct{}
 	now       func() time.Time
 	limiter   attemptLimiter
+	sender    notify.Sender
 }
 
 type SetupStatus struct {
@@ -56,7 +58,7 @@ type Credentials struct {
 }
 
 func New(ctx context.Context, database *store.Store, runtimeRoot string) (*Service, error) {
-	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now}
+	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now, sender: notify.NewTelegramSender()}
 	status, err := s.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -164,8 +166,8 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 		return Credentials{}, err
 	}
 	defer tx.Rollback()
-	var enabled bool
-	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=1) FROM auth_admin WHERE singleton=1 AND revision=? AND credential_hash=?", revision, hash).Scan(&enabled)
+	var enabled, notification bool
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=1),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=1 AND enabled=1) FROM auth_admin WHERE singleton=1 AND revision=? AND credential_hash=?", revision, hash).Scan(&enabled, &notification)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Credentials{}, ErrUnauthenticated
 	}
@@ -173,7 +175,11 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 		return Credentials{}, err
 	}
 	var credentials Credentials
-	if enabled {
+	var pending notificationSend
+	if enabled && notification {
+		return Credentials{}, ErrFactor
+	}
+	if enabled || notification {
 		credentials, err = s.createChallenge(ctx, tx, int64(revision), kind, remember)
 	} else {
 		credentials, err = s.createSession(ctx, tx, int64(revision), kind, remember, "not_configured")
@@ -181,8 +187,26 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 	if err != nil {
 		return Credentials{}, err
 	}
+	if notification {
+		channel, e := s.notificationChannel(ctx, tx, true)
+		if e != nil {
+			return Credentials{}, e
+		}
+		id, _ := tokenDigest(credentials.Challenge.ID)
+		if _, err = tx.ExecContext(ctx, "UPDATE auth_challenges SET method='notification' WHERE id_hash=?", id); err != nil {
+			return Credentials{}, err
+		}
+		credentials.Challenge.Method = "notification"
+		pending, err = s.prepareNotification(ctx, tx, credentials.Challenge, channel)
+		if err != nil {
+			return Credentials{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Credentials{}, err
+	}
+	if notification {
+		return s.deliverNotification(ctx, credentials, pending)
 	}
 	return credentials, nil
 }
@@ -207,7 +231,7 @@ func (s *Service) Authenticate(ctx context.Context, token, kind string) (Session
 	var session Session
 	var expires int64
 	var verified bool
-	err = s.db.QueryRowContext(ctx, "SELECT s.csrf_token,s.expires_at,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton) FROM auth_sessions s JOIN auth_admin a ON a.singleton=s.admin_id AND a.revision=s.admin_revision WHERE s.token_hash=? AND s.kind=?", digest, kind).Scan(&session.CSRFToken, &expires, &verified)
+	err = s.db.QueryRowContext(ctx, "SELECT s.csrf_token,s.expires_at,(EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton) OR EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton AND enabled=1)) FROM auth_sessions s JOIN auth_admin a ON a.singleton=s.admin_id AND a.revision=s.admin_revision WHERE s.token_hash=? AND s.kind=?", digest, kind).Scan(&session.CSRFToken, &expires, &verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrUnauthenticated
 	}

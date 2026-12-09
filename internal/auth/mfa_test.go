@@ -179,7 +179,7 @@ func TestTOTPAttemptsExpirationAndCapacity(t *testing.T) {
 	}
 	for i := 0; i < MaxSessions; i++ {
 		digest := sha256.Sum256([]byte(fmt.Sprint(i)))
-		if _, err := db.DB.Exec("INSERT INTO auth_challenges VALUES(?,1,2,'cookie',0,?,0)", digest[:], now.Add(5*time.Minute).Unix()); err != nil {
+		if _, err := db.DB.Exec("INSERT INTO auth_challenges(id_hash,admin_id,admin_revision,kind,remember,expires_at,attempts) VALUES(?,1,2,'cookie',0,?,0)", digest[:], now.Add(5*time.Minute).Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}
