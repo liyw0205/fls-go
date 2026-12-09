@@ -85,6 +85,36 @@ func TestPragmasSurviveConnectionReplacement(t *testing.T) {
 	}
 }
 
+func TestReadOnlyPublicRuntimeRootKeepsDatabasePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode bits do not apply")
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	openTest(t, root)
+	for _, path := range []string{"data", "data/panel.sqlite"} {
+		info, err := os.Stat(filepath.Join(root, path))
+		if err != nil || !private(info) {
+			t.Fatalf("public database path %s: %v", path, err)
+		}
+	}
+}
+
+func TestLinkedRuntimeRootRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unprivileged symlink creation does not apply")
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(t.TempDir(), linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), linked); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("accepted a linked runtime root: %v", err)
+	}
+}
+
 func TestSettingsConstraints(t *testing.T) {
 	s := openTest(t, t.TempDir())
 	for _, query := range []string{"INSERT INTO settings VALUES(2,1,'{}')", "UPDATE settings SET revision=0", "UPDATE settings SET value_json='invalid'", "UPDATE settings SET value_json='[]'"} {

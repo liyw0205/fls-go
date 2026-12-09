@@ -71,12 +71,17 @@ func databasePath(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "", err
-	}
-	if resolved != absolute {
-		return "", ErrUnsafePath
+	for path := absolute; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", ErrUnsafePath
+		}
+		if filepath.Dir(path) == path {
+			break
+		}
 	}
 	dir, err := os.OpenRoot(absolute)
 	if err != nil {
@@ -84,7 +89,7 @@ func databasePath(root string) (string, error) {
 	}
 	defer dir.Close()
 	info, err := os.Stat(absolute)
-	if err != nil || !info.IsDir() || !private(info) {
+	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
 		return "", errors.Join(ErrUnsafePath, err)
 	}
 	if err := dir.Mkdir("data", 0700); err != nil && !errors.Is(err, os.ErrExist) {

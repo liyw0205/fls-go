@@ -107,10 +107,14 @@ export function goTool(root, required) {
   return go;
 }
 export function goModules(root, go) {
+  const locks=['go.mod','go.sum'].map(name=>sha256(readFileSync(join(root,name))));
+  command(go,['mod','download','all'],{cwd:root});
+  assert.deepEqual(['go.mod','go.sum'].map(name=>sha256(readFileSync(join(root,name)))),locks,'Dependency download changed release lockfiles');
   const stream=command(go,['list','-m','-json','all'],{cwd:root});
   const modules=JSON.parse(command(go,['run','./packaging/archive','modules'],{cwd:root,input:stream}));
   assert.ok(modules.length>0 && modules.filter(module=>module.Main).length===1,'Invalid Go module list');
   assert.ok(modules.every(module=>!module.Replace),'Replacement modules are not permitted in releases');
+  assert.ok(modules.every(module=>module.Main || typeof module.Dir==='string' && typeof module.Sum==='string'),'Release dependency sources or checksums are missing');
   return modules;
 }
 export function dependencies(root, modules) {

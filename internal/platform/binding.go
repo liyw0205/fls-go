@@ -41,7 +41,9 @@ func LoadRuntimeBinding(executable string) (*RuntimeBinding, error) {
 	if err := json.NewDecoder(io.LimitReader(file, 4096)).Decode(&binding); err != nil {
 		return nil, err
 	}
-	if len(binding.ID) != 32 || !filepath.IsAbs(binding.Root) || !filepath.IsAbs(binding.DataDir) || filepath.Clean(filepath.Dir(executable)) != filepath.Join(binding.Root, "current") {
+	expected, expectedErr := os.Stat(filepath.Join(binding.Root, "current"))
+	actual, actualErr := os.Stat(filepath.Dir(executable))
+	if len(binding.ID) != 32 || !filepath.IsAbs(binding.Root) || !filepath.IsAbs(binding.DataDir) || expectedErr != nil || actualErr != nil || !os.SameFile(expected, actual) {
 		return nil, errors.New("runtime binding does not belong to this installation")
 	}
 	return &binding, nil
