@@ -142,11 +142,11 @@ export function writeExclusive(path, data) {
   const temporary=path+`.tmp-${process.pid}`;
   writeFileSync(temporary,data,{flag:'wx',mode:0o644});
   try {
-    const file=openSync(temporary,'r'); try { fsyncSync(file); } finally { closeSync(file); }
+    const file=openSync(temporary,'r+'); try { fsyncSync(file); } finally { closeSync(file); }
     // COPYFILE_EXCL also works on hosts that disallow hard links. Interrupted
     // output cannot pass verification and is never overwritten on a retry.
     copyFileSync(temporary,path,constants.COPYFILE_EXCL);
-    const output=openSync(path,'r'); try { fsyncSync(output); } finally { closeSync(output); }
+    const output=openSync(path,'r+'); try { fsyncSync(output); } finally { closeSync(output); }
   } finally { unlinkSync(temporary); }
 }
 export function inspectArchive(root, archive, webDist, go) {

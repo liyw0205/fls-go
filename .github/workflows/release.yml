@@ -185,8 +185,8 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Isolated service restart and lock smoke
         run: node tests/service-smoke.mjs
-      - name: Native smoke helper regression
-        run: node --test tests/smoke.test.mjs
+      - name: Native smoke and release helper regression
+        run: node --test tests/smoke.test.mjs tests/release.test.mjs tests/publisher.test.mjs
         env:
           FLS_NATIVE_SMOKE_TESTS: "1"
       - name: Release packaging integration
