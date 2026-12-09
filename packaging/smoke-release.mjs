@@ -10,6 +10,7 @@ import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArc
 import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
 import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
+import { mfaSmoke } from './mfa-smoke.mjs';
 
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 export function assertNative(target) {
@@ -71,7 +72,7 @@ async function authenticationSmoke(url,dataDir) {
   assert.equal((await post('/api/v1/auth/logout',{}, {Authorization:'Bearer '+token})).status,200);
   assert.equal((await request('/api/v1/auth/session',{headers:{Authorization:'Bearer '+token}})).status,401);
 }
-export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env) {
+export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{verifyMFA=false}={}) {
   const version=runJSON(binary,['version','--json'],env);assertVersion(version,identity,web);
   const child=spawn(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,stdio:['ignore','ignore','pipe']});
   let closedResolve;const closed=new Promise(resolve=>{closedResolve=resolve;});
@@ -103,6 +104,10 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env) 
     const duplicate=spawnSync(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,timeout:3000,encoding:'utf8'});
     assert.equal(duplicate.status,6,'Installed instance lock was not exclusive');
     if(version.schema_max>=3)await authenticationSmoke(url,dataDir);
+    if(verifyMFA) {
+      assert.ok(version.schema_max>=4,'MFA smoke requires the implemented schema');
+      await mfaSmoke(url,'synthetic-release-admin-credential');
+    }
     return {version,instance_id:health.instance_id};
   } finally {clearTimeout(timer);lines.close();await stop(child,closed);}
 }
@@ -197,7 +202,7 @@ export async function smokeRelease(root,options) {
     const packageDir=unpack(root,archive,join(scratch,'current'),go);const suffix=target.goos==='windows'?'.exe':'';
     const manager=join(packageDir,'fls-goctl'+suffix);assertVersion(runJSON(manager,['version','--json'],env),identity,web);
     const schemaUpgrade=await releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go);
-    await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env);
+    await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env,{verifyMFA:true});
     const dataDir=join(home,'runtime');
     const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
     assert.deepEqual([installed.action,installed.state,installed.version,installed.data_dir],['install','success',identity.version,dataDir]);

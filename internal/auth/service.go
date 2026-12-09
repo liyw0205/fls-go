@@ -28,6 +28,7 @@ const MaxSessions = 32
 
 type Service struct {
 	db        *sql.DB
+	store     *store.Store
 	bootstrap [32]byte
 	work      chan struct{}
 	now       func() time.Time
@@ -47,12 +48,15 @@ type Session struct {
 }
 
 type Credentials struct {
-	Token   string
-	Session Session
+	Token     string
+	Session   Session
+	Kind      string
+	Remember  bool
+	Challenge *Challenge
 }
 
 func New(ctx context.Context, database *store.Store, runtimeRoot string) (*Service, error) {
-	s := &Service{db: database.DB, work: make(chan struct{}, 2), now: time.Now}
+	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now}
 	status, err := s.Status(ctx)
 	if err != nil {
 		return nil, err
@@ -155,48 +159,32 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 	if !valid {
 		return Credentials{}, ErrUnauthenticated
 	}
-	token, err := randomToken()
-	if err != nil {
-		return Credentials{}, err
-	}
-	csrf, err := randomToken()
-	if err != nil {
-		return Credentials{}, err
-	}
-	now := s.now().UTC().Truncate(time.Second)
-	duration := 12 * time.Hour
-	if remember {
-		duration = 30 * 24 * time.Hour
-	}
-	expires := now.Add(duration)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Credentials{}, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM auth_sessions WHERE expires_at<=? OR admin_revision<>?", now.Unix(), revision); err != nil {
-		return Credentials{}, err
-	}
-	// Reserve a bounded slot, with deterministic eviction for equal timestamps.
-	if _, err := tx.ExecContext(ctx, "DELETE FROM auth_sessions WHERE token_hash IN (SELECT token_hash FROM auth_sessions ORDER BY created_at DESC,token_hash DESC LIMIT -1 OFFSET ?)", MaxSessions-1); err != nil {
-		return Credentials{}, err
-	}
-	digest := sha256.Sum256([]byte(token))
-	result, err := tx.ExecContext(ctx, "INSERT INTO auth_sessions(token_hash,admin_id,admin_revision,kind,csrf_token,created_at,expires_at) SELECT ?,1,?,?,?,?,? FROM auth_admin WHERE singleton=1 AND revision=? AND credential_hash=?", digest[:], revision, kind, csrf, now.Unix(), expires.Unix(), revision, hash)
-	if err != nil {
-		return Credentials{}, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return Credentials{}, err
-	}
-	if count != 1 {
+	var enabled bool
+	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=1) FROM auth_admin WHERE singleton=1 AND revision=? AND credential_hash=?", revision, hash).Scan(&enabled)
+	if errors.Is(err, sql.ErrNoRows) {
 		return Credentials{}, ErrUnauthenticated
+	}
+	if err != nil {
+		return Credentials{}, err
+	}
+	var credentials Credentials
+	if enabled {
+		credentials, err = s.createChallenge(ctx, tx, int64(revision), kind, remember)
+	} else {
+		credentials, err = s.createSession(ctx, tx, int64(revision), kind, remember, "not_configured")
+	}
+	if err != nil {
+		return Credentials{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Credentials{}, err
 	}
-	return Credentials{Token: token, Session: Session{Subject: "admin", Verification: "not_configured", CSRFToken: csrf, ExpiresAt: expires}}, nil
+	return credentials, nil
 }
 
 func tokenDigest(token string) ([]byte, error) {
@@ -218,7 +206,8 @@ func (s *Service) Authenticate(ctx context.Context, token, kind string) (Session
 	}
 	var session Session
 	var expires int64
-	err = s.db.QueryRowContext(ctx, "SELECT s.csrf_token,s.expires_at FROM auth_sessions s JOIN auth_admin a ON a.singleton=s.admin_id AND a.revision=s.admin_revision WHERE s.token_hash=? AND s.kind=?", digest, kind).Scan(&session.CSRFToken, &expires)
+	var verified bool
+	err = s.db.QueryRowContext(ctx, "SELECT s.csrf_token,s.expires_at,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton) FROM auth_sessions s JOIN auth_admin a ON a.singleton=s.admin_id AND a.revision=s.admin_revision WHERE s.token_hash=? AND s.kind=?", digest, kind).Scan(&session.CSRFToken, &expires, &verified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrUnauthenticated
 	}
@@ -230,6 +219,9 @@ func (s *Service) Authenticate(ctx context.Context, token, kind string) (Session
 	}
 	session.Subject = "admin"
 	session.Verification = "not_configured"
+	if verified {
+		session.Verification = "verified"
+	}
 	session.ExpiresAt = time.Unix(expires, 0).UTC()
 	return session, nil
 }

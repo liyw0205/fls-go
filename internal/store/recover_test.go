@@ -60,7 +60,7 @@ func checkpointTest(t *testing.T, root string, version int) MigrationCheckpoint 
 }
 
 func TestRecoverCheckpointToNewRoot(t *testing.T) {
-	for _, version := range []int{1, 2, schema.Current().Max} {
+	for _, version := range []int{1, 2, 3, schema.Current().Max} {
 		t.Run(string(rune('0'+version)), func(t *testing.T) {
 			root := t.TempDir()
 			var plain []byte

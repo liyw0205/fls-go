@@ -40,6 +40,22 @@ func authError(w http.ResponseWriter, err error) {
 		status, code, message = 401, "session_expired", "Session expired"
 	case errors.Is(err, auth.ErrBusy):
 		status, code, message = 429, "rate_limited", "Authentication capacity reached"
+	case errors.Is(err, auth.ErrStale):
+		status, code, message = 409, "stale_revision", "Authentication settings changed"
+	case errors.Is(err, auth.ErrCode):
+		status, code, message = 400, "invalid_code", "Invalid or reused verification code"
+	case errors.Is(err, auth.ErrChallenge):
+		status, code, message = 401, "invalid_challenge", "Verification challenge unavailable"
+	case errors.Is(err, auth.ErrChallengeExpired):
+		status, code, message = 410, "challenge_expired", "Verification challenge expired"
+	case errors.Is(err, auth.ErrChallengeAttempts):
+		status, code, message = 429, "verification_attempts_exhausted", "Verification attempts exhausted"
+	case errors.Is(err, auth.ErrTOTPEnabled):
+		status, code, message = 409, "totp_already_enabled", "TOTP already enabled"
+	case errors.Is(err, auth.ErrTOTPDisabled):
+		status, code, message = 409, "verification_not_configured", "TOTP not configured"
+	case errors.Is(err, auth.ErrFactor):
+		code, message = "maintenance_required", "Verification storage requires maintenance"
 	case errors.Is(err, auth.ErrCredentialHash):
 		code, message = "maintenance_required", "Credential storage requires maintenance"
 	}
@@ -153,7 +169,7 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 			defer cancel()
 			r = r.WithContext(ctx)
 			switch r.URL.Path {
-			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/session", "/api/v1/auth/logout":
+			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/verify", "/api/v1/auth/session", "/api/v1/auth/logout":
 			default:
 				session, _, _, ok := requireSession(w, r, service)
 				if !ok {
@@ -248,18 +264,7 @@ func registerAuth(router chi.Router, service *auth.Service) {
 			authError(w, err)
 			return
 		}
-		data := map[string]any{"session": credentials.Session}
-		if input.Mode == "cookie" {
-			cookie := &http.Cookie{Name: sessionCookie, Value: credentials.Token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}
-			if input.Remember {
-				cookie.Expires = credentials.Session.ExpiresAt
-				cookie.MaxAge = 30 * 24 * 60 * 60
-			}
-			http.SetCookie(w, cookie)
-		} else {
-			data["session_token"] = credentials.Token
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "data": data})
+		writeCredentials(w, r, credentials)
 	})
 	router.Get("/api/v1/auth/session", func(w http.ResponseWriter, r *http.Request) {
 		session, _, _, ok := requireSession(w, r, service)
@@ -281,4 +286,5 @@ func registerAuth(router chi.Router, service *auth.Service) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
 	})
+	registerMFA(router, service, attempt)
 }
