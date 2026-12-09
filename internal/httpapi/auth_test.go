@@ -40,7 +40,7 @@ func authRouterTest(t *testing.T, setup bool) (http.Handler, string) {
 			t.Fatal(err)
 		}
 	}
-	return NewRouter("auth-test", time.Now(), service), bootstrap
+	return NewRouter("auth-test", time.Now(), service, nil), bootstrap
 }
 
 func authRequest(t *testing.T, handler http.Handler, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {

@@ -13,7 +13,7 @@ import (
 )
 
 func TestHealthAndEmbeddedAssets(t *testing.T) {
-	handler := NewRouter("test-instance", time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), nil)
+	handler := NewRouter("test-instance", time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC), nil, nil)
 	for _, path := range []string{"/healthz", "/api/v1/health"} {
 		r := httptest.NewRecorder()
 		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
@@ -42,7 +42,7 @@ func TestHealthAndEmbeddedAssets(t *testing.T) {
 }
 
 func TestMissingAndUnsupportedMethods(t *testing.T) {
-	handler := NewRouter("test", time.Now(), nil)
+	handler := NewRouter("test", time.Now(), nil, nil)
 	for _, path := range []string{"/assets/missing.js", "/tasks", "/.git/config"} {
 		r := httptest.NewRecorder()
 		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
@@ -63,7 +63,7 @@ func TestMissingAndUnsupportedMethods(t *testing.T) {
 }
 
 func TestRealHTTP(t *testing.T) {
-	server := httptest.NewServer(NewRouter("isolation", time.Now(), nil))
+	server := httptest.NewServer(NewRouter("isolation", time.Now(), nil, nil))
 	defer server.Close()
 	response, err := http.Get(server.URL + "/healthz")
 	if err != nil {

@@ -12,6 +12,7 @@ import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
 import { mfaSmoke } from './mfa-smoke.mjs';
 import { notificationSmoke } from './notification-smoke.mjs';
+import { operationSmoke } from './operation-smoke.mjs';
 
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 export function assertNative(target) {
@@ -36,10 +37,10 @@ function assertVersion(version,identity,web) {
   const schema=identity.schema??schemaCompatibility();
   assert.deepEqual([version.version,version.commit,version.build_time,version.web_sha256,version.platform,version.schema_min,version.schema_max],[identity.version,identity.commit,identity.build_time,web.sha256,nativePlatform(),schema.min,schema.max],'Runtime binary identity mismatch');
 }
-async function stop(child,closed) {
+async function stop(child,closed,force=false) {
   if(!child.pid || child.exitCode!==null || child.signalCode!==null)return;
   const wait=async ms=>{let timer;try{return await Promise.race([closed.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}finally{clearTimeout(timer);}};
-  child.kill('SIGTERM');
+  child.kill(force?'SIGKILL':'SIGTERM');
   if(await wait(5000))return;
   child.kill('SIGKILL');assert.ok(await wait(5000),'Smoke child did not terminate');
 }
@@ -73,7 +74,7 @@ async function authenticationSmoke(url,dataDir) {
   assert.equal((await post('/api/v1/auth/logout',{}, {Authorization:'Bearer '+token})).status,200);
   assert.equal((await request('/api/v1/auth/session',{headers:{Authorization:'Bearer '+token}})).status,401);
 }
-export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{verifyMFA=false}={}) {
+export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{verifyMFA=false,inspect,forceStop=false}={}) {
   const version=runJSON(binary,['version','--json'],env);assertVersion(version,identity,web);
   const child=spawn(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,stdio:['ignore','ignore','pipe']});
   let closedResolve;const closed=new Promise(resolve=>{closedResolve=resolve;});
@@ -111,8 +112,8 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{
       assert.ok(version.schema_max>=5,'Notification smoke requires the implemented schema');
       await notificationSmoke(url,'synthetic-release-admin-credential');
     }
-    return {version,instance_id:health.instance_id};
-  } finally {clearTimeout(timer);lines.close();await stop(child,closed);}
+    return {version,instance_id:health.instance_id,...(inspect?{operation_receipts:await inspect(url)}:{})};
+  } finally {clearTimeout(timer);lines.close();await stop(child,closed,forceStop);}
 }
 function unpack(root,archive,directory,go) {
   mkdirSync(directory,{recursive:true});
@@ -206,6 +207,7 @@ export async function smokeRelease(root,options) {
     const manager=join(packageDir,'fls-goctl'+suffix);assertVersion(runJSON(manager,['version','--json'],env),identity,web);
     const schemaUpgrade=await releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go);
     await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env,{verifyMFA:true});
+    await operationSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'operation-runtime'),identity,web,env);
     const dataDir=join(home,'runtime');
     const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
     assert.deepEqual([installed.action,installed.state,installed.version,installed.data_dir],['install','success',identity.version,dataDir]);

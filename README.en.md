@@ -24,6 +24,13 @@ channels, the login UI, task execution, and other business APIs are not implemen
 Public prereleases are available, but production Linux/Windows deployment has
 not been accepted. Keep the loopback binding and do not connect real workloads.
 
+Operation receipt queries, exact intent-based idempotent claims, persistent
+request aliases, transactional actions, and append-only events are available.
+Incomplete operations become `unknown` after restart and are never automatically
+executed again. Queries preserve the original result instead of current resource
+state. Production business write APIs, bounded jobs, and reconciliation actions
+do not yet consume this foundation.
+
 This repository does not continue development of the old FLS Android app and
 does not directly modify the old FLS repository or its runtime data.
 

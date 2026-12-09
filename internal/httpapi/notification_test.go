@@ -55,7 +55,7 @@ func notificationRouterTest(t *testing.T, reply string) (http.Handler, *store.St
 	if err = s.Setup(context.Background(), strings.TrimSpace(string(value)), apiCredential); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter("notification-test", time.Now(), s), db, bot.URL, codes
+	return NewRouter("notification-test", time.Now(), s, nil), db, bot.URL, codes
 }
 
 func configureNotificationHTTP(t *testing.T, handler http.Handler, base string) (*http.Cookie, auth.Session) {

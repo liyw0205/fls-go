@@ -11,7 +11,7 @@ import (
 )
 
 func TestReadOnlyDatabaseSchemaGate(t *testing.T) {
-	for _, version := range []int{0, 1, 2, 3, 4, 5, -1} {
+	for _, version := range []int{0, 1, 2, 3, 4, 5, 6, -1} {
 		for _, journal := range []string{"", "panel.sqlite-journal", "panel.sqlite-wal", "panel.sqlite-shm"} {
 			root := t.TempDir()
 			header := make([]byte, 100)
