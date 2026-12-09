@@ -18,7 +18,7 @@ func TestSecretPermissionsFailClosed(t *testing.T) {
 			s.Close()
 			path := filepath.Join(root, name)
 			info, err := os.Stat(path)
-			if err != nil || !private(info) {
+			if err != nil || name != "." && !private(info) || name == "." && info.Mode().Perm()&0022 != 0 {
 				t.Fatal("secret not initially private", err)
 			}
 			defer os.Chmod(path, info.Mode().Perm())

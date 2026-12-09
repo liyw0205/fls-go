@@ -96,6 +96,14 @@ func databasePath(root string) (string, error) {
 		return "", err
 	}
 	defer dir.Close()
+	rootFile, err := dir.Open(".")
+	if err != nil {
+		return "", err
+	}
+	rootErr := checkSecretRoot(rootFile)
+	if err := errors.Join(rootErr, rootFile.Close()); err != nil {
+		return "", err
+	}
 	info, err := os.Stat(absolute)
 	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
 		return "", errors.Join(ErrUnsafePath, err)
