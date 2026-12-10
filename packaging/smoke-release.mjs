@@ -13,6 +13,7 @@ import { collectNativeHost, assertNativeHost } from './native-host.mjs';
 import { mfaSmoke } from './mfa-smoke.mjs';
 import { notificationSmoke } from './notification-smoke.mjs';
 import { operationSmoke } from './operation-smoke.mjs';
+import { taskSmoke } from './task-smoke.mjs';
 
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 export function assertNative(target) {
@@ -44,7 +45,7 @@ async function stop(child,closed,force=false) {
   if(await wait(5000))return;
   child.kill('SIGKILL');assert.ok(await wait(5000),'Smoke child did not terminate');
 }
-async function authenticationSmoke(url,dataDir) {
+async function authenticationSmoke(url,dataDir,schemaMax) {
   const request=(path,options={})=>fetch(url+path,{...options,signal:AbortSignal.timeout(5000)});
   const post=(path,body,headers={})=>request(path,{method:'POST',headers:{'Content-Type':'application/json',Origin:url,...headers},body:JSON.stringify(body)});
   const status=await request('/api/v1/auth/setup');assert.equal(status.status,200);
@@ -63,7 +64,7 @@ async function authenticationSmoke(url,dataDir) {
   const cookie=cookieHeader.split(';')[0];const data=(await login.json()).data;
   assert.equal(data.session_token,undefined);assert.match(data.session.csrf_token,/^[a-f0-9]{64}$/);
   assert.equal((await request('/api/v1/auth/session',{headers:{Cookie:cookie}})).status,200);
-  assert.equal((await request('/api/v1/tasks',{headers:{Cookie:cookie}})).status,404);
+  assert.equal((await request('/api/v1/tasks',{headers:{Cookie:cookie}})).status,schemaMax>=7?200:404);
   assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie})).status,403);
   assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie,'X-CSRF-Token':data.session.csrf_token})).status,200);
   assert.equal((await request('/api/v1/auth/session',{headers:{Cookie:cookie}})).status,401);
@@ -105,7 +106,7 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{
     }
     const duplicate=spawnSync(binary,['serve','--listen','127.0.0.1:0','--data-dir',dataDir],{env,timeout:3000,encoding:'utf8'});
     assert.equal(duplicate.status,6,'Installed instance lock was not exclusive');
-    if(version.schema_max>=3)await authenticationSmoke(url,dataDir);
+    if(version.schema_max>=3)await authenticationSmoke(url,dataDir,version.schema_max);
     if(verifyMFA) {
       assert.ok(version.schema_max>=4,'MFA smoke requires the implemented schema');
       await mfaSmoke(url,'synthetic-release-admin-credential');
@@ -208,6 +209,7 @@ export async function smokeRelease(root,options) {
     const schemaUpgrade=await releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go);
     await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env,{verifyMFA:true});
     await operationSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'operation-runtime'),identity,web,env);
+    await taskSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'task-runtime'),identity,web,env);
     const dataDir=join(home,'runtime');
     const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
     assert.deepEqual([installed.action,installed.state,installed.version,installed.data_dir],['install','success',identity.version,dataDir]);

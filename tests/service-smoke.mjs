@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { mfaSmoke } from '../packaging/mfa-smoke.mjs';
 import { notificationSmoke } from '../packaging/notification-smoke.mjs';
 import { operationSmoke } from '../packaging/operation-smoke.mjs';
+import { taskSmoke } from '../packaging/task-smoke.mjs';
 import { ROOT, jsonFile, webSnapshot } from '../packaging/release-common.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'fls-go-smoke-'));
@@ -99,6 +100,7 @@ try {
   const metadata=jsonFile(join(ROOT,'web/dist/build.json'));
   const web=webSnapshot(ROOT,join(ROOT,'web/dist'),{version:metadata.version,commit:metadata.commit,toolchains:jsonFile(join(ROOT,'packaging/toolchains.json'))});
   await operationSmoke(binary,join(root,'operation-runtime'),{version:version.version,commit:version.commit,build_time:version.build_time},web);
+  await taskSmoke(binary,join(root,'task-runtime'),{version:version.version,commit:version.commit,build_time:version.build_time},web);
   console.log(JSON.stringify({ result: 'passed', version, checks: ['both CLI versions agree', 'real health', 'embedded JS/CSS nonempty', 'unauthenticated business API returns JSON 401', 'one-time setup', 'Cookie login and CSRF', 'Cookie session survives graceful restart', 'Bearer session survives forced restart', 'logout revokes both transports', 'duplicate process exits 6', 'graceful shutdown releases lock', 'forced shutdown releases lock', 'restart uses new instance identity','TOTP enrollment and pending challenge','TOTP challenge survives forced restart','TOTP one-time verification and disable','credential rotation revokes all sessions','Telegram enrollment and received-code confirmation','unknown notification challenge survives forced restart without resend','explicit resend invalidates old code and notification disable revokes sessions','operation query preserves original snapshot and request alias','operation queries isolate authenticated subjects','incomplete operation becomes unknown after restart','forced restart neither reexecutes nor rewrites unknown evidence','operation fixture respects the active instance lock'] }, null, 2));
 } finally {
   await Promise.all([...children].map(child => stop(child, 'SIGKILL')));

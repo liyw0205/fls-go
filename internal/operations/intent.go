@@ -179,3 +179,11 @@ func Digest(principal string, intent Intent) (string, error) {
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
 }
+
+func ValidateObject(data []byte) error {
+	value, err := canonicalJSON(data)
+	if err != nil || value.Type != "object" {
+		return ErrInvalid
+	}
+	return nil
+}

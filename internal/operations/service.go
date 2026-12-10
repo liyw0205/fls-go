@@ -245,6 +245,15 @@ func (s *Service) Claim(ctx context.Context, request Request) (Claim, error) {
 	return claim, tx.Commit()
 }
 
+// ClaimTx joins a database-only action or job submission in its transaction.
+func (s *Service) ClaimTx(ctx context.Context, tx *sql.Tx, request Request) (Claim, error) {
+	digest, err := requestDigest(request)
+	if err != nil {
+		return Claim{}, err
+	}
+	return s.claim(ctx, tx, request, digest)
+}
+
 func requestDigest(request Request) (string, error) {
 	if !ValidRequestID(request.RequestID) || !ValidRequestID(request.Key) {
 		return "", ErrInvalid
@@ -281,6 +290,9 @@ func validState(state string) bool {
 }
 
 func permitted(from, to string) bool {
+	if from == to && (from == "accepted" || from == "running") {
+		return true
+	}
 	switch from {
 	case "prepared":
 		return to == "accepted" || to == "rejected" || to == "unknown"
@@ -366,6 +378,24 @@ func (s *Service) Advance(ctx context.Context, principal, id, version string, ch
 	return receipt, tx.Commit()
 }
 
+func (s *Service) AdvanceTx(ctx context.Context, tx *sql.Tx, principal, id, version string, change Change) (Receipt, error) {
+	if !cleanText(principal, 200, false) || !cleanText(id, 200, false) || !validHex(version, 64) {
+		return Receipt{}, ErrInvalid
+	}
+	receipt, err := s.load(ctx, tx, principal, "o.id", id)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if receipt.Version != version {
+		return Receipt{}, ErrStale
+	}
+	return s.change(ctx, tx, principal, receipt, change, false)
+}
+
+func (s *Service) GetTx(ctx context.Context, tx *sql.Tx, principal, id string) (Receipt, error) {
+	return s.load(ctx, tx, principal, "o.id", id)
+}
+
 // Execute is for database-only actions. The callback must use this transaction;
 // any callback error rolls back the mutation, receipt, and request aliases.
 func (s *Service) Execute(ctx context.Context, request Request, action func(context.Context, *sql.Tx) (Change, error)) (Receipt, error) {
@@ -417,6 +447,13 @@ func (s *Service) Recover(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.RecoverTx(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Service) RecoverTx(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, "SELECT principal,id FROM operations WHERE state IN ('prepared','accepted','running') ORDER BY id LIMIT ?", MaxOperations+1)
 	if err != nil {
 		return err
@@ -447,5 +484,5 @@ func (s *Service) Recover(ctx context.Context) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }

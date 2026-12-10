@@ -20,7 +20,7 @@ codes with persistent cooldown and explicit resend, and basic
 offline installation, updates, and uninstallation in user/no-start mode.
 Notification verification requires received-code confirmation and cannot bypass
 enabled TOTP. Failed or unknown delivery never grants a session. Other notification
-channels, the login UI, task execution, and other business APIs are not implemented yet.
+channels and the login UI are not implemented yet.
 Public prereleases are available, but production Linux/Windows deployment has
 not been accepted. Keep the loopback binding and do not connect real workloads.
 
@@ -28,8 +28,17 @@ Operation receipt queries, exact intent-based idempotent claims, persistent
 request aliases, transactional actions, and append-only events are available.
 Incomplete operations become `unknown` after restart and are never automatically
 executed again. Queries preserve the original result instead of current resource
-state. Production business write APIs, bounded jobs, and reconciliation actions
-do not yet consume this foundation.
+state. Task APIs support create, paginated queries, update, delete, copy, enabled
+flags, and pinning. Task environment values are encrypted and never returned;
+copies rebind encryption to the new task ID, and deletion retains history.
+Bounded jobs perform bulk enable/disable, pin/unpin, copy, and delete with
+progress, per-item failures, and independent cancellation receipts. Incomplete
+jobs also become `unknown` on restart without automatic re-execution.
+
+Nonempty Cron is explicitly rejected. Save receipts report `scheduler_pending`;
+a successful save does not mean a script was scheduled or executed. Task UI,
+scheduling, script execution, preview/reconcile, and other business APIs remain
+unimplemented.
 
 This repository does not continue development of the old FLS Android app and
 does not directly modify the old FLS repository or its runtime data.

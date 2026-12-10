@@ -1,10 +1,10 @@
 {
-  "tag": "v0.1.0-dev.9",
-  "commit": "44ee33aa69ab3c3f1b475aa8be2e585eef83227e",
-  "schema": {"min": 0, "max": 5},
+  "tag": "v0.1.0-dev.10",
+  "commit": "a822942a44224e761f80bbe9d8280b34627fb928",
+  "schema": {"min": 0, "max": 6},
   "assets": {
-    "linux_amd64": {"name": "fls-go_0.1.0-dev.9_linux_amd64.tar.gz", "size": 17161463, "sha256": "8bfab86ef5cf83417f24478a17948233577d00b08d5549ed5f2f518eeac28830"},
-    "linux_arm64": {"name": "fls-go_0.1.0-dev.9_linux_arm64.tar.gz", "size": 16037702, "sha256": "81e0b112bb69cbd00529e0c7568157ae17b7aad92700adc2e235b7d8344e457c"},
-    "windows_amd64": {"name": "fls-go_0.1.0-dev.9_windows_amd64.zip", "size": 17440676, "sha256": "ab5bc2caf62ceaa3f1134cbd6ac46a4e562326fe94ca96b487e596980e0e4ab1"}
+    "linux_amd64": {"name": "fls-go_0.1.0-dev.10_linux_amd64.tar.gz", "size": 17205418, "sha256": "bec879e7878c3161cae9cd1e059e6c6a4c547a13ce57bf93b158aabe5a39b158"},
+    "linux_arm64": {"name": "fls-go_0.1.0-dev.10_linux_arm64.tar.gz", "size": 16076278, "sha256": "32909eacf3bd9aed7496e206e9f1b7dd02cddc92c13d106dac0a262999c88596"},
+    "windows_amd64": {"name": "fls-go_0.1.0-dev.10_windows_amd64.zip", "size": 17484980, "sha256": "e1aee7e739f9334b2b020a11f87acb46ccced289ecdb4c543c36614b5a9e64d8"}
   }
 }

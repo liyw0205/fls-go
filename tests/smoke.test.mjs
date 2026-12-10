@@ -10,6 +10,7 @@ import { assertNativeHost, collectNativeHost, inspectHostExecutable } from '../p
 import { nativeHostFixture } from './fixtures/native-host.mjs';
 import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 import { operationSmoke } from '../packaging/operation-smoke.mjs';
+import { taskSmoke } from '../packaging/task-smoke.mjs';
 
 test('lifecycle JSON failures retain bounded diagnostics without echoing unknown stdout',()=>{
   assert.throws(()=>runJSON(process.execPath,['-e',`process.stdout.write(JSON.stringify({error:'synthetic archive validation failed'}));process.exit(3)`],process.env),/synthetic archive validation failed/);
@@ -90,6 +91,7 @@ test('real native health, embedded bytes and cleanup after a failed check', {ski
   const dataDir=join(scratch,'runtime');
   const first=await runtimeSmoke(binary,dataDir,identity,web);assert.equal(first.version.platform,nativePlatform());
   await operationSmoke(binary,join(scratch,'operation-runtime'),identity,web);
+  await taskSmoke(binary,join(scratch,'task-runtime'),identity,web);
   const badWeb={...web,files:web.files.map((file,index)=>index===0?{...file,sha256:'0'.repeat(64)}:file)};
   await assert.rejects(runtimeSmoke(binary,dataDir,identity,badWeb),/Served Web content mismatch/);
   const second=await runtimeSmoke(binary,dataDir,identity,web);assert.notEqual(second.instance_id,first.instance_id);

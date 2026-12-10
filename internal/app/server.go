@@ -14,12 +14,14 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/httpapi"
+	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/store"
+	"fls-go/internal/tasks"
 )
 
-func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
+func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		return err
 	}
@@ -52,7 +54,15 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return err
 	}
 	receipts := operations.New(database)
-	if err := receipts.Recover(ctx); err != nil {
+	taskService := tasks.New(database, receipts)
+	jobService, err := jobs.New(database, receipts, jobs.Options{})
+	if err != nil {
+		return err
+	}
+	if err = jobService.Register("tasks.bulk", taskService.BulkHandler); err != nil {
+		return err
+	}
+	if err := jobService.Recover(ctx); err != nil {
 		return err
 	}
 	listener, err := net.Listen("tcp", cfg.Listen)
@@ -64,7 +74,21 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	if _, err := rand.Read(identity); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	if err = jobService.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stopErr := jobService.Stop(shutdown)
+		if stopErr != nil {
+			logger.Error("job shutdown incomplete", "code", "workers_pending")
+		}
+		// Never release the database or instance lock while an executor still runs.
+		jobService.Wait()
+		runErr = errors.Join(runErr, stopErr)
+	}()
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Jobs: jobService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	logger.Info("listening", "address", listener.Addr().String())

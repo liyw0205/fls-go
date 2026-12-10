@@ -1,0 +1,348 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"fls-go/internal/jobs"
+	"fls-go/internal/operations"
+	"fls-go/internal/store"
+)
+
+func fixture(t *testing.T) (*Service, *store.Store) {
+	t.Helper()
+	db, err := store.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return New(db, operations.New(db)), db
+}
+func request(n int) operations.Request {
+	key := fmt.Sprintf("%032x", n)
+	return operations.Request{Principal: "admin", RequestID: key, Key: key}
+}
+func input() Input { return Input{Name: "Synthetic task", Command: "printf test"} }
+func created(t *testing.T, s *Service, n int, in Input) (Task, operations.Receipt) {
+	t.Helper()
+	receipt, err := s.Create(context.Background(), request(n), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Task Task `json:"task"`
+	}
+	if err = json.Unmarshal(receipt.Result, &result); err != nil || result.Task.ID == "" {
+		t.Fatal(receipt, err)
+	}
+	return result.Task, receipt
+}
+
+func TestCRUDReplayRevisionAndSecretRedaction(t *testing.T) {
+	s, db := fixture(t)
+	in := input()
+	env := map[string]string{"TOKEN": "synthetic-private-value", "EMPTY": ""}
+	in.Env = &env
+	task, first := created(t, s, 1, in)
+	data, _ := json.Marshal(task)
+	if strings.Contains(string(data), env["TOKEN"]) || !task.EnvSet["TOKEN"] || !task.Enabled || task.Revision != 1 {
+		t.Fatal(task)
+	}
+	if bytes.Contains(first.Result, []byte(env["TOKEN"])) {
+		t.Fatal("receipt exposed environment")
+	}
+	var cipher []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", task.ID).Scan(&cipher); err != nil || bytes.Contains(cipher, []byte(env["TOKEN"])) {
+		t.Fatal("plaintext stored", err)
+	}
+	flag, err := s.Flag(context.Background(), request(2), task.ID, 1, "enabled", false)
+	if err != nil || flag.State != "succeeded" {
+		t.Fatal(flag, err)
+	}
+	alias := request(1)
+	alias.RequestID = request(3).RequestID
+	replay, err := s.Create(context.Background(), alias, in)
+	if err != nil || replay.ID != first.ID || !bytes.Equal(replay.Result, first.Result) {
+		t.Fatal("original result lost", replay, err)
+	}
+	current, err := s.Get(context.Background(), task.ID)
+	if err != nil || current.Enabled || current.Revision != 2 {
+		t.Fatal(current, err)
+	}
+	in.Name = "Changed"
+	if _, err = s.Create(context.Background(), request(1), in); !errors.Is(err, operations.ErrConflict) {
+		t.Fatal("different intent replayed", err)
+	}
+	in.Env = nil
+	if _, err = s.Update(context.Background(), request(4), task.ID, 1, in); !errors.Is(err, ErrStale) {
+		t.Fatal("stale update accepted", err)
+	}
+	if _, err = s.Update(context.Background(), request(4), task.ID, 2, in); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.Get(context.Background(), task.ID)
+	if err != nil || !current.EnvSet["TOKEN"] || current.Revision != 3 || current.Name != "Changed" {
+		t.Fatal(current, err)
+	}
+	empty := map[string]string{}
+	in.Env = &empty
+	if _, err = s.Update(context.Background(), request(5), task.ID, 3, in); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.Get(context.Background(), task.ID)
+	if err != nil || len(current.EnvSet) != 0 {
+		t.Fatal(current, err)
+	}
+}
+
+func TestConcurrentRevisionHasExactlyOneWinner(t *testing.T) {
+	s, _ := fixture(t)
+	task, _ := created(t, s, 1, input())
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := s.Flag(context.Background(), request(i+2), task.ID, 1, "pinned", true)
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	winners := 0
+	for err := range errs {
+		if err == nil {
+			winners++
+		} else if !errors.Is(err, ErrStale) {
+			t.Fatal(err)
+		}
+	}
+	current, err := s.Get(context.Background(), task.ID)
+	if err != nil || winners != 1 || current.Revision != 2 || !current.Pinned {
+		t.Fatal(current, winners, err)
+	}
+}
+
+func TestInputReferencesAndPoliciesRollBackEvidence(t *testing.T) {
+	for _, mode := range []string{"empty", "cron", "path", "env", "collection", "proxy", "notify", "delay", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			s, db := fixture(t)
+			in := input()
+			switch mode {
+			case "empty":
+				in.Name = ""
+			case "cron":
+				in.Cron = "* * * * *"
+			case "path":
+				value := "../private"
+				in.ConfigPath = &value
+			case "env":
+				value := map[string]string{"BAD=KEY": "v"}
+				in.Env = &value
+			case "collection":
+				value := "missing"
+				in.CollectionID = &value
+			case "proxy":
+				value := "missing"
+				in.ProxyID = &value
+			case "notify":
+				in.Notify = Notify{Mode: "custom", IDs: []string{"missing"}}
+			case "delay":
+				in.RandomDelay.Seconds = 121
+			case "retry":
+				in.Retry.Attempts = 6
+			}
+			_, err := s.Create(context.Background(), request(1), in)
+			if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
+				t.Fatal(err)
+			}
+			for _, table := range []string{"tasks", "operations", "operation_requests"} {
+				var count int
+				if err = db.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+					t.Fatal(table, count, err)
+				}
+			}
+		})
+	}
+	s, db := fixture(t)
+	for _, query := range []string{
+		`INSERT INTO collections(id,name,created_at,updated_at) VALUES('c','Collection','2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`,
+		`INSERT INTO proxies(id,name,type,host,port,created_at,updated_at) VALUES('p','Proxy','http','localhost',8080,'2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`,
+		`INSERT INTO notification_channels(id,name,channel,created_at,updated_at) VALUES('n','Channel','webhook','2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`,
+	} {
+		if _, err := db.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := input()
+	c, p := "c", "p"
+	in.CollectionID = &c
+	in.ProxyID = &p
+	in.Notify = Notify{Mode: "custom", IDs: []string{"n"}}
+	created(t, s, 1, in)
+}
+
+func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {
+	s, db := fixture(t)
+	in := input()
+	env := map[string]string{"TOKEN": "copy-private-value"}
+	in.Env = &env
+	source, _ := created(t, s, 1, in)
+	for _, query := range []string{
+		`INSERT INTO online_sources(id,url,version,created_at,updated_at) VALUES('source','https://example.test/repo','` + strings.Repeat("b", 64) + `','2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`,
+		`INSERT INTO online_scripts(id,source_id,version,created_at,updated_at) VALUES('script','source','` + strings.Repeat("a", 64) + `','2026-12-10T00:00:00Z','2026-12-10T00:00:00Z')`,
+	} {
+		if _, err := db.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DB.Exec("UPDATE tasks SET run_count=9,last_run_at='2026-12-10T00:00:00Z',online_script_id='script',online_task_key='unique' WHERE id=?", source.ID); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Copy(context.Background(), request(2), source.ID, 1, "Copied")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Task Task `json:"task"`
+	}
+	if err = json.Unmarshal(receipt.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	copy := result.Task
+	if copy.ID == source.ID || copy.Name != "Copied" || copy.RunCount != 0 || copy.LastRunAt != nil || copy.Revision != 1 || !copy.EnvSet["TOKEN"] || bytes.Contains(receipt.Result, []byte(env["TOKEN"])) {
+		t.Fatal(copy)
+	}
+	var oldCipher, newCipher []byte
+	if err = db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=?", source.ID).Scan(&oldCipher); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=?", copy.ID).Scan(&newCipher); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := db.OpenSecret("task_env", copy.ID, "TOKEN", newCipher)
+	if err != nil || string(plain) != env["TOKEN"] || bytes.Equal(oldCipher, newCipher) {
+		t.Fatal("copy did not rebind secret", err)
+	}
+	if _, err = db.OpenSecret("task_env", source.ID, "TOKEN", newCipher); err == nil {
+		t.Fatal("copy ciphertext bound to source")
+	}
+	var count int
+	if err = db.DB.QueryRow("SELECT count(*) FROM tasks WHERE id=? AND online_script_id IS NULL AND online_task_key IS NULL", copy.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestDeleteRejectsOccupiedTaskAndRetainsHistory(t *testing.T) {
+	s, db := fixture(t)
+	task, _ := created(t, s, 1, input())
+	if _, err := db.DB.Exec(`INSERT INTO runs(id,task_id,task_name,command,source,status,created_at) VALUES('run',?,'Snapshot','printf original','manual','running','2026-12-10T00:00:00Z')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Delete(context.Background(), request(2), task.ID, 1); !errors.Is(err, ErrBusy) {
+		t.Fatal("deleted occupied task", err)
+	}
+	if _, err := db.DB.Exec("UPDATE runs SET status='success',slot_released=1 WHERE id='run'"); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := s.Delete(context.Background(), request(2), task.ID, 1)
+	if err != nil || !bytes.Contains(receipt.Result, []byte(`"history_retained":true`)) {
+		t.Fatal(receipt, err)
+	}
+	var count int
+	if err = db.DB.QueryRow("SELECT count(*) FROM runs WHERE id='run' AND task_id IS NULL AND task_name='Snapshot' AND command='printf original'").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if _, err = s.Get(context.Background(), task.ID); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if again, err := s.Delete(context.Background(), request(2), task.ID, 1); err != nil || again.ID != receipt.ID {
+		t.Fatal("delete replay failed", again, err)
+	}
+}
+
+func TestListFilteringPagingAndAtomicFailure(t *testing.T) {
+	s, db := fixture(t)
+	first, _ := created(t, s, 1, input())
+	created(t, s, 2, Input{Name: "Other", Command: "true"})
+	if _, err := s.Flag(context.Background(), request(3), first.ID, 1, "pinned", true); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.List(context.Background(), 1, 1, "", "", nil)
+	if err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].ID != first.ID {
+		t.Fatal(page, err)
+	}
+	page, err = s.List(context.Background(), 1, 10, "other", "", nil)
+	if err != nil || page.Total != 1 {
+		t.Fatal(page, err)
+	}
+	if _, err = db.DB.Exec("CREATE TRIGGER reject_task BEFORE INSERT ON task_env BEGIN SELECT RAISE(ABORT,'private failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	in := input()
+	env := map[string]string{"TOKEN": "v"}
+	in.Env = &env
+	if _, err = s.Create(context.Background(), request(4), in); err == nil {
+		t.Fatal("storage failure accepted")
+	}
+	var count int
+	if err = db.DB.QueryRow("SELECT count(*) FROM tasks").Scan(&count); err != nil || count != 2 {
+		t.Fatal("task escaped rollback", count, err)
+	}
+	if err = db.DB.QueryRow("SELECT count(*) FROM operation_requests WHERE request_id=?", request(4).RequestID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("receipt escaped rollback", count, err)
+	}
+}
+
+func TestBulkDeduplicatesPartiallyFailsCancelsAndReplays(t *testing.T) {
+	s, _ := fixture(t)
+	a, _ := created(t, s, 1, input())
+	b, _ := created(t, s, 2, input())
+	in := Bulk{Action: "disable", Items: []BulkItem{{a.ID, 1}, {a.ID, 1}, {b.ID, 99}}}
+	intent, err := BulkIntent(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := jobs.Job{ID: "synthetic-job", Principal: "admin", Input: intent.Options}
+	var updates int
+	change, err := s.BulkHandler(context.Background(), job, func(progress json.RawMessage) error { updates++; return nil })
+	if err != nil || change.State != "partial" || updates != 2 || !bytes.Contains(change.Result, []byte(`"applied":1`)) || !bytes.Contains(change.Result, []byte("stale_revision")) {
+		t.Fatal(change, updates, err)
+	}
+	again, err := s.BulkHandler(context.Background(), job, func(json.RawMessage) error { return nil })
+	if err != nil || !bytes.Equal(again.Result, change.Result) {
+		t.Fatal("bulk repeated mutation", again, err)
+	}
+	current, err := s.Get(context.Background(), a.ID)
+	if err != nil || current.Revision != 2 || current.Enabled {
+		t.Fatal(current, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	intent, err = BulkIntent(Bulk{Action: "pin", Items: []BulkItem{{a.ID, 2}, {b.ID, 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.ID = "cancel-job"
+	job.Input = intent.Options
+	change, err = s.BulkHandler(ctx, job, func(json.RawMessage) error { cancel(); return context.Canceled })
+	if err != nil || change.State != "partial" || !bytes.Contains(change.Result, []byte(`"unprocessed":1`)) || !bytes.Contains(change.Result, []byte(`"cancelled":true`)) {
+		t.Fatal(change, err)
+	}
+	current, err = s.Get(context.Background(), b.ID)
+	if err != nil || current.Pinned || current.Revision != 1 {
+		t.Fatal("cancel executed remaining item", current, err)
+	}
+	for _, bad := range []Bulk{{}, {Action: "run", Items: []BulkItem{{a.ID, 1}}}, {Action: "copy", Items: []BulkItem{{a.ID, 1}, {a.ID, 2}}}, {Action: "copy", Items: make([]BulkItem, 101)}} {
+		if _, err = BulkIntent(bad); err == nil {
+			t.Fatal("invalid bulk accepted", bad)
+		}
+	}
+}

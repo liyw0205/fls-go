@@ -127,7 +127,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前 schema 为 6，包含原请求回执与持久映射、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码和通知秘密使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前 schema 为 7，包含作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码和通知秘密使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 操作回执
 
@@ -140,7 +140,28 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 `request_id` 为32位小写十六进制，和幂等键可以不同；响应外层 `request_id` 及 `X-Request-ID` 为查询引用，回执内 `request_id` 始终保留首次请求。响应带 `Cache-Control: no-store`。其他主体或不存在的记录返回404；格式错误返回400；存储故障或证据超限返回503，不泄漏数据库内部错误。
 
-回执结果不是当前资源视图。重启后 prepared/accepted/running 变为 `unknown`，查询仍返回200，不把 unknown 当成功或自动重跑。回执和请求映射各限4096条，事件限128条并预留恢复位；不自动淘汰受保护证据。已有库升级保留旧回执/事件/版本，旧幂等键回填为原请求引用。目前尚无业务写接口、有界作业或 preview/reconcile 接口消费这些基础能力。
+回执结果不是当前资源视图。重启后 prepared/accepted/running 变为 `unknown`，查询仍返回200，不把 unknown 当成功或自动重跑。回执和请求映射各限4096条，事件限128条并预留恢复位；不自动淘汰受保护证据。已有库升级保留旧回执/事件/版本，旧幂等键回填为原请求引用。任务事务和批量作业使用这些回执；preview/reconcile 尚未实现。
+
+## 任务与作业 API
+
+以下接口需要 Cookie 或 Bearer 会话；写请求必须带32位小写十六进制 `X-Request-ID` 和 `Idempotency-Key`，Cookie 写请求还需同源 `X-CSRF-Token`。JSON 请求拒绝重复键、未知字段及超大正文；同键同意图返回原结果，异意图返回409。
+
+| 方法/路径 | 输入与返回 |
+| --- | --- |
+| GET `/api/v1/tasks` | page/page_size（最多100）、q、collection_id、enabled=true/false；分页任务 |
+| GET `/api/v1/tasks/{id}` | 当前任务快照，环境只返回 env_set |
+| POST `/api/v1/tasks` | name、command 及可编辑字段；201，操作回执含 result.task |
+| PUT `/api/v1/tasks/{id}` | revision、完整字段；env 缺省保留，空对象清除 |
+| DELETE `/api/v1/tasks/{id}` | revision；拒绝未释放执行，保留历史和日志 |
+| POST `/api/v1/tasks/{id}/copy` | revision、可选 name；新任务与重新加密环境 |
+| POST `/api/v1/tasks/{id}/enabled`、`/pinned` | revision、显式 enabled/pinned 布尔值 |
+| POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）；202，操作与作业 |
+| GET `/api/v1/jobs`、`/api/v1/jobs/{id}` | 分页可筛 kind/status；只返回当前主体作业 |
+| POST `/api/v1/jobs/{id}/cancel` | expected_version；202，独立取消回执 |
+
+创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、enabled、pinned；引用必须存在。非空 Cron 返回409 unsupported_operation，回执中的 `scheduler_apply` 为 `not_available/scheduler_pending`，启停目前只保存标记，不执行脚本或更新调度。
+
+批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
 
 ## 迁移检查点
 
@@ -157,6 +178,6 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 两条命令必须取得源实例锁，不会停止活动服务。恢复目标必须不存在、父目录已存在且路径无链接，不能位于源运行根内。恢复只复制检查点数据库和所需原密钥，不覆盖源数据，不安装程序、不自动启动，保留快照的旧 schema；确认与旧 schema 兼容的程序后才能启动。新程序启动旧 schema 会再次执行迁移。
 
-schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战，schema 5 包含通知验证状态与代码摘要，schema 6 包含原请求回执映射。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
+schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战，schema 5 包含通知验证状态与代码摘要，schema 6 包含原请求回执映射，schema 7 包含作业主体/输入和原操作映射。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
 
 恢复失败的目标保留 `.fls-go-recovery.pending`，服务拒绝启动；不要删除标记来绕过校验，应保留该目录并恢复到另一个新目录。成功后生成 `.fls-go-recovery.json`。数据库命令退出码为 0 成功、2 参数或确认缺失、5 权限失败、6 源实例占用、7 校验或恢复失败。Windows 已同步数据库和密钥文件，但不宣称普通目录 fsync 或物理断电恢复已验。
