@@ -1,0 +1,50 @@
+import type { Pinia } from 'pinia'
+import { createRouter, createWebHistory, type RouterHistory } from 'vue-router'
+import { useSessionStore } from './session'
+import SetupView from './views/SetupView.vue'
+import LoginView from './views/LoginView.vue'
+import VerifyView from './views/VerifyView.vue'
+import ServiceView from './views/ServiceView.vue'
+
+export function safeReturnPath(value: unknown): string {
+  if (typeof value !== 'string') return '/service'
+  let url: URL
+  try { url = new URL(value, 'http://panel.invalid') } catch { return '/service' }
+  if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}` || !/^(?:\/service|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!url.search) return url.pathname
+  const entries = Array.from(url.searchParams.entries())
+  if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
+  const entry = entries[0]!
+  if (entry[0] === 'request_id' && /^[a-f0-9]{32}$/.test(entry[1]) || entry[0] === 'operation_id' && /^op_[a-f0-9]{32}$/.test(entry[1])) return `${url.pathname}?${url.searchParams}`
+  return '/service'
+}
+
+export function createPanelRouter(pinia: Pinia, history: RouterHistory = createWebHistory()) {
+  const router = createRouter({
+    history,
+    routes: [
+      { path: '/', redirect: '/service' },
+      { path: '/setup', name: 'setup', component: SetupView, meta: { title: '初始化' } },
+      { path: '/login', name: 'login', component: LoginView, meta: { title: '登录' } },
+      { path: '/verify', name: 'verify', component: VerifyView, meta: { title: '身份验证' } },
+      { path: '/service', name: 'service', component: ServiceView, meta: { title: '服务状态', requiresAuth: true } },
+      { path: '/operations', name: 'operations', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
+      { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
+    ],
+  })
+  router.beforeEach(async (to, from) => {
+    const session = useSessionStore(pinia)
+    if (!session.initialized) {
+      try { await session.initialize() } catch { /* The authentication view displays the connection error. */ }
+    }
+    if (from.name === 'verify' && to.name !== 'verify' && session.challenge && !session.authenticated) session.clear()
+    if (session.setup?.required && to.name !== 'setup') return { name: 'setup' }
+    if (to.name === 'setup' && session.setup && !session.setup.required) return { name: 'login' }
+    if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
+    if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
+    if (session.authenticated && (to.name === 'login' || to.name === 'verify')) return safeReturnPath(to.query.return)
+    return true
+  })
+  router.afterEach(to => { document.title = `${String(to.meta.title ?? 'FLS Go')} | FLS Go` })
+  return router
+}

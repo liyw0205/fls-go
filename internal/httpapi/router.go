@@ -50,22 +50,58 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	router.Get("/api/v1/health", healthHandler)
 	files := http.FileServer(http.FS(web.Assets()))
 	static := func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" && (!strings.HasPrefix(r.URL.Path, "/assets/") || strings.Contains(r.URL.Path, "..")) {
+		if r.URL.RawPath != "" || strings.Contains(r.URL.Path, "..") {
+			notFound(w, r)
+			return
+		}
+		if isSPAPath(r.URL.Path) {
+			request := r.Clone(r.Context())
+			request.URL.Path = "/"
+			request.URL.RawPath = ""
+			w.Header().Set("Cache-Control", "no-cache")
+			files.ServeHTTP(w, request)
+			return
+		}
+		if r.URL.Path != "/favicon.svg" && !strings.HasPrefix(r.URL.Path, "/assets/") {
 			notFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	router.Get("/", static)
-	router.Head("/", static)
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/{id}"} {
+		router.Get(path, static)
+		router.Head(path, static)
+	}
 	router.Get("/assets/*", static)
 	router.Head("/assets/*", static)
+	router.Get("/favicon.svg", static)
+	router.Head("/favicon.svg", static)
 	router.NotFound(notFound)
 	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": map[string]string{"code": "method_not_allowed", "message": "Method not allowed"}})
 	})
 	return router
+}
+
+func isSPAPath(path string) bool {
+	switch path {
+	case "/", "/setup", "/login", "/verify", "/service", "/operations":
+		return true
+	}
+	if !strings.HasPrefix(path, "/operations/") {
+		return false
+	}
+	id := strings.TrimPrefix(path, "/operations/")
+	if len(id) != 35 || !strings.HasPrefix(id, "op_") {
+		return false
+	}
+	for _, character := range id[3:] {
+		if !(character >= '0' && character <= '9' || character >= 'a' && character <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func notFound(w http.ResponseWriter, r *http.Request) {

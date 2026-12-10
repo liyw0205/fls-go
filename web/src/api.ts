@@ -1,0 +1,175 @@
+export interface RequestRef {
+  request_id: string
+  idempotency_key: string
+}
+
+export type ApiErrorKind = 'invalid_request' | 'read_error' | 'cancelled' | 'unknown' | 'unauthenticated' | 'forbidden' | 'not_found' | 'conflict' | 'busy'
+
+const messages: Record<ApiErrorKind, string> = {
+  invalid_request: '请求参数不正确。',
+  read_error: '无法读取服务响应，请稍后重新查询。',
+  cancelled: '读取已取消。',
+  unknown: '写入结果不确定，请查询原请求，勿重新执行。',
+  unauthenticated: '登录已失效，请重新登录。',
+  forbidden: '请求未获授权，请刷新会话后检查。',
+  not_found: '未找到原请求或资源。',
+  conflict: '版本或请求标识冲突，请重新查询。',
+  busy: '服务繁忙，请稍后查询。',
+}
+
+export class ApiError extends Error {
+  constructor(
+    public readonly kind: ApiErrorKind,
+    public readonly status?: number,
+    public readonly reference?: RequestRef,
+    public readonly retryAfter?: number,
+  ) {
+    super(messages[kind])
+    this.name = 'ApiError'
+  }
+}
+
+export interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  body?: unknown
+  reference?: RequestRef
+  signal?: AbortSignal
+  timeout?: number
+  csrf?: string
+  query?: Record<string, string | number | boolean>
+}
+
+export function newRequestRef(): RequestRef {
+  const random = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+  return { request_id: random(), idempotency_key: random() }
+}
+
+const maxResponseBytes = 2 * 1024 * 1024
+const maxRequestBytes = 1024 * 1024
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isRef = (value: RequestRef): boolean => /^[0-9a-f]{32}$/.test(value.request_id) && /^[0-9a-f]{32}$/.test(value.idempotency_key)
+
+function apiPath(path: string, query?: RequestOptions['query']): string {
+  if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) throw new ApiError('invalid_request')
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || String(value).length > 256 || typeof value === 'number' && !Number.isFinite(value)) throw new ApiError('invalid_request')
+    params.set(key, String(value))
+  }
+  return `/api/v1/${path}${params.size ? `?${params}` : ''}`
+}
+
+async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort: () => void = () => undefined
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error('request stopped'))
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+  })
+  try { return await Promise.race([work, stopped]) }
+  finally { signal.removeEventListener('abort', abort) }
+}
+
+async function readJSON(response: Response, signal: AbortSignal): Promise<unknown> {
+  const length = response.headers.get('Content-Length')
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxResponseBytes)) throw new Error('invalid response size')
+  if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '') || !response.body) throw new Error('invalid response type')
+  const reader = response.body.getReader()
+  const cancel = () => { void reader.cancel().catch(() => undefined) }
+  signal.addEventListener('abort', cancel, { once: true })
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let bytes = 0
+  let text = ''
+  try {
+    for (;;) {
+      const part = await abortable(reader.read(), signal)
+      if (part.done) break
+      bytes += part.value.byteLength
+      if (bytes > maxResponseBytes) throw new Error('invalid response size')
+      text += decoder.decode(part.value, { stream: true })
+    }
+    text += decoder.decode()
+    return JSON.parse(text) as unknown
+  } catch (error) {
+    await reader.cancel().catch(() => undefined)
+    throw error
+  } finally {
+    reader.releaseLock()
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After')
+  if (!value) return undefined
+  const seconds = /^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+  return Number.isFinite(seconds) ? Math.max(0, Math.min(seconds, 86400)) : undefined
+}
+
+export class ApiClient {
+  csrf: string | null = null
+  onUnauthorized: (() => void) | null = null
+  private generation = 0
+
+  invalidateSession(): void {
+    this.generation++
+    this.csrf = null
+  }
+
+  async request<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<T> {
+    const url = apiPath(path, options.query)
+    const method = options.method ?? 'GET'
+    const write = method !== 'GET'
+    const business = write && !path.startsWith('auth/') && path !== 'operations/preview'
+    if (business && !options.reference) throw new ApiError('invalid_request')
+    if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !write && options.body !== undefined || options.reference && !isRef(options.reference)) throw new ApiError('invalid_request')
+    if (options.signal?.aborted) throw new ApiError('cancelled', undefined, options.reference)
+    const timeout = options.timeout ?? 8000
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 120000) throw new ApiError('invalid_request')
+    const headers = new Headers({ Accept: 'application/json' })
+    let body: string | undefined
+    if (options.body !== undefined) {
+      try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }
+      if (body === undefined || new TextEncoder().encode(body).byteLength > maxRequestBytes) throw new ApiError('invalid_request')
+      headers.set('Content-Type', 'application/json')
+    }
+    if (write && (options.csrf ?? this.csrf)) headers.set('X-CSRF-Token', options.csrf ?? this.csrf!)
+    if (options.reference) {
+      headers.set('X-Request-ID', options.reference.request_id)
+      headers.set('Idempotency-Key', options.reference.idempotency_key)
+    }
+    const controller = new AbortController()
+    const generation = this.generation
+    const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
+    const timer = setTimeout(() => controller.abort(), timeout)
+    let status: number | undefined
+    try {
+      const response = await abortable(fetch(url, { method, body, headers, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }), signal)
+      status = response.status
+      if (response.redirected || response.type === 'opaqueredirect') throw new Error('invalid redirect')
+      if (status === 401) {
+        if (generation === this.generation) this.onUnauthorized?.()
+        throw new ApiError('unauthenticated', status, options.reference)
+      }
+      const payload = await readJSON(response, signal)
+      if (!isObject(payload)) throw new Error('invalid envelope')
+      if (!response.ok) {
+        if (payload.ok !== false || !isObject(payload.error) || typeof payload.error.code !== 'string' || typeof payload.error.message !== 'string') throw new Error('invalid error envelope')
+        const kind: ApiErrorKind = status === 409 ? 'conflict' : status === 429 || status === 503 ? 'busy' : status === 403 ? 'forbidden' : status === 404 ? 'not_found' : status === 400 ? 'invalid_request' : business ? 'unknown' : 'read_error'
+        throw new ApiError(kind, status, options.reference, retryAfter(response))
+      }
+      if (payload.ok !== true || !Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success envelope')
+      if (business && payload.request_id !== undefined && payload.request_id !== options.reference!.request_id) throw new Error('invalid receipt identity')
+      return payload.data
+    } catch (error) {
+      if (error instanceof ApiError) throw error
+      if (business) throw new ApiError('unknown', status, options.reference)
+      if (options.signal?.aborted) throw new ApiError('cancelled', status)
+      throw new ApiError('read_error', status)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
+export const api = new ApiClient()

@@ -11,7 +11,7 @@ describe('health reader', () => {
   })
   it.each([401, 409, 503])('does not invent success on HTTP %i', async status => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('failed', { status })))
-    await expect(fetchHealth(new AbortController().signal)).rejects.toMatchObject({ kind: 'read_error', message: `Health check returned HTTP ${status}.` })
+    await expect(fetchHealth(new AbortController().signal)).rejects.toMatchObject({ kind: 'read_error', message: `健康检查返回 HTTP ${status}。` })
   })
   it.each(['<html>wrong server</html>', JSON.stringify({ ok: true, data: { status: 'ok' } }), JSON.stringify({ ok: false, data: record })])('rejects invalid payload %s', async body => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)))
@@ -23,7 +23,7 @@ describe('health reader', () => {
   })
   it('distinguishes timeout', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('timeout', 'TimeoutError')))
-    await expect(fetchHealth(new AbortController().signal)).rejects.toMatchObject({ kind: 'read_error', message: 'Health check timed out.' })
+    await expect(fetchHealth(new AbortController().signal)).rejects.toMatchObject({ kind: 'read_error', message: '健康检查超时。' })
   })
   it('preserves external cancellation', async () => {
     const controller = new AbortController()

@@ -1,16 +1,29 @@
 import { defineConfig } from '@playwright/test'
+import { randomBytes } from 'node:crypto'
+import { resolve } from 'node:path'
+
+const baseURL = 'http://127.0.0.1:15700'
+const dataDir = process.env.FLS_GO_E2E_DATA_DIR ?? resolve('../doc/verification/G05', `playwright-${process.pid}-${randomBytes(4).toString('hex')}`)
+const adminToken = process.env.FLS_GO_E2E_ADMIN_TOKEN ?? randomBytes(32).toString('hex')
+process.env.FLS_GO_E2E_DATA_DIR = dataDir
+process.env.FLS_GO_E2E_ADMIN_TOKEN = adminToken
 
 export default defineConfig({
   testDir: './e2e',
+  timeout: 120000,
   retries: 0,
-  use: { baseURL: process.env.FLS_GO_TEST_URL ?? 'http://127.0.0.1:15700', browserName: 'chromium' },
+  fullyParallel: false,
+  workers: 1,
+  globalSetup: './e2e/global-setup.ts',
+  use: { baseURL, browserName: 'chromium' },
   reporter: 'list',
   outputDir: process.env.CI ? 'test-results' : '../doc/verification/browser',
-  webServer: process.env.FLS_GO_TEST_URL ? undefined : {
+  webServer: {
     command: 'node ../packaging/dev-server.mjs',
-    url: 'http://127.0.0.1:15700/healthz',
+    url: `${baseURL}/healthz`,
     reuseExistingServer: false,
     timeout: 120000,
+    env: { ...process.env, FLS_GO_TEST_DATA_DIR: dataDir },
   },
   projects: [
     { name: '360x800', use: { viewport: { width: 360, height: 800 } } },

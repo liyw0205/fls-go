@@ -19,8 +19,10 @@ enrollment and login challenges, credential rotation, Telegram notification
 codes with persistent cooldown and explicit resend, and basic
 offline installation, updates, and uninstallation in user/no-start mode.
 Notification verification requires received-code confirmation and cannot bypass
-enabled TOTP. Failed or unknown delivery never grants a session. Other notification
-channels and the login UI are not implemented yet.
+enabled TOTP. Failed or unknown delivery never grants a session. The Chinese web
+panel now provides bootstrap, cookie login, second-factor challenges, service
+health, and original operation receipt queries. Task management forms and other
+notification channels are not implemented yet.
 Public prereleases are available, but production Linux/Windows deployment has
 not been accepted. Keep the loopback binding and do not connect real workloads.
 
@@ -43,7 +45,7 @@ change. Previews cover registered task writes and bulk actions only and do not
 execute tasks. Existing clients that omit a token retain their compatibility
 behavior. Unknown bulk jobs can be reconciled only from per-item transaction
 receipts; current task fields are not used to infer outcomes, and items are never
-automatically retried. Other notification channels, login and task UI,
+automatically retried. The task management UI, other notification channels,
 scheduling, script execution, and other business APIs remain unimplemented.
 
 This repository does not continue development of the old FLS Android app and

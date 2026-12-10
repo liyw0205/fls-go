@@ -1,40 +1,103 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
-test('embedded app reflects the real service and has no overflow', async ({ page, request }) => {
-  const response = await request.get('/api/v1/health')
-  expect(response.ok()).toBe(true)
-  const health = (await response.json()).data
-  await page.goto('/')
-  await expect(page.getByRole('status')).toHaveText('Connected')
-  await expect(page.locator('dd').filter({ hasText: health.web_sha256 })).toHaveText(health.web_sha256)
-  await page.getByRole('button', { name: 'Refresh' }).click()
-  await expect(page.getByRole('status')).toHaveText('Connected')
+const adminToken = process.env.FLS_GO_E2E_ADMIN_TOKEN!
+const requestId = 'a'.repeat(32)
+
+async function login(page: Page) {
+  await page.goto('/login')
+  await submitLogin(page)
+  await expect(page).toHaveURL(/\/service$/)
+  await expect(page.getByRole('status')).toHaveText('已连接')
+}
+
+async function submitLogin(page: Page) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.getByLabel('管理员令牌').fill(adminToken)
+    await page.getByLabel('保持登录').check()
+    const result = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login') && response.request().method() === 'POST')
+    await page.getByRole('button', { name: '登录' }).click()
+    const response = await result
+    if (response.status() === 200) return
+    if (response.status() !== 429 || attempt !== 0) throw new Error(`Synthetic login failed (${response.status()})`)
+    // Respect the real per-source authentication limit across sequential viewports.
+    await page.waitForTimeout(61000)
+  }
+}
+
+async function openOperations(page: Page) {
+  const menu = page.getByRole('button', { name: '打开导航' })
+  if (await menu.isVisible()) await menu.click()
+  await page.getByRole('link', { name: '原操作' }).click()
+}
+
+test('logs into the isolated service, displays live health, and logs out', async ({ page }, testInfo) => {
+  await login(page)
+  const cookie = (await page.context().cookies()).find(value => value.name === 'fls_session')
+  expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/api/v1' })
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
+  expect(await page.evaluate(() => Object.keys(sessionStorage).every(key => key === 'vue-router:scroll'))).toBe(true)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+  const menu = page.getByRole('button', { name: '打开导航' })
+  if (await menu.isVisible()) {
+    await menu.click()
+    const drawer = page.getByRole('dialog', { name: '主导航' })
+    await expect(drawer).toBeVisible()
+    await expect(page.locator('.workspace')).toHaveAttribute('inert', '')
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeFocused()
+  }
+
+  await page.screenshot({ path: testInfo.outputPath('authenticated.png'), fullPage: true })
+  await page.getByRole('button', { name: '退出登录' }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect.poll(async () => (await page.context().cookies()).some(value => value.name === 'fls_session')).toBe(false)
+})
+
+test('expires a cookie session, preserves a safe original request reference, and requires manual login', async ({ page, request }) => {
+  await login(page)
+  const mutations: string[] = []
+  page.on('request', value => { if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(value.method())) mutations.push(new URL(value.url()).pathname) })
+  await page.context().clearCookies()
+  await openOperations(page)
+  await page.getByLabel('请求 ID / 操作 ID').fill(requestId)
+  await page.getByRole('button', { name: '查询' }).click()
+  await expect(page).toHaveURL(/\/login\?return=/)
+  expect(new URL(page.url()).searchParams.get('return')).toBe(`/operations?request_id=${requestId}`)
+
+  await submitLogin(page)
+  await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(`/operations?request_id=${requestId}`)
+  await expect(page.getByRole('alert')).toContainText('未找到原请求')
+  expect(mutations.filter(path => path.includes('/operations') || path.includes('/jobs'))).toEqual([])
+  const setup = await request.get('/api/v1/auth/setup')
+  expect((await setup.json()).data).toEqual({ required: false, bootstrap_ready: false })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
-test('failed refresh is explicit and can recover', async ({ page }) => {
-  await page.goto('/')
-  await expect(page.getByRole('status')).toHaveText('Connected')
+test('retains the last service record while making a failed refresh explicit', async ({ page }) => {
+  await login(page)
+  const instance = await page.locator('dd').nth(5).textContent()
   await page.route('**/api/v1/health', route => route.fulfill({ status: 503, body: '{}' }))
-  await page.getByRole('button', { name: 'Refresh' }).click()
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('503')
-  await expect(page.getByRole('status')).toHaveText('Read failed')
+  await expect(page.getByRole('status')).toContainText('读取失败')
+  await expect(page.locator('dd').nth(5)).toHaveText(instance!)
   await page.unroute('**/api/v1/health')
-  await page.getByRole('button', { name: 'Refresh' }).click()
-  await expect(page.getByRole('status')).toHaveText('Connected')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('已连接')
 })
 
-test('non JSON and network failure are not success', async ({ page }) => {
-  await page.goto('/')
-  await expect(page.getByRole('status')).toHaveText('Connected')
+test('rejects non JSON and disconnected health responses and recovers without business writes', async ({ page }) => {
+  await login(page)
   await page.route('**/api/v1/health', route => route.fulfill({ status: 200, body: '<html>not json</html>', contentType: 'text/html' }))
-  await page.getByRole('button', { name: 'Refresh' }).click()
-  await expect(page.getByRole('alert')).toContainText('invalid response')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('无效响应')
+  await expect(page.getByRole('status')).toHaveText('读取失败')
   await page.unroute('**/api/v1/health')
   await page.route('**/api/v1/health', route => route.abort('failed'))
-  await page.getByRole('button', { name: 'Refresh' }).click()
-  await expect(page.getByRole('status')).toHaveText('Offline')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('离线')
   await page.unroute('**/api/v1/health')
-  await page.getByRole('button', { name: 'Refresh' }).click()
-  await expect(page.getByRole('status')).toHaveText('Connected')
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('已连接')
 })
