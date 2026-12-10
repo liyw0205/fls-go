@@ -10,14 +10,14 @@ import (
 
 func TestRegisteredSPARoutesServeEmbeddedIndexOnly(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
-	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32)} {
+	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != 200 || !strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Header().Get("Content-Type"), "text/html") {
 			t.Errorf("SPA %s: %d %s", path, response.Code, response.Body.String())
 		}
 	}
-	for _, path := range []string{"/tasks", "/unknown", "/assets/missing.js", "/operations/id/extra", "/.git/config", "/operations/", "/operations/id.js", "/operations/%6f%70_test", "/operations/id%2fextra", "/operations/%2e%2e", "/operations/" + strings.Repeat("a", 129), "/setup/extra"} {
+	for _, path := range []string{"/unknown", "/assets/missing.js", "/operations/id/extra", "/.git/config", "/operations/", "/operations/id.js", "/operations/%6f%70_test", "/operations/id%2fextra", "/operations/%2e%2e", "/operations/" + strings.Repeat("a", 129), "/setup/extra", "/tasks/", "/tasks/new/extra", "/tasks/new/edit", "/tasks/task_" + strings.Repeat("b", 32), "/tasks/task_" + strings.Repeat("b", 32) + "/edit/extra", "/tasks/task_" + strings.Repeat("b", 31) + "/edit", "/tasks/task_" + strings.Repeat("B", 32) + "/edit", "/tasks/op_" + strings.Repeat("b", 32) + "/edit", "/tasks/%74ask_" + strings.Repeat("b", 32) + "/edit", "/tasks/task_" + strings.Repeat("b", 32) + "%2fedit", "/tasks/%2e%2e/edit"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != 404 || strings.Contains(response.Body.String(), `id="app"`) {
@@ -35,9 +35,35 @@ func TestFaviconServesAnEmbeddedIconNotTheApplicationShell(t *testing.T) {
 	}
 }
 
+func TestFLSIconAndLicenseAreEmbeddedAndPublic(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	for _, item := range []struct{ path, contentType, marker string }{
+		{"/favicon.png", "image/png", "\x89PNG\r\n\x1a\n"},
+		{"/FLS-ICON-LICENSE.txt", "text/plain", "Copyright (c) 2026 liyw0205"},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, item.path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), item.contentType) || !strings.Contains(response.Body.String(), item.marker) {
+			t.Errorf("embedded asset %s: %d %s", item.path, response.Code, response.Header().Get("Content-Type"))
+		}
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodHead, item.path, nil))
+		if response.Code != http.StatusOK || response.Body.Len() != 0 {
+			t.Errorf("asset HEAD %s: %d", item.path, response.Code)
+		}
+	}
+	for _, path := range []string{"/favicon.png/extra", "/FLS-ICON-LICENSE.txt/extra", "/favicon-generated.png"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("unregistered asset %s: %d", path, response.Code)
+		}
+	}
+}
+
 func TestSPARoutesRespectHEADAndMethod(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32)} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodHead, path, nil))
 		if response.Code != 200 || response.Body.Len() != 0 || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || response.Header().Get("Cache-Control") != "no-cache" {
@@ -53,5 +79,16 @@ func TestSPARoutesRespectHEADAndMethod(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil))
 	if (response.Code != http.StatusUnauthorized && response.Code != http.StatusNotFound) || strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
 		t.Errorf("missing API did not return JSON: %s", response.Header().Get("Content-Type"))
+	}
+}
+
+func TestTaskSPAPathsDoNotChangeAPIAuthenticationOrJSONErrors(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	for _, path := range []string{"/api/v1/tasks", "/api/v1/tasks/new", "/api/v1/tasks/task_" + strings.Repeat("b", 32) + "/edit"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
+			t.Errorf("task API must remain authenticated JSON: %s %d %s", path, response.Code, response.Body.String())
+		}
 	}
 }

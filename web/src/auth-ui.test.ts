@@ -67,6 +67,13 @@ it('allows only registered internal return paths and ID-only original request qu
   for (const value of ['https://other.invalid/service', '//other.invalid/service', '/\\other.invalid/service', '/service#secret', '/login', '/operations?admin_token=secret', '/operations?request_id=' + 'a'.repeat(32) + '&request_id=' + 'b'.repeat(32), ['service'], null]) expect(safeReturnPath(value)).toBe('/service')
 })
 
+it('restores only bounded task-list filters without duplicates or secret parameters', () => {
+  expect(safeReturnPath('/tasks/new')).toBe('/tasks/new')
+  expect(safeReturnPath('/tasks/task_' + 'b'.repeat(32) + '/edit')).toBe('/tasks/task_' + 'b'.repeat(32) + '/edit')
+  expect(safeReturnPath('/tasks?page=1000000&enabled=false&q=test')).toBe('/tasks?page=1000000&enabled=false&q=test')
+  for (const value of ['/tasks?page=1&page=2', '/tasks?q=a&q=b', '/tasks?token=synthetic', '/tasks?page=1000001', '/tasks?q=%00', '/tasks?q=' + encodeURIComponent('中'.repeat(67))]) expect(safeReturnPath(value)).toBe('/tasks')
+})
+
 it('initializes with real setup request and clears both secret fields before navigating to login', async () => {
   const fetcher = vi.fn().mockResolvedValue(ok({ initialized: true }, 201))
   vi.stubGlobal('fetch', fetcher)
@@ -239,6 +246,29 @@ it('keeps secrets cleared and displays only a safe error after login rejection',
   expect(view.root.textContent).not.toContain('synthetic-admin-secret')
   expect(fetcher).toHaveBeenCalledTimes(1)
   checkStoredSecrets('synthetic-admin-secret')
+})
+
+it('validates the existing login token by UTF-8 bytes rather than character count', async () => {
+  const fetcher = vi.fn().mockImplementation((url: string) => Promise.resolve(ok(url.endsWith('/auth/login') ? { session: sessionRecord() } : record)))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mountPanel()
+  input(view.root, '#admin-token', '中'.repeat(6))
+  submit(view.root)
+  await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('service'))
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body).admin_token).toBe('中'.repeat(6))
+  checkStoredSecrets('中'.repeat(6))
+})
+
+it('rejects an over-limit UTF-8 login token before sending or persisting it', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mountPanel()
+  input(view.root, '#admin-token', '中'.repeat(171))
+  submit(view.root)
+  await nextTick()
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(view.root.textContent).toContain('512 字节')
+  checkStoredSecrets('中'.repeat(171))
 })
 
 it('does not duplicate a pending login request', async () => {

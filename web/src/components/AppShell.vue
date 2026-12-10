@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, ClipboardList, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, ClipboardList, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -64,6 +64,7 @@ async function logout() {
       <div class="sidebar-brand"><Server :size="22" aria-hidden="true" /><span class="title-2">FLS Go</span><button class="icon-button mobile-only" type="button" aria-label="关闭导航" title="关闭导航" @click="closeDrawer"><X :size="20" aria-hidden="true" /></button></div>
       <nav class="main-navigation">
         <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
+        <RouterLink to="/tasks"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
         <RouterLink to="/operations" :class="{ 'router-link-active': route.name === 'operation' }"><ClipboardList :size="20" aria-hidden="true" /><span>原操作</span></RouterLink>
       </nav>
       <div class="sidebar-instance caption-2"><span>当前实例</span><span class="mono">{{ session.instanceId ?? '未读取' }}</span></div>

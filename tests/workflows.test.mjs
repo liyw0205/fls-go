@@ -66,12 +66,14 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   const web=command(ci.jobs.web);assert.equal(web.match(/packaging\/build-web\.mjs/g).length,1);
   assert.ok(web.includes('typecheck') && web.includes('run test') && web.includes('audit'));
   const go=command(ci.jobs.go);for(const gate of ['go test -count=1','go vet','go test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(go.includes(gate),'Missing '+gate);
+  assert.ok(web.includes('tests/installer.test.mjs'),'Linux installer tests must run in CI');
   assert.ok(steps(ci.jobs.go).some(step=>step.with?.name==='web-dist' && step.with.path==='web/dist'));
   assert.ok(!JSON.stringify(ci).includes('publish-release.mjs'));
 });
 
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{
   const release=load('release');audit(release,true);
+  assert.ok(command(release.jobs['quality-web']).includes('tests/installer.test.mjs'),'Linux installer tests must run before publication');
   assert.deepEqual(release.on.push.tags,['v*']);assert.equal(release.on.workflow_dispatch.inputs.dry_run.default,true);assert.equal(release.concurrency['cancel-in-progress'],false);
   const expected={
     'quality-web':['validate-tag'],'build-web':['validate-tag','quality-web'],

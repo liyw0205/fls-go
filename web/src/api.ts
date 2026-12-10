@@ -23,6 +23,8 @@ export class ApiError extends Error {
     public readonly status?: number,
     public readonly reference?: RequestRef,
     public readonly retryAfter?: number,
+    // Only stable error codes needed for recovery are retained; message text stays server-side.
+    public readonly code?: string,
   ) {
     super(messages[kind])
     this.name = 'ApiError'
@@ -156,7 +158,8 @@ export class ApiClient {
       if (!response.ok) {
         if (payload.ok !== false || !isObject(payload.error) || typeof payload.error.code !== 'string' || typeof payload.error.message !== 'string') throw new Error('invalid error envelope')
         const kind: ApiErrorKind = status === 409 ? 'conflict' : status === 429 || status === 503 ? 'busy' : status === 403 ? 'forbidden' : status === 404 ? 'not_found' : status === 400 ? 'invalid_request' : business ? 'unknown' : 'read_error'
-        throw new ApiError(kind, status, options.reference, retryAfter(response))
+        const code = /^[a-z][a-z0-9_]{0,63}$/.test(payload.error.code) ? payload.error.code : undefined
+        throw new ApiError(kind, status, options.reference, retryAfter(response), code)
       }
       if (payload.ok !== true || !Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success envelope')
       if (business && payload.request_id !== undefined && payload.request_id !== options.reference!.request_id) throw new Error('invalid receipt identity')

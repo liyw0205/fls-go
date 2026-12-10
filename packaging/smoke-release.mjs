@@ -120,7 +120,7 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{
     assert.equal(database.readUInt32BE(60),version.schema_max,'Database schema differs from binary compatibility');
     // build.json is embedded metadata, not a public route. Its bytes are
     // covered by the binary inspection and the runtime Web digest above.
-    for(const file of web.files.filter(file=>file.path==='index.html' || file.path.startsWith('assets/'))) {
+    for(const file of web.files.filter(file=>file.path==='index.html' || file.path.startsWith('assets/') || ['favicon.svg','favicon.png','FLS-ICON-LICENSE.txt'].includes(file.path))) {
       const asset=await fetch(url+'/'+(file.path==='index.html'?'':file.path),{signal:AbortSignal.timeout(3000)});assert.equal(asset.status,200);
       const data=Buffer.from(await asset.arrayBuffer());assert.equal(data.length,file.size);assert.equal(sha256(data),file.sha256,'Served Web content mismatch');
     }

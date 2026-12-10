@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -88,6 +89,60 @@ func receiptTask(t *testing.T, data []byte) (operations.Receipt, tasks.Task) {
 		t.Fatal(err)
 	}
 	return body.Data, result.Task
+}
+
+func TestCookieTaskFormSavePreservesSecretsAndOriginalRevision(t *testing.T) {
+	handler, db, _ := taskRouterTest(t, nil)
+	cookie, _, session := apiLoginTest(t, handler, "cookie")
+	headers := func(n int) map[string]string {
+		return map[string]string{
+			"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken,
+			"X-Request-ID": fmt.Sprintf("%032x", n), "Idempotency-Key": fmt.Sprintf("%032x", n),
+		}
+	}
+	body := `{"name":"Cookie form","command":"printf cookie","env":{"TOKEN":"synthetic-form-secret"}}`
+	missingCSRF := headers(701)
+	delete(missingCSRF, "X-CSRF-Token")
+	response := authRequest(t, handler, "POST", "http://example.test/api/v1/tasks", body, missingCSRF)
+	assertAuthCode(t, response, http.StatusForbidden, "csrf_failed")
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/tasks", body, headers(701))
+	assertAuthCode(t, response, http.StatusCreated, "")
+	original, task := receiptTask(t, response.Body.Bytes())
+	if task.Revision != 1 || !task.EnvSet["TOKEN"] || strings.Contains(response.Body.String(), "synthetic-form-secret") || !strings.Contains(response.Body.String(), "scheduler_pending") {
+		t.Fatal("invalid form save boundary", response.Body.String())
+	}
+	var secretBefore []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", task.ID).Scan(&secretBefore); err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]any{"name": "Edited form", "command": "printf edited", "revision": task.Revision, "enabled": false, "pinned": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "http://example.test/api/v1/tasks/" + task.ID
+	response = authRequest(t, handler, "PUT", path, string(input), headers(702))
+	assertAuthCode(t, response, http.StatusOK, "")
+	_, edited := receiptTask(t, response.Body.Bytes())
+	if edited.Revision != 2 || edited.Name != "Edited form" || edited.Enabled || !edited.Pinned || !edited.EnvSet["TOKEN"] || strings.Contains(response.Body.String(), "synthetic-form-secret") {
+		t.Fatal("invalid form update", response.Body.String())
+	}
+	var secretAfter []byte
+	if err = db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", task.ID).Scan(&secretAfter); err != nil || !bytes.Equal(secretBefore, secretAfter) {
+		t.Fatal("omitted environment must retain original ciphertext", err)
+	}
+	response = authRequest(t, handler, "PUT", path, string(input), headers(703))
+	assertAuthCode(t, response, http.StatusConflict, "stale_revision")
+	response = authRequest(t, handler, "GET", path, "", headers(704))
+	assertAuthCode(t, response, http.StatusOK, "")
+	if !strings.Contains(response.Body.String(), `"revision":2`) || strings.Contains(response.Body.String(), "synthetic-form-secret") {
+		t.Fatal("conflict changed the task or exposed secrets", response.Body.String())
+	}
+	response = authRequest(t, handler, "GET", "http://example.test/api/v1/operations/by-request/"+fmt.Sprintf("%032x", 701), "", headers(705))
+	assertAuthCode(t, response, http.StatusOK, "")
+	receipt, saved := receiptTask(t, response.Body.Bytes())
+	if receipt.ID != original.ID || saved.Revision != 1 || saved.Name != "Cookie form" || !saved.Enabled {
+		t.Fatal("original save receipt must not become the latest task", response.Body.String())
+	}
 }
 
 func TestTaskHTTPCRUDOriginalReceiptAndSecretBoundaries(t *testing.T) {

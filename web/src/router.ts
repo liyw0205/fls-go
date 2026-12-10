@@ -5,12 +5,29 @@ import SetupView from './views/SetupView.vue'
 import LoginView from './views/LoginView.vue'
 import VerifyView from './views/VerifyView.vue'
 import ServiceView from './views/ServiceView.vue'
+import TasksView from './views/TasksView.vue'
+
+function taskReturnPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  if (value === '/tasks' || value === '/tasks/new') return value
+  if (/^\/tasks\/task_[a-f0-9]{32}\/edit$/.test(value)) return value
+  if (/^\/tasks\?/.test(value)) return value
+  return null
+}
 
 export function safeReturnPath(value: unknown): string {
   if (typeof value !== 'string') return '/service'
   let url: URL
   try { url = new URL(value, 'http://panel.invalid') } catch { return '/service' }
-  if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}` || !/^(?:\/service|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}`) return '/service'
+  const taskPath = taskReturnPath(url.pathname + url.search)
+  if (taskPath) {
+    const entries = Array.from(url.searchParams.entries())
+    if (!entries.length || new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) => key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000') || key === 'enabled' && (item === 'true' || item === 'false') || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000))
+      return taskPath
+    return '/tasks'
+  }
+  if (!/^(?:\/service|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
   const entries = Array.from(url.searchParams.entries())
   if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
@@ -30,6 +47,9 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/service', name: 'service', component: ServiceView, meta: { title: '服务状态', requiresAuth: true } },
       { path: '/operations', name: 'operations', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
+      { path: '/tasks', name: 'tasks', component: TasksView, meta: { title: '任务', requiresAuth: true } },
+      { path: '/tasks/new', name: 'task-new', component: () => import('./views/TaskFormView.vue'), meta: { title: '新建任务', requiresAuth: true } },
+      { path: '/tasks/:id(task_[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
     ],
   })
   router.beforeEach(async (to, from) => {

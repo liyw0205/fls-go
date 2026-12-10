@@ -62,21 +62,23 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 			files.ServeHTTP(w, request)
 			return
 		}
-		if r.URL.Path != "/favicon.svg" && !strings.HasPrefix(r.URL.Path, "/assets/") {
+		if r.URL.Path != "/favicon.svg" && r.URL.Path != "/favicon.png" && r.URL.Path != "/FLS-ICON-LICENSE.txt" && !strings.HasPrefix(r.URL.Path, "/assets/") {
 			notFound(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/{id}"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
 	router.Get("/assets/*", static)
 	router.Head("/assets/*", static)
-	router.Get("/favicon.svg", static)
-	router.Head("/favicon.svg", static)
+	for _, path := range []string{"/favicon.svg", "/favicon.png", "/FLS-ICON-LICENSE.txt"} {
+		router.Get(path, static)
+		router.Head(path, static)
+	}
 	router.NotFound(notFound)
 	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]any{"ok": false, "error": map[string]string{"code": "method_not_allowed", "message": "Method not allowed"}})
@@ -86,17 +88,20 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/service", "/operations":
+	case "/", "/setup", "/login", "/verify", "/service", "/operations", "/tasks", "/tasks/new":
 		return true
 	}
-	if !strings.HasPrefix(path, "/operations/") {
+	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {
+		return isSPAResourceID(strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/edit"), "task_")
+	}
+	return strings.HasPrefix(path, "/operations/") && isSPAResourceID(strings.TrimPrefix(path, "/operations/"), "op_")
+}
+
+func isSPAResourceID(id, prefix string) bool {
+	if len(id) != len(prefix)+32 || !strings.HasPrefix(id, prefix) {
 		return false
 	}
-	id := strings.TrimPrefix(path, "/operations/")
-	if len(id) != 35 || !strings.HasPrefix(id, "op_") {
-		return false
-	}
-	for _, character := range id[3:] {
+	for _, character := range id[len(prefix):] {
 		if !(character >= '0' && character <= '9' || character >= 'a' && character <= 'f') {
 			return false
 		}

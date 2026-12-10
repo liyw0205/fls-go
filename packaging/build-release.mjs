@@ -10,6 +10,8 @@ function notices(root,go,modules,lock) {
   };
   const goroot=command(go,['env','GOROOT'],{cwd:root}).trim();
   const parts=['THIRD PARTY NOTICES\n\nGo standard library\n'+license(goroot)];
+  const iconLicense=join(root,'web/public/FLS-ICON-LICENSE.txt');
+  if(existsSync(iconLicense))parts.push('FLS icon\n'+readFileSync(iconLicense,'utf8'));
   for(const module of modules.filter(module=>!module.Main)) {
     parts.push(`${module.Path} ${module.Version}\n${license(module.Dir)}`);
     const bundled=join(module.Dir,'LICENSE-3RD-PARTY.md');

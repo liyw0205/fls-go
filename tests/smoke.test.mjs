@@ -138,7 +138,8 @@ test('real native health, embedded bytes and cleanup after a failed check', {ski
   await taskSmoke(binary,join(scratch,'task-runtime'),identity,web,runtimeEnv);
   assert.equal(existsSync(runtimeEnv.GOMODCACHE),false,'Fixture build used the isolated runtime module cache');
   assert.equal(existsSync(runtimeEnv.GOCACHE),false,'Fixture build used the isolated runtime build cache');
-  const badWeb={...web,files:web.files.map((file,index)=>index===0?{...file,sha256:'0'.repeat(64)}:file)};
+  assert.ok(web.files.some(file=>file.path==='index.html'));
+  const badWeb={...web,files:web.files.map(file=>file.path==='index.html'?{...file,sha256:'0'.repeat(64)}:file)};
   await assert.rejects(runtimeSmoke(binary,dataDir,identity,badWeb),/Served Web content mismatch/);
   const second=await runtimeSmoke(binary,dataDir,identity,web);assert.notEqual(second.instance_id,first.instance_id);
   const notCreated=join(scratch,'install-runtime');

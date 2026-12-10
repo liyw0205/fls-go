@@ -9,6 +9,12 @@ const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 const revision = ref(0)
+const currentView = ref<{ refresh?: () => unknown } | null>(null)
+
+function refreshPage(): void {
+  if (route.path.startsWith('/tasks')) { void currentView.value?.refresh?.(); return }
+  revision.value++
+}
 
 watch(() => session.authenticated, (authenticated, previous) => {
   if (previous && !authenticated && route.meta.requiresAuth) {
@@ -18,9 +24,9 @@ watch(() => session.authenticated, (authenticated, previous) => {
 </script>
 
 <template>
-  <AppShell v-if="session.authenticated && route.meta.requiresAuth" @refresh="revision++">
+  <AppShell v-if="session.authenticated && route.meta.requiresAuth" @refresh="refreshPage">
     <RouterView v-slot="{ Component }">
-      <component :is="Component" :key="`${route.path}:${revision}`" />
+      <component :is="Component" ref="currentView" :key="`${route.path}:${revision}`" />
     </RouterView>
   </AppShell>
   <RouterView v-else />

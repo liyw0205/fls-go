@@ -43,7 +43,7 @@ func TestHealthAndEmbeddedAssets(t *testing.T) {
 
 func TestMissingAndUnsupportedMethods(t *testing.T) {
 	handler := NewRouter("test", time.Now(), nil, nil)
-	for _, path := range []string{"/assets/missing.js", "/tasks", "/.git/config"} {
+	for _, path := range []string{"/assets/missing.js", "/tasks/missing", "/.git/config"} {
 		r := httptest.NewRecorder()
 		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
 		if r.Code != 404 {

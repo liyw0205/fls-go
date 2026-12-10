@@ -1,4 +1,4 @@
-:root { font-family: "Geist", system-ui, sans-serif; color: #202124; background: #f7f8fa; font-synthesis: none; letter-spacing: 0; font-size: 16px; }
+:root { --ui-font: "MiSans", "Geist", system-ui, sans-serif; --ui-mono: "MiSans Mono", "Geist Mono", ui-monospace, monospace; --grid-1: 4px; --grid-2: 8px; --icon-sm: 16px; --icon-md: 20px; --icon-lg: 24px; font-family: var(--ui-font); color: #202124; background: #f7f8fa; font-synthesis: none; letter-spacing: 0; font-size: 16px; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 .title-2 { font-size: 18px; line-height: 28px; font-weight: 500; }
@@ -13,7 +13,7 @@ p { text-wrap: pretty; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 h1, h2 { margin: 0; text-wrap: balance; }
 button { min-height: 44px; min-width: 88px; border: 1px solid #cfd2d8; border-radius: 4px; color: #202124; background: #fff; padding: 8px 12px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-button svg, a svg { flex-shrink: 0; }
+button svg, a svg { width: var(--icon-md); height: var(--icon-md); flex-shrink: 0; }
 button:hover:not(:disabled) { background: #ecedf0; }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid #057a65; outline-offset: 3px; }
@@ -63,7 +63,7 @@ dl { margin: 0; font-size: 14px; line-height: 20px; }
 dl > div { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 16px; padding: 12px 0; }
 dt { color: #60646c; }
 dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.mono { font-family: "Geist Mono", ui-monospace, monospace; }
+.mono { font-family: var(--ui-mono); }
 .skeleton { display: grid; gap: 16px; max-width: 480px; }
 .skeleton span { height: 20px; background: #e2e4e8; }
 @media (max-width: 760px) {

@@ -2,31 +2,102 @@
 
 简体中文 | [English](README.en.md)
 
-FLS 脚本任务管理面板的独立重构仓库。
+FLS 脚本任务管理面板的独立重构版本，采用 Go 后端与 Vue 3 + TypeScript 前端。Web 界面内嵌在程序中，运行面板无需 Node.js；用户脚本仍需相应的 Python、Node.js 等环境。
 
-使用 Go 实现后端，Vue 3 + TypeScript 实现响应式 Web 前端，前端构建产物由 Go 服务内嵌提供。
-Go 后端不替代 Python、Node.js 等用户脚本运行环境。
+## 功能
 
-## 当前状态
+- 中文响应式界面，适配桌面和手机浏览器。
+- 一次性初始化、管理员登录、Cookie 会话、TOTP 和 Telegram 验证码。
+- 任务搜索、筛选、分页、创建和编辑，支持非敏感草稿与版本冲突处理。
+- 原操作回执查询、关联作业进度、取消和未知批量作业核对。
+- SQLite 存储、环境变量加密，以及离线安装、更新和卸载。
 
-当前为开发版，可运行独立健康诊断、查询版本，且拒绝同一运行目录的重复启动。已实现 SQLite 业务表与事务迁移、迁移检查点及隔离数据库恢复、独立 AES-256-GCM 密钥、一次性本机引导、Argon2id 管理凭证、Cookie/Bearer 会话、TOTP 注册确认与登录挑战、凭证轮换、Telegram 通知验证码与持久冷却/显式重新发送，以及基础离线 user/no-start 安装、更新、卸载。通知验证须先收码确认才能启用，不能绕过已启用的 TOTP；投递失败或结果未知不生成会话。已有公开预发布，正式 Linux/Windows 部署尚未验收，保持本机监听，不应接入真实工作负载。
+当前为预发布版本，调度和脚本执行尚不可用；保存任务不表示任务已执行。执行、停止和批量管理界面尚未提供。建议使用独立目录，保留默认本机监听，不用于正式工作负载。
 
-本仓库不包含旧 FLS Android APP 的继续开发，也不直接修改旧 FLS 仓库或其运行数据。
+## 下载
 
-已提供任务创建、分页查询、修改、删除、复制、启停标记和置顶 API；任务环境加密保存，只返回存在标记，复制时按新 ID 重新加密，删除保留历史。批量启停、置顶、复制和删除由有界作业执行，支持进度、分项失败及独立取消回执。任务写入可先生成绑定规范化意图、主体、实例和期限的单次预览令牌，再与业务变更在同一事务消费。写请求使用精确意图幂等和原请求映射；重启后未完成操作与作业保留为 `unknown`，不自动再次执行，原结果不被当前资源状态替换。
+从 [GitHub Releases](https://github.com/liyw0205/fls-go/releases) 下载对应平台的归档及同一版本的 `SHA256SUMS`：
 
-中文 Web 面板已提供一次性初始化、Cookie 登录、动态码/Telegram 挑战、服务状态，以及原操作查询、取消和适用的批量作业核对。浏览器仅在内存保留认证会话摘要；业务写操作丢失响应后保留原请求引用，不会自动重发。任务管理表单、其余通知渠道、调度、脚本执行及其他业务 API 尚未实现。
+| 平台 | 归档后缀 |
+| --- | --- |
+| Linux x86_64 | `linux_amd64.tar.gz` |
+| Linux ARM64 | `linux_arm64.tar.gz` |
+| Windows x86_64 | `windows_amd64.zip` |
+| Windows ARM64 | `windows_arm64.zip`，仅完成构建验证 |
 
-非空 Cron 明确拒绝；任务保存回执标记 `scheduler_pending`，保存成功不表示已调度或执行脚本。预览仅覆盖已注册的任务写入和批量操作，不会执行任务；旧客户端不传确认令牌的兼容行为保持不变。`unknown` 批量作业可按逐项原事务回执核对，不会根据当前任务字段推断或自动重跑。
+没有 Android/Termux 原生发行包，Linux 包不能作为 Android 原生包安装。
 
-## 文档
+## 安装
 
-- [项目说明](docs/PROJECT.md)：项目定位、技术边界和当前状态。
-- [运行说明](docs/RUNNING.md)：已实现的构建、启动、健康检查、配置参数及数据库恢复。
-- `doc/`：本地重构规格、开发计划、进度和验证证据。该目录已加入 Git 忽略，不随提交或推送分发；新克隆的仓库不会带有这些材料。
+### 一键脚本（Linux）
 
-## 提交范围
+需要 `curl`、`tar`、`sha256sum`、`awk`；自动选择最新公开版本时还需要 `jq`，包括预发布。脚本只支持 Linux x86_64/ARM64 的用户模式，下载后校验 SHA256，不需要 root、不自动启动、不修改 Shell 配置；Windows 使用下方管理器安装方式。
 
-项目公共说明放在 `docs/`。开发材料只能放在 `doc/`，不得使用 `git add -f` 绕过忽略规则，也不得复制到公开 README 或发布包。
+```sh
+curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh install
+"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
+```
 
-提交信息使用中文，便于阅读变更历史。
+指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.15`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
+
+### 手动安装
+
+Linux 示例：将 `VERSION` 和 `TARGET` 改为下载的版本及本机平台。在下载目录执行，先确认校验成功，再解压安装。当前仅支持用户模式，不需要 root，不自动启动服务或修改 Shell 配置。
+
+```sh
+VERSION=0.1.0-dev.15
+TARGET=linux_amd64
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"
+cd "fls-go_${VERSION}_${TARGET}"
+./fls-goctl install --user --package-dir "$PWD" --no-start --json
+"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
+```
+
+访问 `http://127.0.0.1:5700/`，按初始化页设置管理员令牌。首次引导令牌位于数据目录的 `secrets/bootstrap.token`，仅在本机读取。默认数据目录：Linux 为 `$HOME/.local/share/fls-go`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。
+
+Windows 使用 `Get-FileHash -Algorithm SHA256` 对照 `SHA256SUMS`，解压 ZIP 并保留归档中的完整目录。在解压目录执行 `fls-goctl.exe install --user --package-dir . --no-start --json`，再从返回的 `program_dir` 运行 `fls-go.exe serve --listen 127.0.0.1:5700`。安装器不修改 Windows PATH，也不注册系统服务。
+
+## 更新
+
+先停止服务。一键更新下载更高版本、校验后调用新包管理器：
+
+```sh
+curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh update --yes
+```
+
+可以追加 `--version vVERSION` 指定版本；使用过自定义数据目录时，继续传入同一 `--data-dir`。更新后仍需手动启动。以下为手动更新方式：
+
+先停止服务，下载更高版本的归档和对应 `SHA256SUMS`，校验并解压。使用**新包中**的管理器，在安装目录之外执行；将下列路径替换为实际下载路径：
+
+```sh
+./fls-goctl update --user --archive /path/to/fls-go_VERSION_TARGET.tar.gz --checksums /path/to/SHA256SUMS --no-start --yes --json
+"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
+```
+
+更新保留数据与密钥，不支持同版本替换、降级或运行中更新。Windows 使用新包的 `fls-goctl.exe` 和 ZIP 路径。不要删除锁文件来绕过占用。
+
+## 卸载
+
+先停止服务。一键卸载无需下载发行包，默认保留全部运行数据：
+
+```sh
+curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh uninstall --yes
+```
+
+已下载脚本时直接运行 `sh fls-go-install.sh uninstall --yes`；使用过自定义数据目录时传入同一 `--data-dir`。以下为手动卸载方式：
+
+先停止服务，再从安装目录之外执行。Windows 使用解压包中的 `fls-goctl.exe`：
+
+```sh
+"$HOME/.local/bin/fls-goctl" uninstall --user --yes --json
+```
+
+卸载移除程序和注册入口，默认保留数据库、密钥与运行数据，不删除用户脚本的解释器。当前不支持 `--purge-data`。
+
+## 更多说明
+
+- [运行与配置](docs/RUNNING.md)：源码构建、认证、数据恢复和 API。
+- [项目说明](docs/PROJECT.md)：项目定位与功能边界。
+
+本项目不自动导入旧 FLS 数据，也不修改旧 FLS 仓库或 Android APP。
