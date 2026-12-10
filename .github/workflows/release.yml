@@ -89,6 +89,8 @@ jobs:
         run: npm --prefix web audit --audit-level=low
       - name: Workflow and publication boundaries
         run: node --test tests/workflows.test.mjs tests/release.test.mjs tests/publisher.test.mjs tests/smoke.test.mjs tests/installer.test.mjs
+      - name: Isolated Linux root PATH regression
+        run: sudo env FLS_REQUIRE_ROOT_PATH_TEST=1 "$(command -v node)" --test --test-name-pattern "Linux root prefers" tests/installer.test.mjs
   build-web:
     needs:
       - validate-tag

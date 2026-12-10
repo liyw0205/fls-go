@@ -111,6 +111,9 @@ jobs:
         run: node --test tests/smoke.test.mjs tests/release.test.mjs tests/publisher.test.mjs
         env:
           FLS_NATIVE_SMOKE_TESTS: "1"
+      - name: Isolated Linux root PATH regression
+        if: matrix.target == 'linux_amd64'
+        run: sudo env FLS_REQUIRE_ROOT_PATH_TEST=1 "$(command -v node)" --test --test-name-pattern "Linux root prefers" tests/installer.test.mjs
       - name: Release packaging integration
         if: matrix.target == 'linux_amd64'
         run: node --test tests/release.test.mjs

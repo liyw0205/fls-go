@@ -167,7 +167,10 @@ linux('Linux user PATH fallback is safe, effective and idempotent in new shells'
 });
 
 linux('Linux root prefers a writable /usr/local/bin and configures it when absent from PATH', t => {
-  try { accessSync('/usr/local/bin', constants.W_OK); } catch { t.skip('No writable /usr/local/bin on this host'); return; }
+  try { accessSync('/usr/local/bin', constants.W_OK); } catch (error) {
+    if (process.env.FLS_REQUIRE_ROOT_PATH_TEST === '1') throw error;
+    t.skip('No writable /usr/local/bin on this host'); return;
+  }
   const f = fixture(t);f.env.FAKE_UID = '0';
   f.env.PATH = f.env.PATH.split(':').filter(path => path !== '/usr/local/bin').join(':');
   const result = f.run('install', '--version', '0.1.0-dev.15');

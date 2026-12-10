@@ -67,6 +67,9 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   assert.ok(web.includes('typecheck') && web.includes('run test') && web.includes('audit'));
   const go=command(ci.jobs.go);for(const gate of ['go test -count=1','go vet','go test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(go.includes(gate),'Missing '+gate);
   assert.ok(web.includes('tests/installer.test.mjs'),'Linux installer tests must run in CI');
+  const root=steps(ci.jobs.go).find(step=>step.name==='Isolated Linux root PATH regression');
+  assert.equal(root?.if,"matrix.target == 'linux_amd64'");
+  assert.ok(root.run.includes('sudo env FLS_REQUIRE_ROOT_PATH_TEST=1') && root.run.includes('--test-name-pattern "Linux root prefers"'));
   assert.ok(steps(ci.jobs.go).some(step=>step.with?.name==='web-dist' && step.with.path==='web/dist'));
   assert.ok(!JSON.stringify(ci).includes('publish-release.mjs'));
 });
@@ -74,6 +77,7 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{
   const release=load('release');audit(release,true);
   assert.ok(command(release.jobs['quality-web']).includes('tests/installer.test.mjs'),'Linux installer tests must run before publication');
+  assert.ok(command(release.jobs['quality-web']).includes('sudo env FLS_REQUIRE_ROOT_PATH_TEST=1'),'Root PATH regression must not be skipped by an unprivileged runner');
   assert.deepEqual(release.on.push.tags,['v*']);assert.equal(release.on.workflow_dispatch.inputs.dry_run.default,true);assert.equal(release.concurrency['cancel-in-progress'],false);
   const expected={
     'quality-web':['validate-tag'],'build-web':['validate-tag','quality-web'],
