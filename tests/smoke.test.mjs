@@ -1,16 +1,58 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, copyFileSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, rmSync, existsSync, mkdirSync, copyFileSync, writeFileSync, chmodSync, symlinkSync, statSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, command, goTool, jsonFile, webSnapshot, assertSchemaUpgrade, schemaCompatibility } from '../packaging/release-common.mjs';
-import { assertNative, nativePlatform, runtimeSmoke, runJSON } from '../packaging/smoke-release.mjs';
+import { assertNative, nativePlatform, runtimeSmoke, runJSON, withSmokeScratch } from '../packaging/smoke-release.mjs';
 import { assertNativeHost, collectNativeHost, inspectHostExecutable } from '../packaging/native-host.mjs';
 import { nativeHostFixture } from './fixtures/native-host.mjs';
 import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 import { operationSmoke } from '../packaging/operation-smoke.mjs';
 import { taskSmoke } from '../packaging/task-smoke.mjs';
+
+test('release scratch cleanup removes read-only directories and preserves the original failure',async()=>{
+  let scratch,cache,nested;
+  const failure=new Error('synthetic lifecycle assertion failed');
+  try {
+    await assert.rejects(withSmokeScratch(async root=>{
+      scratch=root;cache=join(root,'go/pkg/mod/module@v1');nested=join(cache,'nested');
+      mkdirSync(nested,{recursive:true});writeFileSync(join(nested,'source.go'),'synthetic source');
+      chmodSync(nested,0o500);chmodSync(cache,0o555);
+      throw failure;
+    }),error=>error===failure);
+    assert.equal(existsSync(scratch),false,'Read-only fixture remained after cleanup');
+  } finally {
+    if(scratch && existsSync(scratch)) {
+      chmodSync(cache,0o700);chmodSync(nested,0o700);rmSync(scratch,{recursive:true,force:true});
+    }
+  }
+});
+
+test('release scratch cleanup returns successful results without touching linked directories',{skip:process.platform==='win32'},async t=>{
+  const outside=mkdtempSync(join(tmpdir(),'fls-smoke-link-target-'));t.after(()=>{chmodSync(outside,0o700);rmSync(outside,{recursive:true,force:true});});
+  const path=join(outside,'retained');writeFileSync(path,'retained');chmodSync(outside,0o500);
+  const mode=statSync(outside).mode;let scratch;
+  const result=await withSmokeScratch(async root=>{scratch=root;symlinkSync(outside,join(root,'linked'),'dir');return {result:'passed'};});
+  assert.deepEqual(result,{result:'passed'});assert.equal(existsSync(scratch),false);
+  assert.equal(statSync(outside).mode,mode);assert.equal(existsSync(path),true);
+});
+
+test('release scratch cleanup never hides either error or returns success after cleanup fails',async t=>{
+  const remove=rmSync;const cleanup=new Error('synthetic scratch removal failure');const failure=new Error('synthetic lifecycle failure');const roots=[];
+  t.mock.method(fs,'rmSync',()=>{throw cleanup;});syncBuiltinESMExports();
+  try {
+    for(const failed of [true,false]) {
+      await assert.rejects(withSmokeScratch(async root=>{roots.push(root);if(failed)throw failure;return 'passed';}),error=>{
+        if(!failed)return error===cleanup;
+        assert.ok(error instanceof AggregateError);assert.deepEqual(error.errors,[failure,cleanup]);assert.equal(error.cause,failure);
+        assert.ok(error.message.includes(failure.message));assert.ok(error.message.includes(cleanup.message));return true;
+      });
+    }
+  } finally {t.mock.restoreAll();syncBuiltinESMExports();for(const root of roots)remove(root,{recursive:true,force:true});}
+});
 
 test('lifecycle JSON failures retain bounded diagnostics without echoing unknown stdout',()=>{
   assert.throws(()=>runJSON(process.execPath,['-e',`process.stdout.write(JSON.stringify({error:'synthetic archive validation failed'}));process.exit(3)`],process.env),/synthetic archive validation failed/);
@@ -91,7 +133,11 @@ test('real native health, embedded bytes and cleanup after a failed check', {ski
   const dataDir=join(scratch,'runtime');
   const first=await runtimeSmoke(binary,dataDir,identity,web);assert.equal(first.version.platform,nativePlatform());
   await operationSmoke(binary,join(scratch,'operation-runtime'),identity,web);
-  await taskSmoke(binary,join(scratch,'task-runtime'),identity,web);
+  const home=join(scratch,'isolated-task-home');mkdirSync(home);
+  const runtimeEnv={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),GOPATH:join(home,'go'),GOMODCACHE:join(home,'go/pkg/mod'),GOCACHE:join(home,'go-build'),GOPROXY:'off',GOSUMDB:'off'};
+  await taskSmoke(binary,join(scratch,'task-runtime'),identity,web,runtimeEnv);
+  assert.equal(existsSync(runtimeEnv.GOMODCACHE),false,'Fixture build used the isolated runtime module cache');
+  assert.equal(existsSync(runtimeEnv.GOCACHE),false,'Fixture build used the isolated runtime build cache');
   const badWeb={...web,files:web.files.map((file,index)=>index===0?{...file,sha256:'0'.repeat(64)}:file)};
   await assert.rejects(runtimeSmoke(binary,dataDir,identity,badWeb),/Served Web content mismatch/);
   const second=await runtimeSmoke(binary,dataDir,identity,web);assert.notEqual(second.instance_id,first.instance_id);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from 'node:fs';
 import { join, resolve, relative, sep, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -16,6 +16,26 @@ import { operationSmoke } from './operation-smoke.mjs';
 import { taskSmoke } from './task-smoke.mjs';
 
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
+function restoreScratchPermissions(path) {
+  const stat=lstatSync(path);
+  if(!stat.isDirectory())return;
+  // Go module caches are read-only; never follow links outside this fixture.
+  if((stat.mode&0o700)!==0o700)chmodSync(path,(stat.mode&0o777)|0o700);
+  for(const name of readdirSync(path))restoreScratchPermissions(join(path,name));
+}
+export async function withSmokeScratch(inspect) {
+  const scratch=mkdtempSync(join(tmpdir(),'fls-release-smoke-'));
+  let failed=false,failure;
+  try {return await inspect(scratch);}
+  catch(error){failed=true;failure=error;throw error;}
+  finally {
+    try {restoreScratchPermissions(scratch);rmSync(scratch,{recursive:true,force:true});}
+    catch(error) {
+      if(failed)throw new AggregateError([failure,error],`Release smoke failed: ${failure?.message??failure}; isolated scratch cleanup also failed: ${error.message}`,{cause:failure});
+      throw error;
+    }
+  }
+}
 export function assertNative(target) {
   assert.equal(target.goos+'_'+target.goarch,nativePlatform(),'Native smoke requires the actual target host');
   assert.ok(target.native_smoke,'This target has no native smoke runner');
@@ -199,8 +219,7 @@ export async function smokeRelease(root,options) {
   const target=identity.selected.find(target=>target.id===options.target);assert.ok(target,'Smoke target is not selected');const host=assertNative(target);
   const go=goTool(root,identity.toolchains.go);const archive=resolve(root,options.archive);
   const digest=sha256(readRegular(archive));const {web,manifest}=validatePackage(root,archive,identity,target,go);
-  const scratch=mkdtempSync(join(tmpdir(),'fls-release-smoke-'));
-  try {
+  return withSmokeScratch(async scratch=>{
     const home=join(scratch,'home');mkdirSync(home);
     const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_CONFIG_HOME:join(home,'.config'),XDG_STATE_HOME:join(home,'.local/state'),XDG_CACHE_HOME:join(home,'.cache'),XDG_BIN_HOME:join(home,'.local/bin')};
     mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
@@ -231,7 +250,7 @@ export async function smokeRelease(root,options) {
     const report={format_version:1,target:target.id,tag:identity.tag,commit:identity.commit,archive_sha256:digest,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:host,schema_upgrade:schemaUpgrade,update_fixture:{version:next.version,commit:next.commit,archive_sha256:sha256(readRegular(candidate.archive))}};
     const reports=releaseDirectory(root,options.reports??'dist/smoke-reports',true);mkdirSync(reports,{recursive:true});
     writeExclusive(join(reports,target.id+'.json'),JSON.stringify(report,null,2)+'\n');return report;
-  } finally {rmSync(scratch,{recursive:true,force:true});}
+  });
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/smoke-release.mjs')) {
   try {const {values}=parseArgs({options:{tag:{type:'string'},commit:{type:'string'},target:{type:'string'},archive:{type:'string'},reports:{type:'string'}},allowPositionals:false});console.log(JSON.stringify(await smokeRelease(ROOT,values),null,2));}

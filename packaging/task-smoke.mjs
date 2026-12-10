@@ -59,7 +59,7 @@ export async function taskSmoke(binary,dataDir,identity,web,env=process.env) {
       return {task_id:task.id,revision:4,copy_id:copy.result.task.id};
     }});
     const source=initial.operation_receipts;
-    const build=spawnSync(goTool(ROOT,jsonFile(join(ROOT,'packaging/toolchains.json')).go),['build','-trimpath','-o',fixture,'./packaging/task-fixture'],{cwd:ROOT,encoding:'utf8',env,timeout:120000});assert.equal(build.status,0,build.stderr||build.error?.message);
+    const build=spawnSync(goTool(ROOT,jsonFile(join(ROOT,'packaging/toolchains.json')).go),['build','-trimpath','-o',fixture,'./packaging/task-fixture'],{cwd:ROOT,encoding:'utf8',timeout:120000});assert.equal(build.status,0,build.stderr||build.error?.message);
     const seed=spawnSync(fixture,[],{input:JSON.stringify({data_dir:dataDir,task_id:source.task_id,revision:source.revision}),encoding:'utf8',env,timeout:10000});assert.equal(seed.status,0,'Synthetic interrupted job seed failed');const evidence=JSON.parse(seed.stdout);
     let snapshot;
     const inspect=async url=>{
