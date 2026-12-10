@@ -575,11 +575,9 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
             <div><dt>环境变量</dt><dd>{{ Object.keys(source.env_set).length }} 项保留</dd></div>
             <div><dt>Cron</dt><dd>暂无调度</dd></div>
           </dl>
-          
         </section>
         <section v-if="stale" class="conflict" role="alert" aria-labelledby="conflict-title">
           <h2 id="conflict-title" class="title-3"><ShieldAlert :size="20" aria-hidden="true" />服务端版本已变化</h2>
-          
           <p class="body-6">当前服务端修订：{{ server?.revision ?? '尚未读取' }}</p>
           <button v-if="!server" type="button" class="button-sm" :disabled="loading" @click="refreshConflict">读取服务端版本</button>
           <div v-else class="conflict-actions"><button type="button" class="button-sm" @click="continueFromServer">保留草稿并以新版本继续编辑</button><button type="button" class="button-sm" @click="adoptServer">采用服务端版本</button></div>
