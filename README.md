@@ -22,23 +22,26 @@ FLS 脚本任务管理面板的独立重构版本，采用 Go 后端与 Vue 3 + 
 | --- | --- |
 | Linux x86_64 | `linux_amd64.tar.gz` |
 | Linux ARM64 | `linux_arm64.tar.gz` |
+| Termux ARM64 | `termux_arm64.tar.gz`，实验性原生 Android 包 |
 | Windows x86_64 | `windows_amd64.zip` |
 | Windows ARM64 | `windows_arm64.zip`，仅完成构建验证 |
 
-没有 Android/Termux 原生发行包，Linux 包不能作为 Android 原生包安装。
+Termux 使用原生 Android 包，不能安装 Linux 包；proot 内使用对应 Linux 包。Termux 与 Windows ARM64 尚不作为正式部署承诺。
 
 ## 安装
 
-### 一键脚本（Linux）
+### 一键脚本（Linux / Termux）
 
-需要 `curl`、`tar`、`sha256sum`、`awk`；自动选择最新公开版本时还需要 `jq`，包括预发布。脚本只支持 Linux x86_64/ARM64 的用户模式，下载后校验 SHA256，不需要 root、不自动启动、不修改 Shell 配置；Windows 使用下方管理器安装方式。
+支持 Linux x86_64/ARM64 与 Termux ARM64。脚本自动检测并安装缺失的 `curl`、`tar`、`gzip`、`sha256sum`、`awk`、`jq` 及 HTTPS 证书，支持 Termux `pkg` 和 Linux 常见包管理器；Linux 安装依赖时需要 root 或 `sudo`，依赖齐全时普通用户即可运行。不指定版本时安装最新公开版本，包括预发布；归档通过 SHA256 校验后才安装，不自动启动。
+
+程序名为 `fls-go`。Linux root 优先安装入口到可写的 `/usr/local/bin`，普通用户使用可写的用户 PATH 目录，找不到时使用 `$HOME/.local/bin` 并为新 Shell 补充 PATH；Termux 使用 `$PREFIX/bin`。默认数据目录为 `$HOME/fls-data`，更新保留原安装记录的目录，不自动迁移旧数据。
 
 ```sh
 curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh install
-"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
+fls-go serve --listen 127.0.0.1:5700
 ```
 
-指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.15`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
+首次下载需要可用的 `curl`；也可从仓库下载脚本后执行，脚本会补齐运行依赖。脚本提示已补充 PATH 时，在当前终端执行它输出的 `export PATH=...`，或打开新终端后启动。指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.15`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
 
 ### 手动安装
 
@@ -54,7 +57,7 @@ cd "fls-go_${VERSION}_${TARGET}"
 "$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
 ```
 
-访问 `http://127.0.0.1:5700/`，按初始化页设置管理员令牌。首次引导令牌位于数据目录的 `secrets/bootstrap.token`，仅在本机读取。默认数据目录：Linux 为 `$HOME/.local/share/fls-go`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。
+访问 `http://127.0.0.1:5700/`，按初始化页设置管理员令牌。首次引导令牌位于数据目录的 `secrets/bootstrap.token`，仅在本机读取。默认数据目录：Linux/Termux 为 `$HOME/fls-data`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。
 
 Windows 使用 `Get-FileHash -Algorithm SHA256` 对照 `SHA256SUMS`，解压 ZIP 并保留归档中的完整目录。在解压目录执行 `fls-goctl.exe install --user --package-dir . --no-start --json`，再从返回的 `program_dir` 运行 `fls-go.exe serve --listen 127.0.0.1:5700`。安装器不修改 Windows PATH，也不注册系统服务。
 
@@ -66,7 +69,7 @@ Windows 使用 `Get-FileHash -Algorithm SHA256` 对照 `SHA256SUMS`，解压 ZIP
 curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh update --yes
 ```
 
-可以追加 `--version vVERSION` 指定版本；使用过自定义数据目录时，继续传入同一 `--data-dir`。更新后仍需手动启动。以下为手动更新方式：
+不指定版本时更新到最新公开版本，也可追加 `--version vVERSION`。已有安装的入口与数据目录自动保留；传入 `--data-dir` 时必须与原记录一致。更新后仍需手动启动。以下为手动更新方式：
 
 先停止服务，下载更高版本的归档和对应 `SHA256SUMS`，校验并解压。使用**新包中**的管理器，在安装目录之外执行；将下列路径替换为实际下载路径：
 

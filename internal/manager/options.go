@@ -96,17 +96,31 @@ func DefaultPaths() (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	if runtime.GOOS == "windows" {
-		local := os.Getenv("LOCALAPPDATA")
+	return defaultPaths(runtime.GOOS, home, os.Getenv("LOCALAPPDATA"), os.Getenv("PREFIX"), os.Getenv("FLS_GO_BIN_DIR"))
+}
+func defaultPaths(goos, home, local, prefix, bin string) (Paths, error) {
+	if goos == "windows" {
 		if local == "" {
 			return Paths{}, errors.New("LOCALAPPDATA is not set")
 		}
 		return Paths{Root: filepath.Join(local, "Programs", "fls-go"), Data: filepath.Join(local, "fls-go"), Home: home}, nil
 	}
-	if runtime.GOOS != "linux" {
-		return Paths{}, fail(4, "unsupported", "native offline release packages are available only for Linux and Windows")
+	if goos != "linux" && goos != "android" {
+		return Paths{}, fail(4, "unsupported", "native packages are available for Linux, Windows and Termux")
 	}
-	return Paths{Root: filepath.Join(home, ".local", "lib", "fls-go"), Data: filepath.Join(home, ".local", "share", "fls-go"), Bin: filepath.Join(home, ".local", "bin"), Home: home}, nil
+	if goos == "android" && !filepath.IsAbs(prefix) {
+		return Paths{}, fail(4, "unsupported", "Termux requires an absolute PREFIX")
+	}
+	if bin == "" {
+		bin = filepath.Join(home, ".local", "bin")
+		if goos == "android" {
+			bin = filepath.Join(prefix, "bin")
+		}
+	}
+	if !filepath.IsAbs(bin) {
+		return Paths{}, errors.New("FLS_GO_BIN_DIR must be an absolute path")
+	}
+	return Paths{Root: filepath.Join(home, ".local", "lib", "fls-go"), Data: filepath.Join(home, "fls-data"), Bin: bin, Home: home}, nil
 }
 func safePath(path string) (string, error) {
 	if path == "" {

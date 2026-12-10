@@ -22,23 +22,26 @@ Download the archive for your platform and the matching `SHA256SUMS` from [GitHu
 | --- | --- |
 | Linux x86_64 | `linux_amd64.tar.gz` |
 | Linux ARM64 | `linux_arm64.tar.gz` |
+| Termux ARM64 | `termux_arm64.tar.gz`, experimental native Android package |
 | Windows x86_64 | `windows_amd64.zip` |
 | Windows ARM64 | `windows_arm64.zip`, build validation only |
 
-There is no native Android/Termux release. Linux archives cannot be installed as native Android packages.
+Termux requires the native Android archive, not a Linux archive. Use Linux archives inside proot. Termux and Windows ARM64 are not yet supported production deployments.
 
 ## Install
 
-### One-command Script (Linux)
+### One-command Script (Linux / Termux)
 
-Requires `curl`, `tar`, `sha256sum`, and `awk`; selecting the latest public release also requires `jq` and includes prereleases. The script supports per-user Linux x86_64/ARM64 installations only. It verifies SHA256 before running the manager, needs no root, does not start the service, and does not modify shell configuration. Use the manual manager instructions below on Windows.
+Supports Linux x86_64/ARM64 and Termux ARM64. Missing `curl`, `tar`, `gzip`, `sha256sum`, `awk`, `jq`, and HTTPS certificates are installed automatically using Termux `pkg` or common Linux package managers. Linux dependency installation requires root or `sudo`; otherwise an ordinary user can run the script. Omitting the version selects the latest public release, including prereleases. Archives are SHA256-verified before installation. The service stays stopped.
+
+The executable is named `fls-go`. Linux root prefers writable `/usr/local/bin`; ordinary users use a writable user PATH directory, falling back to `$HOME/.local/bin` with shell PATH configuration. Termux uses `$PREFIX/bin`. New installations store data in `$HOME/fls-data`; updates retain recorded paths and never silently move old data.
 
 ```sh
 curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh install
-"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
+fls-go serve --listen 127.0.0.1:5700
 ```
 
-Use `sh fls-go-install.sh install --version v0.1.0-dev.15` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
+The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.15` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
 
 ### Manual Installation
 
@@ -54,7 +57,7 @@ cd "fls-go_${VERSION}_${TARGET}"
 "$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
 ```
 
-Open `http://127.0.0.1:5700/` and set an admin token on the setup page. Read the one-time bootstrap token locally from `secrets/bootstrap.token` under the data directory. The default data directory is `$HOME/.local/share/fls-go` on Linux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory.
+Open `http://127.0.0.1:5700/` and set an admin token on the setup page. Read the one-time bootstrap token locally from `secrets/bootstrap.token` under the data directory. The default data directory is `$HOME/fls-data` on Linux/Termux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory.
 
 On Windows, compare `Get-FileHash -Algorithm SHA256` with `SHA256SUMS`, then extract the ZIP without renaming its root directory. Run `fls-goctl.exe install --user --package-dir . --no-start --json` inside that directory. Run `fls-go.exe serve --listen 127.0.0.1:5700` from the returned `program_dir`. The installer does not modify Windows PATH or register a system service.
 
@@ -66,7 +69,7 @@ Stop the service first. This command downloads and verifies a higher version, th
 curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh && sh fls-go-install.sh update --yes
 ```
 
-Add `--version vVERSION` to select a release. Pass the same `--data-dir` if installation used a custom data directory. Start the service manually after updating. For manual updates:
+Omitting the version updates to the latest public release; add `--version vVERSION` to select a release. Existing entrypoints and data paths are retained automatically. An explicit `--data-dir` must match the recorded path. Start the service manually after updating. For manual updates:
 
 Stop the service, download a higher version and its matching `SHA256SUMS`, then verify and extract the archive. Run the manager from the **new package**, outside the installed program directory, replacing the paths below with your downloaded files:
 

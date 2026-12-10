@@ -22,7 +22,7 @@ const (
 	MaxEntries  = 32
 )
 
-var rootPattern = regexp.MustCompile(`^fls-go_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?_(linux|windows)_(amd64|arm64)$`)
+var rootPattern = regexp.MustCompile(`^fls-go_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?_((linux|windows)_(amd64|arm64)|termux_arm64)$`)
 
 type Entry struct {
 	Data []byte

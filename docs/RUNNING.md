@@ -13,7 +13,7 @@ go build -trimpath -o bin/fls-go ./cmd/fls-go
 go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 ```
 
-构建后的程序运行不需要 Node.js。Windows 输出文件使用 `.exe` 后缀。当前没有 Termux 原生发行包；Android 工具链或运行检查不能代替 Linux、Windows 的独立部署验收。
+构建后的程序运行不需要 Node.js。Windows 输出文件使用 `.exe` 后缀。Termux ARM64 提供实验性原生 Android 发行包；Android 工具链或运行检查不能代替 Linux、Windows 的独立部署验收。
 
 归档原生检查同时核对宿主内核、CPU 和 Node 的 ELF/PE 文件头，不只信任平台标签。Linux 检查要求可读取内核/proc 证据、常规 Linux 加载器且进程未被跟踪；Windows 检查要求系统 Windows PowerShell 和可用的只读 CIM 查询。成功报告含 `native_host`，缺少或矛盾的宿主证据会阻止核验和发布。这些检查不是签名或可信宿主证明。
 
@@ -95,7 +95,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 | 参数 | 环境变量 | 默认值 |
 | --- | --- | --- |
 | `--listen` | `FLS_GO_LISTEN` | `127.0.0.1:5700` |
-| `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Android 为 `$HOME/.local/share/fls-go`；Windows 为 `%LOCALAPPDATA%\fls-go` |
+| `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Termux 为 `$HOME/fls-data`；Windows 为 `%LOCALAPPDATA%\fls-go`；已管理实例使用绑定的原目录 |
 
 端口 0 用于自动分配隔离测试端口，实际地址输出到服务日志。对外监听必须显式指定地址；当前认证链尚未完整，不应开放公网。
 
@@ -103,7 +103,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 
 ## 基础离线管理
 
-仅支持 Linux/Windows 匹配平台的离线包、user 模式和停止状态，默认 no-start。在线 `--repo`、system 模式、服务管理、运行中协调及 `--purge-data` 返回不支持。原生 Android 不能安装 Linux ELF；当前没有 Termux 发行包。
+支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。在线 `--repo`、system 模式、服务管理、运行中协调及 `--purge-data` 返回不支持。一键脚本负责在线下载、依赖安装与 PATH 配置，管理器仍为离线事务操作。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
 
 先从确认的来源取得同一发行的完整包及 SHA256SUMS。解包目录必须保留 `fls-go_VERSION_TARGET` 名称，含双程序、manifest、使用说明和第三方许可说明。包内自证与 SHA256SUMS 是完整性校验，不是可信签名。
 
@@ -113,7 +113,7 @@ fls-goctl update --user --archive /path/to/fls-go_VERSION_TARGET.tar.gz --checks
 fls-goctl uninstall --user --yes --json
 ```
 
-示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。Windows 使用 `.exe` 和 `.zip`；更新、卸载须从安装根外执行已核验的 `fls-goctl.exe`，当前不会覆盖活动自身 exe，也不安装 SCM 服务或修改 PATH。Unix 安装器创建 `$HOME/.local/bin/fls-go` 和 `fls-goctl` 入口，不修改 Shell 配置。
+示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。Windows 使用 `.exe` 和 `.zip`；更新、卸载须从安装根外执行已核验的 `fls-goctl.exe`，当前不会覆盖活动自身 exe，也不安装 SCM 服务或修改 PATH。Linux 管理器默认入口为 `$HOME/.local/bin`，Termux 为 `$PREFIX/bin`；脚本可按权限选择 Linux PATH 目录，通过 `FLS_GO_BIN_DIR` 传给管理器。旧安装自动保留入口及数据绑定，不静默更改数据目录。一键脚本仅在需要时为新 Shell 幂等补充 PATH，不自动启动服务。
 
 程序位于 Linux `$HOME/.local/lib/fls-go/current` 或 Windows `%LOCALAPPDATA%\Programs\fls-go\current`；JSON 的 `program_dir`、`data_dir` 返回准确位置。数据根与程序根不得重叠；安装只接受空数据根或此安装之前保留的归属目录，不导入旧实例。安装后直接运行 `program_dir` 中的服务或 Unix 入口：
 

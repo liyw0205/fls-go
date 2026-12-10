@@ -4,10 +4,26 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"fls-go/internal/platform"
 )
+
+func TestDefaultDataDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", home)
+	expected := filepath.Join(home, "fls-data")
+	if runtime.GOOS == "windows" {
+		expected = filepath.Join(home, "fls-go")
+	}
+	directory, err := DefaultDataDir()
+	if err != nil || directory != expected {
+		t.Fatal(directory, err)
+	}
+}
 
 func TestConfigPrecedence(t *testing.T) {
 	root := t.TempDir()

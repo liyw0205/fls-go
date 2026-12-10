@@ -128,6 +128,12 @@ func buildFixtures(t *testing.T) fixtures {
 	host := "linux_" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
 		host = "windows_" + runtime.GOARCH
+	} else if runtime.GOOS == "android" {
+		host = "android_" + runtime.GOARCH
+	}
+	packageID := host
+	if host == "android_arm64" {
+		packageID = "termux_arm64"
 	}
 	parts := strings.Split(host, "_")
 	env := []string{"GOOS=" + parts[0], "GOARCH=" + parts[1], "CGO_ENABLED=0", "GOWORK=off"}
@@ -152,9 +158,9 @@ func buildFixtures(t *testing.T) fixtures {
 		for name, data := range map[string][]byte{"build.json": metadata, "index.html": []byte("<html>synthetic</html>"), "assets/app.js": []byte("console.log('synthetic')"), "assets/app.css": []byte("body{color:black}")} {
 			writeTestFile(t, filepath.Join(source, "web/dist", name), data, 0600)
 		}
-		archive := releasearchive.Archive{Root: "fls-go_" + version + "_" + host, Files: make(map[string]releasearchive.Entry)}
+		archive := releasearchive.Archive{Root: "fls-go_" + version + "_" + packageID, Files: make(map[string]releasearchive.Entry)}
 		manifest := Manifest{Format: 1, Tag: "v" + version, Version: version, Commit: commit, Channel: "dev", BuildTime: "2026-12-09T00:00:00Z", Files: make(map[string]File)}
-		manifest.Platform.ID = host
+		manifest.Platform.ID = packageID
 		manifest.Platform.OS = parts[0]
 		manifest.Platform.Arch = parts[1]
 		manifest.Schema.Min = schema.Current().Min
@@ -431,6 +437,9 @@ func TestOfflineLifecycle(t *testing.T) {
 		m := testManager(t, f)
 		bad := install
 		m.Host = "android_arm64"
+		if m.Host == f.host {
+			m.Host = "linux_arm64"
+		}
 		apply(t, m, bad, 4)
 		m.Host = f.host
 		original, err := os.ReadFile(f.sums)

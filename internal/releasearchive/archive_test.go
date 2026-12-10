@@ -53,6 +53,25 @@ func TestRoundTripAndDeterminism(t *testing.T) {
 	}
 }
 
+func TestTermuxArchiveIdentity(t *testing.T) {
+	archive := fixture(false)
+	archive.Root = "fls-go_0.1.0-dev.1_termux_arm64"
+	var buffer bytes.Buffer
+	if err := Write(&buffer, archive, "tar.gz", 1796774400); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Read(bytes.NewReader(buffer.Bytes()), "tar.gz")
+	if err != nil || !reflect.DeepEqual(parsed, archive) {
+		t.Fatal(parsed, err)
+	}
+	for _, root := range []string{"fls-go_0.1.0-dev.1_android_arm64", "fls-go_0.1.0-dev.1_termux_amd64", "fls-go_0.1.0-dev.1_termux_arm"} {
+		archive.Root = root
+		if err := Write(&bytes.Buffer{}, archive, "tar.gz", 1796774400); err == nil {
+			t.Fatal("accepted unsupported Android root", root)
+		}
+	}
+}
+
 func TestWriteRejectsMissingForbiddenAndPermissions(t *testing.T) {
 	for _, kind := range []string{"missing", "doc", "mode", "empty", "root", "format"} {
 		t.Run(kind, func(t *testing.T) {

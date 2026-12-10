@@ -51,7 +51,49 @@ func New() (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{Paths: paths, Host: runtime.GOOS + "_" + runtime.GOARCH}, nil
+	host := runtime.GOOS + "_" + runtime.GOARCH
+	paths, err = installedPaths(paths, host, os.Getenv("FLS_GO_BIN_DIR") != "")
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{Paths: paths, Host: host}, nil
+}
+
+// Existing entry paths are an installation binding, not a new default.
+func installedPaths(paths Paths, host string, explicitBin bool) (Paths, error) {
+	if _, err := safePath(paths.Root); err != nil {
+		return Paths{}, err
+	}
+	if _, err := os.Lstat(paths.Root); errors.Is(err, os.ErrNotExist) {
+		return paths, nil
+	} else if err != nil {
+		return Paths{}, err
+	}
+	data, err := readFile(filepath.Join(paths.Root, "installation.json"), 1<<20)
+	if err != nil {
+		return Paths{}, err
+	}
+	var saved Installation
+	if err := json.Unmarshal(data, &saved); err != nil {
+		return Paths{}, err
+	}
+	if !explicitBin {
+		paths.Bin = saved.Bin
+	}
+	if paths.Bin != "" {
+		if !filepath.IsAbs(paths.Bin) {
+			return Paths{}, errors.New("installed bin_dir must be absolute")
+		}
+		if _, err := safePath(paths.Bin); err != nil {
+			return Paths{}, err
+		}
+	} else if !strings.HasPrefix(host, "windows_") {
+		return Paths{}, errors.New("installed bin_dir is missing")
+	}
+	if _, err := readInstallation(paths.Root, host, paths.Bin); err != nil {
+		return Paths{}, err
+	}
+	return paths, nil
 }
 func randomID() (string, error) {
 	data := make([]byte, 16)

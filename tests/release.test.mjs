@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, renameSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, basename } from 'node:path';
+import { join, resolve, basename, dirname } from 'node:path';
 import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs, npmCLI } from '../packaging/release-common.mjs';
 import { buildRelease } from '../packaging/build-release.mjs';
 import { verifyRelease, SMOKE_CHECKS } from '../packaging/verify-release.mjs';
@@ -47,9 +48,9 @@ test('strict Tag grammar and channel selection',()=>{
   for(const tag of ['v0.1.0','v0.1.0-dev.1','v12.34.56-rc.7'])assert.equal(parseTag(tag).version,tag.slice(1));
   for(const tag of ['',null,'0.1.0','v01.1.0','v1.01.0','v1.0.01','v1.0.0-dev.0','v1.0.0-dev.01','v1.0.0-beta.1','v1.0.0+sha','v1.0.0\n','v1.0.0;id'])assert.throws(()=>parseTag(tag));
   const matrix=jsonFile(join(ROOT,'packaging/platforms.json'));
-  assert.equal(releaseTargets(platformMatrix(matrix),'dev').length,4);
+  assert.equal(releaseTargets(platformMatrix(matrix),'dev').length,5);
   assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
-  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[4].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false]) {
+  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[5].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[4].cgo=1,m=>m.targets[4].native_smoke=true,m=>m.targets[4].enabled=false,m=>m.targets[4].status='smoke_tested']) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
   }
 });
@@ -107,7 +108,7 @@ test('workflow outputs preserve multiline values without allowing command-file i
   } finally {if(previous===undefined)delete process.env.GITHUB_OUTPUT;else process.env.GITHUB_OUTPUT=previous;}
 });
 
-test('four actual core archives reuse one Web build and reject incorrect inputs', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
+test('five actual archives including native Termux reuse one Web build and reject incorrect inputs', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
   const f=fixture(process.env.FLS_RELEASE_TEST_ROOT??tmpdir());
   t.after(()=>{if(process.env.FLS_KEEP_RELEASE_FIXTURE!=='1')rmSync(f.root,{recursive:true,force:true});});
   writeFileSync(join(f.root,'.git/info/exclude'),'/web/node_modules\n');
@@ -115,7 +116,7 @@ test('four actual core archives reuse one Web build and reject incorrect inputs'
   buildWeb(f.root,{tag:f.tag,commit:f.commit});
   const options={tag:f.tag,commit:f.commit};
   const identity=context(f.root,f.tag,f.commit);const web=webSnapshot(f.root,join(f.root,'web/dist'),identity);
-  const rows=buildRelease(f.root,options);assert.equal(rows.length,4);
+  const rows=buildRelease(f.root,options);assert.equal(rows.length,5);
   const rerun=buildRelease(f.root,options);assert.deepEqual(rerun,rows,'Build is not deterministic');
   const directory=join(f.root,'dist/release');
   const verified=verifyRelease(f.root,options);
@@ -137,7 +138,7 @@ test('four actual core archives reuse one Web build and reject incorrect inputs'
     writeFileSync(path,JSON.stringify({...metadata,commit:'0'.repeat(40)}));assert.throws(()=>buildRelease(f.root,options),/Web build identity/);writeFileSync(path,original);
     if(process.platform!=='win32') {symlinkSync(path,join(f.root,'web/dist/linked.json'));assert.throws(()=>buildRelease(f.root,options),/Linked Web/);rmSync(join(f.root,'web/dist/linked.json'));}
     assert.throws(()=>buildRelease(f.root,{...options,out:'../outside'}),/inside dist/);
-    assert.throws(()=>buildRelease(f.root,{...options,target:'termux_arm64'}),/not enabled/);
+    assert.throws(()=>buildRelease(f.root,{...options,target:'android_module_arm64'}),/not enabled/);
   });
   await t.test('validly repacked archives cannot lie about identity, dependencies, schema or members',()=>{
     const target=identity.selected[0];const path=join(directory,rows[0].asset);const original=readFileSync(path);
@@ -220,6 +221,59 @@ test('four actual core archives reuse one Web build and reject incorrect inputs'
         } finally {Object.defineProperty(process,'platform',{value:original});}
       }
     }
+  });
+  await t.test('native Termux script installs, updates latest and uninstalls with retained data', {skip:process.platform!=='android'},async()=>{
+    const target=identity.selected.find(target=>target.id==='termux_arm64');
+    const row=rows.find(row=>row.target===target.id);
+    const scratch=join(f.root,'dist/termux-script-lifecycle');
+    const home=join(scratch,'home with spaces'),prefix=join(scratch,'prefix'),tools=join(scratch,'tools');
+    for(const path of [home,join(prefix,'bin'),tools])mkdirSync(path,{recursive:true});
+    const quote=value=>"'"+value.replaceAll("'","'\\''")+"'";
+    const downloader=join(tools,'download.mjs');
+    writeFileSync(downloader,`import {copyFileSync,writeFileSync} from 'node:fs';import {join} from 'node:path';const args=process.argv.slice(2),url=args.at(-1),out=args[args.indexOf('--output')+1];if(url.includes('/releases?'))writeFileSync(out,JSON.stringify([{draft:false,tag_name:process.env.FIXTURE_TAG}]));else copyFileSync(join(process.env.FIXTURE_RELEASE,url.split('/').at(-1)),out);`);
+    writeFileSync(join(tools,'curl'),`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(downloader)} "$@"\n`,{mode:0o700});
+    const env={...process.env,HOME:home,PREFIX:prefix,FLS_GO_BIN_DIR:'',FLS_GO_DATA_DIR:'',PATH:`${tools}:${prefix}/bin:${process.env.PATH}`,FIXTURE_TAG:f.tag,FIXTURE_RELEASE:directory};
+    const script=join(f.root,'scripts/install.sh');
+    const run=(...args)=>command('sh',[script,...args],{cwd:scratch,env});
+    assert.ok(existsSync(join(directory,row.asset)));
+    assert.match(run('install'),/Service remains stopped/);
+    const statePath=join(home,'.local/lib/fls-go/installation.json');
+    const state=jsonFile(statePath);
+    assert.equal(state.bin_dir,join(prefix,'bin'));assert.equal(state.data_dir,join(home,'fls-data'));
+    assert.equal(JSON.parse(command(join(prefix,'bin/fls-go'),['version','--json'],{env})).version,identity.version);
+    const child=spawn(join(prefix,'bin/fls-go'),['serve','--listen','127.0.0.1:0'],{cwd:scratch,env,stdio:['ignore','ignore','pipe']});
+    const exited=new Promise((resolve,reject)=>{child.once('exit',(code,signal)=>resolve({code,signal}));child.once('error',reject);});
+    try {
+      const address=await new Promise((resolve,reject)=>{
+        let pending='';const timer=setTimeout(()=>reject(new Error('Native Termux service did not listen')),15000);
+        child.stderr.on('data',chunk=>{
+          pending+=chunk.toString();const lines=pending.split('\n');pending=lines.pop();
+          for(const line of lines){try{const row=JSON.parse(line);if(row.address){clearTimeout(timer);resolve(row.address);}}catch{}}
+        });
+        exited.then(()=>{clearTimeout(timer);reject(new Error('Native Termux service exited before listening'));},error=>{clearTimeout(timer);reject(error);});
+      });
+      const health=await fetch('http://'+address+'/api/v1/health',{signal:AbortSignal.timeout(5000)});
+      assert.equal(health.status,200);assert.equal((await health.json()).ok,true);
+      const page=await fetch('http://'+address+'/',{signal:AbortSignal.timeout(5000)});
+      assert.equal(page.status,200);assert.match(await page.text(),/<html/);
+      assert.throws(()=>run('update','--yes'),error=>error.status===6);
+    } finally {
+      child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),10000);
+      try{assert.equal((await exited).code,0);}finally{clearTimeout(timer);}
+    }
+    const sentinel=join(state.data_dir,'scripts/retained.txt');mkdirSync(dirname(sentinel),{recursive:true});writeFileSync(sentinel,'retained data');
+    const candidate=buildSmokeCandidate(f.root,identity,target);
+    env.FIXTURE_TAG=candidate.tag;env.FIXTURE_RELEASE=dirname(candidate.archive);
+    assert.match(run('update','--yes'),/Service remains stopped/);
+    assert.equal(jsonFile(statePath).bin_dir,state.bin_dir);assert.equal(jsonFile(statePath).data_dir,state.data_dir);
+    assert.equal(jsonFile(statePath).current.version,candidate.tag.slice(1));
+    assert.equal(readFileSync(sentinel,'utf8'),'retained data');
+    assert.throws(()=>run('update','--yes'),error=>error.status===3 && /strictly newer version/.test(JSON.parse(error.stdout).error));
+    env.PATH=process.env.PATH;
+    assert.match(run('uninstall','--yes'),/success/);
+    assert.equal(existsSync(join(prefix,'bin/fls-go')),false);assert.equal(existsSync(join(prefix,'bin/fls-goctl')),false);
+    assert.equal(readFileSync(sentinel,'utf8'),'retained data');assert.equal(jsonFile(statePath).current,null);
+    console.log(JSON.stringify({termux_script_lifecycle:'passed',home,version:identity.version,updated_to:candidate.tag,bin_dir:state.bin_dir,data_retained:true}));
   });
   console.log(JSON.stringify({fixture:f.root,tag:f.tag,commit:f.commit,web_sha256:web.sha256,archives:rows,verification:verified}));
 });

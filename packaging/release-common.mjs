@@ -64,6 +64,7 @@ export function platformMatrix(matrix) {
       assert.ok(target.enabled && target.cgo===0,'All four core release targets must be enabled');
       assert.equal(target.native_smoke,target.id!=='windows_arm64','Core native smoke cannot be disabled');
     }
+    if(target.id==='termux_arm64')assert.ok(target.enabled && target.cgo===0 && !target.native_smoke && target.status==='build_only' && target.runner==='ubuntu-24.04','Termux is an experimental Android build, not Linux native evidence');
     if (target.enabled) assert.ok(['ubuntu-24.04','ubuntu-24.04-arm','windows-2022'].includes(target.runner), 'Unpinned runner');
     else assert.ok(typeof target.reason === 'string' && target.reason.length > 0, 'Disabled target needs a reason');
     if (target.status === 'supported') assert.ok(/^[a-f0-9]{40}$/.test(target.verification?.commit) && target.verification.scope?.length > 0, 'Supported target lacks evidence');

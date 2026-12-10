@@ -31,7 +31,7 @@ func DefaultDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "share", "fls-go"), nil
+	return filepath.Join(home, "fls-data"), nil
 }
 
 func ParseConfig(args []string) (Config, error) {

@@ -237,10 +237,14 @@ func validatePackage(archive releasearchive.Archive, host string) (Package, erro
 	if target != host {
 		return Package{}, fail(4, "unsupported", "package does not match the native platform")
 	}
-	if manifest.Platform.ID != target || manifest.Platform.CGO != 0 || (manifest.Platform.OS != "linux" && manifest.Platform.OS != "windows") || (manifest.Platform.Arch != "amd64" && manifest.Platform.Arch != "arm64") {
+	packageID := target
+	if target == "android_arm64" {
+		packageID = "termux_arm64"
+	}
+	if manifest.Platform.ID != packageID || manifest.Platform.CGO != 0 || (manifest.Platform.OS != "linux" && manifest.Platform.OS != "windows" && target != "android_arm64") || (manifest.Platform.Arch != "amd64" && manifest.Platform.Arch != "arm64") {
 		return Package{}, errors.New("invalid release platform")
 	}
-	if archive.Root != "fls-go_"+manifest.Version+"_"+target {
+	if archive.Root != "fls-go_"+manifest.Version+"_"+packageID {
 		return Package{}, errors.New("package directory/root identity mismatch")
 	}
 	allowed := make(map[string]bool)
@@ -288,7 +292,7 @@ func validateBinary(data []byte, name string, manifest Manifest) error {
 	if info.Path != entry || info.GoVersion != "go"+manifest.Toolchains.Go || info.GoVersion != "go1.26.12" || settings["GOOS"] != manifest.Platform.OS || settings["GOARCH"] != manifest.Platform.Arch || settings["CGO_ENABLED"] != "0" || settings["-trimpath"] != "true" || settings["vcs.revision"] != manifest.Commit || settings["vcs.modified"] != "false" {
 		return errors.New("binary entry/toolchain/platform/build identity mismatch")
 	}
-	if manifest.Platform.OS == "linux" {
+	if manifest.Platform.OS == "linux" || manifest.Platform.OS == "android" {
 		object, err := elf.NewFile(bytes.NewReader(data))
 		if err != nil {
 			return err
