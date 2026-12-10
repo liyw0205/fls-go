@@ -49,6 +49,9 @@ func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.St
 	if err = jobService.Register("tasks.bulk", handler); err != nil {
 		t.Fatal(err)
 	}
+	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {
+		t.Fatal(err)
+	}
 	if err = taskService.RegisterPreviews(true); err != nil {
 		t.Fatal(err)
 	}
@@ -281,4 +284,106 @@ func TestJobHTTPCancelIsolationAndStorageRedaction(t *testing.T) {
 	if strings.Contains(response.Body.String(), "SQL") || strings.Contains(response.Body.String(), "job_submissions") {
 		t.Fatal("storage internals leaked")
 	}
+}
+
+func TestOperationHTTPReconcileUnknownBulkEvidenceAndIdempotency(t *testing.T) {
+	handler, _, jobService := taskRouterTest(t, func(context.Context, jobs.Job, jobs.Progress) (operations.Change, error) {
+		return operations.Change{State: "unknown", Code: "executor_unknown", Message: "Completion evidence was interrupted"}, nil
+	})
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+
+	response := authRequest(t, handler, "POST", "http://example.test/api/v1/tasks", `{"name":"reconcile","command":"true"}`, writeHeaders(token, 1))
+	assertAuthCode(t, response, 201, "")
+	_, task := receiptTask(t, response.Body.Bytes())
+	body := fmt.Sprintf(`{"action":"disable","items":[{"id":%q,"revision":1}]}`, task.ID)
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/tasks/bulk", body, writeHeaders(token, 2))
+	assertAuthCode(t, response, 202, "")
+	var submitted struct {
+		Data jobs.Submission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var unknown jobs.Job
+	for {
+		var err error
+		unknown, err = jobService.Get(context.Background(), "admin", submitted.Data.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unknown.Status == "unknown" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("bulk did not become unknown", unknown)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	operationPath := "http://example.test/api/v1/operations/" + unknown.OperationID
+	response = authRequest(t, handler, "GET", operationPath, "", writeHeaders(token, 2))
+	assertAuthCode(t, response, 200, "")
+	var operation struct {
+		Data operations.Receipt `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &operation); err != nil {
+		t.Fatal(err)
+	}
+	if operation.Data.State != "unknown" {
+		t.Fatal("operation did not retain unknown state", operation.Data)
+	}
+
+	path := "http://example.test/api/v1/operations/" + unknown.OperationID + "/reconcile"
+	for _, body := range []string{`{"action":"verify"}`, `{"expected_version":"` + operation.Data.Version + `","action":"succeeded"}`, `{"expected_version":"` + operation.Data.Version + `","action":"verify","state":"succeeded"}`} {
+		response = authRequest(t, handler, "POST", path, body, writeHeaders(token, 3))
+		assertAuthCode(t, response, 400, "invalid_request")
+	}
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/operations/missing/reconcile", `{"expected_version":"`+operation.Data.Version+`","action":"verify"}`, writeHeaders(token, 3))
+	assertAuthCode(t, response, 404, "not_found")
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+strings.Repeat("0", 64)+`","action":"verify"}`, writeHeaders(token, 3))
+	assertAuthCode(t, response, 409, "stale_version")
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+operation.Data.Version+`","action":"confirm_applied"}`, writeHeaders(token, 4))
+	assertAuthCode(t, response, 409, "unsupported_operation")
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+operation.Data.Version+`","action":"confirm_not_applied"}`, writeHeaders(token, 5))
+	assertAuthCode(t, response, 200, "")
+	if response.Header().Get("X-Request-ID") != fmt.Sprintf("%032x", 5) {
+		t.Fatal("reconcile response omitted request identity")
+	}
+	var first struct {
+		Data operations.Receipt `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &first); err != nil || first.Data.State != "succeeded" {
+		t.Fatal("reconciliation receipt was not successful", response.Body.String(), err)
+	}
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+operation.Data.Version+`","action":"confirm_not_applied"}`, writeHeaders(token, 5))
+	assertAuthCode(t, response, 200, "")
+	var replay struct {
+		Data operations.Receipt `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &replay); err != nil || replay.Data.ID != first.Data.ID || replay.Data.Version != first.Data.Version {
+		t.Fatal("reconcile request did not replay", response.Body.String(), err)
+	}
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+operation.Data.Version+`","action":"verify"}`, writeHeaders(token, 6))
+	assertAuthCode(t, response, 409, "stale_version")
+	response = authRequest(t, handler, "POST", path, `{"expected_version":"`+operation.Data.Version+`","action":"confirm_not_applied"}`, nil)
+	assertAuthCode(t, response, 401, "unauthenticated")
+
+	resolved, err := jobService.Get(context.Background(), "admin", unknown.ID)
+	if err != nil || resolved.Status != "failed" {
+		t.Fatal("job did not reflect durable no-apply evidence", resolved, err)
+	}
+}
+
+func TestOperationHTTPReconcileRequiresCookieCSRF(t *testing.T) {
+	handler, _, _ := taskRouterTest(t, nil)
+	cookie, _, session := apiLoginTest(t, handler, "cookie")
+	headers := map[string]string{"Cookie": cookie.Name + "=" + cookie.Value, "X-Request-ID": fmt.Sprintf("%032x", 1), "Idempotency-Key": fmt.Sprintf("%032x", 1)}
+	path := "http://example.test/api/v1/operations/missing/reconcile"
+	body := `{"expected_version":"` + strings.Repeat("a", 64) + `","action":"verify"}`
+	response := authRequest(t, handler, "POST", path, body, headers)
+	assertAuthCode(t, response, 403, "csrf_failed")
+	headers["X-CSRF-Token"] = session.CSRFToken
+	response = authRequest(t, handler, "POST", path, body, headers)
+	assertAuthCode(t, response, 404, "not_found")
 }

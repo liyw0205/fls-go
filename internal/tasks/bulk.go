@@ -1,8 +1,10 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,6 +12,43 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 )
+
+type bulkItemResult struct {
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	RequestID   string `json:"request_id"`
+	OperationID string `json:"operation_id,omitempty"`
+	Code        string `json:"code,omitempty"`
+}
+
+type bulkResult struct {
+	Items       []bulkItemResult `json:"items"`
+	Total       int              `json:"total"`
+	Applied     int              `json:"applied"`
+	Failed      int              `json:"failed"`
+	Cancelled   bool             `json:"cancelled"`
+	Unprocessed int              `json:"unprocessed"`
+}
+
+func bulkRequestID(jobID, taskID string) string {
+	digest := sha256.Sum256([]byte(jobID + "\x00" + taskID))
+	return hex.EncodeToString(digest[:16])
+}
+
+func bulkItemIntent(action string, item BulkItem) (operations.Intent, error) {
+	switch action {
+	case "enable", "disable":
+		return taskIntent("tasks.enabled", item.ID, item.Revision, map[string]bool{"enabled": action == "enable"})
+	case "pin", "unpin":
+		return taskIntent("tasks.pinned", item.ID, item.Revision, map[string]bool{"pinned": action == "pin"})
+	case "copy":
+		return taskIntent("tasks.copy", item.ID, item.Revision, map[string]string{"source_id": item.ID, "name": ""})
+	case "delete":
+		return taskIntent("tasks.delete", item.ID, item.Revision, map[string]any{})
+	default:
+		return operations.Intent{}, ErrUnsupported
+	}
+}
 
 func BulkIntent(input Bulk) (operations.Intent, error) {
 	if len(input.Items) == 0 || len(input.Items) > 100 {
@@ -52,14 +91,7 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 	if err = json.Unmarshal(intent.Options, &input); err != nil {
 		return operations.Change{}, err
 	}
-	type itemResult struct {
-		ID          string `json:"id"`
-		State       string `json:"state"`
-		RequestID   string `json:"request_id"`
-		OperationID string `json:"operation_id,omitempty"`
-		Code        string `json:"code,omitempty"`
-	}
-	results := make([]itemResult, 0, len(input.Items))
+	results := make([]bulkItemResult, 0, len(input.Items))
 	applied, failed := 0, 0
 	cancelled := false
 	uncertain := false
@@ -68,8 +100,7 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 			cancelled = true
 			break
 		}
-		digest := sha256.Sum256([]byte(job.ID + "\x00" + item.ID))
-		key := hex.EncodeToString(digest[:16])
+		key := bulkRequestID(job.ID, item.ID)
 		request := operations.Request{Principal: job.Principal, RequestID: key, Key: key}
 		var receipt operations.Receipt
 		var err error
@@ -85,7 +116,7 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 			}
 			receipt, err = s.Flag(ctx, request, item.ID, item.Revision, kind, input.Action == "enable" || input.Action == "pin")
 		}
-		row := itemResult{ID: item.ID, State: "succeeded", RequestID: key, OperationID: receipt.ID}
+		row := bulkItemResult{ID: item.ID, State: "succeeded", RequestID: key, OperationID: receipt.ID}
 		if err != nil {
 			failed++
 			row.State = "failed"
@@ -139,4 +170,154 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 	}
 	result, _ := json.Marshal(map[string]any{"items": results, "total": len(input.Items), "applied": applied, "failed": failed, "cancelled": cancelled, "unprocessed": len(input.Items) - len(results)})
 	return operations.Change{State: state, Result: result}, nil
+}
+
+func (s *Service) ReconcileBulk(ctx context.Context, tx *sql.Tx, job jobs.Job, action string) (operations.Change, error) {
+	if tx == nil {
+		return operations.Change{}, operations.ErrInvalid
+	}
+	if job.Kind != "tasks.bulk" || action != "verify" && action != "confirm_applied" && action != "confirm_not_applied" {
+		return operations.Change{}, operations.ErrUnsupported
+	}
+	var input Bulk
+	if operations.ValidateObject(job.Input) != nil || json.Unmarshal(job.Input, &input) != nil {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+	intent, err := BulkIntent(input)
+	if err != nil || !bytes.Equal(intent.Options, job.Input) {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+	if err = json.Unmarshal(intent.Options, &input); err != nil {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+
+	var previous bulkResult
+	decoder := json.NewDecoder(bytes.NewReader(job.Result))
+	decoder.DisallowUnknownFields()
+	if operations.ValidateObject(job.Result) != nil || decoder.Decode(&previous) != nil {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+	if previous.Total != 0 && previous.Total != len(input.Items) || len(previous.Items) > len(input.Items) || previous.Applied < 0 || previous.Failed < 0 || previous.Unprocessed < 0 {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+	inputItems := make(map[string]BulkItem, len(input.Items))
+	for _, item := range input.Items {
+		inputItems[item.ID] = item
+	}
+	old := make(map[string]bulkItemResult, len(previous.Items))
+	oldApplied, oldFailed := 0, 0
+	for _, item := range previous.Items {
+		_, exists := inputItems[item.ID]
+		if !exists || old[item.ID].ID != "" || item.RequestID != bulkRequestID(job.ID, item.ID) || item.State != "succeeded" && item.State != "failed" && item.State != "unknown" {
+			return operations.Change{}, operations.ErrCorrupt
+		}
+		if item.State == "succeeded" {
+			if item.OperationID == "" || item.Code != "" {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			oldApplied++
+		} else {
+			if item.OperationID != "" {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			if _, err := operations.Digest("admin", operations.Intent{Kind: item.Code, ResourceType: "job"}); err != nil {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			oldFailed++
+		}
+		old[item.ID] = item
+	}
+	if previous.Total == 0 {
+		if !bytes.Equal(job.Result, []byte(`{}`)) {
+			return operations.Change{}, operations.ErrCorrupt
+		}
+	} else if previous.Applied != oldApplied || previous.Failed != oldFailed || previous.Unprocessed != previous.Total-len(previous.Items) {
+		return operations.Change{}, operations.ErrCorrupt
+	}
+
+	result := bulkResult{Items: make([]bulkItemResult, 0, len(input.Items)), Total: len(input.Items)}
+	// Task writes and completion receipts commit together; never apply this rule to external effects.
+	for _, item := range input.Items {
+		key := bulkRequestID(job.ID, item.ID)
+		var operationID string
+		err = tx.QueryRowContext(ctx, "SELECT operation_id FROM operation_requests WHERE principal=? AND request_id=?", job.Principal, key).Scan(&operationID)
+		applied := false
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			err = nil
+		case err != nil:
+			return operations.Change{}, err
+		default:
+			itemIntent, intentErr := bulkItemIntent(input.Action, item)
+			if intentErr != nil {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			digest, digestErr := operations.Digest(job.Principal, itemIntent)
+			if digestErr != nil {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			receipt, getErr := s.ops.GetTx(ctx, tx, job.Principal, operationID)
+			if getErr != nil {
+				if errors.Is(getErr, operations.ErrNotFound) {
+					return operations.Change{}, operations.ErrCorrupt
+				}
+				return operations.Change{}, getErr
+			}
+			if receipt.RequestID != key || receipt.IntentHash != digest || receipt.Kind != itemIntent.Kind || receipt.ResourceType != "task" || receipt.ResourceID == nil || receipt.State != "succeeded" {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			if input.Action == "copy" {
+				var copied struct {
+					Task struct {
+						ID string `json:"id"`
+					} `json:"task"`
+				}
+				if json.Unmarshal(receipt.Result, &copied) != nil || copied.Task.ID != *receipt.ResourceID || !validID(copied.Task.ID) || copied.Task.ID == item.ID {
+					return operations.Change{}, operations.ErrCorrupt
+				}
+			} else if *receipt.ResourceID != item.ID {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			applied = true
+		}
+		prior, hadPrior := old[item.ID]
+		if applied {
+			if hadPrior && prior.State == "succeeded" && prior.OperationID != "" && prior.OperationID != operationID {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			result.Items = append(result.Items, bulkItemResult{ID: item.ID, State: "succeeded", RequestID: key, OperationID: operationID})
+			result.Applied++
+			continue
+		}
+		if hadPrior && (prior.State == "succeeded" || prior.OperationID != "") {
+			return operations.Change{}, operations.ErrCorrupt
+		}
+		row := bulkItemResult{ID: item.ID, State: "failed", RequestID: key, Code: "not_applied"}
+		if hadPrior && prior.State == "failed" && prior.Code != "" {
+			if _, codeErr := operations.Digest("admin", operations.Intent{Kind: prior.Code, ResourceType: "job"}); codeErr != nil {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			row.Code = prior.Code
+		}
+		result.Items = append(result.Items, row)
+		result.Failed++
+	}
+	if action == "confirm_applied" && result.Applied != result.Total || action == "confirm_not_applied" && result.Applied != 0 {
+		return operations.Change{}, operations.ErrTransition
+	}
+	state := "partial"
+	code, message := "partial_applied", "Some task transactions have durable completion receipts"
+	switch {
+	case result.Applied == result.Total:
+		state, code, message = "succeeded", "", ""
+	case result.Applied == 0:
+		state, code, message = "failed", "not_applied", "No task transaction has a durable completion receipt"
+	}
+	result.Cancelled = job.CancelRequested || previous.Cancelled
+	result.Unprocessed = 0
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		return operations.Change{}, err
+	}
+	return operations.Change{State: state, Code: code, Message: message, Result: encoded}, nil
 }

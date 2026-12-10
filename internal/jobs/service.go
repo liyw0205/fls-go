@@ -24,6 +24,7 @@ type Service struct {
 	mu               sync.Mutex
 	queue            chan string
 	handlers         map[string]Handler
+	reconcilers      map[string]Reconciler
 	active           map[string]context.CancelFunc
 	workers          int
 	started, closing bool
@@ -46,7 +47,7 @@ func New(database *store.Store, receipts *operations.Service, options Options) (
 		return nil, operations.ErrInvalid
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{db: database.DB, ops: receipts, workers: options.Workers, queue: make(chan string, options.Queue), handlers: make(map[string]Handler), active: make(map[string]context.CancelFunc), ctx: ctx, cancel: cancel, done: make(chan struct{})}, nil
+	return &Service{db: database.DB, ops: receipts, workers: options.Workers, queue: make(chan string, options.Queue), handlers: make(map[string]Handler), reconcilers: make(map[string]Reconciler), active: make(map[string]context.CancelFunc), ctx: ctx, cancel: cancel, done: make(chan struct{})}, nil
 }
 
 func (s *Service) Register(kind string, handler Handler) error {
@@ -59,6 +60,16 @@ func (s *Service) Register(kind string, handler Handler) error {
 		return err
 	}
 	s.handlers[kind] = handler
+	return nil
+}
+
+func (s *Service) RegisterReconciler(kind string, reconciler Reconciler) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.closing || s.handlers[kind] == nil || reconciler == nil || s.reconcilers[kind] != nil {
+		return operations.ErrInvalid
+	}
+	s.reconcilers[kind] = reconciler
 	return nil
 }
 
@@ -303,6 +314,80 @@ func (s *Service) Submit(ctx context.Context, request operations.Request) (Submi
 	}
 	s.queue <- job.ID
 	return Submission{Operation: receipt, Job: job}, nil
+}
+
+func (s *Service) Reconcile(ctx context.Context, request operations.Request, operationID, expectedVersion, action string) (operations.Receipt, error) {
+	if action != "verify" && action != "confirm_applied" && action != "confirm_not_applied" {
+		return operations.Receipt{}, operations.ErrInvalid
+	}
+	options, _ := json.Marshal(map[string]string{"action": action})
+	request.Intent = operations.Intent{Kind: "operations.reconcile", ResourceType: "operation", ResourceID: operationID, Versions: map[string]string{"operation": expectedVersion}, Options: options}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.closing {
+		return operations.Receipt{}, ErrClosed
+	}
+	if s.fault != nil {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+		var jobID string
+		err := tx.QueryRowContext(ctx, "SELECT job_id FROM job_submissions WHERE principal=? AND operation_id=?", request.Principal, operationID).Scan(&jobID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return operations.Change{}, operations.ErrNotFound
+		}
+		if err != nil {
+			return operations.Change{}, err
+		}
+		job, err := s.load(ctx, tx, request.Principal, jobID)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		operation, err := s.ops.GetTx(ctx, tx, request.Principal, operationID)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		if operation.Version != expectedVersion {
+			return operations.Change{}, operations.ErrStale
+		}
+		if job.Status != "unknown" || operation.State != "unknown" || s.active[jobID] != nil {
+			return operations.Change{}, operations.ErrTransition
+		}
+		reconciler := s.reconcilers[job.Kind]
+		if reconciler == nil {
+			return operations.Change{}, operations.ErrUnsupported
+		}
+		change, err := reconciler(ctx, tx, job, action)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		if !terminalStatus(change.State) || change.Result != nil && operations.ValidateObject(change.Result) != nil || !metadata(change.Code, change.Message) {
+			return operations.Change{}, operations.ErrInvalid
+		}
+		job.Status, job.Code, job.Message = change.State, change.Code, change.Message
+		if change.Result != nil {
+			job.Result = append(json.RawMessage(nil), change.Result...)
+		}
+		snapshot, _ := json.Marshal(map[string]any{"job_id": job.ID, "status": job.Status, "result": job.Result})
+		if _, err = s.ops.ReconcileTx(ctx, tx, request.Principal, operationID, expectedVersion, operations.Change{State: job.Status, Phase: "reconcile", Code: job.Code, Message: job.Message, Result: snapshot}); err != nil {
+			return operations.Change{}, err
+		}
+		if err = s.save(ctx, tx, job); err != nil {
+			return operations.Change{}, err
+		}
+		result, _ := json.Marshal(map[string]any{"operation_id": operationID, "job_id": job.ID, "status": job.Status, "result": job.Result})
+		return operations.Change{Result: result}, nil
+	})
+}
+
+func terminalStatus(state string) bool {
+	switch state {
+	case "succeeded", "failed", "cancelled", "partial":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) save(ctx context.Context, tx *sql.Tx, job Job) error {

@@ -41,7 +41,9 @@ can be previewed with a single-use token bound to the normalized intent,
 principal, instance, and expiry; token consumption is atomic with the business
 change. Previews cover registered task writes and bulk actions only and do not
 execute tasks. Existing clients that omit a token retain their compatibility
-behavior. Reconciliation, other notification channels, login and task UI,
+behavior. Unknown bulk jobs can be reconciled only from per-item transaction
+receipts; current task fields are not used to infer outcomes, and items are never
+automatically retried. Other notification channels, login and task UI,
 scheduling, script execution, and other business APIs remain unimplemented.
 
 This repository does not continue development of the old FLS Android app and

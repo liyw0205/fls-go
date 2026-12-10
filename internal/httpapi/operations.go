@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"github.com/go-chi/chi/v5"
 )
@@ -35,7 +36,7 @@ func operationError(w http.ResponseWriter, err error) {
 	apiError(w, status, code, message)
 }
 
-func registerOperations(router chi.Router, service *operations.Service) {
+func registerOperations(router chi.Router, service *operations.Service, jobService *jobs.Service) {
 	router.Post("/api/v1/operations/preview", func(w http.ResponseWriter, r *http.Request) {
 		if service == nil {
 			operationError(w, errors.New("operation service unavailable"))
@@ -57,6 +58,28 @@ func registerOperations(router chi.Router, service *operations.Service) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": preview})
 	})
+	if jobService != nil {
+		router.Post("/api/v1/operations/{id}/reconcile", func(w http.ResponseWriter, r *http.Request) {
+			request, ok := businessRequest(w, r)
+			if !ok {
+				return
+			}
+			var input struct {
+				ExpectedVersion string `json:"expected_version"`
+				Action          string `json:"action"`
+			}
+			if !decodeBusiness(w, r, &input) {
+				return
+			}
+			receipt, err := jobService.Reconcile(r.Context(), request, chi.URLParam(r, "id"), input.ExpectedVersion, input.Action)
+			if err != nil {
+				businessError(w, err)
+				return
+			}
+			w.Header().Set("X-Request-ID", request.RequestID)
+			writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
+		})
+	}
 	read := func(byRequest bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			session, ok := r.Context().Value(sessionKey{}).(auth.Session)

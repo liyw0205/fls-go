@@ -309,7 +309,11 @@ func permitted(from, to string) bool {
 }
 
 func (s *Service) change(ctx context.Context, tx *sql.Tx, principal string, receipt Receipt, change Change, recovery bool) (Receipt, error) {
-	if !permitted(receipt.State, change.State) {
+	return s.changeAllowed(ctx, tx, principal, receipt, change, recovery, false)
+}
+
+func (s *Service) changeAllowed(ctx context.Context, tx *sql.Tx, principal string, receipt Receipt, change Change, recovery, reconcile bool) (Receipt, error) {
+	if !permitted(receipt.State, change.State) && !(reconcile && receipt.State == "unknown" && terminal(change.State) && change.Phase == "reconcile") {
 		return Receipt{}, ErrTransition
 	}
 	if !namePattern.MatchString(change.Phase) || change.Code != "" && !namePattern.MatchString(change.Code) || !cleanText(change.Message, 2048, true) {
@@ -357,6 +361,32 @@ func (s *Service) change(ctx context.Context, tx *sql.Tx, principal string, rece
 		return Receipt{}, err
 	}
 	return receipt, nil
+}
+
+func terminal(state string) bool {
+	switch state {
+	case "succeeded", "failed", "cancelled", "partial":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) ReconcileTx(ctx context.Context, tx *sql.Tx, principal, id, version string, change Change) (Receipt, error) {
+	if tx == nil || !cleanText(principal, 200, false) || !cleanText(id, 200, false) || !validHex(version, 64) || change.Phase != "reconcile" || !terminal(change.State) {
+		return Receipt{}, ErrInvalid
+	}
+	receipt, err := s.load(ctx, tx, principal, "o.id", id)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if receipt.Version != version {
+		return Receipt{}, ErrStale
+	}
+	if receipt.State != "unknown" {
+		return Receipt{}, ErrTransition
+	}
+	return s.changeAllowed(ctx, tx, principal, receipt, change, false, true)
 }
 
 func (s *Service) Advance(ctx context.Context, principal, id, version string, change Change) (Receipt, error) {

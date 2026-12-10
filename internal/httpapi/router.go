@@ -10,6 +10,7 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/buildinfo"
+	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/web"
 )
@@ -33,11 +34,13 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	})
 	router.Use(authentication(authenticationService))
 	registerAuth(router, authenticationService)
-	registerOperations(router, operationService)
+	var jobService *jobs.Service
 	if len(services) > 0 {
+		jobService = services[0].Jobs
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
 		registerJobs(router, services[0].Jobs)
 	}
+	registerOperations(router, operationService, jobService)
 	health := Health{Info: buildinfo.Current(), InstanceID: instanceID, StartedAt: started.UTC().Format(time.RFC3339Nano), Status: "ok"}
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

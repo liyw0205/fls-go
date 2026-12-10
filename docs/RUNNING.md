@@ -140,7 +140,7 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 `request_id` 为32位小写十六进制，和幂等键可以不同；响应外层 `request_id` 及 `X-Request-ID` 为查询引用，回执内 `request_id` 始终保留首次请求。响应带 `Cache-Control: no-store`。其他主体或不存在的记录返回404；格式错误返回400；存储故障或证据超限返回503，不泄漏数据库内部错误。
 
-回执结果不是当前资源视图。重启后 prepared/accepted/running 变为 `unknown`，查询仍返回200，不把 unknown 当成功或自动重跑。回执和请求映射各限4096条，事件限128条并预留恢复位；不自动淘汰受保护证据。已有库升级保留旧回执/事件/版本，旧幂等键回填为原请求引用。任务事务和批量作业使用这些回执；任务事务预览已实现，reconcile 尚未实现。
+回执结果不是当前资源视图。重启后 prepared/accepted/running 变为 `unknown`，查询仍返回200，不把 unknown 当成功或自动重跑。回执和请求映射各限4096条，事件限128条并预留恢复位；不自动淘汰受保护证据。已有库升级保留旧回执/事件/版本，旧幂等键回填为原请求引用。任务事务和批量作业使用这些回执；任务预览、单次确认和批量 reconcile 已实现。
 
 ## 任务与作业 API
 
@@ -166,10 +166,11 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）、可选 confirmation_token；202，操作与作业 |
 | GET `/api/v1/jobs`、`/api/v1/jobs/{id}` | 分页可筛 kind/status；只返回当前主体作业 |
 | POST `/api/v1/jobs/{id}/cancel` | expected_version；202，独立取消回执 |
+| POST `/api/v1/operations/{id}/reconcile` | expected_version、action (`verify`/`confirm_applied`/`confirm_not_applied`)；200，独立幂等核对回执；需要未知状态的作业和回执 |
 
 创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、enabled、pinned；引用必须存在。非空 Cron 返回409 unsupported_operation，回执中的 `scheduler_apply` 为 `not_available/scheduler_pending`，启停目前只保存标记，不执行脚本或更新调度。
 
-批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
+批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。作业和原操作为 `unknown` 时，reconcile 在单一事务中追加事件并同步更新作业及原操作；需新请求 ID、幂等键和当前 `expected_version`。目前仅 `tasks.bulk` 注册核对器：它校验每项派生请求 ID、规范化意图摘要及同事务终态回执，不读取任务当前字段，也不会重排缺少回执的项。`verify` 按证据生成全成功/部分/未应用结果；`confirm_applied` 要求全部存在成功回执，`confirm_not_applied` 要求一项也没有，证据混合或损坏会拒绝并保持 `unknown`。新数据库事务保证回执、作业和原操作共同提交或共同回滚。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
 
 ## 迁移检查点
 

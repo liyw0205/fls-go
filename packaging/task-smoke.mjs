@@ -87,7 +87,24 @@ export async function taskSmoke(binary,dataDir,identity,web,env=process.env) {
       await request('GET','tasks/'+source.task_id,undefined,404);
       return result;
     },forceStop:true});
-    await runtimeSmoke(binary,dataDir,identity,web,env,{inspect});
+    await runtimeSmoke(binary,dataDir,identity,web,env,{inspect:async url=>{
+      const original=await inspect(url);const request=await client(url);
+      const path=`operations/${original.operation.id}/reconcile`;
+      const version=original.operation.version;
+      await request('POST',path,{expected_version:version,action:'confirm_applied'},409);
+      const body={expected_version:version,action:'confirm_not_applied'};
+      const reference={request:'c'.repeat(32),key:'c'.repeat(32)};
+      const receipt=await request('POST',path,body,200,reference);
+      assert.equal(receipt.kind,'operations.reconcile');assert.equal(receipt.state,'succeeded');
+      assert.equal(receipt.result.status,'failed');assert.equal(receipt.result.result.applied,0);
+      assert.deepEqual(await request('POST',path,body,200,reference),receipt);
+      await request('POST',path,body,409);
+      const job=await request('GET','jobs/'+evidence.job_id);
+      const operation=await request('GET','operations/'+original.operation.id);
+      assert.equal(job.status,'failed');assert.equal(operation.state,'failed');
+      assert.equal(operation.events.at(-1).phase,'reconcile');
+      return {job,operation,reconcile:receipt};
+    }});
     const db=new DatabaseSync(join(dataDir,'data/panel.sqlite'),{readOnly:true});
     try {
       assert.equal(db.prepare('SELECT count(*) AS n FROM tasks').get().n,1,'Unknown job repeated a task copy');
@@ -95,6 +112,6 @@ export async function taskSmoke(binary,dataDir,identity,web,env=process.env) {
       const cipher=db.prepare('SELECT value_cipher FROM task_env WHERE task_id=? AND key=?').get(source.copy_id,'TOKEN').value_cipher;assert.ok(!Buffer.from(cipher).includes(Buffer.from('synthetic-private-task-value')));
       assert.equal(db.prepare("SELECT count(*) AS n FROM jobs WHERE input_json LIKE '%synthetic-private-task-value%' OR result_json LIKE '%synthetic-private-task-value%'").get().n,0);
     } finally {db.close();}
-    return {task_crud:true,secret_redaction:true,copy_secret_rebound:true,bulk_partial:true,explicit_cancel:true,restart_unknown:true,no_reexecution:true,history_retained:true};
+    return {task_crud:true,secret_redaction:true,copy_secret_rebound:true,bulk_partial:true,explicit_cancel:true,restart_unknown:true,task_reconcile:true,no_reexecution:true,history_retained:true};
   } finally {rmSync(scratch,{recursive:true,force:true});}
 }

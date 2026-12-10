@@ -62,6 +62,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err = jobService.Register("tasks.bulk", taskService.BulkHandler); err != nil {
 		return err
 	}
+	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {
+		return err
+	}
 	if err = taskService.RegisterPreviews(true); err != nil {
 		return err
 	}
