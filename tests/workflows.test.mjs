@@ -47,6 +47,7 @@ function audit(workflow,release) {
     assert.ok(command(job).includes('npm install --global npm@'+toolchains.npm));
   }
   const quality=workflow.jobs[release?'quality-go':'go'];const source=command(quality);
+  assert.ok(source.includes('go test -count=1 -p 1') && source.includes('go test -race -count=1 -p 1'),'Argon2 tests must not compete across packages on bounded runners');
   for(const gate of ['go test -count=1','go vet','go test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(source.includes(gate),'Quality gate missing: '+gate);
   const download=steps(quality).findIndex(step=>step.with?.name==='web-dist' && step.with.path==='web/dist');
   assert.ok(download>=0 && download<steps(quality).findIndex(step=>step.run?.startsWith('go test')),'Go checks must consume this Web dist first');
