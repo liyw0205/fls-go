@@ -22,6 +22,10 @@ func operationError(w http.ResponseWriter, err error) {
 		status, code, message = 409, "stale_version", "Operation receipt version changed"
 	case errors.Is(err, operations.ErrTransition):
 		status, code, message = 409, "unsupported_operation", "Operation state transition is not permitted"
+	case errors.Is(err, operations.ErrUnsupported):
+		status, code, message = 409, "unsupported_operation", "Operation preview is not available"
+	case errors.Is(err, operations.ErrConfirmation):
+		status, code, message = 409, "confirmation_required", "A matching unexpired confirmation is required"
 	case errors.Is(err, operations.ErrCapacity), errors.Is(err, operations.ErrCorrupt):
 		code, message = "maintenance_required", "Operation evidence requires maintenance"
 	}
@@ -32,6 +36,27 @@ func operationError(w http.ResponseWriter, err error) {
 }
 
 func registerOperations(router chi.Router, service *operations.Service) {
+	router.Post("/api/v1/operations/preview", func(w http.ResponseWriter, r *http.Request) {
+		if service == nil {
+			operationError(w, errors.New("operation service unavailable"))
+			return
+		}
+		session, ok := r.Context().Value(sessionKey{}).(auth.Session)
+		if !ok {
+			authError(w, auth.ErrUnauthenticated)
+			return
+		}
+		var input operations.PreviewRequest
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		preview, err := service.Preview(r.Context(), session.Subject, input)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": preview})
+	})
 	read := func(byRequest bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			session, ok := r.Context().Value(sessionKey{}).(auth.Session)

@@ -24,7 +24,7 @@ var ErrSecret = errors.New("secret is malformed, cannot be authenticated, or has
 
 func secretAAD(resource, id, field string) ([]byte, error) {
 	switch resource {
-	case "environment", "task_env", "proxies", "notification_channels", "auth_totp", "auth_enrollments", "auth_notification_codes":
+	case "environment", "task_env", "proxies", "notification_channels", "auth_totp", "auth_enrollments", "auth_notification_codes", "operation_confirmations":
 	default:
 		return nil, ErrSecret
 	}

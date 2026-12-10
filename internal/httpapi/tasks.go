@@ -151,7 +151,8 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	})
 	type edit struct {
 		tasks.Input
-		Revision int64 `json:"revision"`
+		Revision     int64  `json:"revision"`
+		Confirmation string `json:"confirmation_token"`
 	}
 	write := func(action string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -164,39 +165,49 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 			var err error
 			switch action {
 			case "create":
-				var input tasks.Input
+				var input struct {
+					tasks.Input
+					Confirmation string `json:"confirmation_token"`
+				}
 				if !decodeBusiness(w, r, &input) {
 					return
 				}
-				receipt, err = service.Create(r.Context(), request, input)
+				request.Confirmation = input.Confirmation
+				receipt, err = service.Create(r.Context(), request, input.Input)
 			case "update":
 				var input edit
 				if !decodeBusiness(w, r, &input) {
 					return
 				}
+				request.Confirmation = input.Confirmation
 				receipt, err = service.Update(r.Context(), request, id, input.Revision, input.Input)
 			case "delete":
 				var input struct {
-					Revision int64 `json:"revision"`
+					Revision     int64  `json:"revision"`
+					Confirmation string `json:"confirmation_token"`
 				}
 				if !decodeBusiness(w, r, &input) {
 					return
 				}
+				request.Confirmation = input.Confirmation
 				receipt, err = service.Delete(r.Context(), request, id, input.Revision)
 			case "copy":
 				var input struct {
-					Revision int64  `json:"revision"`
-					Name     string `json:"name"`
+					Revision     int64  `json:"revision"`
+					Name         string `json:"name"`
+					Confirmation string `json:"confirmation_token"`
 				}
 				if !decodeBusiness(w, r, &input) {
 					return
 				}
+				request.Confirmation = input.Confirmation
 				receipt, err = service.Copy(r.Context(), request, id, input.Revision, input.Name)
 			default:
 				var input struct {
-					Revision int64 `json:"revision"`
-					Enabled  *bool `json:"enabled"`
-					Pinned   *bool `json:"pinned"`
+					Revision     int64  `json:"revision"`
+					Enabled      *bool  `json:"enabled"`
+					Pinned       *bool  `json:"pinned"`
+					Confirmation string `json:"confirmation_token"`
 				}
 				if !decodeBusiness(w, r, &input) {
 					return
@@ -209,6 +220,7 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 					apiError(w, 400, "invalid_request", "Explicit flag is required")
 					return
 				}
+				request.Confirmation = input.Confirmation
 				receipt, err = service.Flag(r.Context(), request, id, input.Revision, action, *value)
 			}
 			if err != nil {
@@ -236,16 +248,20 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 		if !ok {
 			return
 		}
-		var input tasks.Bulk
+		var input struct {
+			tasks.Bulk
+			Confirmation string `json:"confirmation_token"`
+		}
 		if !decodeBusiness(w, r, &input) {
 			return
 		}
-		intent, err := tasks.BulkIntent(input)
+		intent, err := tasks.BulkIntent(input.Bulk)
 		if err != nil {
 			businessError(w, err)
 			return
 		}
 		request.Intent = intent
+		request.Confirmation = input.Confirmation
 		result, err := jobService.Submit(r.Context(), request)
 		if err != nil {
 			businessError(w, err)

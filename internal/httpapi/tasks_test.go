@@ -49,6 +49,9 @@ func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.St
 	if err = jobService.Register("tasks.bulk", handler); err != nil {
 		t.Fatal(err)
 	}
+	if err = taskService.RegisterPreviews(true); err != nil {
+		t.Fatal(err)
+	}
 	if err = jobService.Recover(context.Background()); err != nil {
 		t.Fatal(err)
 	}

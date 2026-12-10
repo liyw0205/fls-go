@@ -33,10 +33,11 @@ type Intent struct {
 }
 
 type Request struct {
-	Principal string
-	RequestID string
-	Key       string
-	Intent    Intent
+	Principal    string
+	RequestID    string
+	Key          string
+	Confirmation string
+	Intent       Intent
 }
 
 type Event struct {

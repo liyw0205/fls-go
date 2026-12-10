@@ -36,9 +36,13 @@ progress, per-item failures, and independent cancellation receipts. Incomplete
 jobs also become `unknown` on restart without automatic re-execution.
 
 Nonempty Cron is explicitly rejected. Save receipts report `scheduler_pending`;
-a successful save does not mean a script was scheduled or executed. Task UI,
-scheduling, script execution, preview/reconcile, and other business APIs remain
-unimplemented.
+a successful save does not mean a script was scheduled or executed. Task writes
+can be previewed with a single-use token bound to the normalized intent,
+principal, instance, and expiry; token consumption is atomic with the business
+change. Previews cover registered task writes and bulk actions only and do not
+execute tasks. Existing clients that omit a token retain their compatibility
+behavior. Reconciliation, other notification channels, login and task UI,
+scheduling, script execution, and other business APIs remain unimplemented.
 
 This repository does not continue development of the old FLS Android app and
 does not directly modify the old FLS repository or its runtime data.

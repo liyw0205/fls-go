@@ -271,11 +271,11 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	if err != nil {
 		return operations.Receipt{}, err
 	}
-	options, err := json.Marshal(input)
+	intent, err := taskIntent("tasks.create", "", 0, input)
 	if err != nil {
 		return operations.Receipt{}, ErrInvalid
 	}
-	request.Intent = operations.Intent{Kind: "tasks.create", ResourceType: "task", Options: options}
+	request.Intent = intent
 	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 		if err := s.refs(ctx, tx, input); err != nil {
 			return operations.Change{}, err
@@ -309,22 +309,15 @@ func (s *Service) existing(ctx context.Context, request operations.Request, kind
 	if !validID(id) || revision < 1 {
 		return operations.Receipt{}, ErrInvalid
 	}
-	data, err := json.Marshal(options)
+	intent, err := taskIntent(kind, id, revision, options)
 	if err != nil {
 		return operations.Receipt{}, ErrInvalid
 	}
-	resource := id
-	if kind == "tasks.copy" {
-		resource = ""
-	}
-	request.Intent = operations.Intent{Kind: kind, ResourceType: "task", ResourceID: resource, Revisions: map[string]int64{id: revision}, Options: data}
+	request.Intent = intent
 	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
-		task, err := s.load(ctx, tx, id)
+		task, err := s.loadVersion(ctx, tx, id, revision)
 		if err != nil {
 			return operations.Change{}, err
-		}
-		if task.Revision != revision {
-			return operations.Change{}, ErrStale
 		}
 		return apply(ctx, tx, task)
 	})
@@ -361,12 +354,8 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 
 func (s *Service) Delete(ctx context.Context, request operations.Request, id string, revision int64) (operations.Receipt, error) {
 	return s.existing(ctx, request, "tasks.delete", id, revision, map[string]any{}, func(ctx context.Context, tx *sql.Tx, task Task) (operations.Change, error) {
-		var busy bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND slot_released=0)", id).Scan(&busy); err != nil {
+		if err := s.deletable(ctx, tx, id); err != nil {
 			return operations.Change{}, err
-		}
-		if busy {
-			return operations.Change{}, ErrBusy
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id=? AND revision=?", id, revision); err != nil {
 			return operations.Change{}, err

@@ -27,19 +27,28 @@ export async function taskSmoke(binary,dataDir,identity,web,env=process.env) {
   try {
     const initial=await runtimeSmoke(binary,dataDir,identity,web,env,{inspect:async url=>{
       const request=await client(url);const source={name:'Synthetic task',command:'printf test',env:{TOKEN:'synthetic-private-task-value'}};
-      const original=await request('POST','tasks',source,201,{request:'1'.repeat(32),key:'2'.repeat(32)});
+      const preview=async(kind,targets=[],revisions={},options={})=>request('POST','operations/preview',{kind,targets,revisions,options});
+      const createPreview=await preview('tasks.create',[],{},source);
+      assert.ok(createPreview.confirmation_token && createPreview.intent_hash);
+      assert.ok(!JSON.stringify(createPreview).includes(source.env.TOKEN),'Preview leaked task secret');
+      const confirmedSource={...source,confirmation_token:createPreview.confirmation_token};
+      const original=await request('POST','tasks',confirmedSource,201,{request:'1'.repeat(32),key:'2'.repeat(32)});
       const task=original.result.task;assert.equal(task.enabled,true);assert.deepEqual(task.env_set,{TOKEN:true});assert.ok(!JSON.stringify(original).includes(source.env.TOKEN));
-      await request('POST',`tasks/${task.id}/enabled`,{revision:1,enabled:false});
-      const replay=await request('POST','tasks',source,201,{request:'3'.repeat(32),key:'2'.repeat(32)});assert.deepEqual(replay,original);
+      const replay=await request('POST','tasks',confirmedSource,201,{request:'3'.repeat(32),key:'2'.repeat(32)});assert.deepEqual(replay,original);
       assert.deepEqual(await request('GET','operations/by-request/'+'3'.repeat(32)),original);
+      await request('POST','tasks',confirmedSource,409,{request:'4'.repeat(32),key:'5'.repeat(32)});
+      await request('POST',`tasks/${task.id}/enabled`,{revision:1,enabled:false},200,{request:'6'.repeat(32),key:'7'.repeat(32)});
       const copy=await request('POST',`tasks/${task.id}/copy`,{revision:2,name:'Copied task'});assert.notEqual(copy.result.task.id,task.id);assert.equal(copy.result.task.run_count,0);assert.deepEqual(copy.result.task.env_set,{TOKEN:true});
       const saved=await request('PUT',`tasks/${task.id}`,{revision:2,name:'Updated task',command:'printf updated'});assert.equal(saved.result.task.revision,3);assert.equal(saved.result.scheduler_apply.code,'scheduler_pending');
       const bulk={action:'pin',items:[{id:task.id,revision:3},{id:task.id,revision:3},{id:'missing-task',revision:1}]};
-      const submitted=await request('POST','tasks/bulk',bulk,202,{request:'4'.repeat(32),key:'5'.repeat(32)});
+      const bulkPreview=await preview('tasks.bulk',bulk.items.map(item=>item.id),Object.fromEntries(bulk.items.map(item=>[item.id,item.revision])),{action:bulk.action});
+      assert.ok(bulkPreview.confirmation_token && bulkPreview.items.length===2);
+      const confirmedBulk={...bulk,confirmation_token:bulkPreview.confirmation_token};
+      const submitted=await request('POST','tasks/bulk',confirmedBulk,202,{request:'8'.repeat(32),key:'9'.repeat(32)});
       let completed;const deadline=Date.now()+10000;
       do {completed=await request('GET',`jobs/${submitted.job.id}`);if(completed.status==='partial')break;await new Promise(resolve=>setTimeout(resolve,10));}while(Date.now()<deadline);
       assert.equal(completed.status,'partial');assert.deepEqual([completed.result.total,completed.result.applied,completed.result.failed],[2,1,1]);
-      assert.equal((await request('POST','tasks/bulk',bulk,202,{request:'4'.repeat(32),key:'5'.repeat(32)})).job.id,completed.id);
+      assert.equal((await request('POST','tasks/bulk',confirmedBulk,202,{request:'8'.repeat(32),key:'9'.repeat(32)})).job.id,completed.id);
       assert.equal((await request('GET',`tasks/${task.id}`)).revision,4);
       assert.equal((await request('GET','jobs?kind=tasks.bulk&status=partial')).total,1);
       const missing={action:'copy',items:Array.from({length:100},(_,i)=>({id:'missing-cancel-'+i,revision:1}))};
@@ -72,7 +81,9 @@ export async function taskSmoke(binary,dataDir,identity,web,env=process.env) {
     };
     await runtimeSmoke(binary,dataDir,identity,web,env,{inspect:async url=>{
       const result=await inspect(url);const request=await client(url);
-      await request('DELETE','tasks/'+source.task_id,{revision:source.revision},200,{request:'6'.repeat(32),key:'7'.repeat(32)});
+      const deletion=await request('POST','operations/preview',{kind:'tasks.delete',targets:[source.task_id],revisions:{[source.task_id]:source.revision},options:{}});
+      assert.ok(deletion.confirmation_token);
+      await request('DELETE','tasks/'+source.task_id,{revision:source.revision,confirmation_token:deletion.confirmation_token},200,{request:'a'.repeat(32),key:'b'.repeat(32)});
       await request('GET','tasks/'+source.task_id,undefined,404);
       return result;
     },forceStop:true});

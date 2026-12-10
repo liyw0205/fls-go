@@ -8,18 +8,22 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"fls-go/internal/store"
 )
 
 type Service struct {
-	db  *sql.DB
-	now func() time.Time
+	db        *sql.DB
+	now       func() time.Time
+	database  *store.Store
+	previewMu sync.RWMutex
+	previews  map[string]PreviewHandler
 }
 
 func New(database *store.Store) *Service {
-	return &Service{db: database.DB, now: time.Now}
+	return &Service{db: database.DB, now: time.Now, database: database, previews: make(map[string]PreviewHandler)}
 }
 
 type reader interface {
@@ -171,7 +175,7 @@ func (s *Service) alias(ctx context.Context, tx *sql.Tx, request Request, receip
 	return err
 }
 
-func (s *Service) claim(ctx context.Context, tx *sql.Tx, request Request, digest string) (Claim, error) {
+func (s *Service) claimIntent(ctx context.Context, tx *sql.Tx, request Request, digest string) (Claim, error) {
 	var aliasID string
 	err := tx.QueryRowContext(ctx, "SELECT operation_id FROM operation_requests WHERE principal=? AND request_id=?", request.Principal, request.RequestID).Scan(&aliasID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
