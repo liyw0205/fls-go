@@ -7,7 +7,7 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 ## Features
 
 - A Chinese responsive interface for desktop and mobile browsers.
-- One-time setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
+- Username/password setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
 - Task search, filtering, pagination, creation and editing, with non-sensitive drafts and explicit revision-conflict recovery.
 - Original operation receipts, linked job progress, cancellation, and unknown bulk-job reconciliation.
 - SQLite storage, encrypted task environment values, and offline installation, updates, and uninstallation.
@@ -41,14 +41,14 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 fls-go serve --listen 127.0.0.1:5700
 ```
 
-The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.15` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
+The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.16` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
 
 ### Manual Installation
 
 For Linux, replace `VERSION` and `TARGET` with your downloaded version and platform. Run these commands from the download directory, confirming successful verification before extraction and installation. Only per-user installation is supported; it does not require root, start the service, or modify shell configuration.
 
 ```sh
-VERSION=0.1.0-dev.15
+VERSION=0.1.0-dev.16
 TARGET=linux_amd64
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"
@@ -57,7 +57,9 @@ cd "fls-go_${VERSION}_${TARGET}"
 "$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
 ```
 
-Open `http://127.0.0.1:5700/` and set an admin token on the setup page. Read the one-time bootstrap token locally from `secrets/bootstrap.token` under the data directory. The default data directory is `$HOME/fls-data` on Linux/Termux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory.
+Open `http://127.0.0.1:5700/`, create a username and password, then log in. Usernames contain 3 to 32 ASCII letters, digits, underscores, dots, or hyphens and are case-sensitive. Passwords contain 8 to 32 Unicode characters, with no control characters; spaces are not trimmed. No admin or bootstrap token is required. Initial setup requires direct local access to a loopback-bound listener, not a proxy or public bind.
+
+The default data directory is `$HOME/fls-data` on Linux/Termux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory. Notification verification is currently configured through APIs; the initial notification wizard and Bot integrations are not available. They are not required for account creation or ordinary login.
 
 On Windows, compare `Get-FileHash -Algorithm SHA256` with `SHA256SUMS`, then extract the ZIP without renaming its root directory. Run `fls-goctl.exe install --user --package-dir . --no-start --json` inside that directory. Run `fls-go.exe serve --listen 127.0.0.1:5700` from the returned `program_dir`. The installer does not modify Windows PATH or register a system service.
 
@@ -79,6 +81,17 @@ Stop the service, download a higher version and its matching `SHA256SUMS`, then 
 ```
 
 Updates preserve data and keys. Same-version replacement, downgrades, and updates while the service is running are unsupported. On Windows, use the new package's `fls-goctl.exe` and ZIP archive. Never delete lock files to bypass a running instance.
+
+### Migrate a Legacy Token Account
+
+After upgrading from dev.15 or earlier, if the login page requests migration, stop the panel and run the new executable against the **original data directory**:
+
+```sh
+fls-go auth migrate --data-dir "$HOME/fls-data"
+fls-go serve --listen 127.0.0.1:5700
+```
+
+Replace custom paths with the original directory. On Windows use `fls-go.exe` and the original Windows data path. The terminal prompts for the old admin token, username, and new password twice without echoing input. Enabled second-factor verification still requires a valid code. Never put passwords in command arguments. Migration preserves tasks, receipts, keys, and enabled verification, revokes old sessions and challenges, and disables token login. A failed migration retains the original account; do not delete the database or keys.
 
 ## Uninstall
 

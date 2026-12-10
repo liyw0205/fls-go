@@ -7,7 +7,7 @@ FLS 脚本任务管理面板的独立重构版本，采用 Go 后端与 Vue 3 + 
 ## 功能
 
 - 中文响应式界面，适配桌面和手机浏览器。
-- 一次性初始化、管理员登录、Cookie 会话、TOTP 和 Telegram 验证码。
+- 用户名和密码初始化、管理员登录、Cookie 会话、TOTP 和 Telegram 验证码。
 - 任务搜索、筛选、分页、创建和编辑，支持非敏感草稿与版本冲突处理。
 - 原操作回执查询、关联作业进度、取消和未知批量作业核对。
 - SQLite 存储、环境变量加密，以及离线安装、更新和卸载。
@@ -41,14 +41,14 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 fls-go serve --listen 127.0.0.1:5700
 ```
 
-首次下载需要可用的 `curl`；也可从仓库下载脚本后执行，脚本会补齐运行依赖。脚本提示已补充 PATH 时，在当前终端执行它输出的 `export PATH=...`，或打开新终端后启动。指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.15`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
+首次下载需要可用的 `curl`；也可从仓库下载脚本后执行，脚本会补齐运行依赖。脚本提示已补充 PATH 时，在当前终端执行它输出的 `export PATH=...`，或打开新终端后启动。指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.16`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
 
 ### 手动安装
 
 Linux 示例：将 `VERSION` 和 `TARGET` 改为下载的版本及本机平台。在下载目录执行，先确认校验成功，再解压安装。当前仅支持用户模式，不需要 root，不自动启动服务或修改 Shell 配置。
 
 ```sh
-VERSION=0.1.0-dev.15
+VERSION=0.1.0-dev.16
 TARGET=linux_amd64
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"
@@ -57,7 +57,9 @@ cd "fls-go_${VERSION}_${TARGET}"
 "$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
 ```
 
-访问 `http://127.0.0.1:5700/`，按初始化页设置管理员令牌。首次引导令牌位于数据目录的 `secrets/bootstrap.token`，仅在本机读取。默认数据目录：Linux/Termux 为 `$HOME/fls-data`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。
+访问 `http://127.0.0.1:5700/`，首次设置用户名和密码，确认后进入登录页。用户名为 3 至 32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写；密码为 8 至 32 个 Unicode 字符，不允许控制字符，不自动去除空格。无需管理员令牌或引导令牌。账户创建只允许本机直接访问 loopback 监听地址，不通过代理或对外监听初始化。
+
+默认数据目录：Linux/Termux 为 `$HOME/fls-data`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。当前通知验证码通过 API 配置，首次通知向导与 Bot 接入尚未提供，不影响账户创建和普通登录。
 
 Windows 使用 `Get-FileHash -Algorithm SHA256` 对照 `SHA256SUMS`，解压 ZIP 并保留归档中的完整目录。在解压目录执行 `fls-goctl.exe install --user --package-dir . --no-start --json`，再从返回的 `program_dir` 运行 `fls-go.exe serve --listen 127.0.0.1:5700`。安装器不修改 Windows PATH，也不注册系统服务。
 
@@ -79,6 +81,17 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 ```
 
 更新保留数据与密钥，不支持同版本替换、降级或运行中更新。Windows 使用新包的 `fls-goctl.exe` 和 ZIP 路径。不要删除锁文件来绕过占用。
+
+### 旧版令牌账户迁移
+
+从 dev.15 或更早版本升级后，如果登录页提示迁移，先停止面板，再在**原数据目录**执行新版命令：
+
+```sh
+fls-go auth migrate --data-dir "$HOME/fls-data"
+fls-go serve --listen 127.0.0.1:5700
+```
+
+自定义目录须替换为原目录，Windows 使用 `fls-go.exe` 和原 Windows 数据路径。按终端提示隐藏输入旧管理员令牌、用户名和两次新密码；已启用二次验证时还需有效验证码。不要将密码放在命令参数中。迁移保留任务、回执、密钥及已启用的二次验证，成功后撤销旧会话和挑战，旧令牌不能再登录。失败时保留原账户，不通过删库或删密钥解决。
 
 ## 卸载
 

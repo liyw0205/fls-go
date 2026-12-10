@@ -1,13 +1,16 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { api, ApiError } from './api'
-import { isLogin, isObject, isSession, isSetup, type Challenge, type LoginResult, type Session, type Setup } from './models'
+import {
+  isAccountCredentials, isLogin, isObject, isSession, isSetup, isSetupInitialized,
+  type AccountCredentials, type Challenge, type LoginResult, type Session, type Setup,
+} from './models'
 
 export type SessionStatus = 'idle' | 'loading' | 'ready' | 'anonymous' | 'challenge' | 'error'
+export type SetupOutcome = 'initialized' | 'confirmed' | 'not_confirmed'
 const isInstance = (value: unknown, status: number): value is { status: 'ok'; instance_id: string } => status === 200 && isObject(value) && value.status === 'ok' && typeof value.instance_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value.instance_id)
 const isSetupResponse = (value: unknown, status: number): value is Setup => status === 200 && isSetup(value)
 const isSessionResponse = (value: unknown, status: number): value is Session => status === 200 && isSession(value)
-const isInitialized = (value: unknown, status: number): value is { initialized: true } => status === 201 && isObject(value) && value.initialized === true
 const isRevoked = (value: unknown, status: number): value is { revoked: true } => status === 200 && isObject(value) && value.revoked === true
 const isLoginResponse = (value: unknown, status: number): value is LoginResult => isLogin(value) && (status === 200 && 'session' in value || status === 202 && 'challenge' in value)
 const safeError = (error: unknown) => error instanceof ApiError ? error.message : '无法完成认证操作，请稍后检查服务。'
@@ -20,6 +23,7 @@ export const useSessionStore = defineStore('session', () => {
   const error = ref<string | null>(null)
   const instanceId = ref<string | null>(null)
   const initialized = ref(false)
+  const setupUncertain = ref(false)
   const authenticated = computed(() => session.value !== null && Date.parse(session.value.expires_at) > Date.now())
   let generation = 0
   let initializing: Promise<void> | null = null
@@ -103,6 +107,23 @@ export const useSessionStore = defineStore('session', () => {
     throw cause instanceof ApiError ? cause : new ApiError('read_error')
   }
 
+  function migrationRequired(cause: unknown): boolean {
+    return cause instanceof ApiError && (cause.code === 'credentials_migration_required' || cause.code === 'credentials_version_unsupported')
+  }
+
+  async function readSetup(epoch?: number): Promise<Setup> {
+    const value = await api.request('auth/setup', isSetupResponse)
+    if (epoch !== undefined) current(epoch)
+    setup.value = {
+      required: value.required,
+      bootstrap_ready: false,
+      credentials_version: value.credentials_version,
+      migration_required: value.migration_required,
+      flow_version: 2,
+    }
+    return { ...setup.value }
+  }
+
   function initialize(): Promise<void> {
     if (initializing) return initializing
     const epoch = begin()
@@ -112,11 +133,9 @@ export const useSessionStore = defineStore('session', () => {
         const health = await api.request('health', isInstance)
         current(epoch)
         instanceId.value = health.instance_id
-        const value = await api.request('auth/setup', isSetupResponse)
-        current(epoch)
-        setup.value = { required: value.required, bootstrap_ready: value.bootstrap_ready }
+        const value = await readSetup(epoch)
         initialized.value = true
-        if (value.required) { status.value = 'anonymous'; return }
+        if (value.required || value.migration_required) { status.value = 'anonymous'; return }
         try {
           const value = await api.request('auth/session', isSessionResponse)
           applyLogin(epoch, { session: value })
@@ -132,23 +151,93 @@ export const useSessionStore = defineStore('session', () => {
     return initializing
   }
 
-  async function login(adminToken: string, remember = false): Promise<void> {
+  async function login(username: string, password: string, remember = false): Promise<void> {
+    const credentials: AccountCredentials = { username, password }
+    if (!isAccountCredentials(credentials)) throw new ApiError('invalid_request')
     const epoch = begin()
     challenge.value = null
     try {
-      const result = await api.request('auth/login', isLoginResponse, { method: 'POST', body: { admin_token: adminToken, remember, mode: 'cookie' } })
+      const result = await api.request('auth/login', isLoginResponse, { method: 'POST', body: { ...credentials, remember, mode: 'cookie' } })
       await settleLogin(epoch, result)
-    } catch (cause) { failed(epoch, cause) }
+    } catch (cause) {
+      if (epoch === generation && migrationRequired(cause)) {
+        error.value = '此实例使用旧版令牌账户，需在本机完成迁移后再登录。'
+        status.value = 'error'
+        try { await readSetup(epoch) } catch { /* Keep the explicit migration state if the refresh is unavailable. */ }
+        throw cause instanceof ApiError ? cause : new ApiError('read_error')
+      }
+      failed(epoch, cause)
+    }
   }
 
-  async function setupAdmin(bootstrapToken: string, adminToken: string): Promise<void> {
+  // Setup has no idempotency receipt. A lost response is resolved by reading state, never by resubmitting.
+  async function setupAdmin(credentials: AccountCredentials): Promise<SetupOutcome> {
+    if (!isAccountCredentials(credentials) || status.value === 'loading' || setupUncertain.value) throw new ApiError('invalid_request')
+    const epoch = begin()
+    challenge.value = null
+    setupUncertain.value = true
+    try {
+      await api.request('auth/setup', isSetupInitialized, {
+        method: 'POST',
+        body: { username: credentials.username, password: credentials.password },
+      })
+      current(epoch)
+      setup.value = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
+      setupUncertain.value = false
+      status.value = 'anonymous'
+      return 'initialized'
+    } catch (cause) {
+      if (epoch !== generation) throw cause instanceof ApiError ? cause : new ApiError('read_error')
+      setupUncertain.value = true
+      if (cause instanceof ApiError && cause.code === 'already_initialized') {
+        try {
+          const latest = await readSetup(epoch)
+          if (!latest.required && !latest.migration_required) {
+            error.value = '账户已创建，请直接登录。'
+            status.value = 'anonymous'
+            setupUncertain.value = false
+            return 'confirmed'
+          }
+        } catch { current(epoch) }
+      }
+      if (cause instanceof ApiError && cause.kind === 'forbidden' && cause.code === 'local_setup_required') {
+        error.value = '账户创建仅允许从本机访问。请在这台机器的本机地址打开管理页。'
+        status.value = 'error'
+        setupUncertain.value = false
+        throw cause
+      }
+      if (cause instanceof ApiError && (cause.kind === 'read_error' || cause.kind === 'unknown' || cause.status === undefined)) {
+        try {
+          const latest = await readSetup(epoch)
+          if (!latest.required && !latest.migration_required) {
+            error.value = '服务已创建账户，但未返回成功确认。请直接登录，勿重复创建。'
+            status.value = 'anonymous'
+            setupUncertain.value = false
+            return 'confirmed'
+          }
+          error.value = '创建结果未确认，服务仍显示未初始化。请先刷新状态，勿直接重试。'
+        } catch {
+          current(epoch)
+          error.value = '创建结果未确认，且无法读取初始化状态。请先刷新状态，勿直接重试。'
+        }
+        status.value = 'error'
+        throw cause
+      }
+      if (cause instanceof ApiError && cause.status !== undefined && cause.status < 500) setupUncertain.value = false
+      failed(epoch, cause)
+    }
+  }
+
+  async function refreshSetup(): Promise<void> {
+    if (status.value === 'loading') return
     const epoch = begin()
     challenge.value = null
     try {
-      await api.request('auth/setup', isInitialized, { method: 'POST', body: { bootstrap_token: bootstrapToken, admin_token: adminToken } })
-      current(epoch)
-      setup.value = { required: false, bootstrap_ready: false }
+      const value = await readSetup(epoch)
+      setupUncertain.value = false
+      initialized.value = true
       status.value = 'anonymous'
+      if (!value.required && !value.migration_required) error.value = '账户状态已确认，请登录。'
     } catch (cause) { failed(epoch, cause) }
   }
 
@@ -209,5 +298,5 @@ export const useSessionStore = defineStore('session', () => {
     return loggingOut
   }
 
-  return { session, setup, challenge, status, error, instanceId, initialized, authenticated, initialize, login, setupAdmin, verify, resend, logout, clear }
+  return { session, setup, challenge, status, error, instanceId, initialized, setupUncertain, authenticated, initialize, login, setupAdmin, refreshSetup, verify, resend, logout, clear }
 })

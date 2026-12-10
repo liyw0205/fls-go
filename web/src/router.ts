@@ -59,7 +59,8 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     }
     if (from.name === 'verify' && to.name !== 'verify' && session.challenge && !session.authenticated) session.clear()
     if (session.setup?.required && to.name !== 'setup') return { name: 'setup' }
-    if (to.name === 'setup' && session.setup && !session.setup.required) return { name: 'login' }
+    if (session.setup?.migration_required && to.name !== 'login') return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
+    if (to.name === 'setup' && session.setup && (!session.setup.required || session.setup.migration_required)) return { name: 'login' }
     if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
     if (session.authenticated && (to.name === 'login' || to.name === 'verify')) return safeReturnPath(to.query.return)

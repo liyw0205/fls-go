@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,57 @@ import (
 )
 
 type addressLog struct{ ready chan string }
+
+func TestSetupUsesActualListenerNotConnectedSocket(t *testing.T) {
+	for _, bind := range []string{"127.0.0.1:0", "0.0.0.0:0"} {
+		t.Run(bind, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			ready := make(chan string, 1)
+			done := make(chan error, 1)
+			dir := t.TempDir()
+			go func() {
+				done <- Run(ctx, Config{Listen: bind, DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+			}()
+			t.Cleanup(func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			})
+			var address string
+			select {
+			case address = <-ready:
+			case <-time.After(10 * time.Second):
+				t.Fatal("startup timeout")
+			}
+			_, port, err := net.SplitHostPort(address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin := "http://127.0.0.1:" + port
+			r, err := http.NewRequest("POST", origin+"/api/v1/auth/setup", strings.NewReader(`{"username":"admin","password":"12345678"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", origin)
+			client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
+			defer client.CloseIdleConnections()
+			response, err := client.Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			want := http.StatusCreated
+			if bind == "0.0.0.0:0" {
+				want = http.StatusForbidden
+			}
+			if response.StatusCode != want {
+				t.Fatalf("setup on %s: got %d want %d", bind, response.StatusCode, want)
+			}
+		})
+	}
+}
 
 func (log addressLog) Write(data []byte) (int, error) {
 	var record struct {

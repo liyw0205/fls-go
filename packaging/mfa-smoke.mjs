@@ -25,7 +25,7 @@ export async function mfaSmoke(initialURL,admin,{restart}={}) {
     return response;
   };
   const login=async credential=>{
-    const response=await post('auth/login',{admin_token:credential,mode:'bearer'});assert.equal(response.status,200);
+    const response=await post('auth/login',{username:"admin",password:credential,mode:'bearer'});assert.equal(response.status,200);
     const data=(await response.json()).data;assert.match(data.session_token,/^[a-f0-9]{64}$/);return {Authorization:'Bearer '+data.session_token};
   };
   try {
@@ -34,12 +34,12 @@ export async function mfaSmoke(initialURL,admin,{restart}={}) {
     let headers=await login(admin);
     const state=await get('settings/auth',headers);assert.equal(state.status,200);
     const revision=(await state.json()).data.revision;
-    const enrollment=await post('settings/totp/enrollment',{current_admin_token:admin,revision},headers);assert.equal(enrollment.status,201);
+    const enrollment=await post('settings/totp/enrollment',{current_password:admin,revision},headers);assert.equal(enrollment.status,201);
     const secret=(await enrollment.json()).data;
     assert.match(secret.uri,/^otpauth:\/\/totp\//);
     const confirmed=await post('settings/totp/confirm',()=>({enrollment_id:secret.enrollment_id,code:generate(secret.secret,Math.floor(Date.now()/1000))}),headers);assert.equal(confirmed.status,200);
     assert.equal((await get('auth/session',headers)).status,401);
-    const pending=await post('auth/login',{admin_token:admin,mode:'bearer',remember:true});assert.equal(pending.status,202);
+    const pending=await post('auth/login',{username:"admin",password:admin,mode:'bearer',remember:true});assert.equal(pending.status,202);
     assert.equal(pending.headers.get('set-cookie'),null);
     const challenge=(await pending.json()).data;assert.equal(challenge.verification_required,true);assert.equal(challenge.session_token,undefined);
     assert.equal((await get('tasks')).status,401);
@@ -54,15 +54,15 @@ export async function mfaSmoke(initialURL,admin,{restart}={}) {
     const nextCounter=Math.floor(at/30)+1;
     const wait=Math.max(0,(nextCounter-1)*30000-Date.now()+100);
     if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
-    assert.equal((await post('settings/totp/disable',()=>({current_admin_token:admin,revision:revision+1,code:generate(secret.secret,Math.floor(Date.now()/1000)+30)}),headers)).status,200);
+    assert.equal((await post('settings/totp/disable',()=>({current_password:admin,revision:revision+1,code:generate(secret.secret,Math.floor(Date.now()/1000)+30)}),headers)).status,200);
     assert.equal((await get('auth/session',headers)).status,401);
     headers=await login(admin);
-    const next='synthetic-rotated-mfa-smoke-credential';
-    assert.equal((await post('settings/admin-token',{current_admin_token:admin,new_token:next,revision:revision+2},headers)).status,200);
+    const next='synthetic-rotated-password';
+    assert.equal((await post('settings/password',{current_password:admin,new_password:next,revision:revision+2},headers)).status,200);
     assert.equal((await get('auth/session',headers)).status,401);
-    assert.equal((await post('auth/login',{admin_token:admin,mode:'bearer'})).status,401);
+    assert.equal((await post('auth/login',{username:"admin",password:admin,mode:'bearer'})).status,401);
     headers=await login(next);
-    assert.equal((await post('settings/admin-token',{current_admin_token:next,new_token:admin,revision:revision+3},headers)).status,200);
+    assert.equal((await post('settings/password',{current_password:next,new_password:admin,revision:revision+3},headers)).status,200);
     assert.equal((await get('auth/session',headers)).status,401);
   } finally {rmSync(scratch,{recursive:true,force:true});}
 }

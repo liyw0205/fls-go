@@ -31,29 +31,37 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/service`、`/tasks`、`/tas
 
 任务表单仅编辑已实现的基础字段，保存高级设置和已加密环境变量，不执行脚本。允许的非敏感字段有界保存为按实例/主体隔离的草稿；命令和秘密只在内存，刷新后需重新输入。版本冲突要求显式选择服务端版本或保留草稿继续；响应丢失后查询原请求，不自动换键重发。
 
-管理员令牌、验证码、挑战和 CSRF 不进入 URL、日志或浏览器持久存储。浏览器只按实例/主体保存有界的原请求 ID、幂等键和状态引用；不能保存引用时不发业务写请求。丢失写响应后保持 `unknown` 并查询原请求，不换键自动重发。401 会清理内存会话并保留合法原查询路径，重新登录后只恢复读取，不重放业务动作。
+密码、验证码、挑战和 CSRF 不进入 URL、日志或浏览器持久存储。浏览器只按实例/主体保存有界的原请求 ID、幂等键和状态引用；不能保存引用时不发业务写请求。丢失写响应后保持 `unknown` 并查询原请求，不换键自动重发。401 会清理内存会话并保留合法原查询路径，重新登录后只恢复读取，不重放业务动作。
 
 `GET /healthz` 和 `GET /api/v1/health` 返回公共健康 JSON；业务 API 未认证时返回 JSON 401，认证后未实现的路径返回 JSON 404。`Ctrl+C` 或 SIGTERM 关闭服务并释放实例锁；同一运行目录的第二个进程退出码为 6。
 
 ## 认证基础 API
 
-首次启动在独立运行根生成私有 `secrets/bootstrap.token`，只在本机读取，不通过 HTTP 或日志输出。`POST /api/v1/auth/setup` 使用 `bootstrap_token` 与自选 `admin_token` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。旧引导文件在初始化后失效，重启不会重建，文件可由本机管理员移除。未初始化时文件损坏或权限不安全会拒绝启动，不自动覆盖；保留原目录进行诊断。
+首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。
 
-管理凭证须为 16-512 字节合法 UTF-8，不含控制字符或首尾空白，建议使用至少 32 字节的随机凭证。SQLite 只保存 Argon2id 摘要：64 MiB、3 次、2 lanes、16 字节随机盐、32 字节摘要，不保存可直接登录的管理明文。
+用户名为 3-32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写。密码为 8-32 个合法 UTF-8 Unicode 字符，按码点而非字节或 UTF-16 单元计数，拒绝控制字符，不 trim 或截断。SQLite 只保存 Argon2id 摘要：64 MiB、3 次、2 lanes、16 字节随机盐、32 字节摘要，不保存可直接登录的密码明文。稳定授权主体仍为 `admin`，不因用户名变更而复制业务权限。
 
 | 方法/路径 | 请求/行为 |
 | --- | --- |
-| GET `/api/v1/auth/setup` | 返回 `required/bootstrap_ready`，不返回引导凭证 |
-| POST `/api/v1/auth/setup` | JSON `bootstrap_token/admin_token`；成功 201 |
-| POST `/api/v1/auth/login` | JSON `admin_token/remember/mode`；默认 `mode=cookie`，要求同源 Origin |
+| GET `/api/v1/auth/setup` | 返回 `required/bootstrap_ready:false/credentials_version/migration_required/flow_version:2`，不返回秘密 |
+| POST `/api/v1/auth/setup` | JSON `username/password`；成功 201，不自动登录 |
+| POST `/api/v1/auth/login` | JSON `username/password/remember/mode`；默认 `mode=cookie`，要求同源 Origin；旧账户返回 409 `credentials_migration_required` |
 | POST `/api/v1/auth/verify` | JSON `challenge_id/code`；通过后创建对应模式会话 |
 | POST `/api/v1/auth/resend-code` | JSON `challenge_id`；通知登录挑战冷却后显式重新发送，保留原期限与尝试预算 |
 | GET `/api/v1/auth/session` | 返回 `subject/verification/csrf_token/expires_at`；verification 为 `not_configured` 或 `verified` |
 | POST `/api/v1/auth/logout` | 撤销当前会话；Cookie 请求要求同源 Origin 与 `X-CSRF-Token`，无 GET 退出 |
 
-Cookie 设置 HttpOnly、SameSite=Lax、Path=/api/v1；服务所见连接为 TLS 时设置 Secure。普通会话有效 12 小时且不设置持久化 Cookie；`remember=true` 有效 30 天。CLI 使用 `mode=bearer` 登录取得仅该次响应返回的 `session_token`，后续通过 `Authorization: Bearer SESSION_TOKEN` 访问；不能直接把管理凭证放入 Bearer、Cookie 或 URL。Cookie 登录不在 JSON 返回会话凭证，Bearer 不回退 Cookie 权限，两种会话不能互换。会话数据库只保存 SHA256，重启仍可验证；最多 32 个，新的登录会淘汰最旧的会话。
+Cookie 设置 HttpOnly、SameSite=Lax、Path=/api/v1；服务所见连接为 TLS 时设置 Secure。普通会话有效 12 小时且不设置持久化 Cookie；`remember=true` 有效 30 天。CLI 或后续 APP 使用 `mode=bearer` 登录取得仅该次响应返回的 `session_token`，后续通过 `Authorization: Bearer SESSION_TOKEN` 访问；不能直接把密码放入 Bearer、Cookie 或 URL。Cookie 登录不在 JSON 返回会话凭证，Bearer 不回退 Cookie 权限，两种会话不能互换。会话数据库只保存 SHA256，重启仍可验证；最多 32 个，新的登录会淘汰最旧的会话。
 
-认证写入只接收 JSON，请求体最多 16 KiB，不接受未知字段或多个 JSON 值。Cookie 写请求要求 Origin 精确匹配服务所见协议/Host 与正确的会话 CSRF；Bearer 请求不使用 Cookie 权限。每 TCP 来源每分钟 5 次引导/登录请求、全局每分钟 60 次；最多同时 2 个 Argon2 运算，超限返回 429/Retry-After。限流状态在进程内，重启重置，不是分布式防护。
+机器可读认证子集见 [OpenAPI 3.1](openapi.json)，包含初始化、登录、验证、重新发送、会话、退出、认证状态和密码轮换。Web 与后续 APP 共用 `/api/v1` 和稳定主体；该契约不代表独立 APP、刷新令牌、CORS 或公网代理已实现。任务与作业接口仍见本文相应章节。旧 `bootstrap_token/admin_token/current_admin_token/new_token` HTTP 字段及旧轮换路径不再使用。
+
+认证写入只接收 JSON，请求体最多 16 KiB，不接受未知字段或多个 JSON 值。Cookie 写请求要求 Origin 精确匹配服务所见协议/Host 与正确的会话 CSRF；Bearer 请求不使用 Cookie 权限。每 TCP 来源每分钟 5 次认证写请求、全局每分钟 60 次；最多同时 2 个 Argon2 运算，超限返回 429/Retry-After。限流状态在进程内，重启重置，不是分布式防护。
+
+### 旧实例本机迁移
+
+schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当作密码。停止面板后执行 `fls-go auth migrate --data-dir 原数据目录`，TTY 隐藏输入旧令牌、用户名、两次新密码；已启用 TOTP 或通知验证码时仍要求有效验证码。迁移取得实例锁并核对安装绑定，拒绝运行中操作。成功事务写审计、撤销旧会话和挑战，保留任务、回执、密钥及已有 MFA；失败保留原账户，不生成默认密码、不覆盖密钥。
+
+发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
 当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；其余通知渠道和公网部署验收仍未交付，不应开放公网。
 
@@ -61,11 +69,11 @@ Cookie 设置 HttpOnly、SameSite=Lax、Path=/api/v1；服务所见连接为 TLS
 
 | 方法/路径 | JSON 请求/行为 |
 | --- | --- |
-| GET `/api/v1/settings/auth` | 已认证查询 `revision/totp_enabled/notification_configured/notification_enabled`，不返回秘密 |
-| POST `/api/v1/settings/admin-token` | `current_admin_token/new_token/revision`；启用 TOTP 时另需 `code`，成功后撤销全部会话 |
-| POST `/api/v1/settings/totp/enrollment` | `current_admin_token/revision`；返回 `enrollment_id/secret/uri/expires_at`，秘密仅此响应展示，不自动启用 |
+| GET `/api/v1/settings/auth` | 已认证查询 `username/credentials_version/revision/totp_enabled/notification_configured/notification_enabled`，不返回秘密 |
+| POST `/api/v1/settings/password` | `current_password/new_password/revision`；启用 TOTP 时另需 `code`，成功后撤销全部会话 |
+| POST `/api/v1/settings/totp/enrollment` | `current_password/revision`；返回 `enrollment_id/secret/uri/expires_at`，秘密仅此响应展示，不自动启用 |
 | POST `/api/v1/settings/totp/confirm` | `enrollment_id/code`；验证后启用并撤销全部会话 |
-| POST `/api/v1/settings/totp/disable` | `current_admin_token/revision/code`；成功后禁用并撤销全部会话 |
+| POST `/api/v1/settings/totp/disable` | `current_password/revision/code`；成功后禁用并撤销全部会话 |
 
 以上 Cookie 写请求均要求同源 Origin 和 CSRF；认证写入口共用来源/全局限流。TOTP 注册仅在尚未启用时可执行，同一会话重新注册替换旧待确认秘密；有效 10 分钟、最多 5 次尝试，只能由发起会话确认。秘密采用独立实例密钥 AES-GCM 保存，不通过状态查询或日志展示，不能重新取得已返回的秘密。
 
@@ -77,10 +85,10 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 
 | 方法/路径 | JSON 请求/行为 |
 | --- | --- |
-| PUT `/api/v1/settings/auth/notification` | `current_admin_token/revision/telegram`；telegram 含 `chat_id/bot_token/api_base`，仅通知验证停用时可保存，成功撤销全部会话；已启用 TOTP 时另需新 `code` |
-| POST `/api/v1/settings/auth/notification/enrollment` | `current_admin_token/revision`；给已保存渠道发送确认码，返回绑定发起会话的 challenge，不启用验证 |
+| PUT `/api/v1/settings/auth/notification` | `current_password/revision/telegram`；telegram 含 `chat_id/bot_token/api_base`，仅通知验证停用时可保存，成功撤销全部会话；已启用 TOTP 时另需新 `code` |
+| POST `/api/v1/settings/auth/notification/enrollment` | `current_password/revision`；给已保存渠道发送确认码，返回绑定发起会话的 challenge，不启用验证 |
 | POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
-| POST `/api/v1/settings/auth/notification/disable` | `current_admin_token/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
+| POST `/api/v1/settings/auth/notification/disable` | `current_password/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
 
 配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。通用渠道管理、其他12渠道和投递历史尚未交付。
 
@@ -133,7 +141,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前 schema 为 8，包含操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前 schema 为 9，新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份和字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 操作回执
 

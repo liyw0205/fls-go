@@ -30,7 +30,7 @@ export async function notificationSmoke(initialURL,admin,{restart}={}) {
   };
   const post=(path,body,headers)=>send('POST',path,body,headers);
   const login=async()=>{
-    const response=await post('auth/login',{admin_token:admin,mode:'bearer'});assert.equal(response.status,200);
+    const response=await post('auth/login',{username:"admin",password:admin,mode:'bearer'});assert.equal(response.status,200);
     return {Authorization:'Bearer '+(await response.json()).data.session_token};
   };
   const waitForResend=async challenge=>{
@@ -40,16 +40,16 @@ export async function notificationSmoke(initialURL,admin,{restart}={}) {
   try {
     let headers=await login();
     const state=await get('settings/auth',headers);assert.equal(state.status,200);const revision=(await state.json()).data.revision;
-    const configured=await send('PUT','settings/auth/notification',{current_admin_token:admin,revision,telegram:{api_base:'http://127.0.0.1:'+server.address().port,chat_id:'-12345',bot_token:bot}},headers);
+    const configured=await send('PUT','settings/auth/notification',{current_password:admin,revision,telegram:{api_base:'http://127.0.0.1:'+server.address().port,chat_id:'-12345',bot_token:bot}},headers);
     assert.equal(configured.status,200);assert.equal((await get('auth/session',headers)).status,401);
     headers=await login();
-    const enrollment=await post('settings/auth/notification/enrollment',{current_admin_token:admin,revision:revision+1},headers);
+    const enrollment=await post('settings/auth/notification/enrollment',{current_password:admin,revision:revision+1},headers);
     assert.equal(enrollment.status,202);const enrolled=(await enrollment.json()).data.challenge;assert.equal(enrolled.delivery_status,'sent');assert.equal(codes.length,1);
     assert.equal((await post('settings/auth/notification/confirm',{challenge_id:enrolled.challenge_id,code:codes.at(-1)},headers)).status,200);
     assert.equal((await get('auth/session',headers)).status,401);
     await waitForResend(enrolled);
     unknown=true;
-    const pending=await post('auth/login',{admin_token:admin,mode:'bearer',remember:true});assert.equal(pending.status,202);assert.equal(pending.headers.get('set-cookie'),null);
+    const pending=await post('auth/login',{username:"admin",password:admin,mode:'bearer',remember:true});assert.equal(pending.status,202);assert.equal(pending.headers.get('set-cookie'),null);
     const challenge=(await pending.json()).data.challenge;assert.equal(challenge.method,'notification');assert.equal(challenge.delivery_status,'unknown');assert.equal(codes.length,2);
     const oldCode=codes.at(-1);
     if(restart)url=await restart();
@@ -62,7 +62,7 @@ export async function notificationSmoke(initialURL,admin,{restart}={}) {
     const verified=await post('auth/verify',{challenge_id:challenge.challenge_id,code:codes.at(-1)});assert.equal(verified.status,200);
     const session=(await verified.json()).data;assert.equal(session.session.verification,'verified');assert.match(session.session_token,/^[a-f0-9]{64}$/);
     headers={Authorization:'Bearer '+session.session_token};assert.equal((await get('auth/session',headers)).status,200);
-    assert.equal((await post('settings/auth/notification/disable',{current_admin_token:admin,revision:revision+2},headers)).status,200);
+    assert.equal((await post('settings/auth/notification/disable',{current_password:admin,revision:revision+2},headers)).status,200);
     assert.equal((await get('auth/session',headers)).status,401);
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 }

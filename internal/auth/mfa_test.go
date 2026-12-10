@@ -38,10 +38,10 @@ func TestRotateCredentialRevokesBothTransports(t *testing.T) {
 			t.Fatal("rotation retained a bearer session", err)
 		}
 	}
-	if _, err := s.Login(ctx, testCredential, false, "cookie"); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "cookie"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatal("old credential still works", err)
 	}
-	if _, err := s.Login(ctx, next, false, "cookie"); err != nil {
+	if _, err := s.LoginAccount(ctx, testUsername, next, false, "cookie"); err != nil {
 		t.Fatal("new credential does not work", err)
 	}
 }
@@ -77,7 +77,7 @@ func TestRotationRejectsStaleInvalidExpiredAndReadOnly(t *testing.T) {
 	if _, err := s.Authenticate(ctx, cookie.Token, "cookie"); err != nil {
 		t.Fatal("failed rotation revoked session", err)
 	}
-	if _, err := s.Login(ctx, testCredential, false, "bearer"); err != nil {
+	if _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "bearer"); err != nil {
 		t.Fatal("failed rotation changed credential", err)
 	}
 	if err := s.Logout(ctx, cookie.Token, "cookie"); err != nil {
@@ -183,7 +183,7 @@ func TestTOTPAttemptsExpirationAndCapacity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Login(ctx, testCredential, false, "cookie"); !errors.Is(err, ErrBusy) {
+	if _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "cookie"); !errors.Is(err, ErrBusy) {
 		t.Fatal("unbounded challenges", err)
 	}
 	now = now.Add(5 * time.Minute)
@@ -482,7 +482,7 @@ func TestTOTPEnrollmentChallengeAndReplay(t *testing.T) {
 	if _, err := s.Authenticate(ctx, cookie.Token, "cookie"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatal("enrollment retained unverified session", err)
 	}
-	login, err := s.Login(ctx, testCredential, true, "bearer")
+	login, err := s.LoginAccount(ctx, testUsername, testCredential, true, "bearer")
 	if err != nil || login.Token != "" || login.Challenge == nil {
 		t.Fatal("MFA bypassed", login, err)
 	}

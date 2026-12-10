@@ -24,7 +24,7 @@ async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>
   const store = useSessionStore(pinia)
   store.initialized = true
   store.instanceId = instance
-  store.setup = { required: false, bootstrap_ready: false }
+  store.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
   store.session = sessionRecord()
   store.status = 'ready'
   api.csrf = store.session.csrf_token

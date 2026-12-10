@@ -15,31 +15,33 @@ import (
 )
 
 var (
-	ErrInitialized     = errors.New("already initialized")
-	ErrSetupRequired   = errors.New("setup required")
-	ErrBootstrap       = errors.New("invalid bootstrap token")
-	ErrInvalid         = errors.New("invalid authentication input")
-	ErrUnauthenticated = errors.New("unauthenticated")
-	ErrExpired         = errors.New("session expired")
-	ErrBusy            = errors.New("authentication capacity reached")
-	ErrCredentialHash  = errors.New("unsupported credential hash")
+	ErrInitialized       = errors.New("already initialized")
+	ErrSetupRequired     = errors.New("setup required")
+	ErrMigrationRequired = errors.New("account credentials migration required")
+	ErrInvalid           = errors.New("invalid authentication input")
+	ErrUnauthenticated   = errors.New("unauthenticated")
+	ErrExpired           = errors.New("session expired")
+	ErrBusy              = errors.New("authentication capacity reached")
+	ErrCredentialHash    = errors.New("unsupported credential hash")
 )
 
 const MaxSessions = 32
 
 type Service struct {
-	db        *sql.DB
-	store     *store.Store
-	bootstrap [32]byte
-	work      chan struct{}
-	now       func() time.Time
-	limiter   attemptLimiter
-	sender    notify.Sender
+	db      *sql.DB
+	store   *store.Store
+	work    chan struct{}
+	now     func() time.Time
+	limiter attemptLimiter
+	sender  notify.Sender
 }
 
 type SetupStatus struct {
-	Required       bool `json:"required"`
-	BootstrapReady bool `json:"bootstrap_ready"`
+	Required           bool `json:"required"`
+	BootstrapReady     bool `json:"bootstrap_ready"`
+	CredentialsVersion int  `json:"credentials_version"`
+	MigrationRequired  bool `json:"migration_required"`
+	FlowVersion        int  `json:"flow_version"`
 }
 
 type Session struct {
@@ -57,27 +59,20 @@ type Credentials struct {
 	Challenge *Challenge
 }
 
-func New(ctx context.Context, database *store.Store, runtimeRoot string) (*Service, error) {
+func New(ctx context.Context, database *store.Store, _ string) (*Service, error) {
 	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now, sender: notify.NewTelegramSender()}
-	status, err := s.Status(ctx)
-	if err != nil {
+	if _, err := s.Status(ctx); err != nil {
 		return nil, err
-	}
-	if status.Required {
-		s.bootstrap, err = store.BootstrapDigest(runtimeRoot)
-		if err != nil {
-			return nil, err
-		}
 	}
 	return s, nil
 }
 
 func (s *Service) Status(ctx context.Context) (SetupStatus, error) {
-	var count int
-	if err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM auth_admin").Scan(&count); err != nil {
+	var count, version int
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*),COALESCE(max(credentials_version),2) FROM auth_admin").Scan(&count, &version); err != nil {
 		return SetupStatus{}, err
 	}
-	return SetupStatus{Required: count == 0, BootstrapReady: count == 0 && s.bootstrap != [32]byte{}}, nil
+	return SetupStatus{Required: count == 0, CredentialsVersion: version, MigrationRequired: count != 0 && version == 1, FlowVersion: 2}, nil
 }
 
 func (s *Service) acquire(ctx context.Context) error {
@@ -92,7 +87,7 @@ func (s *Service) acquire(ctx context.Context) error {
 	}
 }
 
-func (s *Service) Setup(ctx context.Context, bootstrap, credential string) error {
+func (s *Service) SetupAccount(ctx context.Context, username, credential string) error {
 	status, err := s.Status(ctx)
 	if err != nil {
 		return err
@@ -100,11 +95,7 @@ func (s *Service) Setup(ctx context.Context, bootstrap, credential string) error
 	if !status.Required {
 		return ErrInitialized
 	}
-	digest := sha256.Sum256([]byte(bootstrap))
-	if len(bootstrap) != 64 || s.bootstrap == [32]byte{} || subtle.ConstantTimeCompare(digest[:], s.bootstrap[:]) != 1 {
-		return ErrBootstrap
-	}
-	if !validCredential(credential) {
+	if !ValidUsername(username) || !ValidPassword(credential) {
 		return ErrInvalid
 	}
 	if err := s.acquire(ctx); err != nil {
@@ -115,7 +106,7 @@ func (s *Service) Setup(ctx context.Context, bootstrap, credential string) error
 	if err != nil {
 		return err
 	}
-	result, err := s.db.ExecContext(ctx, "INSERT INTO auth_admin(singleton,credential_hash,revision,created_at) VALUES(1,?,1,?) ON CONFLICT(singleton) DO NOTHING", hash, s.now().Unix())
+	result, err := s.db.ExecContext(ctx, "INSERT INTO auth_admin(singleton,credential_hash,revision,created_at,credentials_version,username) VALUES(1,?,1,?,2,?) ON CONFLICT(singleton) DO NOTHING", hash, s.now().Unix(), username)
 	if err != nil {
 		return err
 	}
@@ -141,14 +132,32 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 	if !validCredential(credential) || kind != "cookie" && kind != "bearer" {
 		return Credentials{}, ErrInvalid
 	}
+	return s.login(ctx, "", credential, remember, kind, 1)
+}
+
+func (s *Service) LoginAccount(ctx context.Context, username, password string, remember bool, kind string) (Credentials, error) {
+	if !ValidUsername(username) || !ValidPassword(password) || kind != "cookie" && kind != "bearer" {
+		return Credentials{}, ErrInvalid
+	}
+	return s.login(ctx, username, password, remember, kind, 2)
+}
+
+func (s *Service) login(ctx context.Context, username, credential string, remember bool, kind string, expectedVersion int) (Credentials, error) {
 	var hash string
-	var revision int
-	err := s.db.QueryRowContext(ctx, "SELECT credential_hash,revision FROM auth_admin WHERE singleton=1").Scan(&hash, &revision)
+	var revision, version int
+	var actualUsername sql.NullString
+	err := s.db.QueryRowContext(ctx, "SELECT credential_hash,revision,credentials_version,username FROM auth_admin WHERE singleton=1").Scan(&hash, &revision, &version, &actualUsername)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Credentials{}, ErrSetupRequired
 	}
 	if err != nil {
 		return Credentials{}, err
+	}
+	if version != expectedVersion {
+		if version == 1 {
+			return Credentials{}, ErrMigrationRequired
+		}
+		return Credentials{}, ErrUnauthenticated
 	}
 	if err := s.acquire(ctx); err != nil {
 		return Credentials{}, err
@@ -158,7 +167,7 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 	if err != nil {
 		return Credentials{}, err
 	}
-	if !valid {
+	if !valid || version == 2 && subtle.ConstantTimeCompare([]byte(username), []byte(actualUsername.String)) != 1 {
 		return Credentials{}, ErrUnauthenticated
 	}
 	tx, err := s.db.BeginTx(ctx, nil)

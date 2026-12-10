@@ -22,6 +22,12 @@ import (
 const sessionCookie = "fls_session"
 
 type sessionKey struct{}
+type setupListenerKey struct{}
+
+// Connected sockets lose wildcard bind information; keep the actual listener for setup.
+func WithSetupListener(ctx context.Context, address net.Addr) context.Context {
+	return context.WithValue(ctx, setupListenerKey{}, address)
+}
 
 func authError(w http.ResponseWriter, err error) {
 	status, code, message := 503, "storage_busy", "Authentication storage unavailable"
@@ -31,8 +37,8 @@ func authError(w http.ResponseWriter, err error) {
 		status, code, message = 409, "already_initialized", "Already initialized"
 	case errors.Is(err, auth.ErrSetupRequired):
 		status, code, message = 409, "setup_required", "Setup required"
-	case errors.Is(err, auth.ErrBootstrap):
-		status, code, message = 403, "invalid_bootstrap", "Invalid bootstrap token"
+	case errors.Is(err, auth.ErrMigrationRequired):
+		status, code, message = 409, "credentials_migration_required", "Migrate account credentials locally before logging in"
 	case errors.Is(err, auth.ErrInvalid):
 		status, code, message = 400, "invalid_request", "Invalid authentication input"
 	case errors.Is(err, auth.ErrUnauthenticated):
@@ -129,6 +135,29 @@ func sameOrigin(r *http.Request, required bool) bool {
 		scheme = "https"
 	}
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func localSetup(r *http.Request) bool {
+	listener, ok := r.Context().Value(setupListenerKey{}).(net.Addr)
+	if !ok {
+		return false
+	}
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok {
+		return false
+	}
+	for _, address := range []string{listener.String(), local.String(), r.RemoteAddr} {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			return false
+		}
+	}
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Real-IP"} {
+		if len(r.Header.Values(name)) != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func requestCredential(r *http.Request) (string, string, error) {
@@ -240,17 +269,21 @@ func registerAuth(router chi.Router, service *auth.Service) {
 			return
 		}
 		var input struct {
-			Bootstrap string `json:"bootstrap_token"`
-			Admin     string `json:"admin_token"`
+			Username string `json:"username"`
+			Password string `json:"password"`
 		}
-		if !sameOrigin(r, false) {
+		if !sameOrigin(r, true) {
 			apiError(w, 403, "csrf_failed", "Same-origin request required")
+			return
+		}
+		if !localSetup(r) {
+			apiError(w, 403, "local_setup_required", "Create the account using a local loopback listener")
 			return
 		}
 		if !decodeAuth(w, r, &input) {
 			return
 		}
-		if err := service.Setup(r.Context(), input.Bootstrap, input.Admin); err != nil {
+		if err := service.SetupAccount(r.Context(), input.Username, input.Password); err != nil {
 			authError(w, err)
 			return
 		}
@@ -261,7 +294,8 @@ func registerAuth(router chi.Router, service *auth.Service) {
 			return
 		}
 		var input struct {
-			Admin    string `json:"admin_token"`
+			Username string `json:"username"`
+			Password string `json:"password"`
 			Remember bool   `json:"remember"`
 			Mode     string `json:"mode"`
 		}
@@ -275,7 +309,7 @@ func registerAuth(router chi.Router, service *auth.Service) {
 			apiError(w, 403, "csrf_failed", "Same-origin login required")
 			return
 		}
-		credentials, err := service.Login(r.Context(), input.Admin, input.Remember, input.Mode)
+		credentials, err := service.LoginAccount(r.Context(), input.Username, input.Password, input.Remember, input.Mode)
 		if err != nil {
 			authError(w, err)
 			return

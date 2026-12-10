@@ -95,6 +95,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		runErr = errors.Join(runErr, stopErr)
 	}()
 	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Jobs: jobService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server.BaseContext = func(listener net.Listener) context.Context {
+		return httpapi.WithSetupListener(context.Background(), listener.Addr())
+	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	logger.Info("listening", "address", listener.Addr().String())

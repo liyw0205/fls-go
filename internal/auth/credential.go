@@ -13,6 +13,34 @@ import (
 
 const hashPrefix = "$argon2id$v=19$m=65536,t=3,p=2$"
 
+func ValidUsername(value string) bool {
+	if len(value) < 3 || len(value) > 32 {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidPassword(value string) bool {
+	if !utf8.ValidString(value) {
+		return false
+	}
+	length := utf8.RuneCountInString(value)
+	if length < 8 || length > 32 {
+		return false
+	}
+	for _, c := range value {
+		if unicode.IsControl(c) {
+			return false
+		}
+	}
+	return true
+}
+
 func validCredential(value string) bool {
 	if len(value) < 16 || len(value) > 512 || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
 		return false

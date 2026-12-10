@@ -102,11 +102,11 @@ func TestNotificationEnrollmentBoundAndSingleUseLogin(t *testing.T) {
 	if _, err = s.Authenticate(ctx, other.Token, "cookie"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatal("confirmation retained other session", err)
 	}
-	if _, err = s.Login(ctx, testCredential, false, "bearer"); err == nil {
+	if _, err = s.LoginAccount(ctx, testUsername, testCredential, false, "bearer"); err == nil {
 		t.Fatal("login bypassed global send cooldown")
 	}
 	*now = now.Add(60 * time.Second)
-	login, err := s.Login(ctx, testCredential, true, "bearer")
+	login, err := s.LoginAccount(ctx, testUsername, testCredential, true, "bearer")
 	if err != nil || login.Token != "" || login.Challenge == nil || login.Challenge.Delivery != "sent" {
 		t.Fatal("login granted early session", err)
 	}
@@ -305,7 +305,7 @@ func TestNotificationSendingDoesNotHoldTransactionOrSurviveRotation(t *testing.T
 	started, release := make(chan struct{}), make(chan struct{})
 	sender.hook = func() { close(started); <-release }
 	result := make(chan error, 1)
-	go func() { _, err := s.Login(ctx, testCredential, false, "cookie"); result <- err }()
+	go func() { _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "cookie"); result <- err }()
 	select {
 	case <-started:
 	case err = <-result:
@@ -389,7 +389,7 @@ func TestNotificationRejectsUnconfiguredInactiveCorruptAndReadOnly(t *testing.T)
 		if _, err := db.DB.Exec(query); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Login(ctx, testCredential, false, "cookie"); !errors.Is(err, ErrNotificationConfig) {
+		if _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "cookie"); !errors.Is(err, ErrNotificationConfig) {
 			t.Fatal("invalid channel granted session", err)
 		}
 		if _, err := db.DB.Exec("UPDATE notification_channels SET enabled=1,channel='telegram'"); err != nil {
@@ -399,7 +399,7 @@ func TestNotificationRejectsUnconfiguredInactiveCorruptAndReadOnly(t *testing.T)
 	if _, err := db.DB.Exec("UPDATE notification_channels SET secrets_cipher=?", append([]byte{1}, make([]byte, 60)...)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Login(ctx, testCredential, false, "cookie"); !errors.Is(err, ErrFactor) {
+	if _, err := s.LoginAccount(ctx, testUsername, testCredential, false, "cookie"); !errors.Is(err, ErrFactor) {
 		t.Fatal("corrupt channel granted session", err)
 	}
 }

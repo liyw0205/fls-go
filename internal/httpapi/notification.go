@@ -18,7 +18,7 @@ func registerNotificationAuth(router chi.Router, service *auth.Service, attempt 
 			return
 		}
 		var input struct {
-			Current  string          `json:"current_admin_token"`
+			Current  string          `json:"current_password"`
 			Code     string          `json:"code"`
 			Revision int64           `json:"revision"`
 			Telegram notify.Telegram `json:"telegram"`
@@ -41,7 +41,7 @@ func registerNotificationAuth(router chi.Router, service *auth.Service, attempt 
 			return
 		}
 		var input struct {
-			Current  string `json:"current_admin_token"`
+			Current  string `json:"current_password"`
 			Revision int64  `json:"revision"`
 		}
 		if !decodeAuth(w, r, &input) {
@@ -84,7 +84,7 @@ func registerNotificationAuth(router chi.Router, service *auth.Service, attempt 
 			return
 		}
 		var input struct {
-			Current  string `json:"current_admin_token"`
+			Current  string `json:"current_password"`
 			Revision int64  `json:"revision"`
 		}
 		if !decodeAuth(w, r, &input) {

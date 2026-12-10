@@ -13,14 +13,21 @@ const apps: VueApp[] = []
 const stores: ReturnType<typeof useSessionStore>[] = []
 const sessionRecord = () => ({ subject: 'admin', verification: 'verified' as const, csrf_token: 'a'.repeat(64), expires_at: new Date(Date.now() + 60000).toISOString() })
 const challengeRecord = (extra: Partial<Challenge> = {}): Challenge => ({ challenge_id: 'b'.repeat(64), method: 'totp', expires_at: new Date(Date.now() + 60000).toISOString(), ...extra })
+const setupRecord = (extra: { required?: boolean; credentials_version?: 1 | 2; migration_required?: boolean } = {}) => ({
+  required: extra.required ?? false,
+  bootstrap_ready: false as const,
+  credentials_version: extra.credentials_version ?? 2 as const,
+  migration_required: extra.migration_required ?? false,
+  flow_version: 2 as const,
+})
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status })
 
-async function mountPanel(path = '/login', options: { required?: boolean; challenge?: Challenge; authenticated?: boolean; initialize?: boolean } = {}) {
+async function mountPanel(path = '/login', options: { required?: boolean; challenge?: Challenge; authenticated?: boolean; initialize?: boolean; migration?: boolean } = {}) {
   const pinia = createPinia()
   const store = useSessionStore(pinia)
   store.initialized = !options.initialize
   store.instanceId = record.instance_id
-  store.setup = { required: options.required ?? false, bootstrap_ready: options.required ?? false }
+  store.setup = setupRecord({ required: options.required ?? false, ...(options.migration ? { credentials_version: 1, migration_required: true } : {}) })
   store.status = 'anonymous'
   if (options.challenge) { store.challenge = options.challenge; store.status = 'challenge' }
   if (options.authenticated) { store.session = sessionRecord(); store.status = 'ready'; api.csrf = store.session.csrf_token }
@@ -49,6 +56,12 @@ function checkStoredSecrets(...secrets: string[]) {
   expect(Object.keys(sessionStorage).filter(key => key !== 'vue-router:scroll')).toEqual([])
   expect(localStorage.length).toBe(0)
 }
+async function fillSetup(root: HTMLElement, password = '合成浏览器密码😀abc') {
+  input(root, '#setup-username', 'Admin.User')
+  input(root, '#setup-password', password)
+  input(root, '#setup-password-confirmation', password)
+  await nextTick()
+}
 
 afterEach(() => {
   apps.splice(0).forEach(app => app.unmount())
@@ -74,43 +87,84 @@ it('restores only bounded task-list filters without duplicates or secret paramet
   for (const value of ['/tasks?page=1&page=2', '/tasks?q=a&q=b', '/tasks?token=synthetic', '/tasks?page=1000001', '/tasks?q=%00', '/tasks?q=' + encodeURIComponent('中'.repeat(67))]) expect(safeReturnPath(value)).toBe('/tasks')
 })
 
-it('initializes with real setup request and clears both secret fields before navigating to login', async () => {
+it('creates an account with exact setup fields, clears secrets, and navigates to login without logging in', async () => {
   const fetcher = vi.fn().mockResolvedValue(ok({ initialized: true }, 201))
   vi.stubGlobal('fetch', fetcher)
   const view = await mountPanel('/setup', { required: true })
-  input(view.root, '#bootstrap', 'synthetic-bootstrap-secret')
-  input(view.root, '#new-admin', 'synthetic-admin-secret')
+  await fillSetup(view.root, '合成浏览器密码😀abc')
+  const username = view.root.querySelector<HTMLInputElement>('#setup-username')!
+  const password = view.root.querySelector<HTMLInputElement>('#setup-password')!
+  expect(username.autocomplete).toBe('username')
+  expect(password.autocomplete).toBe('new-password')
   submit(view.root)
-  await nextTick()
-  expect(view.root.querySelector<HTMLInputElement>('#bootstrap')?.value ?? '').toBe('')
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('login'))
   const options = fetcher.mock.calls[0]![1] as RequestInit
-  expect(JSON.parse(options.body as string)).toEqual({ bootstrap_token: 'synthetic-bootstrap-secret', admin_token: 'synthetic-admin-secret' })
+  expect(JSON.parse(options.body as string)).toEqual({ username: 'Admin.User', password: '合成浏览器密码😀abc' })
   expect(view.store.authenticated).toBe(false)
-  expect(localStorage.length).toBe(0)
-  checkStoredSecrets('synthetic-bootstrap-secret', 'synthetic-admin-secret')
+  expect(view.root.querySelector<HTMLInputElement>('#login-password')?.value ?? '').toBe('')
+  checkStoredSecrets('合成浏览器密码😀abc', 'Admin.User')
 })
 
-it('uses cookie login and remember, then returns to the original internal page', async () => {
+it('validates Unicode password code point limits and confirmation without sending invalid values', async () => {
+  const fetcher = vi.fn().mockResolvedValue(ok({ initialized: true }, 201))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mountPanel('/setup', { required: true })
+  const password = '😀'.repeat(8)
+  input(view.root, '#setup-username', 'admin')
+  input(view.root, '#setup-password', password)
+  input(view.root, '#setup-password-confirmation', password)
+  await nextTick()
+  expect(view.root.querySelector<HTMLInputElement>('#setup-password')!.value).toBe(password)
+  submit(view.root)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body).password).toBe(password)
+
+  const mismatch = await mountPanel('/setup', { required: true })
+  input(mismatch.root, '#setup-username', 'admin')
+  input(mismatch.root, '#setup-password', '合成浏览器密码')
+  input(mismatch.root, '#setup-password-confirmation', '不同的浏览器密码')
+  submit(mismatch.root)
+  await nextTick()
+  expect(mismatch.root.textContent).toContain('两次输入的密码不一致')
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  checkStoredSecrets(password, '合成浏览器密码', '不同的浏览器密码')
+})
+
+it('shows the local-only migration state with an exact CLI command and no token login form', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mountPanel('/login', { migration: true })
+  expect(view.root.textContent).toContain('迁移旧版令牌账户')
+  expect(view.root.textContent).toContain('fls-go auth migrate --data-dir 原数据目录')
+  expect(view.root.textContent).toContain('终端按提示交互输入')
+  expect(view.root.querySelector('form')).toBeNull()
+  expect(view.root.textContent).not.toContain('管理员令牌')
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+it('uses cookie login with username and current-password, then returns to the original internal page', async () => {
   const fetcher = vi.fn().mockImplementation((url: string) => Promise.resolve(ok(url.endsWith('/auth/login') ? { session: sessionRecord() } : record)))
   vi.stubGlobal('fetch', fetcher)
   const view = await mountPanel('/login?return=%2Fservice')
-  input(view.root, '#admin-token', 'synthetic-admin-secret')
+  input(view.root, '#login-username', 'Admin.User')
+  input(view.root, '#login-password', '合成浏览器密码😀abc')
+  expect(view.root.querySelector<HTMLInputElement>('#login-password')!.autocomplete).toBe('current-password')
   const remember = view.root.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   remember.checked = true
   remember.dispatchEvent(new Event('change', { bubbles: true }))
   submit(view.root)
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('service'))
   expect(view.store.authenticated).toBe(true)
-  expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({ admin_token: 'synthetic-admin-secret', remember: true, mode: 'cookie' })
-  expect(view.root.textContent).not.toContain('synthetic-admin-secret')
-  expect(localStorage.length).toBe(0)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({ username: 'Admin.User', password: '合成浏览器密码😀abc', remember: true, mode: 'cookie' })
+  expect(view.root.textContent).not.toContain('合成浏览器密码😀abc')
+  checkStoredSecrets('Admin.User', '合成浏览器密码😀abc')
 })
 
 it('treats 202 as an unverified challenge, never as an authenticated session', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({ verification_required: true, challenge: challengeRecord() }, 202)))
   const view = await mountPanel('/login')
-  input(view.root, '#admin-token', 'synthetic-admin-secret')
+  input(view.root, '#login-username', 'Admin.User')
+  input(view.root, '#login-password', '合成浏览器密码😀abc')
   submit(view.root)
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('verify'))
   expect(view.store.authenticated).toBe(false)
@@ -170,7 +224,8 @@ it('does not let a late login response revive an unmounted authentication view',
   let complete!: (response: Response) => void
   vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise<Response>(resolve => { complete = resolve })))
   const view = await mountPanel('/login')
-  input(view.root, '#admin-token', 'synthetic-admin-secret')
+  input(view.root, '#login-username', 'Admin.User')
+  input(view.root, '#login-password', '合成浏览器密码😀abc')
   submit(view.root)
   await nextTick()
   view.app.unmount()
@@ -179,6 +234,22 @@ it('does not let a late login response revive an unmounted authentication view',
   await vi.waitFor(() => expect(view.store.status).toBe('anonymous'))
   expect(view.store.authenticated).toBe(false)
   expect(api.csrf).toBeNull()
+})
+
+it('cancels an in-flight account setup when the view is left', async () => {
+  let complete!: (response: Response) => void
+  const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { complete = resolve }))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mountPanel('/setup', { required: true })
+  await fillSetup(view.root, '合成浏览器密码😀abc')
+  submit(view.root)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+  view.app.unmount()
+  apps.splice(apps.indexOf(view.app), 1)
+  complete(ok({ initialized: true }, 201))
+  await vi.waitFor(() => expect(view.store.status).toBe('anonymous'))
+  expect(view.store.setup?.required).toBe(true)
+  checkStoredSecrets('合成浏览器密码😀abc')
 })
 
 it('preserves the ID-only original request on session invalidation without replaying writes', async () => {
@@ -215,7 +286,7 @@ it('focuses and traps the mobile drawer, then restores menu focus on Escape', as
 })
 
 it('checks setup and the cookie session before choosing the authenticated route', async () => {
-  const fetcher = vi.fn().mockImplementation((url: string) => Promise.resolve(ok(url.endsWith('/auth/setup') ? { required: false, bootstrap_ready: false } : url.endsWith('/auth/session') ? sessionRecord() : record)))
+  const fetcher = vi.fn().mockImplementation((url: string) => Promise.resolve(ok(url.endsWith('/auth/setup') ? setupRecord() : url.endsWith('/auth/session') ? sessionRecord() : record)))
   vi.stubGlobal('fetch', fetcher)
   const view = await mountPanel('/service', { initialize: true })
   expect(view.router.currentRoute.value.name).toBe('service')
@@ -239,36 +310,14 @@ it('keeps secrets cleared and displays only a safe error after login rejection',
   const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: false, error: { code: 'invalid', message: 'synthetic-admin-secret' } }, { status: 401 }))
   vi.stubGlobal('fetch', fetcher)
   const view = await mountPanel('/login')
-  input(view.root, '#admin-token', 'synthetic-admin-secret')
+  input(view.root, '#login-username', 'Admin.User')
+  input(view.root, '#login-password', '合成浏览器密码😀abc')
   submit(view.root)
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('登录已失效'))
-  expect(view.root.querySelector<HTMLInputElement>('#admin-token')?.value).toBe('')
-  expect(view.root.textContent).not.toContain('synthetic-admin-secret')
+  expect(view.root.querySelector<HTMLInputElement>('#login-password')?.value).toBe('')
+  expect(view.root.textContent).not.toContain('合成浏览器密码😀abc')
   expect(fetcher).toHaveBeenCalledTimes(1)
-  checkStoredSecrets('synthetic-admin-secret')
-})
-
-it('validates the existing login token by UTF-8 bytes rather than character count', async () => {
-  const fetcher = vi.fn().mockImplementation((url: string) => Promise.resolve(ok(url.endsWith('/auth/login') ? { session: sessionRecord() } : record)))
-  vi.stubGlobal('fetch', fetcher)
-  const view = await mountPanel()
-  input(view.root, '#admin-token', '中'.repeat(6))
-  submit(view.root)
-  await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('service'))
-  expect(JSON.parse(fetcher.mock.calls[0]![1].body).admin_token).toBe('中'.repeat(6))
-  checkStoredSecrets('中'.repeat(6))
-})
-
-it('rejects an over-limit UTF-8 login token before sending or persisting it', async () => {
-  const fetcher = vi.fn()
-  vi.stubGlobal('fetch', fetcher)
-  const view = await mountPanel()
-  input(view.root, '#admin-token', '中'.repeat(171))
-  submit(view.root)
-  await nextTick()
-  expect(fetcher).not.toHaveBeenCalled()
-  expect(view.root.textContent).toContain('512 字节')
-  checkStoredSecrets('中'.repeat(171))
+  checkStoredSecrets('合成浏览器密码😀abc', 'synthetic-admin-secret')
 })
 
 it('does not duplicate a pending login request', async () => {
@@ -276,7 +325,8 @@ it('does not duplicate a pending login request', async () => {
   const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(resolve => { complete = resolve }))
   vi.stubGlobal('fetch', fetcher)
   const view = await mountPanel('/login')
-  input(view.root, '#admin-token', 'synthetic-admin-secret')
+  input(view.root, '#login-username', 'Admin.User')
+  input(view.root, '#login-password', '合成浏览器密码😀abc')
   submit(view.root)
   submit(view.root)
   expect(fetcher).toHaveBeenCalledTimes(1)
@@ -293,5 +343,5 @@ it('logs out through the real revocation endpoint and immediately clears memory'
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('login'))
   expect(fetcher.mock.calls.filter(call => call[0] === '/api/v1/auth/logout')).toHaveLength(1)
   expect(api.csrf).toBeNull()
-  expect(view.root.querySelector<HTMLInputElement>('#admin-token')?.value).toBe('')
+  expect(view.root.querySelector<HTMLInputElement>('#login-password')?.value ?? '').toBe('')
 })

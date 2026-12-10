@@ -68,6 +68,8 @@ test('released schema upgrade evidence requires the pinned baseline and preserve
       const bad=structuredClone(report);mutate(bad);assert.throws(()=>assertSchemaUpgrade(bad,target,schemaCompatibility()));
     }
     assert.throws(()=>assertSchemaUpgrade(null,target,schemaCompatibility()));
+    const missing=structuredClone(report);delete missing.account_credentials_migrated;
+    assert.throws(()=>assertSchemaUpgrade(missing,target,schemaCompatibility()),/account migration evidence/);
   }
 });
 

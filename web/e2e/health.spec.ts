@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
-const adminToken = process.env.FLS_GO_E2E_ADMIN_TOKEN!
+const username = process.env.FLS_GO_E2E_USERNAME!
+const password = process.env.FLS_GO_E2E_PASSWORD!
 const requestId = 'a'.repeat(32)
 
 async function login(page: Page) {
@@ -12,7 +13,8 @@ async function login(page: Page) {
 
 async function submitLogin(page: Page) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    await page.getByLabel('管理员令牌').fill(adminToken)
+    await page.getByLabel('用户名', { exact: true }).fill(username)
+    await page.getByLabel('密码', { exact: true }).fill(password)
     await page.getByLabel('保持登录').check()
     const result = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login') && response.request().method() === 'POST')
     await page.getByRole('button', { name: '登录' }).click()
@@ -70,7 +72,7 @@ test('expires a cookie session, preserves a safe original request reference, and
   await expect(page.getByRole('alert')).toContainText('未找到原请求')
   expect(mutations.filter(path => path.includes('/operations') || path.includes('/jobs'))).toEqual([])
   const setup = await request.get('/api/v1/auth/setup')
-  expect((await setup.json()).data).toEqual({ required: false, bootstrap_ready: false })
+  expect((await setup.json()).data).toEqual({ required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 

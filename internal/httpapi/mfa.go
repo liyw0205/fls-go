@@ -101,7 +101,7 @@ func registerMFA(router chi.Router, service *auth.Service, attempt func(http.Res
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": state})
 	})
-	router.Post("/api/v1/settings/admin-token", func(w http.ResponseWriter, r *http.Request) {
+	router.Post("/api/v1/settings/password", func(w http.ResponseWriter, r *http.Request) {
 		if !attempt(w, r) {
 			return
 		}
@@ -110,15 +110,15 @@ func registerMFA(router chi.Router, service *auth.Service, attempt func(http.Res
 			return
 		}
 		var input struct {
-			Current  string `json:"current_admin_token"`
-			Next     string `json:"new_token"`
+			Current  string `json:"current_password"`
+			Next     string `json:"new_password"`
 			Code     string `json:"code"`
 			Revision int64  `json:"revision"`
 		}
 		if !decodeAuth(w, r, &input) {
 			return
 		}
-		if err := service.RotateCredential(r.Context(), token, kind, input.Current, input.Next, input.Code, input.Revision); err != nil {
+		if err := service.RotatePassword(r.Context(), token, kind, input.Current, input.Next, input.Code, input.Revision); err != nil {
 			authError(w, err)
 			return
 		}
@@ -133,7 +133,7 @@ func registerMFA(router chi.Router, service *auth.Service, attempt func(http.Res
 			return
 		}
 		var input struct {
-			Current  string `json:"current_admin_token"`
+			Current  string `json:"current_password"`
 			Revision int64  `json:"revision"`
 		}
 		if !decodeAuth(w, r, &input) {
@@ -176,7 +176,7 @@ func registerMFA(router chi.Router, service *auth.Service, attempt func(http.Res
 			return
 		}
 		var input struct {
-			Current  string `json:"current_admin_token"`
+			Current  string `json:"current_password"`
 			Code     string `json:"code"`
 			Revision int64  `json:"revision"`
 		}

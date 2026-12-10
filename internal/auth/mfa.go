@@ -24,10 +24,12 @@ var (
 )
 
 type AuthState struct {
-	Revision               int64 `json:"revision"`
-	TOTPEnabled            bool  `json:"totp_enabled"`
-	NotificationConfigured bool  `json:"notification_configured"`
-	NotificationEnabled    bool  `json:"notification_enabled"`
+	Username               string `json:"username"`
+	CredentialsVersion     int    `json:"credentials_version"`
+	Revision               int64  `json:"revision"`
+	TOTPEnabled            bool   `json:"totp_enabled"`
+	NotificationConfigured bool   `json:"notification_configured"`
+	NotificationEnabled    bool   `json:"notification_enabled"`
 }
 
 type Challenge struct {
@@ -51,7 +53,7 @@ func (s *Service) AuthState(ctx context.Context, token, kind string) (AuthState,
 		return AuthState{}, err
 	}
 	var state AuthState
-	err = s.db.QueryRowContext(ctx, "SELECT a.revision,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton AND enabled=1) FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&state.Revision, &state.TOTPEnabled, &state.NotificationConfigured, &state.NotificationEnabled)
+	err = s.db.QueryRowContext(ctx, "SELECT a.revision,EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=a.singleton AND enabled=1),COALESCE(a.username,''),a.credentials_version FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&state.Revision, &state.TOTPEnabled, &state.NotificationConfigured, &state.NotificationEnabled, &state.Username, &state.CredentialsVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrUnauthenticated
 	}
@@ -59,7 +61,7 @@ func (s *Service) AuthState(ctx context.Context, token, kind string) (AuthState,
 }
 
 func (s *Service) reauthenticate(ctx context.Context, token, kind, current string, revision int64) (string, error) {
-	if revision < 1 || !validCredential(current) {
+	if revision < 1 || !(validCredential(current) || ValidPassword(current)) {
 		return "", ErrInvalid
 	}
 	digest, err := tokenDigest(token)
@@ -68,12 +70,16 @@ func (s *Service) reauthenticate(ctx context.Context, token, kind, current strin
 	}
 	var hash string
 	var actual int64
-	err = s.db.QueryRowContext(ctx, "SELECT a.credential_hash,a.revision FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&hash, &actual)
+	var version int
+	err = s.db.QueryRowContext(ctx, "SELECT a.credential_hash,a.revision,a.credentials_version FROM auth_admin a JOIN auth_sessions s ON s.admin_id=a.singleton AND s.admin_revision=a.revision WHERE s.token_hash=? AND s.kind=? AND s.expires_at>?", digest, kind, s.now().Unix()).Scan(&hash, &actual, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnauthenticated
 	}
 	if err != nil {
 		return "", err
+	}
+	if version == 2 && !ValidPassword(current) || version == 1 && !validCredential(current) {
+		return "", ErrInvalid
 	}
 	if revision != actual {
 		return "", ErrStale

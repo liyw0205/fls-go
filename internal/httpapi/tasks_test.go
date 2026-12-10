@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,11 +29,7 @@ func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.St
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrap, err := os.ReadFile(filepath.Join(root, store.BootstrapFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = authentication.Setup(context.Background(), strings.TrimSpace(string(bootstrap)), apiCredential); err != nil {
+	if err = authentication.SetupAccount(context.Background(), "admin", apiCredential); err != nil {
 		t.Fatal(err)
 	}
 	receipts := operations.New(db)

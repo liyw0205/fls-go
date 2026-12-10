@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -48,11 +46,7 @@ func notificationRouterTest(t *testing.T, reply string) (http.Handler, *store.St
 		t.Fatal(err)
 	}
 	// Use the same public setup flow as other HTTP fixtures.
-	value, err := os.ReadFile(filepath.Join(root, store.BootstrapFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Setup(context.Background(), strings.TrimSpace(string(value)), apiCredential); err != nil {
+	if err = s.SetupAccount(context.Background(), "admin", apiCredential); err != nil {
 		t.Fatal(err)
 	}
 	return NewRouter("notification-test", time.Now(), s, nil), db, bot.URL, codes
@@ -62,7 +56,7 @@ func configureNotificationHTTP(t *testing.T, handler http.Handler, base string) 
 	t.Helper()
 	cookie, _, session := apiLoginTest(t, handler, "cookie")
 	request := mfaRequests(t, handler)
-	input := map[string]any{"current_admin_token": apiCredential, "revision": 1, "telegram": notify.Telegram{APIBase: base, ChatID: "-12345", BotToken: "12345:synthetic_test_bot_token_123456"}}
+	input := map[string]any{"current_password": apiCredential, "revision": 1, "telegram": notify.Telegram{APIBase: base, ChatID: "-12345", BotToken: "12345:synthetic_test_bot_token_123456"}}
 	w := request("PUT", "settings/auth/notification", input, map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken})
 	assertAuthCode(t, w, 200, "")
 	if strings.Contains(w.Body.String(), "synthetic_test_bot") || len(w.Result().Cookies()) != 1 || w.Result().Cookies()[0].MaxAge != -1 {
@@ -97,7 +91,7 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	cookie, session := configureNotificationHTTP(t, handler, base)
 	headers := map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken}
 	request := mfaRequests(t, handler)
-	w := request("POST", "settings/auth/notification/enrollment", map[string]any{"current_admin_token": apiCredential, "revision": 2}, headers)
+	w := request("POST", "settings/auth/notification/enrollment", map[string]any{"current_password": apiCredential, "revision": 2}, headers)
 	enrollment := notificationChallengeHTTP(t, w)
 	code := <-codes
 	if enrollment.Delivery != "sent" {
@@ -107,13 +101,13 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	assertAuthCode(t, w, 401, "invalid_challenge")
 	w = request("POST", "settings/auth/notification/confirm", map[string]string{"challenge_id": enrollment.ID, "code": code}, headers)
 	assertAuthCode(t, w, 200, "")
-	w = request("POST", "auth/login", map[string]any{"admin_token": apiCredential}, nil)
+	w = request("POST", "auth/login", map[string]any{"username": "admin", "password": apiCredential}, nil)
 	assertAuthCode(t, w, 429, "resend_cooldown")
 	if w.Header().Get("Retry-After") == "" {
 		t.Fatal("missing cooldown")
 	}
 	resetNotificationCooldownTest(t, db)
-	w = request("POST", "auth/login", map[string]any{"admin_token": apiCredential, "remember": true}, nil)
+	w = request("POST", "auth/login", map[string]any{"username": "admin", "password": apiCredential, "remember": true}, nil)
 	challenge := notificationChallengeHTTP(t, w)
 	oldCode := <-codes
 	w = request("POST", "auth/resend-code", map[string]string{"challenge_id": challenge.ID}, map[string]string{"Origin": "http://hostile.test"})
@@ -148,9 +142,9 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"notification_enabled":true`) || strings.Contains(w.Body.String(), "synthetic_test_bot") {
 		t.Fatal("wrong notification state")
 	}
-	w = request("POST", "settings/auth/notification/disable", map[string]any{"current_admin_token": apiCredential, "revision": 3}, map[string]string{"Cookie": cookie.String()})
+	w = request("POST", "settings/auth/notification/disable", map[string]any{"current_password": apiCredential, "revision": 3}, map[string]string{"Cookie": cookie.String()})
 	assertAuthCode(t, w, 403, "csrf_failed")
-	w = request("POST", "settings/auth/notification/disable", map[string]any{"current_admin_token": apiCredential, "revision": 3}, headers)
+	w = request("POST", "settings/auth/notification/disable", map[string]any{"current_password": apiCredential, "revision": 3}, headers)
 	assertAuthCode(t, w, 200, "")
 	w = request("GET", "auth/session", nil, headers)
 	assertAuthCode(t, w, 401, "unauthenticated")
@@ -166,7 +160,7 @@ func TestNotificationFailedAndUnknownEnrollmentHTTP(t *testing.T) {
 			cookie, session := configureNotificationHTTP(t, handler, base)
 			request := mfaRequests(t, handler)
 			headers := map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken}
-			w := request("POST", "settings/auth/notification/enrollment", map[string]any{"current_admin_token": apiCredential, "revision": 2}, headers)
+			w := request("POST", "settings/auth/notification/enrollment", map[string]any{"current_password": apiCredential, "revision": 2}, headers)
 			challenge := notificationChallengeHTTP(t, w)
 			code := <-codes
 			if challenge.Delivery != row.status {
@@ -186,7 +180,7 @@ func TestNotificationFailedAndUnknownEnrollmentHTTP(t *testing.T) {
 func TestNotificationConfigurationAuthenticationAndJSONBoundary(t *testing.T) {
 	handler, _, base, _ := notificationRouterTest(t, `{"ok":true,"result":{"message_id":1}}`)
 	request := mfaRequests(t, handler)
-	input := map[string]any{"current_admin_token": apiCredential, "revision": 1, "telegram": notify.Telegram{APIBase: base, ChatID: "-12345", BotToken: "12345:synthetic_test_bot_token_123456"}}
+	input := map[string]any{"current_password": apiCredential, "revision": 1, "telegram": notify.Telegram{APIBase: base, ChatID: "-12345", BotToken: "12345:synthetic_test_bot_token_123456"}}
 	w := request("PUT", "settings/auth/notification", input, nil)
 	assertAuthCode(t, w, 401, "unauthenticated")
 	cookie, _, session := apiLoginTest(t, handler, "cookie")

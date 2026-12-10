@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,13 +29,9 @@ func authRouterTest(t *testing.T, setup bool) (http.Handler, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, err := os.ReadFile(filepath.Join(root, store.BootstrapFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bootstrap := strings.TrimSpace(string(value))
+	bootstrap := "admin"
 	if setup {
-		if err := service.Setup(context.Background(), bootstrap, apiCredential); err != nil {
+		if err := service.SetupAccount(context.Background(), bootstrap, apiCredential); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,6 +41,9 @@ func authRouterTest(t *testing.T, setup bool) (http.Handler, string) {
 func authRequest(t *testing.T, handler http.Handler, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:23456"
+	request = request.WithContext(WithSetupListener(request.Context(), &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5700}))
+	request = request.WithContext(context.WithValue(request.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5700}))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "http://example.test")
 	for key, value := range headers {
@@ -68,7 +66,7 @@ func assertAuthCode(t *testing.T, response *httptest.ResponseRecorder, status in
 
 func apiLoginTest(t *testing.T, handler http.Handler, mode string) (*http.Cookie, string, auth.Session) {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"admin_token": apiCredential, "mode": mode})
+	body, _ := json.Marshal(map[string]any{"username": "admin", "password": apiCredential, "mode": mode})
 	response := authRequest(t, handler, "POST", "http://example.test/api/v1/auth/login", string(body), nil)
 	assertAuthCode(t, response, 200, "")
 	var result struct {
@@ -95,13 +93,13 @@ func TestSetupHTTPPublicStatusAndSingleUse(t *testing.T) {
 	handler, bootstrap := authRouterTest(t, false)
 	response := authRequest(t, handler, "GET", "http://example.test/api/v1/auth/setup", "", nil)
 	assertAuthCode(t, response, 200, "")
-	if !strings.Contains(response.Body.String(), `"bootstrap_ready":true`) || strings.Contains(response.Body.String(), bootstrap) {
-		t.Fatal("bootstrap exposed or not ready")
+	if !strings.Contains(response.Body.String(), `"bootstrap_ready":false`) || !strings.Contains(response.Body.String(), `"flow_version":2`) {
+		t.Fatal("incorrect account flow")
 	}
-	body, _ := json.Marshal(map[string]string{"bootstrap_token": bootstrap, "admin_token": apiCredential})
+	body, _ := json.Marshal(map[string]string{"username": bootstrap, "password": apiCredential})
 	response = authRequest(t, handler, "POST", "http://example.test/api/v1/auth/setup", string(body), nil)
 	assertAuthCode(t, response, 201, "")
-	if strings.Contains(response.Body.String(), bootstrap) || strings.Contains(response.Body.String(), apiCredential) || len(response.Result().Cookies()) != 0 {
+	if strings.Contains(response.Body.String(), apiCredential) || len(response.Result().Cookies()) != 0 {
 		t.Fatal("setup exposed credentials or implicitly logged in")
 	}
 	response = authRequest(t, handler, "POST", "http://example.test/api/v1/auth/setup", string(body), nil)
@@ -196,15 +194,15 @@ func TestStrictAuthJSONAndLoginOrigin(t *testing.T) {
 		code       string
 	}{
 		{"form", "admin_token=123", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, 400, "invalid_request"},
-		{"unknown", `{"admin_token":"` + apiCredential + `","unexpected":true}`, nil, 400, "invalid_request"},
+		{"unknown", `{"username":"admin","password":"` + apiCredential + `","unexpected":true}`, nil, 400, "invalid_request"},
 		{"trailing", `{}` + `{}`, nil, 400, "invalid_request"},
 		{"array", `[]`, nil, 400, "invalid_request"},
-		{"oversize", `{"admin_token":"` + strings.Repeat("a", 17*1024) + `"}`, nil, 413, "body_too_large"},
-		{"missing-origin", `{"admin_token":"` + apiCredential + `"}`, map[string]string{"Origin": ""}, 403, "csrf_failed"},
-		{"null-origin", `{"admin_token":"` + apiCredential + `"}`, map[string]string{"Origin": "null"}, 403, "csrf_failed"},
-		{"cross-site", `{"admin_token":"` + apiCredential + `"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}, 403, "csrf_failed"},
-		{"proxy-forgery", `{"admin_token":"` + apiCredential + `"}`, map[string]string{"Origin": "https://example.test", "X-Forwarded-Proto": "https"}, 403, "csrf_failed"},
-		{"unknown-mode", `{"admin_token":"` + apiCredential + `","mode":"unknown"}`, nil, 400, "invalid_request"},
+		{"oversize", `{"username":"admin","password":"` + strings.Repeat("a", 17*1024) + `"}`, nil, 413, "body_too_large"},
+		{"missing-origin", `{"username":"admin","password":"` + apiCredential + `"}`, map[string]string{"Origin": ""}, 403, "csrf_failed"},
+		{"null-origin", `{"username":"admin","password":"` + apiCredential + `"}`, map[string]string{"Origin": "null"}, 403, "csrf_failed"},
+		{"cross-site", `{"username":"admin","password":"` + apiCredential + `"}`, map[string]string{"Sec-Fetch-Site": "cross-site"}, 403, "csrf_failed"},
+		{"proxy-forgery", `{"username":"admin","password":"` + apiCredential + `"}`, map[string]string{"Origin": "https://example.test", "X-Forwarded-Proto": "https"}, 403, "csrf_failed"},
+		{"unknown-mode", `{"username":"admin","password":"` + apiCredential + `","mode":"unknown"}`, nil, 400, "invalid_request"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			handler, _ := authRouterTest(t, true)
@@ -216,7 +214,7 @@ func TestStrictAuthJSONAndLoginOrigin(t *testing.T) {
 
 func TestHTTPSRememberCookieIsSecure(t *testing.T) {
 	handler, _ := authRouterTest(t, true)
-	response := authRequest(t, handler, "POST", "https://example.test/api/v1/auth/login", `{"admin_token":"`+apiCredential+`","remember":true}`, map[string]string{"Origin": "https://example.test"})
+	response := authRequest(t, handler, "POST", "https://example.test/api/v1/auth/login", `{"username":"admin","password":"`+apiCredential+`","remember":true}`, map[string]string{"Origin": "https://example.test"})
 	assertAuthCode(t, response, 200, "")
 	cookies := response.Result().Cookies()
 	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].MaxAge != 30*24*60*60 || cookies[0].Expires.IsZero() {
@@ -241,22 +239,29 @@ func TestHTTPLoginRateLimitIgnoresForwardedPeer(t *testing.T) {
 
 func TestRealHTTPBearerFlow(t *testing.T) {
 	handler, bootstrap := authRouterTest(t, false)
-	server := httptest.NewServer(handler)
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.BaseContext = func(listener net.Listener) context.Context {
+		return WithSetupListener(context.Background(), listener.Addr())
+	}
+	server.Start()
 	defer server.Close()
 	post := func(path, body string) *http.Response {
 		t.Helper()
-		response, err := http.Post(server.URL+path, "application/json", strings.NewReader(body))
+		request, _ := http.NewRequest("POST", server.URL+path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Origin", server.URL)
+		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { response.Body.Close() })
 		return response
 	}
-	response := post("/api/v1/auth/setup", `{"bootstrap_token":"`+bootstrap+`","admin_token":"`+apiCredential+`"}`)
+	response := post("/api/v1/auth/setup", `{"username":"`+bootstrap+`","password":"`+apiCredential+`"}`)
 	if response.StatusCode != 201 {
 		t.Fatal("real setup", response.StatusCode)
 	}
-	response = post("/api/v1/auth/login", `{"admin_token":"`+apiCredential+`","mode":"bearer"}`)
+	response = post("/api/v1/auth/login", `{"username":"admin","password":"`+apiCredential+`","mode":"bearer"}`)
 	var result struct {
 		Data struct {
 			Token string `json:"session_token"`

@@ -8,7 +8,7 @@ const operation = { id: `op_${'a'.repeat(32)}`, request_id: 'b'.repeat(32), kind
 const job = { id: `job_${'e'.repeat(32)}`, kind: 'tasks.bulk', operation_id: operation.id, status: 'unknown', resource_type: 'task', resource_id: null, progress: null, result: {}, code: '', message: '', cancel_requested: false, version: 'f'.repeat(64), created_at: date, updated_at: date }
 
 it('validates the actual Go setup, session and challenge contracts', () => {
-  expect(isSetup({ required: true, bootstrap_ready: false })).toBe(true)
+  expect(isSetup({ required: true, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 })).toBe(true)
   expect(isSession(session)).toBe(true)
   expect(isChallenge(challenge)).toBe(true)
   expect(isSession({ ...session, verification: 'totp' })).toBe(false)

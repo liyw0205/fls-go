@@ -84,7 +84,7 @@ func TestUnboundNotificationCodeCannotRebindKey(t *testing.T) {
 	s := openTest(t, root)
 	id := sha256.Sum256([]byte("synthetic-orphan-code"))
 	hash := sha256.Sum256([]byte("123456"))
-	execTest(t, s.DB, "INSERT INTO auth_admin VALUES(1,?,1,1700000000)", strings.Repeat("x", 100))
+	execTest(t, s.DB, "INSERT INTO auth_admin(singleton,credential_hash,revision,created_at) VALUES(1,?,1,1700000000)", strings.Repeat("x", 100))
 	execTest(t, s.DB, "INSERT INTO auth_challenges(id_hash,admin_id,admin_revision,kind,remember,expires_at,method) VALUES(?,1,1,'cookie',0,2000000000,'notification')", id[:])
 	cipher, err := s.SealSecret("auth_notification_codes", "synthetic", "code_hash", hash[:])
 	if err != nil {

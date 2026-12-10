@@ -1,12 +1,11 @@
 import { defineConfig } from '@playwright/test'
-import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
 
 const baseURL = 'http://127.0.0.1:15700'
-const dataDir = process.env.FLS_GO_E2E_DATA_DIR ?? resolve('../doc/verification/G05', `playwright-${process.pid}-${randomBytes(4).toString('hex')}`)
-const adminToken = process.env.FLS_GO_E2E_ADMIN_TOKEN ?? randomBytes(32).toString('hex')
+const dataDir = process.env.FLS_GO_E2E_DATA_DIR ?? resolve('../doc/verification/G05', `playwright-${process.pid}`)
 process.env.FLS_GO_E2E_DATA_DIR = dataDir
-process.env.FLS_GO_E2E_ADMIN_TOKEN = adminToken
+process.env.FLS_GO_E2E_USERNAME = 'admin'
+process.env.FLS_GO_E2E_PASSWORD = 'synthetic-browser-credential'
 
 export default defineConfig({
   testDir: './e2e',

@@ -1,0 +1,1108 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "fls-go Account API",
+    "version": "2.0.0",
+    "description": "Implemented account authentication subset for Web and future APP clients, flow_version=2/schema9. Other implemented task/job/notification/TOTP APIs are described in RUNNING.md, not in this subset. No standalone APP, refresh tokens, CORS or trusted public proxy support. JSON writes are limited to 16 KiB and reject unknown fields/multiple values. Responses use stable codes; never rely on message wording. Credentials and session tokens must not enter URLs, logs or ordinary client caches."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:5700/api/v1",
+      "description": "Default loopback listener; replace port for an isolated instance."
+    }
+  ],
+  "security": [],
+  "paths": {
+    "/auth/setup": {
+      "get": {
+        "operationId": "readAccountSetup",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public account flow status; no secrets or username.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SetupStatus"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createAccount",
+        "security": [],
+        "description": "Direct local setup only: both actual bound listener and TCP peer must be loopback; forwarding headers rejected. Creates one admin, never logs in. Lost response: read setup status; do not automatically repeat creation.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCredentials"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Account created; log in separately.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "initialized"
+                      ],
+                      "properties": {
+                        "initialized": {
+                          "const": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "operationId": "loginAccount",
+        "security": [],
+        "description": "Cookie (default): exact same-origin Origin required. Bearer: Origin may be omitted; a supplied Origin must still match. Legacy accounts return credentials_migration_required; migrate locally, never send the old token here.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verified session. Cookie mode sets HttpOnly fls_session and never returns session_token; Bearer mode returns session_token only here. Modes cannot be interchanged.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Cookie mode only: HttpOnly, SameSite=Lax, Path=/api/v1; Secure when the server sees TLS.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "session"
+                          ],
+                          "properties": {
+                            "session": {
+                              "$ref": "#/components/schemas/Session"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "session",
+                            "session_token"
+                          ],
+                          "properties": {
+                            "session": {
+                              "$ref": "#/components/schemas/Session"
+                            },
+                            "session_token": {
+                              "$ref": "#/components/schemas/Token"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Second-factor challenge only, no session or cookie. Mode and remember remain fixed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChallengeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/verify": {
+      "post": {
+        "operationId": "verifyLoginChallenge",
+        "security": [],
+        "description": "Uses the mode from the original challenge. Cookie challenge requires same-origin Origin. Code consumption is persistent; expired, reused or exhausted challenges cannot issue a session.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verified session. Cookie mode sets HttpOnly fls_session and never returns session_token; Bearer mode returns session_token only here. Modes cannot be interchanged.",
+            "headers": {
+              "Set-Cookie": {
+                "description": "Cookie mode only: HttpOnly, SameSite=Lax, Path=/api/v1; Secure when the server sees TLS.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "session"
+                          ],
+                          "properties": {
+                            "session": {
+                              "$ref": "#/components/schemas/Session"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "session",
+                            "session_token"
+                          ],
+                          "properties": {
+                            "session": {
+                              "$ref": "#/components/schemas/Session"
+                            },
+                            "session_token": {
+                              "$ref": "#/components/schemas/Token"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/resend-code": {
+      "post": {
+        "operationId": "resendLoginCode",
+        "security": [],
+        "description": "Explicit notification resend only after persisted cooldown. Retains challenge expiry and attempt budget. Unknown delivery is not retried automatically. Cookie challenge requires same-origin Origin.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResendRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Challenge with actual sent/failed/unknown delivery status; no session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChallengeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/session": {
+      "get": {
+        "operationId": "readSession",
+        "security": [
+          {
+            "cookieSession": []
+          },
+          {
+            "bearerSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current verified Cookie or Bearer session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Session"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "operationId": "logoutSession",
+        "security": [
+          {
+            "cookieSession": []
+          },
+          {
+            "bearerSession": []
+          }
+        ],
+        "description": "Revokes only the current session. Cookie writes require exact Origin and session CSRF token. Bearer requests never fall back to cookies. No GET logout; no automatic retry.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "description": "Required for Cookie-authenticated writes; not used to authenticate Bearer requests.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current session revoked; Cookie mode expires fls_session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "revoked"
+                      ],
+                      "properties": {
+                        "revoked": {
+                          "const": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/settings/auth": {
+      "get": {
+        "operationId": "readAuthenticationSettings",
+        "security": [
+          {
+            "cookieSession": []
+          },
+          {
+            "bearerSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revision, username, account version and configured verification flags; no secrets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/AuthState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/settings/password": {
+      "post": {
+        "operationId": "changePassword",
+        "security": [
+          {
+            "cookieSession": []
+          },
+          {
+            "bearerSession": []
+          }
+        ],
+        "description": "Version 2 accounts only. Requires current password and current auth revision. Enabled TOTP also requires a fresh code; notification verification requires an already verified session. Changes revoke all sessions and challenges atomically. No idempotency receipt: if the response is lost, check credentials explicitly rather than automatically repeating the write.",
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "Exact origin of this listener. Cookie login/verification require it; local setup always requires it.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "description": "Required for Cookie-authenticated writes; not used to authenticate Bearer requests.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed; all sessions/challenges revoked. Log in again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "revoked"
+                      ],
+                      "properties": {
+                        "revoked": {
+                          "const": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "fls_session",
+        "description": "Browser session only. Origin+X-CSRF-Token required for writes."
+      },
+      "bearerSession": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "APP/CLI session issued by mode=bearer, not the password. Explicit Authorization overrides cookie selection and never falls back."
+      }
+    },
+    "schemas": {
+      "Username": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 32,
+        "pattern": "^[A-Za-z0-9_.-]+$",
+        "description": "ASCII only, case-sensitive; never trimmed."
+      },
+      "Password": {
+        "type": "string",
+        "minLength": 8,
+        "maxLength": 32,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+        "writeOnly": true,
+        "description": "Valid Unicode, 8-32 code points, no controls or unpaired surrogates. Spaces are preserved; do not trim or truncate."
+      },
+      "Token": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "description": "Session or challenge ID; not an account password."
+      },
+      "AccountCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "username",
+          "password"
+        ],
+        "properties": {
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password"
+          },
+          "remember": {
+            "type": "boolean",
+            "default": false
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "cookie",
+              "bearer"
+            ],
+            "default": "cookie"
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "required",
+          "bootstrap_ready",
+          "credentials_version",
+          "migration_required",
+          "flow_version"
+        ],
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "bootstrap_ready": {
+            "const": false
+          },
+          "credentials_version": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "migration_required": {
+            "type": "boolean"
+          },
+          "flow_version": {
+            "const": 2
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "required": {
+                "const": true
+              },
+              "credentials_version": {
+                "const": 2
+              },
+              "migration_required": {
+                "const": false
+              }
+            }
+          },
+          {
+            "properties": {
+              "required": {
+                "const": false
+              },
+              "credentials_version": {
+                "const": 2
+              },
+              "migration_required": {
+                "const": false
+              }
+            }
+          },
+          {
+            "properties": {
+              "required": {
+                "const": false
+              },
+              "credentials_version": {
+                "const": 1
+              },
+              "migration_required": {
+                "const": true
+              }
+            }
+          }
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subject",
+          "verification",
+          "csrf_token",
+          "expires_at"
+        ],
+        "properties": {
+          "subject": {
+            "const": "admin"
+          },
+          "verification": {
+            "type": "string",
+            "enum": [
+              "not_configured",
+              "verified"
+            ]
+          },
+          "csrf_token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "12 hours normally; 30 days for remember=true. No refresh-token API."
+          }
+        }
+      },
+      "Challenge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge_id",
+          "method",
+          "expires_at"
+        ],
+        "properties": {
+          "challenge_id": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "totp",
+              "notification"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "delivery_status": {
+            "type": "string",
+            "enum": [
+              "sending",
+              "sent",
+              "failed",
+              "unknown"
+            ]
+          },
+          "resend_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ChallengeResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verification_required",
+          "challenge"
+        ],
+        "properties": {
+          "verification_required": {
+            "const": true
+          },
+          "challenge": {
+            "$ref": "#/components/schemas/Challenge"
+          }
+        }
+      },
+      "VerifyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge_id",
+          "code"
+        ],
+        "properties": {
+          "challenge_id": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "writeOnly": true
+          }
+        }
+      },
+      "ResendRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge_id"
+        ],
+        "properties": {
+          "challenge_id": {
+            "$ref": "#/components/schemas/Token"
+          }
+        }
+      },
+      "AuthState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "username",
+          "credentials_version",
+          "revision",
+          "totp_enabled",
+          "notification_configured",
+          "notification_enabled"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "Empty for legacy version 1; valid Username for version 2."
+          },
+          "credentials_version": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "totp_enabled": {
+            "type": "boolean"
+          },
+          "notification_configured": {
+            "type": "boolean"
+          },
+          "notification_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PasswordChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "current_password",
+          "new_password",
+          "revision"
+        ],
+        "properties": {
+          "current_password": {
+            "$ref": "#/components/schemas/Password"
+          },
+          "new_password": {
+            "$ref": "#/components/schemas/Password"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "writeOnly": true
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "Stable machine-readable code such as invalid_request, unauthenticated, local_setup_required, credentials_migration_required, csrf_failed, stale_revision, invalid_code, challenge_expired, rate_limited or storage_busy."
+              },
+              "message": {
+                "type": "string",
+                "description": "Diagnostic text only, not a machine contract."
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "JSON error; HTTP status is authoritative. 429/503 may include Retry-After. A transport failure or 5xx after a write may leave its outcome unknown; no implicit retry.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "description": "Seconds to wait for a rate-limited/capacity-limited request."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

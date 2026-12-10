@@ -5,7 +5,14 @@ import (
 )
 
 func (s *Service) RotateCredential(ctx context.Context, token, kind, current, next, code string, revision int64) error {
-	if !validCredential(next) || next == current {
+	if !(validCredential(next) || ValidPassword(next)) || next == current {
+		return ErrInvalid
+	}
+	state, err := s.AuthState(ctx, token, kind)
+	if err != nil {
+		return err
+	}
+	if state.CredentialsVersion == 2 && !ValidPassword(next) || state.CredentialsVersion == 1 && !validCredential(next) {
 		return ErrInvalid
 	}
 	hash, err := s.reauthenticate(ctx, token, kind, current, revision)
@@ -44,6 +51,20 @@ func (s *Service) RotateCredential(ctx context.Context, token, kind, current, ne
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Service) RotatePassword(ctx context.Context, token, kind, current, next, code string, revision int64) error {
+	if !ValidPassword(current) || !ValidPassword(next) {
+		return ErrInvalid
+	}
+	state, err := s.AuthState(ctx, token, kind)
+	if err != nil {
+		return err
+	}
+	if state.CredentialsVersion != 2 {
+		return ErrMigrationRequired
+	}
+	return s.RotateCredential(ctx, token, kind, current, next, code, revision)
 }
 
 func (s *Service) DisableTOTP(ctx context.Context, token, kind, current, code string, revision int64) error {

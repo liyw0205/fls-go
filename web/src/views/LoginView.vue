@@ -3,54 +3,81 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { LogIn, RefreshCw, Server } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import SecretField from '../components/SecretField.vue'
+import { passwordLength, validPassword, validUsername } from '../models'
 import { useSessionStore } from '../session'
 import { safeReturnPath } from '../router'
 
 const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
-const token = ref('')
+const username = ref('')
+const password = ref('')
 const remember = ref(false)
-const fieldError = ref('')
-const busy = computed(() => session.status === 'loading')
+const usernameTouched = ref(false)
+const passwordTouched = ref(false)
+const submitting = ref(false)
+const busy = computed(() => session.status === 'loading' || submitting.value)
 const secret = reactive({ mode: 'input' as 'input', touched: false })
+const migrationRequired = computed(() => session.setup?.migration_required === true)
+const usernameError = computed(() => usernameTouched.value && !validUsername(username.value) ? '用户名需为 3 至 32 个 ASCII 字母、数字、下划线、点或连字符。' : '')
+const passwordError = computed(() => {
+  if (!passwordTouched.value) return ''
+  const length = passwordLength(password.value)
+  if (length === null) return '密码不能包含控制字符。'
+  return length >= 8 && length <= 32 ? '' : '密码需为 8 至 32 个 Unicode 字符。'
+})
 let active = true
-let submitting = false
-onBeforeUnmount(() => { active = false; token.value = ''; secret.mode = 'input'; secret.touched = false; if (submitting) session.clear() })
-watch(busy, value => { if (value) secret.touched = true })
+onBeforeUnmount(() => {
+  active = false
+  clearSecrets()
+  if (submitting.value) session.clear()
+})
+watch(busy, value => { if (value) { usernameTouched.value = true; passwordTouched.value = true; secret.touched = true } })
+watch(() => session.setup?.migration_required, value => { if (value) clearSecrets() })
+function clearSecrets() {
+  username.value = ''
+  password.value = ''
+  usernameTouched.value = false
+  passwordTouched.value = false
+  secret.mode = 'input'
+  secret.touched = false
+}
 function validate(): boolean {
-  fieldError.value = ''
+  usernameTouched.value = true
+  passwordTouched.value = true
   secret.touched = true
-  const length = new TextEncoder().encode(token.value).byteLength
-  if (length < 16) fieldError.value = '管理员令牌至少需要 16 字节。'
-  else if (length > 512) fieldError.value = '管理员令牌不能超过 512 字节。'
-  return !fieldError.value
+  return validUsername(username.value) && validPassword(password.value)
 }
 async function submit() {
-  if (busy.value || !validate()) return
-  const value = token.value
-  token.value = ''
-  submitting = true
+  if (busy.value || submitting.value || migrationRequired.value || !validate()) return
+  const credentials = { username: username.value, password: password.value }
+  submitting.value = true
   try {
-    await session.login(value, remember.value)
-    submitting = false
+    await session.login(credentials.username, credentials.password, remember.value)
+    username.value = ''
+    password.value = ''
+    submitting.value = false
     if (!active) return
     const destination = safeReturnPath(route.query.return)
     if (session.challenge) await router.replace({ name: 'verify', query: { return: destination } })
     else if (session.authenticated) await router.replace(destination)
   } catch { /* Store owns the safe error text. */ }
-  finally { submitting = false; token.value = ''; secret.mode = 'input' }
+  finally {
+    submitting.value = false
+    clearSecrets()
+  }
 }
-async function reconnect() {
+async function refreshAccountState() {
   if (busy.value) return
-  submitting = true
+  submitting.value = true
   try {
     await session.initialize()
-    submitting = false
-    if (active && session.setup?.required) await router.replace({ name: 'setup' })
-    else if (active && session.authenticated) await router.replace(safeReturnPath(route.query.return))
+    if (!active) return
+    submitting.value = false
+    if (session.setup?.required) await router.replace({ name: 'setup' })
+    if (active && session.authenticated) await router.replace(safeReturnPath(route.query.return))
   } catch { /* Store owns the safe error text. */ }
-  finally { submitting = false }
+  finally { submitting.value = false }
 }
 </script>
 
@@ -59,17 +86,31 @@ async function reconnect() {
     <div class="auth-brand"><Server :size="24" aria-hidden="true" /><span class="title-2">FLS Go</span></div>
     <section class="auth-content" aria-labelledby="login-title" :aria-busy="busy">
       <h1 id="login-title" class="heading-5">管理员登录</h1>
+      <div v-if="migrationRequired" class="login-state body-6" role="status">
+        <h2 class="title-3">此实例需要迁移旧版令牌账户</h2>
+        <p class="body-6">旧版令牌不能在网页登录。请在这台机器的原数据目录执行迁移命令，并在终端按提示交互输入。</p>
+        <code class="login-command mono">fls-go auth migrate --data-dir 原数据目录</code>
+      </div>
       <p v-if="session.error" class="error body-6" role="alert">{{ session.error }}</p>
-      <form novalidate @submit.prevent="submit">
-        <div class="login-secret"><SecretField id="admin-token" v-model="token" v-model:mode="secret.mode" v-model:touched="secret.touched" label="管理员令牌" :maxlength="512" required autocomplete="off" :disabled="busy" :error="fieldError" /></div>
+      <form v-if="!migrationRequired" novalidate @submit.prevent="submit">
+        <div class="field">
+          <label for="login-username">用户名</label>
+          <input id="login-username" v-model="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" :disabled="busy" :aria-invalid="Boolean(usernameError)" :aria-describedby="usernameError ? 'login-username-error' : undefined" @focus="usernameTouched = true" />
+          <p v-if="usernameError" id="login-username-error" class="field-error body-6" role="alert">{{ usernameError }}</p>
+        </div>
+        <div class="login-secret"><SecretField id="login-password" v-model="password" v-model:mode="secret.mode" v-model:touched="secret.touched" label="密码" autocomplete="current-password" required :disabled="busy" :error="passwordError" /></div>
         <label class="checkbox-field body-6"><input v-model="remember" type="checkbox" :disabled="busy" /><span>保持登录</span></label>
         <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy"><LogIn :size="18" aria-hidden="true" />{{ busy ? '正在登录' : '登录' }}</button>
       </form>
-      <button v-if="session.error" class="button-sm reconnect-button" type="button" :disabled="busy" @click="reconnect"><RefreshCw :size="18" aria-hidden="true" />重新连接</button>
+      <button v-if="migrationRequired || session.error" class="button-sm reconnect-button" type="button" :disabled="busy" @click="refreshAccountState"><RefreshCw :size="18" aria-hidden="true" />刷新账户状态</button>
     </section>
   </main>
 </template>
 
 <style scoped>
 .login-secret { margin-bottom: 24px; }
+.login-state { display: grid; gap: 16px; margin-bottom: 24px; padding: 16px; border: 1px solid #e3c6a2; border-radius: 8px; background: #fff9f0; }
+.login-state p, .login-state h2 { margin: 0; }
+.login-command { display: block; max-width: 100%; padding: 12px; overflow-wrap: anywhere; border: 1px solid #dfe2e7; border-radius: 4px; background: #f7f8fa; color: #202124; font-size: 14px; line-height: 20px; user-select: all; }
+.field-error { margin: 0; color: #a0263b; }
 </style>

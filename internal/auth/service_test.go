@@ -17,6 +17,7 @@ import (
 )
 
 const testCredential = "synthetic-admin-credential-2026"
+const testUsername = "admin"
 
 func serviceTest(t *testing.T) (*Service, *store.Store, string, string) {
 	t.Helper()
@@ -30,23 +31,19 @@ func serviceTest(t *testing.T) (*Service, *store.Store, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := os.ReadFile(filepath.Join(root, store.BootstrapFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s, database, root, strings.TrimSpace(string(token))
+	return s, database, root, testUsername
 }
 
 func setupTest(t *testing.T, s *Service, bootstrap string) {
 	t.Helper()
-	if err := s.Setup(context.Background(), bootstrap, testCredential); err != nil {
+	if err := s.SetupAccount(context.Background(), bootstrap, testCredential); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func loginTest(t *testing.T, s *Service, kind string) Credentials {
 	t.Helper()
-	value, err := s.Login(context.Background(), testCredential, false, kind)
+	value, err := s.LoginAccount(context.Background(), testUsername, testCredential, false, kind)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +53,11 @@ func loginTest(t *testing.T, s *Service, kind string) Credentials {
 func TestSetupPersistsOnlyArgonDigestAndSurvivesRestart(t *testing.T) {
 	s, db, root, bootstrap := serviceTest(t)
 	status, err := s.Status(context.Background())
-	if err != nil || !status.Required || !status.BootstrapReady {
+	if err != nil || !status.Required || status.BootstrapReady || status.CredentialsVersion != 2 {
 		t.Fatal(status, err)
 	}
-	if err := s.Setup(context.Background(), strings.Repeat("a", 64), testCredential); !errors.Is(err, ErrBootstrap) {
-		t.Fatal("invalid bootstrap accepted", err)
+	if err := s.SetupAccount(context.Background(), strings.Repeat("a", 64), testCredential); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid username accepted", err)
 	}
 	setupTest(t, s, bootstrap)
 	var encoded string
@@ -71,13 +68,13 @@ func TestSetupPersistsOnlyArgonDigestAndSurvivesRestart(t *testing.T) {
 	if err != nil || !valid {
 		t.Fatal("saved digest does not verify", err)
 	}
-	if err := s.Setup(context.Background(), bootstrap, "another-valid-credential"); !errors.Is(err, ErrInitialized) {
+	if err := s.SetupAccount(context.Background(), bootstrap, "another-valid-credential"); !errors.Is(err, ErrInitialized) {
 		t.Fatal("bootstrap reused", err)
 	}
 	credentials := loginTest(t, s, "cookie")
 	db.Close()
-	if err := os.Remove(filepath.Join(root, store.BootstrapFile)); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(root, store.BootstrapFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("account setup created a bootstrap token", err)
 	}
 	db, err = store.Open(context.Background(), root)
 	if err != nil {
@@ -104,7 +101,7 @@ func TestSetupConcurrentSingleWinner(t *testing.T) {
 	s, db, _, bootstrap := serviceTest(t)
 	results := make(chan error, 2)
 	for i := 0; i < 2; i++ {
-		go func() { results <- s.Setup(context.Background(), bootstrap, testCredential) }()
+		go func() { results <- s.SetupAccount(context.Background(), bootstrap, testCredential) }()
 	}
 	wins, conflicts := 0, 0
 	for i := 0; i < 2; i++ {
@@ -149,15 +146,15 @@ func TestLoginExpiryTransportRevisionAndLogout(t *testing.T) {
 	s, db, _, bootstrap := serviceTest(t)
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
-	if _, err := s.Login(context.Background(), testCredential, false, "cookie"); !errors.Is(err, ErrSetupRequired) {
+	if _, err := s.LoginAccount(context.Background(), testUsername, testCredential, false, "cookie"); !errors.Is(err, ErrSetupRequired) {
 		t.Fatal("login before setup", err)
 	}
 	setupTest(t, s, bootstrap)
-	if _, err := s.Login(context.Background(), "wrong-synthetic-credential", false, "cookie"); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := s.LoginAccount(context.Background(), testUsername, "wrong-synthetic-credential", false, "cookie"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatal("wrong login", err)
 	}
 	cookie := loginTest(t, s, "cookie")
-	bearer, err := s.Login(context.Background(), testCredential, true, "bearer")
+	bearer, err := s.LoginAccount(context.Background(), testUsername, testCredential, true, "bearer")
 	if err != nil || bearer.Session.ExpiresAt.Sub(now) != 30*24*time.Hour || cookie.Session.ExpiresAt.Sub(now) != 12*time.Hour {
 		t.Fatal("incorrect session lifetime", err)
 	}
@@ -230,12 +227,12 @@ func TestCanceledAndBusyAuthenticationNeverInitializes(t *testing.T) {
 	s, _, _, bootstrap := serviceTest(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := s.Setup(ctx, bootstrap, testCredential); !errors.Is(err, context.Canceled) {
+	if err := s.SetupAccount(ctx, bootstrap, testCredential); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation ignored", err)
 	}
 	s.work <- struct{}{}
 	s.work <- struct{}{}
-	if err := s.Setup(context.Background(), bootstrap, testCredential); !errors.Is(err, ErrBusy) {
+	if err := s.SetupAccount(context.Background(), bootstrap, testCredential); !errors.Is(err, ErrBusy) {
 		t.Fatal("hash concurrency unbounded", err)
 	}
 	<-s.work
@@ -264,7 +261,7 @@ func TestSetupWriteContentionPreservesBootstrapAndRetries(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := s.Setup(ctx, bootstrap, testCredential); err == nil {
+	if err := s.SetupAccount(ctx, bootstrap, testCredential); err == nil {
 		t.Fatal("contended setup reported success")
 	}
 	status, err := s.Status(context.Background())

@@ -70,16 +70,23 @@ async function authenticationSmoke(url,dataDir,schemaMax) {
   const post=(path,body,headers={})=>request(path,{method:'POST',headers:{'Content-Type':'application/json',Origin:url,...headers},body:JSON.stringify(body)});
   const status=await request('/api/v1/auth/setup');assert.equal(status.status,200);
   assert.equal(status.headers.get('cache-control'),'no-store');
-  const setup=(await status.json()).data;const admin='synthetic-release-admin-credential';
+  const setup=(await status.json()).data;const admin=schemaMax>=9?'synthetic-release-password':'synthetic-release-admin-credential';
+  const account=schemaMax>=9?{username:'admin',password:admin}:{admin_token:admin};
   if(setup.required) {
-    assert.equal(setup.bootstrap_ready,true);
-    const bootstrap=readRegular(join(dataDir,'secrets/bootstrap.token')).toString('utf8').trim();
-    assert.match(bootstrap,/^[a-f0-9]{64}$/);
-    assert.equal((await post('/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,201);
-    assert.equal((await post('/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,409);
+    let body=account;
+    if(schemaMax>=9){
+      assert.equal(setup.bootstrap_ready,false);assert.equal(setup.credentials_version,2);assert.equal(setup.flow_version,2);
+      assert.equal(existsSync(join(dataDir,'secrets/bootstrap.token')),false);
+    } else {
+      assert.equal(setup.bootstrap_ready,true);
+      const bootstrap=readRegular(join(dataDir,'secrets/bootstrap.token')).toString('utf8').trim();
+      assert.match(bootstrap,/^[a-f0-9]{64}$/);body={bootstrap_token:bootstrap,admin_token:admin};
+    }
+    assert.equal((await post('/api/v1/auth/setup',body)).status,201);
+    assert.equal((await post('/api/v1/auth/setup',body)).status,409);
   }
   assert.equal((await request('/api/v1/tasks')).status,401);
-  const login=await post('/api/v1/auth/login',{admin_token:admin});assert.equal(login.status,200);
+  const login=await post('/api/v1/auth/login',account);assert.equal(login.status,200);
   const cookieHeader=login.headers.get('set-cookie');assert.match(cookieHeader,/HttpOnly/);assert.match(cookieHeader,/SameSite=Lax/);
   const cookie=cookieHeader.split(';')[0];const data=(await login.json()).data;
   assert.equal(data.session_token,undefined);assert.match(data.session.csrf_token,/^[a-f0-9]{64}$/);
@@ -88,7 +95,7 @@ async function authenticationSmoke(url,dataDir,schemaMax) {
   assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie})).status,403);
   assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie,'X-CSRF-Token':data.session.csrf_token})).status,200);
   assert.equal((await request('/api/v1/auth/session',{headers:{Cookie:cookie}})).status,401);
-  const bearer=await post('/api/v1/auth/login',{admin_token:admin,mode:'bearer'});assert.equal(bearer.status,200);
+  const bearer=await post('/api/v1/auth/login',{...account,mode:'bearer'});assert.equal(bearer.status,200);
   assert.equal(bearer.headers.get('set-cookie'),null);
   const token=(await bearer.json()).data.session_token;assert.match(token,/^[a-f0-9]{64}$/);
   assert.equal((await request('/api/v1/auth/session',{headers:{Authorization:'Bearer '+token}})).status,200);
@@ -129,9 +136,9 @@ export async function runtimeSmoke(binary,dataDir,identity,web,env=process.env,{
     if(version.schema_max>=3)await authenticationSmoke(url,dataDir,version.schema_max);
     if(verifyMFA) {
       assert.ok(version.schema_max>=4,'MFA smoke requires the implemented schema');
-      await mfaSmoke(url,'synthetic-release-admin-credential');
+      await mfaSmoke(url,'synthetic-release-password');
       assert.ok(version.schema_max>=5,'Notification smoke requires the implemented schema');
-      await notificationSmoke(url,'synthetic-release-admin-credential');
+      await notificationSmoke(url,'synthetic-release-password');
     }
     return {version,instance_id:health.instance_id,...(inspect?{operation_receipts:await inspect(url)}:{})};
   } finally {clearTimeout(timer);lines.close();await stop(child,closed,forceStop);}
@@ -173,6 +180,13 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const updated=runJSON(join(packageDir,'fls-goctl'+suffix),['update','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
   assert.deepEqual([updated.version,updated.previous_version],[identity.version,oldManifest.version]);
   const current=join(updated.program_dir,'fls-go'+suffix);
+  if(schemaCompatibility(root).max>=9) {
+    const migration=spawnSync(current,['auth','migrate','--data-dir',dataDir,'--input-stdin'],{
+      env,encoding:'utf8',timeout:30000,input:JSON.stringify({current_admin_token:'synthetic-release-admin-credential',username:'admin',password:'synthetic-release-password',password_confirm:'synthetic-release-password'}),
+    });
+    assert.equal(migration.status,0,migration.stderr||migration.error?.message);
+    assert.ok(!migration.stdout.includes('synthetic-release'),'Migration printed credentials');
+  }
   await runtimeSmoke(current,dataDir,identity,web,env);
   const key=readRegular(join(dataDir,'secrets/instance.key'));assert.equal(key.length,32);
   assert.deepEqual(key,originalKey,'Schema upgrade replaced the released instance key');
@@ -211,7 +225,7 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Recovery changed the original key');
   runJSON(join(packageDir,'fls-goctl'+suffix),['uninstall','--user','--yes','--json'],env);
   assert.deepEqual(readRegular(join(dataDir,'secrets/instance.key')),key,'Uninstall changed retained secrets');
-  const report={from_tag:baseline.tag,from_commit:baseline.commit,archive_sha256:asset.sha256,from_schema:baseline.schema.max,to_schema:schemaCompatibility(root).max,settings_preserved:true,key_preserved:true,checkpoint:{id:checkpointID,database_sha256:checkpoint.database_sha256,from_schema:checkpoint.from_schema,verified:true,recovered:true,original_preserved:true}};
+  const report={from_tag:baseline.tag,from_commit:baseline.commit,archive_sha256:asset.sha256,from_schema:baseline.schema.max,to_schema:schemaCompatibility(root).max,account_credentials_migrated:true,settings_preserved:true,key_preserved:true,checkpoint:{id:checkpointID,database_sha256:checkpoint.database_sha256,from_schema:checkpoint.from_schema,verified:true,recovered:true,original_preserved:true}};
   assertSchemaUpgrade(report,target,schemaCompatibility(root));return report;
 }
 export async function smokeRelease(root,options) {

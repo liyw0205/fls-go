@@ -2,7 +2,15 @@ import { api, ApiError, newRequestRef, type RequestRef } from './api'
 
 export interface Setup {
   required: boolean
-  bootstrap_ready: boolean
+  bootstrap_ready: false
+  credentials_version: 1 | 2
+  migration_required: boolean
+  flow_version: 2
+}
+
+export interface AccountCredentials {
+  username: string
+  password: string
 }
 
 export interface Session {
@@ -85,8 +93,37 @@ const resource = (value: unknown) => value === null || text(value, 128, false)
 const operationStates: readonly unknown[] = ['prepared', 'accepted', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown', 'rejected']
 const jobStatuses: readonly unknown[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown']
 
+const usernamePattern = /^[A-Za-z0-9_.-]{3,32}$/
+const hasControl = (value: string) => /[\u0000-\u001f\u007f-\u009f]/u.test(value)
+export function validUsername(value: unknown): value is string { return typeof value === 'string' && usernamePattern.test(value) && !hasControl(value) }
+export function passwordLength(value: string): number | null {
+  if (typeof value !== 'string') return null
+  let length = 0
+  for (const character of value) {
+    if (hasControl(character) || /[\uD800-\uDFFF]/u.test(character)) return null
+    length++
+  }
+  return length
+}
+export function validPassword(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const length = passwordLength(value)
+  return length !== null && length >= 8 && length <= 32
+}
+export function isAccountCredentials(value: unknown): value is AccountCredentials {
+  return isObject(value) && Object.keys(value).length === 2 && validUsername(value.username) && validPassword(value.password)
+}
+
 export function isSetup(value: unknown): value is Setup {
-  return isObject(value) && typeof value.required === 'boolean' && typeof value.bootstrap_ready === 'boolean' && (value.required || !value.bootstrap_ready)
+  return isObject(value) && typeof value.required === 'boolean' && value.bootstrap_ready === false
+    && (value.credentials_version === 1 || value.credentials_version === 2) && typeof value.migration_required === 'boolean'
+    && value.flow_version === 2
+    && (value.required && value.credentials_version === 2 && !value.migration_required || !value.required && value.credentials_version === 2 && !value.migration_required
+      || !value.required && value.credentials_version === 1 && value.migration_required)
+}
+
+export function isSetupInitialized(value: unknown, status: number): value is { initialized: true } {
+  return status === 201 && isObject(value) && Object.keys(value).length === 1 && value.initialized === true
 }
 
 export function isSession(value: unknown): value is Session {

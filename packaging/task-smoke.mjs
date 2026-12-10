@@ -8,7 +8,7 @@ import { ROOT, goTool, jsonFile } from './release-common.mjs';
 import { runtimeSmoke } from './smoke-release.mjs';
 
 async function client(url) {
-  const login=await fetch(url+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify({admin_token:'synthetic-release-admin-credential',mode:'bearer'}),signal:AbortSignal.timeout(5000)});
+  const login=await fetch(url+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify({username:"admin",password:'synthetic-release-password',mode:'bearer'}),signal:AbortSignal.timeout(5000)});
   assert.equal(login.status,200);const authorization='Bearer '+(await login.json()).data.session_token;
   let sequence=1;
   const request=async(method,path,body,expected=200,identity={})=>{

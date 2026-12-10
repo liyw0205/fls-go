@@ -20,7 +20,7 @@ export async function operationSmoke(binary,dataDir,identity,web,env=process.env
     const inspect=async url=>{
       const get=(path,headers={})=>fetch(url+'/api/v1/'+path,{headers,signal:AbortSignal.timeout(5000)});
       assert.equal((await get('operations/'+evidence.completed.id)).status,401);
-      const login=await fetch(url+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify({admin_token:'synthetic-release-admin-credential',mode:'bearer'}),signal:AbortSignal.timeout(5000)});
+      const login=await fetch(url+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json',Origin:url},body:JSON.stringify({username:"admin",password:'synthetic-release-password',mode:'bearer'}),signal:AbortSignal.timeout(5000)});
       assert.equal(login.status,200);const headers={Authorization:'Bearer '+(await login.json()).data.session_token};
       const read=async(path,requestID)=>{
         const response=await get(path,headers);assert.equal(response.status,200);

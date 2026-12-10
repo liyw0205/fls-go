@@ -4,7 +4,8 @@ import { expect, test, type Page, type Request } from '@playwright/test'
 async function login(page: Page) {
   await page.goto('/login')
   for (let attempt = 0; attempt < 2; attempt++) {
-    await page.getByLabel('管理员令牌').fill(process.env.FLS_GO_E2E_ADMIN_TOKEN!)
+    await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
+    await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
     await page.getByLabel('保持登录').check()
     const pending = page.waitForResponse(value => value.url().endsWith('/api/v1/auth/login') && value.request().method() === 'POST')
     await page.getByRole('button', { name: '登录', exact: true }).click()

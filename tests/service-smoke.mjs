@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -67,13 +67,14 @@ try {
   const missing = await fetch(first.url + '/api/v1/tasks');
   assert.equal(missing.status, 401);
   assert.equal((await missing.json()).error.code, 'unauthenticated');
-  const admin='synthetic-service-smoke-credential';
-  const bootstrap=readFileSync(join(dataDir,'secrets/bootstrap.token'),'utf8').trim();
+  const admin='synthetic-smoke-password';
+  const account={username:'admin',password:admin};
+  assert.equal(existsSync(join(dataDir,'secrets/bootstrap.token')),false);
   const post=(url,path,body,headers={})=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json','Origin':url,...headers},body:JSON.stringify(body),signal:AbortSignal.timeout(5000)});
-  assert.equal((await post(first.url,'/api/v1/auth/setup',{bootstrap_token:bootstrap,admin_token:admin})).status,201);
-  const login=await post(first.url,'/api/v1/auth/login',{admin_token:admin});assert.equal(login.status,200);
+  assert.equal((await post(first.url,'/api/v1/auth/setup',account)).status,201);
+  const login=await post(first.url,'/api/v1/auth/login',account);assert.equal(login.status,200);
   const cookie=login.headers.get('set-cookie').split(';')[0];const csrf=(await login.json()).data.session.csrf_token;
-  const bearerLogin=await post(first.url,'/api/v1/auth/login',{admin_token:admin,mode:'bearer'});assert.equal(bearerLogin.status,200);
+  const bearerLogin=await post(first.url,'/api/v1/auth/login',{...account,mode:'bearer'});assert.equal(bearerLogin.status,200);
   const bearer=(await bearerLogin.json()).data.session_token;
   const session=(url,headers)=>fetch(url+'/api/v1/auth/session',{headers,signal:AbortSignal.timeout(3000)});
   assert.equal((await session(first.url,{Cookie:cookie})).status,200);
