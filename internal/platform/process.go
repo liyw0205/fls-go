@@ -1,0 +1,118 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+)
+
+var ErrProcessSpec = errors.New("invalid managed process specification")
+var ErrProcessTree = errors.New("managed process tree has not been released")
+
+type ProcessSpec struct {
+	Args               []string
+	WindowsCommandLine string
+	WorkingDir         string
+	Env                []string
+	Output             *os.File
+}
+
+type ProcessExit struct {
+	ReturnCode   *int
+	TreeReleased bool
+}
+
+// ManagedProcess owns its process identity until the entire managed group or
+// Job Object is drained. Wait cancellation only cancels observation.
+type ManagedProcess struct {
+	mu        sync.Mutex
+	impl      *processImpl
+	done      chan struct{}
+	exit      ProcessExit
+	err       error
+	released  bool
+	signalErr error
+}
+
+func StartManagedProcess(spec ProcessSpec) (*ManagedProcess, error) {
+	if len(spec.Args) == 0 || spec.Args[0] == "" || spec.WorkingDir == "" || spec.Output == nil {
+		return nil, ErrProcessSpec
+	}
+	for _, arg := range spec.Args {
+		if strings.ContainsRune(arg, 0) {
+			return nil, ErrProcessSpec
+		}
+	}
+	if strings.ContainsRune(spec.WindowsCommandLine, 0) {
+		return nil, ErrProcessSpec
+	}
+	for _, entry := range spec.Env {
+		key, _, found := strings.Cut(entry, "=")
+		if !found || key == "" || strings.ContainsRune(entry, 0) {
+			return nil, ErrProcessSpec
+		}
+	}
+	impl, err := startProcess(spec)
+	if err != nil {
+		return nil, err
+	}
+	p := &ManagedProcess{impl: impl, done: make(chan struct{})}
+	go p.observe()
+	return p, nil
+}
+
+func (p *ManagedProcess) PID() int { return p.impl.pid() }
+
+func (p *ManagedProcess) Wait(ctx context.Context) (ProcessExit, error) {
+	select {
+	case <-p.done:
+		result := p.exit
+		if result.ReturnCode != nil {
+			value := *result.ReturnCode
+			result.ReturnCode = &value
+		}
+		return result, p.err
+	case <-ctx.Done():
+		return ProcessExit{}, ctx.Err()
+	}
+}
+
+// Terminate addresses the owned group or kernel Job Object, never a persisted
+// bare PID. A completed handle cannot signal a later process with a reused ID.
+func (p *ManagedProcess) Terminate() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.released {
+		return nil
+	}
+	if p.signalErr != nil {
+		return p.signalErr
+	}
+	return p.impl.terminate()
+}
+
+func (p *ManagedProcess) observe() {
+	err := p.impl.waitLeader()
+	if err != nil {
+		p.mu.Lock()
+		// Without a reserved leader identity, a Unix group number is no
+		// longer sufficient authority to send another signal.
+		p.signalErr = err
+		p.mu.Unlock()
+	} else {
+		err = p.impl.drain()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		p.exit, err = p.impl.release()
+		p.released = p.exit.TreeReleased
+		if !p.released {
+			p.signalErr = ErrProcessTree
+		}
+	}
+	p.err = err
+	close(p.done)
+}
