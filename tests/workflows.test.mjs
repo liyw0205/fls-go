@@ -86,7 +86,8 @@ test('Local quick gate covers formatting, Web checks and cached Go tests without
 function localFixture(t) {
   const root=mkdtempSync(join(tmpdir(),'fls local check ')),bin=join(root,'tools'),calls=join(root,'calls.jsonl');
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  for(const path of ['scripts','web/node_modules/.bin','tools'])mkdirSync(join(root,path),{recursive:true});
+  const localGo='doc/tools/toolchains/go1.26.12/go/bin';
+  for(const path of ['scripts','web/node_modules/.bin','tools',localGo])mkdirSync(join(root,path),{recursive:true});
   copyFileSync(join(ROOT,'scripts/check-local.sh'),join(root,'scripts/check-local.sh'));
   const source=join(root,'main file.go');writeFileSync(source,'package main\n');
   writeFileSync(join(root,'web/node_modules/.bin/vue-tsc'),'#!/bin/sh\n',{mode:0o700});
@@ -95,11 +96,14 @@ function localFixture(t) {
   writeFileSync(join(root,'mock.mjs'),`import {appendFileSync} from 'node:fs';
 const [tool,...args]=process.argv.slice(2);
 appendFileSync(process.env.CHECK_CALLS,JSON.stringify({tool,args})+'\\n');
-if(tool==='gofmt'&&process.env.CHECK_UNFORMATTED)console.log(args.at(-1));
-if(tool===process.env.CHECK_FAIL)process.exit(7);
+if(tool.endsWith('gofmt')&&process.env.CHECK_UNFORMATTED)console.log(args.at(-1));
+if(tool===process.env.CHECK_FAIL||(tool==='pinned-go'&&args[0]!=='version'&&process.env.CHECK_FAIL==='go-test'))process.exit(7);
 `);
-  for(const tool of ['npm','node','go','gofmt'])writeFileSync(join(bin,tool),`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root,'mock.mjs'))} ${quote(tool)} "$@"\n`,{mode:0o700});
-  const env={...process.env,PATH:bin+':'+process.env.PATH,GO:join(bin,'go'),GOFMT:join(bin,'gofmt'),CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
+  const wrapper=tool=>`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root,'mock.mjs'))} ${quote(tool)} "$@"\n`;
+  for(const tool of ['npm','node','go','gofmt'])writeFileSync(join(bin,tool),wrapper(tool),{mode:0o700});
+  writeFileSync(join(root,localGo,'go'),wrapper('pinned-go'),{mode:0o700});
+  writeFileSync(join(root,localGo,'gofmt'),wrapper('pinned-gofmt'),{mode:0o700});
+  const env={...process.env,PATH:bin+':'+process.env.PATH,GO:'',GOFMT:'',CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
   const run=(args=[],extra={})=>{
     writeFileSync(calls,'');
     return spawnSync('sh',[join(root,'scripts/check-local.sh'),...args],{cwd:root,env:{...env,...extra},encoding:'utf8',timeout:15000});
@@ -114,24 +118,25 @@ localTest('Local check reuses dependencies, preserves spaced paths and runs cach
   const f=localFixture(t),result=f.run(['./internal/store','./internal/schema']);assert.equal(result.status,0,result.stderr);
   const calls=f.recorded();
   assert.deepEqual(calls.filter(c=>c.tool==='npm').map(c=>c.args),['typecheck','test','build'].map(name=>['--prefix','web','run',name]));
-  assert.deepEqual(calls.find(c=>c.tool==='gofmt').args,['-l','main file.go']);
-  assert.deepEqual(calls.at(-1),{tool:'go',args:['test','-p','1','./internal/store','./internal/schema']});
+  assert.ok(calls.some(c=>c.tool==='pinned-go'&&c.args[0]==='version'),'Use the available project Go toolchain');
+  assert.deepEqual(calls.find(c=>c.tool==='pinned-gofmt').args,['-l','main file.go']);
+  assert.deepEqual(calls.at(-1),{tool:'pinned-go',args:['test','-p','1','./internal/store','./internal/schema']});
   assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','1','./...']);
 });
 
 localTest('Local check rejects staged whitespace and formatting errors before Web or Go checks',t=>{
   const f=localFixture(t);writeFileSync(f.source,'package main \n');execFileSync('git',['add','--','main file.go'],{cwd:f.root});
-  assert.notEqual(f.run().status,0);assert.deepEqual(f.recorded(),[]);
+  assert.notEqual(f.run().status,0);assert.deepEqual(f.recorded(),[{tool:'pinned-go',args:['version']}]);
   writeFileSync(f.source,'package main\n');execFileSync('git',['add','--','main file.go'],{cwd:f.root});
   const result=f.run([],{CHECK_UNFORMATTED:'1'});assert.notEqual(result.status,0);assert.match(result.stderr,/main file\.go/);
-  assert.ok(f.recorded().every(c=>c.tool==='gofmt'));
+  assert.ok(f.recorded().every(c=>c.tool==='pinned-go'||c.tool==='pinned-gofmt'));
 });
 
 localTest('Local check tolerates source removal and propagates failed checks',t=>{
   const f=localFixture(t);rmSync(f.source);
   assert.equal(f.run().status,0);assert.ok(!f.recorded().some(c=>c.tool==='gofmt'));
   assert.equal(f.run([],{CHECK_FAIL:'npm'}).status,7);assert.ok(!f.recorded().some(c=>c.tool==='go'));
-  assert.equal(f.run([],{CHECK_FAIL:'go'}).status,7);
+  assert.equal(f.run([],{CHECK_FAIL:'go-test'}).status,7);
 });
 
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{

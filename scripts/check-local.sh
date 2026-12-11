@@ -2,8 +2,20 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-GO=${GO:-go}
-GOFMT=${GOFMT:-gofmt}
+if [ -z "${GO:-}" ]; then
+  local_go="$(pwd)/doc/tools/toolchains/go1.26.12/go/bin/go"
+  if [ -x "$local_go" ] && "$local_go" version >/dev/null 2>&1; then
+    GO=$local_go
+  else
+    GO=go
+  fi
+fi
+if [ -z "${GOFMT:-}" ]; then
+  GOFMT=gofmt
+  case "$GO" in
+    */*) candidate_gofmt="$(dirname "$GO")/gofmt"; [ ! -x "$candidate_gofmt" ] || GOFMT=$candidate_gofmt ;;
+  esac
+fi
 
 if [ ! -x web/node_modules/.bin/vue-tsc ]; then
   printf '%s\n' 'Web dependencies are missing; run npm --prefix web ci once.' >&2
