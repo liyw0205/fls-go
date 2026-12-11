@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync, existsSync } from 'node:fs';
+import { copyFileSync, readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, jsonFile } from '../packaging/release-common.mjs';
 
@@ -77,8 +79,59 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
 test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
   const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
   const script=readFileSync(path,'utf8');
-  for(const gate of ['git diff --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','"$GO" test "$@"'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
+  for(const gate of ['git diff --check','git diff --cached --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','"$GO" test -p 1 "$@"'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
   for(const gate of ['-race','govulncheck','test:e2e','npm audit'])assert.ok(!script.includes(gate),'Heavy gate belongs to manual CI or release validation: '+gate);
+});
+
+function localFixture(t) {
+  const root=mkdtempSync(join(tmpdir(),'fls local check ')),bin=join(root,'tools'),calls=join(root,'calls.jsonl');
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  for(const path of ['scripts','web/node_modules/.bin','tools'])mkdirSync(join(root,path),{recursive:true});
+  copyFileSync(join(ROOT,'scripts/check-local.sh'),join(root,'scripts/check-local.sh'));
+  const source=join(root,'main file.go');writeFileSync(source,'package main\n');
+  writeFileSync(join(root,'web/node_modules/.bin/vue-tsc'),'#!/bin/sh\n',{mode:0o700});
+  execFileSync('git',['init','-q'],{cwd:root});execFileSync('git',['add','--','main file.go'],{cwd:root});
+  const quote=value=>`'${value.replaceAll("'","'\\''")}'`;
+  writeFileSync(join(root,'mock.mjs'),`import {appendFileSync} from 'node:fs';
+const [tool,...args]=process.argv.slice(2);
+appendFileSync(process.env.CHECK_CALLS,JSON.stringify({tool,args})+'\\n');
+if(tool==='gofmt'&&process.env.CHECK_UNFORMATTED)console.log(args.at(-1));
+if(tool===process.env.CHECK_FAIL)process.exit(7);
+`);
+  for(const tool of ['npm','node','go','gofmt'])writeFileSync(join(bin,tool),`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root,'mock.mjs'))} ${quote(tool)} "$@"\n`,{mode:0o700});
+  const env={...process.env,PATH:bin+':'+process.env.PATH,GO:join(bin,'go'),GOFMT:join(bin,'gofmt'),CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
+  const run=(args=[],extra={})=>{
+    writeFileSync(calls,'');
+    return spawnSync('sh',[join(root,'scripts/check-local.sh'),...args],{cwd:root,env:{...env,...extra},encoding:'utf8',timeout:15000});
+  };
+  const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
+  return {root,source,run,recorded};
+}
+
+const localTest=(name,fn)=>test(name,{skip:process.platform==='win32'?'POSIX local check script':false},fn);
+
+localTest('Local check reuses dependencies, preserves spaced paths and runs cached bounded Go tests',t=>{
+  const f=localFixture(t),result=f.run(['./internal/store','./internal/schema']);assert.equal(result.status,0,result.stderr);
+  const calls=f.recorded();
+  assert.deepEqual(calls.filter(c=>c.tool==='npm').map(c=>c.args),['typecheck','test','build'].map(name=>['--prefix','web','run',name]));
+  assert.deepEqual(calls.find(c=>c.tool==='gofmt').args,['-l','main file.go']);
+  assert.deepEqual(calls.at(-1),{tool:'go',args:['test','-p','1','./internal/store','./internal/schema']});
+  assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','1','./...']);
+});
+
+localTest('Local check rejects staged whitespace and formatting errors before Web or Go checks',t=>{
+  const f=localFixture(t);writeFileSync(f.source,'package main \n');execFileSync('git',['add','--','main file.go'],{cwd:f.root});
+  assert.notEqual(f.run().status,0);assert.deepEqual(f.recorded(),[]);
+  writeFileSync(f.source,'package main\n');execFileSync('git',['add','--','main file.go'],{cwd:f.root});
+  const result=f.run([],{CHECK_UNFORMATTED:'1'});assert.notEqual(result.status,0);assert.match(result.stderr,/main file\.go/);
+  assert.ok(f.recorded().every(c=>c.tool==='gofmt'));
+});
+
+localTest('Local check tolerates source removal and propagates failed checks',t=>{
+  const f=localFixture(t);rmSync(f.source);
+  assert.equal(f.run().status,0);assert.ok(!f.recorded().some(c=>c.tool==='gofmt'));
+  assert.equal(f.run([],{CHECK_FAIL:'npm'}).status,7);assert.ok(!f.recorded().some(c=>c.tool==='go'));
+  assert.equal(f.run([],{CHECK_FAIL:'go'}).status,7);
 });
 
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{

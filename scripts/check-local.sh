@@ -12,7 +12,16 @@ fi
 
 printf '%s\n' 'Checking whitespace and Go formatting...'
 git diff --check
-unformatted=$(git ls-files -co --exclude-standard -z -- '*.go' | xargs -0 "$GOFMT" -l)
+git diff --cached --check
+unformatted=$(git ls-files -co --exclude-standard --deduplicate -z -- '*.go' | xargs -0 sh -ec '
+  formatter=$1
+  shift
+  for file do
+    if [ -f "$file" ]; then
+      "$formatter" -l "$file"
+    fi
+  done
+' sh "$GOFMT")
 if [ -n "$unformatted" ]; then
   printf '%s\n' "$unformatted" >&2
   exit 1
@@ -30,4 +39,4 @@ if [ "$#" -eq 0 ]; then
   set -- ./...
 fi
 printf 'Running Go tests for: %s\n' "$*"
-"$GO" test "$@"
+"$GO" test -p 1 "$@"
