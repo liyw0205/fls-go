@@ -2,6 +2,7 @@ package runner
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,7 +72,7 @@ func New(config Config) (*Builder, error) {
 		config.LookPath = exec.LookPath
 	}
 	return &Builder{
-		root: root, enabled: config.EnabledTypes, runners: config.Runners,
+		root: root, enabled: maps.Clone(config.EnabledTypes), runners: maps.Clone(config.Runners),
 		killCompat: config.FLSKillCompatibility, goos: config.GOOS,
 		lookPath: config.LookPath,
 	}, nil
@@ -81,7 +82,7 @@ func (b *Builder) Build(raw string) (Command, error) {
 	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, 0) {
 		return Command{}, &BuildError{Code: "empty_command", Message: "Task command is empty or invalid"}
 	}
-	normalized := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
 	if !strings.Contains(normalized, "\n") && isTaskLine(normalized) {
 		return b.buildTask(normalized)
 	}
@@ -295,6 +296,11 @@ func splitWords(value string) ([]string, error) {
 	started, escaped := false, false
 	for _, character := range value {
 		if escaped {
+			// Match legacy shlex: in double quotes only a quote or backslash
+			// consumes the escape. Other backslashes remain literal.
+			if quote == '"' && character != '"' && character != '\\' {
+				word.WriteRune('\\')
+			}
 			word.WriteRune(character)
 			started, escaped = true, false
 			continue
@@ -430,9 +436,13 @@ const flsKillFunction = `fls_kill() {
     _fls_pids=""
     _fls_add_pid() {
         case "$1" in ''|*[!0-9]*) return 0 ;; esac
-        [ "$1" = "$$" ] && return 0
-        [ -n "${PPID:-}" ] && [ "$1" = "$PPID" ] && return 0
-        _fls_pids="$_fls_pids $1"
+        _fls_candidate="$1"
+        while [ "${_fls_candidate#0}" != "$_fls_candidate" ]; do _fls_candidate="${_fls_candidate#0}"; done
+        [ -n "$_fls_candidate" ] && [ "${#_fls_candidate}" -le 10 ] || return 0
+        [ "$_fls_candidate" -gt 1 ] && [ "$_fls_candidate" -le 2147483647 ] || return 0
+        [ "$_fls_candidate" = "$$" ] && return 0
+        [ -n "${PPID:-}" ] && [ "$_fls_candidate" = "$PPID" ] && return 0
+        _fls_pids="$_fls_pids $_fls_candidate"
     }
     _fls_usage() {
         echo "fls_kill -p PORT | -f PATH | -n NAME | -d PID"
@@ -441,6 +451,7 @@ const flsKillFunction = `fls_kill() {
     while [ "$#" -gt 0 ]; do
         _fls_option="$1"
         shift
+        case "$_fls_option" in -h|--help) _fls_usage; return 0 ;; esac
         [ "$#" -gt 0 ] || { echo "[fls_kill] missing argument"; return 2; }
         _fls_value="$1"
         shift
@@ -455,10 +466,10 @@ const flsKillFunction = `fls_kill() {
                     for _fls_pid in $(lsof -ti "tcp:${_fls_value}" 2>/dev/null); do _fls_add_pid "$_fls_pid"; done
                 fi
                 if command -v ss >/dev/null 2>&1; then
-                    for _fls_pid in $(ss -ltnp 2>/dev/null | grep ":${_fls_value} " | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p'); do _fls_add_pid "$_fls_pid"; done
+                    for _fls_pid in $(ss -ltnp 2>/dev/null | awk -v port="$_fls_value" '$4 ~ (":" port "$") { while (match($0, /pid=[0-9]+/)) { print substr($0, RSTART+4, RLENGTH-4); $0=substr($0, RSTART+RLENGTH) } }'); do _fls_add_pid "$_fls_pid"; done
                 fi
                 if command -v netstat >/dev/null 2>&1; then
-                    for _fls_pid in $(netstat -ltnp 2>/dev/null | grep ":${_fls_value} " | awk '{print $7}' | cut -d/ -f1); do _fls_add_pid "$_fls_pid"; done
+                    for _fls_pid in $(netstat -ltnp 2>/dev/null | awk -v port="$_fls_value" '$4 ~ (":" port "$") { split($7, process, "/"); print process[1] }'); do _fls_add_pid "$_fls_pid"; done
                 fi
                 ;;
             -f|--file)
@@ -494,11 +505,17 @@ const flsKillFunction = `fls_kill() {
     _fls_unique=$(printf '%s\n' $_fls_pids | sort -u)
     [ -n "$_fls_unique" ] || { echo "[fls_kill] no matching process"; return 0; }
     for _fls_pid in $_fls_unique; do
-        if kill -0 "$_fls_pid" >/dev/null 2>&1; then kill -TERM "$_fls_pid" >/dev/null 2>&1 || true; fi
+        if kill -0 "$_fls_pid" >/dev/null 2>&1; then
+            echo "[fls_kill] TERM $_fls_pid"
+            kill -TERM "$_fls_pid" >/dev/null 2>&1 || true
+        fi
     done
     sleep 1
     for _fls_pid in $_fls_unique; do
-        if kill -0 "$_fls_pid" >/dev/null 2>&1; then kill -KILL "$_fls_pid" >/dev/null 2>&1 || true; fi
+        if kill -0 "$_fls_pid" >/dev/null 2>&1; then
+            echo "[fls_kill] KILL $_fls_pid"
+            kill -KILL "$_fls_pid" >/dev/null 2>&1 || true
+        fi
     done
     echo "[fls_kill] cleanup complete"
 }`

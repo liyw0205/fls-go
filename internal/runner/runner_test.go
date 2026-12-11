@@ -1,12 +1,15 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testBuilder(t *testing.T, options Config) (*Builder, string) {
@@ -22,9 +25,12 @@ func testBuilder(t *testing.T, options Config) (*Builder, string) {
 		}
 	}
 	options.ScriptRoot = root
+	if options.GOOS == "" {
+		options.GOOS = "linux"
+	}
 	if options.LookPath == nil {
 		options.LookPath = func(name string) (string, error) {
-			if filepath.IsAbs(name) {
+			if filepath.IsAbs(name) || strings.HasPrefix(name, "/") {
 				return name, nil
 			}
 			return "/tools/" + name, nil
@@ -123,7 +129,7 @@ func TestBuildRejectsMalformedOrUnsupportedTaskInputs(t *testing.T) {
 func TestBuildReportsAbsolutePathMigrationAndRejectsRootEscape(t *testing.T) {
 	builder, root := testBuilder(t, Config{})
 	inside := filepath.Join(root, "hello.py")
-	command, err := builder.Build("task " + inside)
+	command, err := builder.Build("task " + quotePOSIX(inside))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,11 +140,14 @@ func TestBuildReportsAbsolutePathMigrationAndRejectsRootEscape(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = builder.Build("task " + outside)
+	_, err = builder.Build("task " + quotePOSIX(outside))
 	if got := errorCode(t, err); got != "absolute_path_requires_migration" {
 		t.Fatalf("external absolute path error = %q (%v)", got, err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, "escape.py")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires a suitable Windows privilege")
+		}
 		t.Fatal(err)
 	}
 	_, err = builder.Build("task escape.py")
@@ -171,12 +180,12 @@ func TestBuildMapsScriptTypeAliasesAndRunnerOverrides(t *testing.T) {
 }
 
 func TestFLSKillCompatibilityIsExplicitAndCoversLegacyFlags(t *testing.T) {
-	builder, _ := testBuilder(t, Config{})
+	builder, _ := testBuilder(t, Config{GOOS: "linux"})
 	_, err := builder.Build("fls_kill -d 1234")
 	if got := errorCode(t, err); got != "fls_kill_compatibility_disabled" {
 		t.Fatalf("disabled compatibility error = %q (%v)", got, err)
 	}
-	builder, _ = testBuilder(t, Config{FLSKillCompatibility: true})
+	builder, _ = testBuilder(t, Config{GOOS: "linux", FLSKillCompatibility: true})
 	command, err := builder.Build("fls_kill -p 3000 -f app.js -n apiService -d 1234")
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +210,7 @@ func TestFLSKillCompatibilityIsExplicitAndCoversLegacyFlags(t *testing.T) {
 }
 
 func TestFLSKillFlagsAreParsedWithoutTouchingHostProcesses(t *testing.T) {
-	builder, _ := testBuilder(t, Config{FLSKillCompatibility: true})
+	builder, _ := testBuilder(t, Config{GOOS: "linux", FLSKillCompatibility: true})
 	command, err := builder.Build("fls_kill -p 3000 -f /tmp/fixture -n fixture-process -d invalid")
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +228,9 @@ func TestFLSKillFlagsAreParsedWithoutTouchingHostProcesses(t *testing.T) {
 	if err != nil {
 		t.Skip("sh is unavailable")
 	}
-	process := exec.Command(shell, "-c", command.Args[len(command.Args)-1])
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	process := exec.CommandContext(ctx, shell, "-c", "kill() { exit 99; }\n"+command.Args[len(command.Args)-1])
 	process.Env = append(os.Environ(), "PATH="+fakeBin)
 	output, err := process.CombinedOutput()
 	if err != nil {
@@ -227,6 +238,130 @@ func TestFLSKillFlagsAreParsedWithoutTouchingHostProcesses(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "no matching process") {
 		t.Fatalf("controlled fls_kill did not complete without a process match: %s", output)
+	}
+}
+
+func TestFLSKillTargetsAndGuardsWithMockedSignals(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is unavailable")
+	}
+	// All lookups and signals are shell functions, so no host PID is touched.
+	setup := `fuser() { echo 2000000001; }
+lsof() { echo 2000000002; }
+pgrep() { echo 2000000003; }
+ss() { :; }
+netstat() { :; }
+kill() { echo "signal $*" >> "$TRACE"; }
+sleep() { :; }
+`
+	for _, input := range []string{"-p 3000", "-f fixture", "-n fixture", "-d 2000000004", "-d 0 -d 000 -d 1 -d 01 -d 00$$ -d 00${PPID:-1} -d 999999999999999999999"} {
+		t.Run(input, func(t *testing.T) {
+			trace := filepath.Join(t.TempDir(), "trace")
+			if err := os.WriteFile(trace, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, shell, "-c", setup+flsKillFunction+"\nfls_kill "+input)
+			cmd.Env = append(os.Environ(), "TRACE="+trace)
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("controlled invocation failed: %v: %s", err, output)
+			}
+			signals, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(input, "-d 0") {
+				if len(signals) != 0 {
+					t.Fatalf("protected PID reached kill: %s", signals)
+				}
+			} else if !strings.Contains(string(signals), "signal -TERM 200000000") || !strings.Contains(string(signals), "signal -KILL 200000000") {
+				t.Fatalf("both cleanup phases must target the fixture: %s / %s", output, signals)
+			}
+		})
+	}
+	for _, input := range []string{"--help", "-h", "-p 0", "-p 65536", "-p invalid", "-f"} {
+		t.Run(input, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, shell, "-c", "kill() { exit 99; }\n"+flsKillFunction+"\nfls_kill "+input)
+			output, err := cmd.CombinedOutput()
+			if input == "--help" || input == "-h" {
+				if err != nil || !strings.Contains(string(output), "PORT") {
+					t.Fatalf("help failed: %v: %s", err, output)
+				}
+			} else if err == nil {
+				t.Fatalf("invalid flags succeeded: %s", output)
+			}
+		})
+	}
+}
+
+func TestLegacyQuotedArgumentsAndTrailingNewline(t *testing.T) {
+	builder, _ := testBuilder(t, Config{})
+	command, err := builder.Build("task hello.py \"a\\q\" \"\\$VAR\" \"\\\\\" '' ab\"cd\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`a\q`, `\$VAR`, `\`, "", "abcd"}
+	if command.Shell || strings.Join(command.Args[2:], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("legacy argument mismatch: %#v", command)
+	}
+}
+
+func TestFLSKillPortFallbackParsesExactPortAndAllPIDs(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is unavailable")
+	}
+	trace := filepath.Join(t.TempDir(), "trace")
+	if err := os.WriteFile(trace, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	setup := `fuser() { :; }
+lsof() { :; }
+ss() {
+    echo 'LISTEN 0 128 [::]:3000 [::]:* users:(("fixture",pid=2000000001,fd=1),("fixture",pid=2000000002,fd=2))'
+    echo 'LISTEN 0 128 0.0.0.0:13000 0.0.0.0:* users:(("other",pid=2000000099,fd=1))'
+}
+netstat() {
+    echo 'tcp 0 0 0.0.0.0:3000 0.0.0.0:* LISTEN 2000000003/fixture'
+    echo 'tcp 0 0 0.0.0.0:30001 0.0.0.0:* LISTEN 2000000098/other'
+}
+kill() { echo "$*" >> "$TRACE"; }
+sleep() { :; }
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, "-c", setup+flsKillFunction+"\nfls_kill -p 3000")
+	cmd.Env = append(os.Environ(), "TRACE="+trace)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("port lookup failed: %v: %s", err, output)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range []string{"2000000001", "2000000002", "2000000003"} {
+		if !strings.Contains(string(data), "-TERM "+pid) || !strings.Contains(string(data), "-KILL "+pid) {
+			t.Fatalf("fixture PID %s was not cleaned: %s", pid, data)
+		}
+	}
+	if strings.Contains(string(data), "200000009") {
+		t.Fatalf("unrelated port matched: %s", data)
+	}
+}
+
+func TestBuilderOwnsConfigMaps(t *testing.T) {
+	config := Config{EnabledTypes: map[string]bool{"py": true}, Runners: map[string]string{"py": "/custom/python"}}
+	builder, _ := testBuilder(t, config)
+	config.EnabledTypes["py"] = false
+	config.Runners["py"] = "/changed/python"
+	command, err := builder.Build("task hello.py")
+	if err != nil || command.Args[0] != "/custom/python" {
+		t.Fatalf("external config mutation affected builder: %#v / %v", command, err)
 	}
 }
 
