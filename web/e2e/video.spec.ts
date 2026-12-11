@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type Request } from '@playwright/test'
+import { viewportMatrix } from './viewports'
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -18,8 +19,7 @@ async function login(page: Page) {
   }
 }
 
-test('uses panel-local favorites, recovers an unknown write, and fits the active viewport', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== '360x800', 'Run video mutations once, then check every viewport in-page')
+test('uses panel-local favorites, recovers an unknown write, and fits supported viewports', async ({ page }, testInfo) => {
   test.setTimeout(180000)
   const suffix = randomBytes(8).toString('hex')
   const title = `合成视频 ${suffix}`
@@ -112,14 +112,7 @@ test('uses panel-local favorites, recovers an unknown write, and fits the active
   const stored = await page.evaluate(() => [...Object.values(localStorage), ...Object.values(sessionStorage)].join('\n'))
   expect(stored).not.toContain(pageURL)
   expect(stored).not.toContain(unknownURL)
-  for (const viewport of [
-    { width: 360, height: 800 },
-    { width: 390, height: 844 },
-    { width: 430, height: 932 },
-    { width: 1024, height: 768 },
-    { width: 1280, height: 800 },
-    { width: 1440, height: 900 },
-  ]) {
+  for (const viewport of viewportMatrix) {
     await page.setViewportSize(viewport)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath(`video-${viewport.width}x${viewport.height}.png`), fullPage: true })

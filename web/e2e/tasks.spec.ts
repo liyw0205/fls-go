@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type Request } from '@playwright/test'
+import { viewportMatrix } from './viewports'
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -111,7 +112,11 @@ test('creates, edits and recovers a real task without persisting commands or rep
   expect(result.items[0]).toMatchObject({ id, name, command, remark: '响应丢失后的备注', revision: 3 })
   expect(writes).toHaveLength(3)
   expect(await page.evaluate(value => Object.values(localStorage).some(item => item.includes(value) || item.includes('"command"')), command)).toBe(false)
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  for (const viewport of viewportMatrix) {
+    await page.setViewportSize(viewport)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await page.setViewportSize(viewportMatrix[0])
   const icon = await page.request.get('/favicon.png')
   expect(icon.status()).toBe(200)
   expect(icon.headers()['content-type']).toContain('image/png')

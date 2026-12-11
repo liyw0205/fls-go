@@ -27,10 +27,5 @@ export default defineConfig({
   },
   projects: [
     { name: '360x800', use: { viewport: { width: 360, height: 800 } } },
-    { name: '390x844', use: { viewport: { width: 390, height: 844 } } },
-    { name: '430x932', use: { viewport: { width: 430, height: 932 } } },
-    { name: '1024x768', use: { viewport: { width: 1024, height: 768 } } },
-    { name: '1280x800', use: { viewport: { width: 1280, height: 800 } } },
-    { name: '1440x900', use: { viewport: { width: 1440, height: 900 } } },
   ],
 })

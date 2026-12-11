@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { viewportMatrix } from './viewports'
 
 const username = process.env.FLS_GO_E2E_USERNAME!
 const password = process.env.FLS_GO_E2E_PASSWORD!
@@ -50,7 +51,12 @@ test('logs into the isolated service, displays live health, and logs out', async
     await expect(menu).toBeFocused()
   }
 
-  await page.screenshot({ path: testInfo.outputPath('authenticated.png'), fullPage: true })
+  for (const viewport of viewportMatrix) {
+    await page.setViewportSize(viewport)
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`viewports/${viewport.width}x${viewport.height}/authenticated.png`), fullPage: true })
+  }
+  await page.setViewportSize(viewportMatrix[0])
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login$/)
   await expect.poll(async () => (await page.context().cookies()).some(value => value.name === 'fls_session')).toBe(false)
