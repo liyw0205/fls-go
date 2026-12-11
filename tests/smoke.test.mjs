@@ -133,7 +133,7 @@ test('real native health, embedded bytes and cleanup after a failed check', {ski
   const web=webSnapshot(ROOT,join(ROOT,'web/dist'),{version:metadata.version,commit:metadata.commit,toolchains});
   const identity={version:version.version,commit:version.commit,build_time:version.build_time};
   const dataDir=join(scratch,'runtime');
-  const first=await runtimeSmoke(binary,dataDir,identity,web);assert.equal(first.version.platform,nativePlatform());
+  const first=await runtimeSmoke(binary,dataDir,identity,web,process.env,{verifyVideo:true});assert.equal(first.version.platform,nativePlatform());
   await operationSmoke(binary,join(scratch,'operation-runtime'),identity,web);
   const home=join(scratch,'isolated-task-home');mkdirSync(home);
   const runtimeEnv={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),GOPATH:join(home,'go'),GOMODCACHE:join(home,'go/pkg/mod'),GOCACHE:join(home,'go-build'),GOPROXY:'off',GOSUMDB:'off'};

@@ -10,7 +10,10 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 - Username/password setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
 - Task search, filtering, pagination, creation and editing, with non-sensitive drafts and explicit revision-conflict recovery.
 - Original operation receipts, linked job progress, cancellation, and unknown bulk-job reconciliation.
+- A built-in MissAV link and panel-local favorites isolated by the current account.
 - SQLite storage, encrypted task environment values, and offline installation, updates, and uninstallation.
+
+MissAV currently provides an external site link and panel-local favorites only. Sign-in to the site and synchronization with its favorites are not implemented. Favorites store a page URL and a custom title; video content is not scraped.
 
 Current releases are prereleases. Scheduling and script execution are unavailable; saving a task does not execute it. Execution, stop, and bulk-management views are not provided. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
 
@@ -41,14 +44,14 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 fls-go serve --listen 127.0.0.1:5700
 ```
 
-The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.16` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
+The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.17` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
 
 ### Manual Installation
 
 For Linux, replace `VERSION` and `TARGET` with your downloaded version and platform. Run these commands from the download directory, confirming successful verification before extraction and installation. Only per-user installation is supported; it does not require root, start the service, or modify shell configuration.
 
 ```sh
-VERSION=0.1.0-dev.16
+VERSION=0.1.0-dev.17
 TARGET=linux_amd64
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"

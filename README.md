@@ -10,7 +10,10 @@ FLS 脚本任务管理面板的独立重构版本，采用 Go 后端与 Vue 3 + 
 - 用户名和密码初始化、管理员登录、Cookie 会话、TOTP 和 Telegram 验证码。
 - 任务搜索、筛选、分页、创建和编辑，支持非敏感草稿与版本冲突处理。
 - 原操作回执查询、关联作业进度、取消和未知批量作业核对。
+- 内置 MissAV 官网入口与面板本地收藏，收藏数据按当前账户隔离。
 - SQLite 存储、环境变量加密，以及离线安装、更新和卸载。
+
+MissAV 当前仅提供官网跳转和面板本地收藏；官网账号登录及与官网收藏同步尚未实现。收藏只保存页面链接和自定义标题，不抓取视频内容。
 
 当前为预发布版本，调度和脚本执行尚不可用；保存任务不表示任务已执行。执行、停止和批量管理界面尚未提供。建议使用独立目录，保留默认本机监听，不用于正式工作负载。
 
@@ -41,14 +44,14 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 fls-go serve --listen 127.0.0.1:5700
 ```
 
-首次下载需要可用的 `curl`；也可从仓库下载脚本后执行，脚本会补齐运行依赖。脚本提示已补充 PATH 时，在当前终端执行它输出的 `export PATH=...`，或打开新终端后启动。指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.16`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
+首次下载需要可用的 `curl`；也可从仓库下载脚本后执行，脚本会补齐运行依赖。脚本提示已补充 PATH 时，在当前终端执行它输出的 `export PATH=...`，或打开新终端后启动。指定版本可用 `sh fls-go-install.sh install --version v0.1.0-dev.17`，独立数据目录可追加 `--data-dir /absolute/path`。脚本和归档校验不是发行签名，应确认下载来源。
 
 ### 手动安装
 
 Linux 示例：将 `VERSION` 和 `TARGET` 改为下载的版本及本机平台。在下载目录执行，先确认校验成功，再解压安装。当前仅支持用户模式，不需要 root，不自动启动服务或修改 Shell 配置。
 
 ```sh
-VERSION=0.1.0-dev.16
+VERSION=0.1.0-dev.17
 TARGET=linux_amd64
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"

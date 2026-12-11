@@ -4,7 +4,7 @@
   "info": {
     "title": "fls-go Account API",
     "version": "2.0.0",
-    "description": "Implemented account authentication subset for Web and future APP clients, flow_version=2/schema9. Other implemented task/job/notification/TOTP APIs are described in RUNNING.md, not in this subset. No standalone APP, refresh tokens, CORS or trusted public proxy support. JSON writes are limited to 16 KiB and reject unknown fields/multiple values. Responses use stable codes; never rely on message wording. Credentials and session tokens must not enter URLs, logs or ordinary client caches."
+    "description": "Implemented account authentication subset for Web and future APP clients, flow_version=2/schema10. Other implemented task/job/notification/TOTP/video APIs are described in RUNNING.md and video-openapi.json, not in this subset. No standalone APP, refresh tokens, CORS or trusted public proxy support. JSON writes are limited to 16 KiB and reject unknown fields/multiple values. Responses use stable codes; never rely on message wording. Credentials and session tokens must not enter URLs, logs or ordinary client caches."
   },
   "servers": [
     {

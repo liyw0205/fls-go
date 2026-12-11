@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test'
 import { resolve } from 'node:path'
 
 const baseURL = 'http://127.0.0.1:15700'
+const chromiumExecutable = process.env.FLS_GO_PLAYWRIGHT_CHROMIUM
 const dataDir = process.env.FLS_GO_E2E_DATA_DIR ?? resolve('../doc/verification/G05', `playwright-${process.pid}`)
 process.env.FLS_GO_E2E_DATA_DIR = dataDir
 process.env.FLS_GO_E2E_USERNAME = 'admin'
@@ -14,7 +15,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   globalSetup: './e2e/global-setup.ts',
-  use: { baseURL, browserName: 'chromium' },
+  use: { baseURL, browserName: 'chromium', ...(chromiumExecutable ? { launchOptions: { executablePath: chromiumExecutable } } : {}) },
   reporter: 'list',
   outputDir: process.env.CI ? 'test-results' : '../doc/verification/browser',
   webServer: {

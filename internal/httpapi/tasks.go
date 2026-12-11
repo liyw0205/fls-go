@@ -14,12 +14,14 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/tasks"
+	"fls-go/internal/video"
 	"github.com/go-chi/chi/v5"
 )
 
 type Services struct {
 	Tasks *tasks.Service
 	Jobs  *jobs.Service
+	Video *video.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

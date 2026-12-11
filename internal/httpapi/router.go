@@ -39,6 +39,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		jobService = services[0].Jobs
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
 		registerJobs(router, services[0].Jobs)
+		registerVideo(router, services[0].Video)
 	}
 	registerOperations(router, operationService, jobService)
 	health := Health{Info: buildinfo.Current(), InstanceID: instanceID, StartedAt: started.UTC().Format(time.RFC3339Nano), Status: "ok"}
@@ -69,7 +70,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/videos"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -88,7 +89,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/service", "/operations", "/tasks", "/tasks/new":
+	case "/", "/setup", "/login", "/verify", "/service", "/operations", "/tasks", "/tasks/new", "/videos":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {
