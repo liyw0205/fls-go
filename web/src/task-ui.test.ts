@@ -31,7 +31,22 @@ async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>
   api.onUnauthorized = () => { store.clear(); store.error = '登录已失效，请重新登录。' }
   stores.push(store)
   const router = createPanelRouter(pinia, createMemoryHistory())
-  if (options.fetcher) vi.stubGlobal('fetch', options.fetcher)
+  if (options.fetcher) {
+    const fetcher = options.fetcher as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url === '/api/v1/onboarding') {
+        return Promise.resolve(ok({
+          revision: 3,
+          notification: { status: 'not_required', configuration_available: false },
+          bots: { status: 'not_required', configuration_available: false },
+          next_step: '',
+          complete: true,
+        }))
+      }
+      return fetcher(input, init)
+    })
+  }
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp(PanelApp).use(pinia).use(router)

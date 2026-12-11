@@ -1,7 +1,9 @@
 import type { Pinia } from 'pinia'
 import { createRouter, createWebHistory, type RouterHistory } from 'vue-router'
 import { useSessionStore } from './session'
+import { useOnboardingStore } from './onboarding'
 import SetupView from './views/SetupView.vue'
+import OnboardingView from './views/OnboardingView.vue'
 import LoginView from './views/LoginView.vue'
 import VerifyView from './views/VerifyView.vue'
 import ServiceView from './views/ServiceView.vue'
@@ -27,7 +29,7 @@ export function safeReturnPath(value: unknown): string {
       return taskPath
     return '/tasks'
   }
-  if (!/^(?:\/service|\/videos|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!/^(?:\/service|\/videos|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
   if (url.pathname === '/videos') return '/videos'
   const entries = Array.from(url.searchParams.entries())
@@ -45,6 +47,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/setup', name: 'setup', component: SetupView, meta: { title: '初始化' } },
       { path: '/login', name: 'login', component: LoginView, meta: { title: '登录' } },
       { path: '/verify', name: 'verify', component: VerifyView, meta: { title: '身份验证' } },
+      { path: '/onboarding', name: 'onboarding', component: OnboardingView, meta: { title: '首次配置', requiresAuth: true } },
       { path: '/service', name: 'service', component: ServiceView, meta: { title: '服务状态', requiresAuth: true } },
       { path: '/operations', name: 'operations', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
@@ -65,6 +68,19 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     if (to.name === 'setup' && session.setup && (!session.setup.required || session.setup.migration_required)) return { name: 'login' }
     if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
+    const onboarding = useOnboardingStore(pinia)
+    if (to.name === 'onboarding') {
+      if (onboarding.phase === 'idle') await onboarding.load()
+      if (onboarding.complete) return safeReturnPath(to.query.return ?? '/service')
+      return true
+    }
+    // Every protected route honors the flow; read failures never block existing panel routes.
+    if (session.authenticated && to.meta.requiresAuth) {
+      if (onboarding.phase === 'idle') await onboarding.load()
+      if (!onboarding.complete && (onboarding.phase === 'ready' || onboarding.phase === 'blocked')) {
+        return { name: 'onboarding', query: { return: safeReturnPath(to.fullPath) } }
+      }
+    }
     if (session.authenticated && (to.name === 'login' || to.name === 'verify')) return safeReturnPath(to.query.return)
     return true
   })

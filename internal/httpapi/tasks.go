@@ -12,6 +12,7 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/jobs"
+	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
@@ -19,9 +20,10 @@ import (
 )
 
 type Services struct {
-	Tasks *tasks.Service
-	Jobs  *jobs.Service
-	Video *video.Service
+	Tasks      *tasks.Service
+	Jobs       *jobs.Service
+	Video      *video.Service
+	Onboarding *onboarding.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

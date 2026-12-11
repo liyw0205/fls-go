@@ -1,0 +1,50 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Onboarding API",
+    "version": "1.0.0",
+    "description": "Optional first-run steps after account login. Notification delivery configuration and bot integrations are not exposed by this API yet; skip is explicit and never claims a channel was configured or tested. schema11."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/onboarding": {
+      "get": {
+        "operationId": "readOnboardingState",
+        "responses": {
+          "200": {
+            "description": "Current persisted onboarding steps; contains no credentials or notification secrets.",
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/OnboardingState"}}}}}
+          },
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "operationId": "skipOnboardingStep",
+        "description": "Only the next pending step may be skipped. Cookie sessions require exact same Origin and CSRF. All writes require request identity and idempotency key. On transport uncertainty, query the original operation by request_id; do not silently issue a new write.",
+        "parameters": [
+          {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}},
+          {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "format": "uri"}},
+          {"name": "X-CSRF-Token", "in": "header", "required": false, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SkipOnboardingStep"}}}},
+        "responses": {
+          "200": {"description": "Original operation receipt. result.onboarding contains the durable state after the action.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "data": {"$ref": "#/components/schemas/OperationReceipt"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "schemas": {
+      "OnboardingStep": {"type": "object", "additionalProperties": false, "required": ["status", "configuration_available"], "properties": {"status": {"type": "string", "enum": ["pending", "skipped", "not_required"]}, "configuration_available": {"type": "boolean", "const": false}}},
+      "OnboardingState": {"type": "object", "additionalProperties": false, "required": ["revision", "notification", "bots", "next_step", "complete"], "properties": {"revision": {"type": "integer", "minimum": 1}, "notification": {"$ref": "#/components/schemas/OnboardingStep"}, "bots": {"$ref": "#/components/schemas/OnboardingStep"}, "next_step": {"type": "string", "enum": ["notification", "bots", ""]}, "complete": {"type": "boolean"}}},
+      "SkipOnboardingStep": {"type": "object", "additionalProperties": false, "required": ["step", "action", "revision"], "properties": {"step": {"type": "string", "enum": ["notification", "bots"]}, "action": {"const": "skip"}, "revision": {"type": "integer", "minimum": 1}}},
+      "OperationReceipt": {"type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}, "request_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "kind": {"const": "onboarding.skip"}, "resource_type": {"const": "onboarding"}, "resource_id": {"const": "panel"}, "intent_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "state": {"type": "string", "enum": ["accepted", "running", "succeeded", "failed", "partial", "cancelled", "unknown", "rejected"]}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"type": "object", "required": ["onboarding"], "properties": {"onboarding": {"$ref": "#/components/schemas/OnboardingState"}}}, "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "items": {"type": "object"}}}},
+      "Error": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}
+    },
+    "responses": {"Error": {"description": "JSON error response; status is authoritative. Stale revision and unknown operation outcomes are not automatically retried.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}}
+  }
+}

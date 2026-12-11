@@ -24,7 +24,7 @@ func operationTest(t *testing.T, db *sql.DB, id, principal, key string) {
 
 func TestBusinessTablesAndForeignKeys(t *testing.T) {
 	s := openTest(t, t.TempDir())
-	names := []string{"schema_migrations", "settings", "encryption_metadata", "collections", "proxies", "notification_channels", "notification_defaults", "online_sources", "online_scripts", "tasks", "task_env", "environment", "logs", "runs", "operations", "operation_events", "jobs", "deliveries", "proxy_checks", "backups", "preflights", "restores", "maintenance_records", "migration_runs", "legacy_records"}
+	names := []string{"schema_migrations", "settings", "encryption_metadata", "collections", "proxies", "notification_channels", "notification_defaults", "online_sources", "online_scripts", "tasks", "task_env", "environment", "logs", "runs", "operations", "operation_events", "jobs", "deliveries", "proxy_checks", "backups", "preflights", "restores", "maintenance_records", "migration_runs", "legacy_records", "onboarding_state"}
 	for _, name := range names {
 		var strict int
 		if err := s.DB.QueryRow("SELECT strict FROM pragma_table_list WHERE name=?", name).Scan(&strict); err != nil || strict != 1 {

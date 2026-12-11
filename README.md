@@ -8,6 +8,7 @@ FLS 脚本任务管理面板的独立重构版本，采用 Go 后端与 Vue 3 + 
 
 - 中文响应式界面，适配桌面和手机浏览器。
 - 用户名和密码初始化、管理员登录、Cookie 会话、TOTP 和 Telegram 验证码。
+- 首次登录后的通知与机器人接入步骤可显式跳过；当前版本尚不提供普通通知渠道或 Bot 配置。
 - 任务搜索、筛选、分页、创建和编辑，支持非敏感草稿与版本冲突处理。
 - 原操作回执查询、关联作业进度、取消和未知批量作业核对。
 - 内置 MissAV 官网入口与面板本地收藏，收藏数据按当前账户隔离。
@@ -62,7 +63,7 @@ cd "fls-go_${VERSION}_${TARGET}"
 
 访问 `http://127.0.0.1:5700/`，首次设置用户名和密码，确认后进入登录页。用户名为 3 至 32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写；密码为 8 至 32 个 Unicode 字符，不允许控制字符，不自动去除空格。无需管理员令牌或引导令牌。账户创建只允许本机直接访问 loopback 监听地址，不通过代理或对外监听初始化。
 
-默认数据目录：Linux/Termux 为 `$HOME/fls-data`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。当前通知验证码通过 API 配置，首次通知向导与 Bot 接入尚未提供，不影响账户创建和普通登录。
+默认数据目录：Linux/Termux 为 `$HOME/fls-data`，Windows 为 `%LOCALAPPDATA%\fls-go`。安装时可用 `--data-dir` 指定独立目录。首次登录后的通知与机器人接入步骤可以跳过；普通通知渠道与 Bot 配置尚未交付。Telegram 验证码仍用于独立的登录二次验证配置。
 
 Windows 使用 `Get-FileHash -Algorithm SHA256` 对照 `SHA256SUMS`，解压 ZIP 并保留归档中的完整目录。在解压目录执行 `fls-goctl.exe install --user --package-dir . --no-start --json`，再从返回的 `program_dir` 运行 `fls-go.exe serve --listen 127.0.0.1:5700`。安装器不修改 Windows PATH，也不注册系统服务。
 

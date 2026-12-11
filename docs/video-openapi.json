@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "fls-go Video Source API", "version": "1.0.0", "description": "Implemented panel-local bookmarks and a built-in external MissAV entry, schema10. No upstream account authentication, remote favorites sync, catalog scraping or playback API. Bookmarks are never fetched by the server. Browser writes require exact Origin and X-CSRF-Token; APP clients may use Bearer. Do not mix session transports. Lost write responses must be resolved through the original operation, never automatically replayed."},
+  "info": {"title": "fls-go Video Source API", "version": "1.0.0", "description": "Implemented panel-local bookmarks and a built-in external MissAV entry, schema11. No upstream account authentication, remote favorites sync, catalog scraping or playback API. Bookmarks are never fetched by the server. Browser writes require exact Origin and X-CSRF-Token; APP clients may use Bearer. Do not mix session transports. Lost write responses must be resolved through the original operation, never automatically replayed."},
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
   "paths": {

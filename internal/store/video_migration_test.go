@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestSchemaTenPreservesAccountTasksAndLegacyMigrations(t *testing.T) {
+func TestSchemaTenUpgradePreservesAccountAndTasks(t *testing.T) {
 	root := t.TempDir()
 	old := versionStoreTest(t, root, 9)
 	execTest(t, old.DB, "INSERT INTO auth_admin(singleton,credential_hash,revision,created_at,credentials_version,username) VALUES(1,?,7,1700000000,2,'admin')", strings.Repeat("x", 100))
@@ -19,6 +19,10 @@ func TestSchemaTenPreservesAccountTasksAndLegacyMigrations(t *testing.T) {
 	}
 	if err := s.DB.QueryRow("SELECT command FROM tasks WHERE id='retained-task'").Scan(&command); err != nil || command != "printf retained" {
 		t.Fatal("task changed", err)
+	}
+	var notification, bots string
+	if err := s.DB.QueryRow("SELECT notification_state,bots_state FROM onboarding_state").Scan(&notification, &bots); err != nil || notification != "not_required" || bots != "not_required" {
+		t.Fatal("existing account was forced through onboarding", notification, bots, err)
 	}
 	id := "fav_" + strings.Repeat("a", 32)
 	execTest(t, s.DB, "INSERT INTO video_favorites(id,principal,source_id,url,title,created_at,updated_at) VALUES(?,'admin','missav','https://missav.ai/synthetic','Retained favorite','2026-12-11T00:00:00Z','2026-12-11T00:00:00Z')", id)
