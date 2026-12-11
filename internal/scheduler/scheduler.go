@@ -83,18 +83,11 @@ func Next(expr string, now time.Time, loc *time.Location) (time.Time, error) {
 	now = now.In(loc)
 	// robfig/cron's Next is strictly after its argument. Moving back one
 	// nanosecond gives the APScheduler-compatible inclusive first candidate.
-	cursor := now.Add(-time.Nanosecond)
-	for attempts := 0; attempts < 100000; attempts++ {
-		candidate := schedule.spec.Next(cursor)
-		if candidate.IsZero() {
-			return time.Time{}, fmt.Errorf("cron has no next fire time")
-		}
-		if schedule.matchesLegacyDays(candidate) {
-			return candidate.In(loc), nil
-		}
-		cursor = candidate
+	candidate := schedule.spec.Next(now.Add(-time.Nanosecond))
+	if candidate.IsZero() {
+		return time.Time{}, fmt.Errorf("cron has no next fire time")
 	}
-	return time.Time{}, fmt.Errorf("cron has no next fire time")
+	return candidate.In(loc), nil
 }
 
 func BuildPlan(tasks []Task, realNow time.Time, loc *time.Location, panelOffset time.Duration) (Plan, error) {
@@ -164,17 +157,15 @@ func parse(expr string, loc *time.Location) (*legacySchedule, error) {
 	if !ok {
 		return nil, fmt.Errorf("unsupported cron schedule")
 	}
+	// robfig/cron ORs restricted day-of-month and day-of-week fields, while
+	// APScheduler matches every field. Its star bit selects AND semantics; keep
+	// the actual day bitset intact and set only that semantic marker.
+	starBit := uint64(1) << 63
+	if spec.Dom&starBit == 0 && spec.Dow&starBit == 0 {
+		spec.Dom |= starBit
+	}
 	spec.Location = loc
 	return &legacySchedule{spec: spec}, nil
-}
-
-func (s *legacySchedule) matchesLegacyDays(value time.Time) bool {
-	domMatch := s.spec.Dom&(uint64(1)<<uint(value.Day())) != 0
-	dowMatch := s.spec.Dow&(uint64(1)<<uint(value.Weekday())) != 0
-	if s.spec.Dom&(uint64(1)<<63) != 0 || s.spec.Dow&(uint64(1)<<63) != 0 {
-		return domMatch && dowMatch
-	}
-	return domMatch && dowMatch
 }
 
 var legacyWeekdays = map[string]int{"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}

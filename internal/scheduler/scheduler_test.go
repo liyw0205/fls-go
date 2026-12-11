@@ -36,6 +36,7 @@ func TestNextLegacyCronGoldenCases(t *testing.T) {
 		{"leap day", "0 0 29 feb *", utc(2025, 1, 1, 0, 0, 0), utc(2028, 2, 29, 0, 0, 0)},
 		{"day and weekday intersect", "0 0 13 * 0", utc(2024, 1, 1, 0, 0, 0), utc(2024, 5, 13, 0, 0, 0)},
 		{"day and weekday next year", "0 0 13 * 0", utc(2024, 5, 14, 0, 0, 0), utc(2025, 1, 13, 0, 0, 0)},
+		{"second precision day and weekday intersection", "* * * 13 * 0", utc(2024, 1, 1, 0, 0, 0), utc(2024, 5, 13, 0, 0, 0)},
 		{"wildcard weekday with day of month", "0 0 13 * *", utc(2024, 1, 1, 0, 0, 0), utc(2024, 1, 13, 0, 0, 0)},
 		{"wildcard day with weekday", "0 0 * * 0", utc(2026, 6, 7, 0, 0, 0), utc(2026, 6, 8, 0, 0, 0)},
 		{"day-of-month wildcard step", "0 0 */2 * *", utc(2026, 1, 2, 0, 0, 0), utc(2026, 1, 3, 0, 0, 0)},
