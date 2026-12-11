@@ -60,8 +60,7 @@ function audit(workflow,release) {
 
 test('CI uses the native matrix, same Web dist, all quality gates and no publication',()=>{
   const ci=load('ci');audit(ci,false);
-  assert.ok('pull_request' in ci.on);assert.deepEqual(ci.on.push.branches,['main']);
-  assert.ok(!('workflow_dispatch' in ci.on));
+  assert.deepEqual(Object.keys(ci.on),['workflow_dispatch']);
   assert.deepEqual(ci.jobs.go.needs,['web']);
   assert.deepEqual(ci.jobs.go.strategy.matrix.include.map(row=>row.target),['linux_amd64','linux_arm64','windows_amd64']);
   const web=command(ci.jobs.web);assert.equal(web.match(/packaging\/build-web\.mjs/g).length,1);
@@ -73,6 +72,13 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   assert.ok(root.run.includes('sudo env FLS_REQUIRE_ROOT_PATH_TEST=1') && root.run.includes('--test-name-pattern "Linux root prefers"'));
   assert.ok(steps(ci.jobs.go).some(step=>step.with?.name==='web-dist' && step.with.path==='web/dist'));
   assert.ok(!JSON.stringify(ci).includes('publish-release.mjs'));
+});
+
+test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
+  const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
+  const script=readFileSync(path,'utf8');
+  for(const gate of ['git diff --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','"$GO" test "$@"'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
+  for(const gate of ['-race','govulncheck','test:e2e','npm audit'])assert.ok(!script.includes(gate),'Heavy gate belongs to manual CI or release validation: '+gate);
 });
 
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{
