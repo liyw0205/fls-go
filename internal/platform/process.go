@@ -68,6 +68,8 @@ func (p *ManagedProcess) PID() int { return p.impl.pid() }
 func (p *ManagedProcess) Wait(ctx context.Context) (ProcessExit, error) {
 	select {
 	case <-p.done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
 		result := p.exit
 		if result.ReturnCode != nil {
 			value := *result.ReturnCode
@@ -77,6 +79,40 @@ func (p *ManagedProcess) Wait(ctx context.Context) (ProcessExit, error) {
 	case <-ctx.Done():
 		return ProcessExit{}, ctx.Err()
 	}
+}
+
+// RetryRelease rechecks a failed drain using the same still-owned handle. It
+// cannot adopt an old PID or proceed after losing the leader's identity.
+func (p *ManagedProcess) RetryRelease(ctx context.Context) (ProcessExit, error) {
+	select {
+	case <-p.done:
+	case <-ctx.Done():
+		return ProcessExit{}, ctx.Err()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.released {
+		if p.signalErr != nil {
+			return ProcessExit{}, p.signalErr
+		}
+		if err := ctx.Err(); err != nil {
+			return ProcessExit{}, err
+		}
+		if err := p.impl.drain(); err != nil {
+			return ProcessExit{}, err
+		}
+		p.exit, p.err = p.impl.release()
+		p.released = p.exit.TreeReleased
+		if !p.released {
+			p.signalErr = ErrProcessTree
+		}
+	}
+	result := p.exit
+	if result.ReturnCode != nil {
+		value := *result.ReturnCode
+		result.ReturnCode = &value
+	}
+	return result, p.err
 }
 
 // Terminate addresses the owned group or kernel Job Object, never a persisted

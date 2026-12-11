@@ -39,6 +39,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		jobService = services[0].Jobs
 		registerOnboarding(router, services[0].Onboarding)
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
+		registerRuns(router, services[0].Runner)
 		registerJobs(router, services[0].Jobs)
 		registerVideo(router, services[0].Video)
 	}

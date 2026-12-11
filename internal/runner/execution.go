@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"fls-go/internal/platform"
@@ -24,11 +25,13 @@ type Result struct {
 }
 
 type Execution struct {
-	process *platform.ManagedProcess
-	output  *os.File
-	done    chan struct{}
-	result  Result
-	err     error
+	mu        sync.Mutex
+	process   *platform.ManagedProcess
+	startedAt *time.Time
+	output    *os.File
+	done      chan struct{}
+	result    Result
+	err       error
 }
 
 // StartExecution takes ownership of output, including on start failure. Its
@@ -53,6 +56,8 @@ func StartExecution(command Command, env []string, output *os.File) *Execution {
 		return execution
 	}
 	execution.process = process
+	stamp := started.UTC()
+	execution.startedAt = &stamp
 	execution.output = output
 	go func() {
 		exit, waitErr := process.Wait(context.Background())
@@ -99,6 +104,14 @@ func (e *Execution) PID() int {
 	return e.process.PID()
 }
 
+func (e *Execution) StartedAt() *time.Time {
+	if e.startedAt == nil {
+		return nil
+	}
+	value := *e.startedAt
+	return &value
+}
+
 func (e *Execution) Terminate() error {
 	if e.process == nil {
 		return nil
@@ -109,6 +122,8 @@ func (e *Execution) Terminate() error {
 func (e *Execution) Wait(ctx context.Context) (Result, error) {
 	select {
 	case <-e.done:
+		e.mu.Lock()
+		defer e.mu.Unlock()
 		result := e.result
 		if result.ReturnCode != nil {
 			value := *result.ReturnCode
@@ -130,4 +145,32 @@ func (e *Execution) Wait(ctx context.Context) (Result, error) {
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	}
+}
+
+// RecheckRelease closes a retained log only after the original process handle
+// proves that its group/Job Object has drained. The original outcome remains
+// unknown; this is resource cleanup, not an automatic task retry.
+func (e *Execution) RecheckRelease(ctx context.Context) (Result, error) {
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
+	e.mu.Lock()
+	if e.result.TreeReleased || e.process == nil {
+		e.mu.Unlock()
+		return e.Wait(ctx)
+	}
+	exit, err := e.process.RetryRelease(ctx)
+	if !exit.TreeReleased {
+		e.mu.Unlock()
+		return Result{Status: "unknown"}, err
+	}
+	logErr := closeOutput(e.output)
+	ended := time.Now().UTC()
+	e.result.TreeReleased, e.result.LogReleased = true, logErr == nil
+	e.result.ReturnCode, e.result.EndedAt = exit.ReturnCode, &ended
+	e.err = errors.Join(err, logErr)
+	e.mu.Unlock()
+	return e.Wait(ctx)
 }

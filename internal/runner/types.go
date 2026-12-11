@@ -1,0 +1,49 @@
+package runner
+
+import (
+	"errors"
+	"time"
+
+	"fls-go/internal/operations"
+)
+
+var (
+	ErrInvalid     = errors.New("invalid run request")
+	ErrStale       = errors.New("task revision changed")
+	ErrBusy        = errors.New("task execution has not released its slot")
+	ErrLimit       = errors.New("execution concurrency limit reached")
+	ErrClosed      = errors.New("runner is not accepting work")
+	ErrUnsupported = errors.New("task execution policy is not available")
+	ErrLog         = errors.New("execution log identity is unavailable or changed")
+)
+
+type Run struct {
+	ID              string     `json:"id"`
+	TaskID          *string    `json:"task_id"`
+	TaskName        string     `json:"task_name"`
+	Command         string     `json:"command"`
+	Source          string     `json:"source"`
+	Status          string     `json:"status"`
+	RetryAttempt    int        `json:"retry_attempt"`
+	MaxRetries      int        `json:"max_retries"`
+	StartedAt       *time.Time `json:"start_at"`
+	EndedAt         *time.Time `json:"end_at"`
+	DurationSeconds *float64   `json:"duration_seconds"`
+	ReturnCode      *int       `json:"return_code"`
+	LogID           *string    `json:"log_id"`
+	Message         string     `json:"message"`
+	StopRequested   bool       `json:"stop_requested"`
+	SlotReleased    bool       `json:"slot_released"`
+	CreatedAt       time.Time  `json:"created_at"`
+}
+
+type Submission struct {
+	Operation operations.Receipt `json:"operation"`
+	Run       Run                `json:"run"`
+}
+
+type Options struct {
+	RuntimeRoot string
+	MaxActive   int
+	Builder     Config
+}

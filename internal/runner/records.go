@@ -1,0 +1,189 @@
+package runner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"fls-go/internal/operations"
+)
+
+func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string) (Run, error) {
+	var run Run
+	var task, log, start, end sql.NullString
+	var duration sql.NullFloat64
+	var code sql.NullInt64
+	var created string
+	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.SlotReleased, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, operations.ErrNotFound
+	}
+	if err != nil {
+		return Run{}, err
+	}
+	if task.Valid {
+		run.TaskID = &task.String
+	}
+	if log.Valid {
+		run.LogID = &log.String
+	}
+	if duration.Valid {
+		run.DurationSeconds = &duration.Float64
+	}
+	if code.Valid {
+		value := int(code.Int64)
+		run.ReturnCode = &value
+	}
+	if start.Valid {
+		value, err := time.Parse(time.RFC3339Nano, start.String)
+		if err != nil {
+			return Run{}, operations.ErrCorrupt
+		}
+		run.StartedAt = &value
+	}
+	if end.Valid {
+		value, err := time.Parse(time.RFC3339Nano, end.String)
+		if err != nil {
+			return Run{}, operations.ErrCorrupt
+		}
+		run.EndedAt = &value
+	}
+	run.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return Run{}, operations.ErrCorrupt
+	}
+	return run, nil
+}
+
+func (s *Service) Get(ctx context.Context, principal, id string) (Run, error) {
+	if !validResource(principal) || !validResource(id) {
+		return Run{}, ErrInvalid
+	}
+	tx, err := s.database.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Run{}, err
+	}
+	defer tx.Rollback()
+	run, err := s.loadRun(ctx, tx, principal, id)
+	if err != nil {
+		return Run{}, err
+	}
+	return run, tx.Commit()
+}
+
+var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func environmentKey(key, goos string) string {
+	if goos == "windows" {
+		return strings.ToUpper(key)
+	}
+	return key
+}
+
+func (s *Service) environment(ctx context.Context, tx *sql.Tx, id string) ([]string, error) {
+	values := make(map[string]string)
+	for _, entry := range os.Environ() {
+		key, value, found := strings.Cut(entry, "=")
+		if found && key != "" {
+			values[environmentKey(key, runtime.GOOS)] = value
+		}
+	}
+	for _, source := range []struct {
+		table, query string
+		args         []any
+	}{
+		{"environment", "SELECT key,value_cipher FROM environment ORDER BY key LIMIT 201", nil},
+		{"task_env", "SELECT key,value_cipher FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", []any{id}},
+	} {
+		rows, err := tx.QueryContext(ctx, source.query, source.args...)
+		if err != nil {
+			return nil, err
+		}
+		count := 0
+		for rows.Next() {
+			var key string
+			var cipher []byte
+			if err := rows.Scan(&key, &cipher); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !environmentName.MatchString(key) {
+				rows.Close()
+				return nil, operations.ErrCorrupt
+			}
+			resourceID := id
+			field := key
+			if source.table == "environment" {
+				resourceID = key
+				field = "value"
+			}
+			plain, err := s.database.OpenSecret(source.table, resourceID, field, cipher)
+			if err != nil || !utf8.Valid(plain) || strings.ContainsRune(string(plain), 0) {
+				rows.Close()
+				return nil, operations.ErrCorrupt
+			}
+			values[environmentKey(key, runtime.GOOS)] = string(plain)
+			count++
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+		if count > 200 {
+			return nil, operations.ErrCapacity
+		}
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, key+"="+values[key])
+	}
+	return result, nil
+}
+
+// OpenLog exposes only an authenticated run's immutable log identity, never a
+// caller-supplied file path. The caller owns the returned download descriptor.
+func (s *Service) OpenLog(ctx context.Context, principal, id string) (*os.File, error) {
+	if !validResource(principal) || !validResource(id) {
+		return nil, ErrInvalid
+	}
+	var path string
+	var identity sql.NullString
+	err := s.database.DB.QueryRowContext(ctx, `SELECT relative_path,file_identity_json FROM logs l JOIN runs r ON r.log_id=l.id JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND l.id=?`, principal, id).Scan(&path, &identity)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, operations.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !identity.Valid || path != id+".log" || strings.ContainsAny(path, "/\\") {
+		return nil, ErrLog
+	}
+	info, err := s.logs.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, ErrLog
+	}
+	file, err := s.logs.Open(path)
+	if err != nil {
+		return nil, ErrLog
+	}
+	opened, err := file.Stat()
+	if err == nil && os.SameFile(info, opened) {
+		actual, identityErr := logIdentity(file)
+		if identityErr == nil && actual == identity.String {
+			return file, nil
+		}
+	}
+	file.Close()
+	return nil, ErrLog
+}

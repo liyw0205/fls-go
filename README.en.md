@@ -16,7 +16,7 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 
 MissAV currently provides an external site link and panel-local favorites only. Sign-in to the site and synchronization with its favorites are not implemented. Favorites store a page URL and a custom title; video content is not scraped.
 
-Current releases are prereleases. Cron candidate plans and reload diagnostics are available, but they do not trigger tasks or execute scripts; saving a task does not execute it. Execution, stop, and full bulk-management views are not provided. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
+Current releases are prereleases. The source backend provides manual task execution, run status, and authenticated log download APIs; published packages have the capabilities of their specific version. Cron still provides candidate plans and reload diagnostics only, without triggering tasks; saving a task does not execute it. Execution, stop, and full bulk-management views are not provided. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
 
 ## Download
 

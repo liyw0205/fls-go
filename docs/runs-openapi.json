@@ -1,0 +1,111 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Manual Execution API",
+    "version": "1.0.0",
+    "description": "Implemented manual execution subset, schema12. No Cron dispatch, user stop, timeout, waiting queue, retry, delay, proxy, ordinary notification, unknown-run reconciliation or log cursor API. Tasks using unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET routes and POST admission reject query parameters. On an uncertain POST response, query the original operation by request ID, never issue a new key automatically. Published packages have the capabilities of their specific version."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/tasks/{id}/runs": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^task_[a-f0-9]{32}$"}}],
+      "post": {
+        "operationId": "submitManualRun",
+        "description": "Atomically claims an Operation, Run and log record before starting any file/process work. A 202 response confirms admission only. The same intent/key returns the original Run without starting another process, even after task changes/deletion. Same-task occupied slots are rejected; global capacity defaults to four occupied slots, including unknown records. There is no waiting queue. JSON content type is required, body limit 1 MiB, duplicate/unknown keys and extra values are rejected. Cookie writes require exact Origin and CSRF; Bearer requests do not depend on CSRF.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}}}}},
+        "responses": {
+          "202": {"description": "Accepted claim or original submission replay. The Operation result is its phase snapshot; data.run is the Run snapshot read for this response.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/Submission"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/runs/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}}],
+      "get": {
+        "operationId": "readRun",
+        "description": "Principal-isolated Run record, including immutable task name/command snapshots. A missing or other principal's record returns 404. Old unbound historical records are not assigned an inferred owner. Unknown records return 200 and never imply success or automatic retry.",
+        "responses": {
+          "200": {"description": "Run snapshot.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Run"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/logs/{id}/download": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^log_[a-f0-9]{32}$"}}],
+      "get": {
+        "operationId": "downloadRunLog",
+        "description": "Authenticated principal-isolated attachment, streamed from the original verified file identity. Does not accept a file path. Replacements, symbolic links and hard links are rejected. Active logs may grow; this is a download snapshot, not a tail/cursor API. HTTP Range and conditional requests use ServeContent semantics. No-store on successful responses.",
+        "responses": {
+          "200": {"$ref": "#/components/responses/Log"},
+          "206": {"$ref": "#/components/responses/Log"},
+          "304": {"description": "Not modified for a valid conditional request."},
+          "416": {"description": "Requested range is not satisfiable; standard plain-text HTTP response."},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "parameters": {
+      "RequestID": {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+      "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+      "CSRF": {"name": "X-CSRF-Token", "in": "header", "required": false, "description": "Required for Cookie writes, from the authenticated session.", "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}},
+      "Origin": {"name": "Origin", "in": "header", "required": false, "description": "Cookie writes require the exact listener origin. Supplied Bearer origins must match.", "schema": {"type": "string", "format": "uri"}}
+    },
+    "responses": {
+      "Error": {"description": "Stable codes: 400 invalid_request/invalid_request_id, 401 unauthenticated/session_expired, 403 csrf_failed, 404 not_found, 409 stale_revision/resource_busy/unsupported_operation/idempotency_conflict/log_unavailable, 413 body_too_large, 429 execution_limit, 503 service_stopping/storage_busy/maintenance_required. execution_limit includes Retry-After: 5. Error message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}},
+      "Log": {"description": "Verified log attachment. Script output is not redacted and may contain values printed by the script.", "headers": {"Content-Disposition": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"text/plain": {"schema": {"type": "string"}}}}
+    },
+    "schemas": {
+      "Submission": {"type": "object", "additionalProperties": false, "required": ["operation", "run"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "run": {"$ref": "#/components/schemas/Run"}}},
+      "Run": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "task_id", "task_name", "command", "source", "status", "retry_attempt", "max_retries", "start_at", "end_at", "duration_seconds", "return_code", "log_id", "message", "stop_requested", "slot_released", "created_at"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"},
+          "task_id": {"type": ["string", "null"], "description": "Null after the original task is deleted; snapshots remain."},
+          "task_name": {"type": "string"},
+          "command": {"type": "string"},
+          "source": {"const": "manual"},
+          "status": {"enum": ["starting", "running", "success", "failed", "stopped", "start_failed", "unknown"]},
+          "retry_attempt": {"const": 0},
+          "max_retries": {"const": 0},
+          "start_at": {"type": ["string", "null"], "format": "date-time"},
+          "end_at": {"type": ["string", "null"], "format": "date-time"},
+          "duration_seconds": {"type": ["number", "null"], "minimum": 0},
+          "return_code": {"type": ["integer", "null"], "description": "Actual process exit code; null when unknown, never fabricated as zero."},
+          "log_id": {"type": ["string", "null"]},
+          "message": {"type": "string"},
+          "stop_requested": {"type": "boolean", "description": "Intent, not proof of release or successful termination."},
+          "slot_released": {"type": "boolean", "description": "Requires process-tree release and log sync/close evidence. Restart-unknown slots remain occupied."},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "Operation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"},
+          "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+          "kind": {"const": "tasks.run"},
+          "resource_type": {"const": "run"},
+          "resource_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"},
+          "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "state": {"enum": ["accepted", "running", "succeeded", "failed", "cancelled", "unknown"]},
+          "code": {"type": "string"},
+          "message": {"type": "string"},
+          "result": {"type": "object", "additionalProperties": false, "required": ["run_id", "run"], "properties": {"run_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}, "run": {"$ref": "#/components/schemas/Run"}}},
+          "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"},
+          "events": {"type": "array", "items": {"type": "object", "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}}
+        }
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
+	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
@@ -22,6 +23,7 @@ import (
 
 type Services struct {
 	Tasks      *tasks.Service
+	Runner     *runner.Service
 	Jobs       *jobs.Service
 	Scheduler  *scheduler.Runtime
 	Video      *video.Service
@@ -71,6 +73,21 @@ func decodeBusiness(w http.ResponseWriter, r *http.Request, value any) bool {
 
 func businessError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, runner.ErrInvalid):
+		apiError(w, 400, "invalid_request", "Invalid execution request")
+	case errors.Is(err, runner.ErrStale):
+		apiError(w, 409, "stale_revision", "Task revision changed")
+	case errors.Is(err, runner.ErrBusy):
+		apiError(w, 409, "resource_busy", "Task execution has not released its slot")
+	case errors.Is(err, runner.ErrLimit):
+		w.Header().Set("Retry-After", "5")
+		apiError(w, 429, "execution_limit", "Execution concurrency limit reached")
+	case errors.Is(err, runner.ErrClosed):
+		apiError(w, 503, "service_stopping", "Runner is not accepting work")
+	case errors.Is(err, runner.ErrUnsupported):
+		apiError(w, 409, "unsupported_operation", "Task execution policy is not available")
+	case errors.Is(err, runner.ErrLog):
+		apiError(w, 409, "log_unavailable", "Execution log identity is unavailable or changed")
 	case errors.Is(err, tasks.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid task input or reference")
 	case errors.Is(err, tasks.ErrStale):

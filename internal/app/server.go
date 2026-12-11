@@ -18,6 +18,7 @@ import (
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
+	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
@@ -81,6 +82,23 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := jobService.Recover(ctx); err != nil {
 		return err
 	}
+	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stopErr := runnerService.Close(shutdown)
+		if stopErr != nil {
+			logger.Error("runner shutdown incomplete", "code", "execution_pending")
+		}
+		runnerService.Wait()
+		runErr = errors.Join(runErr, stopErr)
+	}()
+	if err := runnerService.Start(ctx); err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
@@ -113,7 +131,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		jobService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

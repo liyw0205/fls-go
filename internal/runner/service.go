@@ -1,0 +1,271 @@
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"fls-go/internal/operations"
+	"fls-go/internal/store"
+)
+
+type Service struct {
+	database         *store.Store
+	ops              *operations.Service
+	builder          *Builder
+	logs             *os.Root
+	session          string
+	maxActive        int
+	mu               sync.Mutex
+	active           map[string]*activeRun
+	started, closing bool
+	rootClosed       bool
+	fault            error
+	wg               sync.WaitGroup
+	done             chan struct{}
+}
+
+type activeRun struct {
+	run                             Run
+	principal, operationID, logPath string
+	env                             []string
+	execution                       *Execution
+	released                        bool
+	stopRequested                   bool
+}
+
+func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
+	if database == nil || database.DB == nil || receipts == nil || options.RuntimeRoot == "" {
+		return nil, ErrInvalid
+	}
+	if options.MaxActive == 0 {
+		options.MaxActive = 4
+	}
+	if options.MaxActive < 1 || options.MaxActive > 32 {
+		return nil, ErrInvalid
+	}
+	root, err := os.OpenRoot(options.RuntimeRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	for _, name := range []string{"scripts", "log"} {
+		if err := root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		info, err := root.Lstat(name)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !privateDirectory(info) {
+			return nil, store.ErrUnsafePath
+		}
+	}
+	options.Builder.ScriptRoot = filepath.Join(root.Name(), "scripts")
+	builder, err := New(options.Builder)
+	if err != nil {
+		return nil, err
+	}
+	logs, err := root.OpenRoot("log")
+	if err != nil {
+		return nil, err
+	}
+	session, err := randomID("")
+	if err != nil {
+		logs.Close()
+		return nil, err
+	}
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, active: make(map[string]*activeRun), done: make(chan struct{})}, nil
+}
+
+func randomID(prefix string) (string, error) {
+	var bytes [16]byte
+	_, err := rand.Read(bytes[:])
+	return prefix + hex.EncodeToString(bytes[:]), err
+}
+
+func validResource(value string) bool {
+	return value != "" && len(value) <= 200 && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n\t")
+}
+
+// Start must run under the instance lock, after ordinary operation recovery.
+// Previous occupied runs are unknown, never restarted or signalled by PID.
+func (s *Service) Start(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.closing {
+		return ErrClosed
+	}
+	tx, err := s.database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE runs SET status='unknown',message='restart_unknown' WHERE slot_released=0`); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT principal,operation_id FROM run_submissions JOIN runs ON runs.id=run_id WHERE slot_released=0 LIMIT 100001`)
+	if err != nil {
+		return err
+	}
+	type owner struct{ principal, operation string }
+	var owners []owner
+	for rows.Next() {
+		var item owner
+		if err := rows.Scan(&item.principal, &item.operation); err != nil {
+			rows.Close()
+			return err
+		}
+		owners = append(owners, item)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(owners) > 100000 {
+		return operations.ErrCapacity
+	}
+	for _, item := range owners {
+		receipt, err := s.ops.GetTx(ctx, tx, item.principal, item.operation)
+		if err != nil {
+			return err
+		}
+		if receipt.State == "accepted" || receipt.State == "running" {
+			if _, err := s.ops.AdvanceTx(ctx, tx, item.principal, item.operation, receipt.Version, operations.Change{State: "unknown", Phase: "recovery", Code: "restart_unknown", Message: "Execution completion cannot be verified after restart"}); err != nil {
+				return err
+			}
+		} else if receipt.State != "unknown" {
+			return operations.ErrCorrupt
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.started = true
+	return nil
+}
+
+func (s *Service) Submit(ctx context.Context, request operations.Request, taskID string, revision int64) (Submission, error) {
+	if !validResource(taskID) || revision < 1 {
+		return Submission{}, ErrInvalid
+	}
+	options, _ := json.Marshal(map[string]string{"task_id": taskID})
+	request.Intent = operations.Intent{Kind: "tasks.run", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.closing {
+		return Submission{}, ErrClosed
+	}
+	if s.fault != nil {
+		return Submission{}, operations.ErrCorrupt
+	}
+	tx, err := s.database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Submission{}, err
+	}
+	defer tx.Rollback()
+	claim, err := s.ops.ClaimTx(ctx, tx, request)
+	if err != nil {
+		return Submission{}, err
+	}
+	if !claim.Owner {
+		var id string
+		if err = tx.QueryRowContext(ctx, "SELECT run_id FROM run_submissions WHERE principal=? AND operation_id=?", request.Principal, claim.Receipt.ID).Scan(&id); err != nil {
+			return Submission{}, operations.ErrCorrupt
+		}
+		run, err := s.loadRun(ctx, tx, request.Principal, id)
+		if err != nil {
+			return Submission{}, err
+		}
+		return Submission{Operation: claim.Receipt, Run: run}, tx.Commit()
+	}
+	var name, raw, notify, delay, retry string
+	var current int64
+	var proxy sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT name,command,revision,proxy_id,notify_json,delay_json,retry_json FROM tasks WHERE id=?", taskID).Scan(&name, &raw, &current, &proxy, &notify, &delay, &retry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Submission{}, operations.ErrNotFound
+	}
+	if err != nil {
+		return Submission{}, err
+	}
+	if current != revision {
+		return Submission{}, ErrStale
+	}
+	var policies struct {
+		notify struct{ Mode string }
+		delay  struct{ Mode string }
+		retry  struct{ Attempts int }
+	}
+	if json.Unmarshal([]byte(notify), &policies.notify) != nil || json.Unmarshal([]byte(delay), &policies.delay) != nil || json.Unmarshal([]byte(retry), &policies.retry) != nil {
+		return Submission{}, operations.ErrCorrupt
+	}
+	// Until their own migration stages are implemented, do not silently run
+	// with a different proxy, notification, delay or retry policy.
+	if proxy.Valid || policies.notify.Mode != "none" || policies.delay.Mode != "none" || policies.retry.Attempts != 0 {
+		return Submission{}, ErrUnsupported
+	}
+	var busy bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND slot_released=0)", taskID).Scan(&busy); err != nil {
+		return Submission{}, err
+	}
+	if busy {
+		return Submission{}, ErrBusy
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0").Scan(&count); err != nil {
+		return Submission{}, err
+	}
+	if count >= s.maxActive {
+		return Submission{}, ErrLimit
+	}
+	env, err := s.environment(ctx, tx, taskID)
+	if err != nil {
+		return Submission{}, err
+	}
+	id, err := randomID("run_")
+	if err != nil {
+		return Submission{}, err
+	}
+	logID, err := randomID("log_")
+	if err != nil {
+		return Submission{}, err
+	}
+	now := time.Now().UTC()
+	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", LogID: &logID, CreatedAt: now}
+	logPath := logID + ".log"
+	if _, err = tx.ExecContext(ctx, "INSERT INTO logs(id,relative_path,source,resource_type,resource_id,created_at,updated_at) VALUES(?,?,'task','run',?,?,?)", logID, logPath, id, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		return Submission{}, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,log_id,created_at) VALUES(?,?,?,?,'manual','starting',?,?)", id, taskID, name, raw, logID, now.Format(time.RFC3339Nano)); err != nil {
+		return Submission{}, err
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
+		return Submission{}, err
+	}
+	receipt, err := s.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "accepted", Phase: "admission", ResourceID: &id, Result: runResult(run)})
+	if err != nil {
+		return Submission{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Submission{}, err
+	}
+	snapshot := run
+	taskSnapshot, logSnapshot := taskID, logID
+	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
+	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env}
+	s.active[id] = active
+	s.wg.Add(1)
+	go s.execute(active)
+	return Submission{Operation: receipt, Run: run}, nil
+}
+
+func runResult(run Run) json.RawMessage {
+	result, _ := json.Marshal(map[string]any{"run_id": run.ID, "run": run})
+	return result
+}
