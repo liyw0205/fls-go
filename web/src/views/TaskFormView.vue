@@ -14,7 +14,7 @@ import {
 } from '../task-drafts'
 import { useSessionStore } from '../session'
 
-type FormFields = { name: string; remark: string; command: string; config_path: string; enabled: boolean; pinned: boolean }
+type FormFields = { name: string; remark: string; command: string; cron: string; config_path: string; enabled: boolean; pinned: boolean }
 type FieldName = keyof FormFields
 type ConfirmState = { message: string; returnFocus: HTMLElement | null; resolve: (allow: boolean) => void }
 
@@ -30,7 +30,7 @@ const source = ref<Task | null>(null)
 const restoredRevision = ref<number | null>(null)
 const server = ref<Task | null>(null)
 const baseline = ref<TaskInput>(defaultTaskInput())
-const fields = reactive<FormFields>({ name: '', remark: '', command: '', config_path: '', enabled: true, pinned: false })
+const fields = reactive<FormFields>({ name: '', remark: '', command: '', cron: '', config_path: '', enabled: true, pinned: false })
 const loading = ref(false)
 const readError = ref('')
 const fieldErrors = reactive<Partial<Record<FieldName | 'form', string>>>({})
@@ -69,12 +69,12 @@ const formInput = computed<TaskInput>(() => ({
   name: fields.name.trim(),
   remark: fields.remark,
   command: fields.command,
-  cron: '',
+  cron: fields.cron.trim(),
   config_path: fields.config_path.trim() || null,
   enabled: fields.enabled,
   pinned: fields.pinned,
 }))
-const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
+const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, cron: fields.cron, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
 const sourceRevision = computed(() => restoredRevision.value ?? source.value?.revision ?? null)
 const contextKey = computed(() => scope.value && isEditTarget.value ? `${scope.value.instanceId}|${scope.value.subject}|${target.value}` : '')
 
@@ -82,7 +82,7 @@ function message(cause: unknown): string {
   if (cause instanceof ApiError) {
     if (cause.code === 'stale_revision') return '服务端任务版本已变化，本地草稿没有覆盖。'
     if (cause.code === 'unsupported_operation') return '该任务操作当前不可用。'
-    if (cause.code === 'invalid_request') return '服务端拒绝了任务字段，请检查名称、备注、命令和配置路径。'
+    if (cause.code === 'invalid_request') return '服务端拒绝了任务字段，请检查名称、备注、命令、Cron 和配置路径。'
     return cause.message
   }
   if (cause instanceof TaskDraftError || cause instanceof ReferenceError) return cause.message
@@ -96,6 +96,7 @@ function setFields(task: Task): void {
   fields.name = task.name
   fields.remark = task.remark
   fields.command = task.command
+  fields.cron = task.cron
   fields.config_path = task.config_path ?? ''
   fields.enabled = task.enabled
   fields.pinned = task.pinned
@@ -110,6 +111,7 @@ function resetForm(): void {
   fields.name = ''
   fields.remark = ''
   fields.command = ''
+  fields.cron = ''
   fields.config_path = ''
   fields.enabled = true
   fields.pinned = false
@@ -127,6 +129,7 @@ function resetForm(): void {
 function restore(draft: TaskDraft, task: Task | null): void {
   fields.name = draft.fields.name
   fields.remark = draft.fields.remark
+  fields.cron = draft.fields.cron
   fields.config_path = draft.fields.config_path ?? ''
   fields.enabled = draft.fields.enabled
   fields.pinned = draft.fields.pinned
@@ -176,6 +179,8 @@ function validate(): boolean {
   if (!fields.command) fieldErrors.command = '请输入要保存的命令。'
   else if (bytes(fields.command) > 65536) fieldErrors.command = '命令不能超过 65536 字节。'
   else if (fields.command.includes('\u0000')) fieldErrors.command = '命令不能包含空字符。'
+  if (bytes(fields.cron) > 300) fieldErrors.cron = 'Cron 表达式不能超过 300 字节。'
+  else if (fields.cron.includes('\u0000')) fieldErrors.cron = 'Cron 表达式不能包含空字符。'
   const config = fields.config_path.trim()
   if (config && !validTaskConfigPath(config)) fieldErrors.config_path = '请输入有效的相对配置路径。'
   const first = (Object.keys(fieldErrors)[0] as FieldName | undefined)
@@ -559,6 +564,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
           <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
         </div>
         <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>
+        <div class="field" data-field="cron"><label for="task-cron">Cron 计划</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5/6 字段 Cron；表达式会保存，当前版本尚未应用调度。</p></div>
         <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p></div>
         <div class="toggle-fields">
           <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="busy || loading || (saved && !editing)" /><span>启用任务</span></label>
@@ -573,7 +579,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
             <div><dt>随机延迟</dt><dd>{{ source.random_delay.mode === 'none' ? '未启用' : source.random_delay.mode === 'default' ? '默认延迟' : `${source.random_delay.seconds} 秒` }}</dd></div>
             <div><dt>重试</dt><dd>{{ source.retry.attempts }} 次，间隔 {{ source.retry.interval_seconds }} 秒</dd></div>
             <div><dt>环境变量</dt><dd>{{ Object.keys(source.env_set).length }} 项保留</dd></div>
-            <div><dt>Cron</dt><dd>暂无调度</dd></div>
+            <div><dt>Cron 计划</dt><dd>{{ source.cron || '手动任务' }}；尚未应用</dd></div>
           </dl>
         </section>
         <section v-if="stale" class="conflict" role="alert" aria-labelledby="conflict-title">
@@ -613,6 +619,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 .field textarea { resize: vertical; min-height: 88px; }
 .field input[aria-invalid="true"], .field textarea[aria-invalid="true"] { border-color: #a0263b; }
 .field-error { margin: 0; font-size: 14px; line-height: 20px; color: #a0263b; }
+.field-note { margin: 0; color: #5c626b; font-size: 13px; line-height: 18px; }
 .required { color: #a0263b; }
 .toggle-fields { display: flex; flex-wrap: wrap; gap: 24px; margin: 24px 0; }
 .toggle-fields .checkbox-field { margin: 0; }

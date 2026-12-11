@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApiError, newRequestRef, type RequestRef } from './api'
 import {
-  createTask, defaultTaskInput, getTask, isTask, isTaskPage, listTasks, taskWriteFromReceipt, updateTask,
+  createTask, defaultTaskInput, getTask, isTask, isTaskPage, listTasks, taskInputFrom, taskWriteFromReceipt, updateTask,
   type TaskInput, type TaskPage,
 } from './models'
 import { taskFixture, receiptFixture } from './test/task-fixture'
@@ -32,12 +32,14 @@ it('accepts multiline command and remark but enforces UTF-8 byte limits and NUL 
   expect(isTask(taskFixture({ remark: '' }))).toBe(true)
 })
 
-it('rejects invalid config paths, cron and unknown or secret task fields', () => {
+it('validates bounded cron fields and rejects unknown or secret task fields', () => {
   for (const path of ['/etc/passwd', '../up', 'a/../b', './a', 'a//b', 'a\\b', 'C:x', 'x'.repeat(1001)]) {
     expect(isTask(taskFixture({ config_path: path }))).toBe(false)
   }
   expect(isTask(taskFixture({ config_path: null }))).toBe(true)
-  expect(isTask(taskFixture({ cron: '0 * * * *' }))).toBe(false)
+  expect(isTask(taskFixture({ cron: '0 * * * *' }))).toBe(true)
+  expect(isTask(taskFixture({ cron: 'x'.repeat(301) }))).toBe(false)
+  expect(isTask(taskFixture({ cron: '0\n8 * * *' }))).toBe(false)
   expect(isTask({ ...taskFixture(), env: { SECRET: 'plaintext' } })).toBe(false)
   expect(isTask({ ...taskFixture(), confirmation_token: 'token' })).toBe(false)
 })
@@ -77,10 +79,10 @@ it('converts only a strict bare succeeded receipt and rejects wrapped or mismatc
 
 it('POSTs the real Input body with request identity and validates the bare receipt', async () => {
   const ref = reference()
-  const task = taskFixture({ revision: 1 })
+  const task = taskFixture({ revision: 1, cron: '0 8 * * 0' })
   const fetcher = vi.fn().mockResolvedValue(ok(receiptFixture(ref, task), 201, ref.request_id))
   vi.stubGlobal('fetch', fetcher)
-  const value = input()
+  const value = input({ cron: '0 8 * * 0' })
   const result = await createTask(value, ref)
   const [url, options] = fetcher.mock.calls[0]!
   expect(url).toBe('/api/v1/tasks')
@@ -138,4 +140,9 @@ it('reads one task and refuses a response for another ID', async () => {
   await expect(getTask(taskId)).rejects.toMatchObject({ kind: 'read_error' })
   expect(encoded('汉')).toBe(3)
   expect(newRequestRef().request_id).toMatch(/^[0-9a-f]{32}$/)
+})
+
+it('keeps a saved cron expression when building an edit form input', () => {
+  const task = taskFixture({ cron: '15 30 6 * * 0' })
+  expect(taskInputFrom(task).cron).toBe(task.cron)
 })

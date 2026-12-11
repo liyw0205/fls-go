@@ -139,7 +139,7 @@ func TestInputReferencesAndPoliciesRollBackEvidence(t *testing.T) {
 			case "empty":
 				in.Name = ""
 			case "cron":
-				in.Cron = "* * * * *"
+				in.Cron = "not cron"
 			case "path":
 				value := "../private"
 				in.ConfigPath = &value
@@ -187,6 +187,34 @@ func TestInputReferencesAndPoliciesRollBackEvidence(t *testing.T) {
 	in.ProxyID = &p
 	in.Notify = Notify{Mode: "custom", IDs: []string{"n"}}
 	created(t, s, 1, in)
+}
+
+func TestCronTaskPersistsCopiesAndCanBeDisabledButNotEnabledWithoutApply(t *testing.T) {
+	s, _ := fixture(t)
+	in := input()
+	in.Cron = " 0 8 * * 0 "
+	task, _ := created(t, s, 1, in)
+	if task.Cron != "0 8 * * 0" {
+		t.Fatalf("cron was not normalized: %q", task.Cron)
+	}
+
+	copyReceipt, err := s.Copy(context.Background(), request(2), task.ID, task.Revision, "Cron copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied struct {
+		Task Task `json:"task"`
+	}
+	if err := json.Unmarshal(copyReceipt.Result, &copied); err != nil || copied.Task.Cron != task.Cron || copied.Task.ID == task.ID {
+		t.Fatal(copied, err)
+	}
+
+	if _, err := s.Flag(context.Background(), request(3), task.ID, task.Revision, "enabled", false); err != nil {
+		t.Fatal("disabling a scheduled task must remain available", err)
+	}
+	if _, err := s.Flag(context.Background(), request(4), task.ID, task.Revision+1, "enabled", true); !errors.Is(err, ErrUnsupported) {
+		t.Fatal("enabling must await a real schedule apply path", err)
+	}
 }
 
 func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {

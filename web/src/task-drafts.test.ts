@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createTaskDraft, draftKey, draftRevision, draftSchema, listTaskDrafts, maxTaskDrafts, readTaskDraft, saveTaskDraft, TaskDraftError, type TaskDraft } from './task-drafts'
+import type { TaskDraftFields } from './models'
 import { taskFixture } from './test/task-fixture'
 
 const instance = 'instance-1'
 const task = taskFixture()
-const fields: { name: string; remark: string; config_path: string | null; enabled: boolean; pinned: boolean } = { name: '任务', remark: '备注\n第二行', config_path: null, enabled: true, pinned: false }
+const fields: TaskDraftFields = { name: '任务', remark: '备注\n第二行', cron: '', config_path: null, enabled: true, pinned: false }
 const fresh = () => createTaskDraft(task.id, task, fields)
 const newDraft = (value = fields) => createTaskDraft('new', null, value)
 
@@ -16,7 +17,7 @@ it('stores only the allowlisted draft fields and never command, env or tokens', 
   const raw = localStorage.getItem(draftKey(instance, 'admin', task.id))!
   const stored = JSON.parse(raw) as Record<string, unknown>
   expect(Object.keys(stored).sort()).toEqual(['fields', 'revision', 'schema', 'source_revision', 'target', 'task_id', 'updated_at'])
-  expect(Object.keys(stored.fields as object).sort()).toEqual(['config_path', 'enabled', 'name', 'pinned', 'remark'])
+  expect(Object.keys(stored.fields as object).sort()).toEqual(['config_path', 'cron', 'enabled', 'name', 'pinned', 'remark'])
   expect(raw).not.toContain('echo one')
   expect(raw).not.toContain('SECRET')
   expect(raw).not.toContain('csrf')
@@ -28,7 +29,7 @@ it('persists bounded incomplete drafts including empty name and partial config p
   expect(readTaskDraft(instance, 'admin', 'new')).toMatchObject({ fields: { name: '', config_path: 'configs/partial' }, source_revision: null })
   saveTaskDraft(instance, 'admin', newDraft({ ...fields, config_path: '/incomplete/absolute' }))
   expect(readTaskDraft(instance, 'admin', 'new')?.fields.config_path).toBe('/incomplete/absolute')
-  const wideFields = { ...fields, config_path: null, name: 'a', remark: '汉'.repeat(666) } as { name: string; remark: string; config_path: string | null; enabled: boolean; pinned: boolean }
+  const wideFields = { ...fields, config_path: null, name: 'a', remark: '汉'.repeat(666) }
   saveTaskDraft(instance, 'admin', newDraft(wideFields))
   expect(readTaskDraft(instance, 'admin', 'new')?.fields.remark).toHaveLength(666)
   const tooWide = { ...wideFields, remark: '汉'.repeat(667) }
@@ -66,6 +67,14 @@ it('rejects corrupt, oversized, foreign-schema and extra-field drafts', () => {
   expect(() => readTaskDraft(instance, 'admin', task.id)).toThrow(expect.objectContaining({ kind: 'corrupt' }))
   localStorage.setItem(key, JSON.stringify({ ...fresh(), revision: draftRevision + 1 }))
   expect(() => readTaskDraft(instance, 'admin', task.id)).toThrow(expect.objectContaining({ kind: 'corrupt' }))
+})
+
+it('migrates an existing v1 draft in memory and preserves its safe fields', () => {
+  const legacy = fresh() as unknown as Record<string, unknown>
+  legacy.revision = 1
+  legacy.fields = { name: fields.name, remark: fields.remark, config_path: fields.config_path, enabled: fields.enabled, pinned: fields.pinned }
+  localStorage.setItem(draftKey(instance, 'admin', task.id), JSON.stringify(legacy))
+  expect(readTaskDraft(instance, 'admin', task.id)).toMatchObject({ revision: draftRevision, fields: { ...fields, cron: '' } })
 })
 
 it('reports capacity and storage failures without overwriting an existing draft', () => {

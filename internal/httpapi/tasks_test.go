@@ -214,13 +214,14 @@ func TestTaskHTTPRejectsInvalidBodyIdentityAndCSRF(t *testing.T) {
 	headers["X-CSRF-Token"] = session.CSRFToken
 	response = authRequest(t, handler, "POST", path, `{"name":"n","command":"true"}`, headers)
 	assertAuthCode(t, response, 201, "")
-	for _, body := range []string{`null`, `[]`, `{"name":"n","name":"m","command":"true"}`, `{"name":"n","command":"true","unknown":1}`, `{"name":"n","command":"true"} {}`, `{"name":"n","command":"true","env":{"TOKEN":"a","TOKEN":"b"}}`, `{"name":"n","command":"true","cron":"* * * * *"}`} {
-		response = authRequest(t, handler, "POST", path, body, writeHeaders(token, 2))
-		if strings.Contains(body, "cron") {
-			assertAuthCode(t, response, 409, "unsupported_operation")
-		} else {
-			assertAuthCode(t, response, 400, "invalid_request")
-		}
+	response = authRequest(t, handler, "POST", path, `{"name":"scheduled","command":"true","cron":"0 8 * * 0"}`, writeHeaders(token, 2))
+	assertAuthCode(t, response, 201, "")
+	if !strings.Contains(response.Body.String(), `"cron":"0 8 * * 0"`) || !strings.Contains(response.Body.String(), `"scheduler_pending"`) {
+		t.Fatal("scheduled task save did not preserve cron and pending status", response.Body.String())
+	}
+	for _, body := range []string{`null`, `[]`, `{"name":"n","name":"m","command":"true"}`, `{"name":"n","command":"true","unknown":1}`, `{"name":"n","command":"true"} {}`, `{"name":"n","command":"true","env":{"TOKEN":"a","TOKEN":"b"}}`, `{"name":"n","command":"true","cron":"bad cron"}`} {
+		response = authRequest(t, handler, "POST", path, body, writeHeaders(token, 3))
+		assertAuthCode(t, response, 400, "invalid_request")
 	}
 	response = authRequest(t, handler, "POST", path, `{"name":"n","command":"true"}`, map[string]string{"Authorization": "Bearer " + token})
 	assertAuthCode(t, response, 400, "invalid_request_id")
@@ -231,7 +232,7 @@ func TestTaskHTTPRejectsInvalidBodyIdentityAndCSRF(t *testing.T) {
 		assertAuthCode(t, response, 400, "invalid_request")
 	}
 	var count int
-	if err := db.DB.QueryRow("SELECT count(*) FROM tasks").Scan(&count); err != nil || count != 1 {
+	if err := db.DB.QueryRow("SELECT count(*) FROM tasks").Scan(&count); err != nil || count != 2 {
 		t.Fatal("invalid requests mutated tasks", count, err)
 	}
 }

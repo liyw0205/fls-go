@@ -246,7 +246,7 @@ function isRetry(value: unknown): value is TaskRetry {
 
 function isTaskFields(value: Record<string, unknown>): boolean {
   return taskText(value.name, 200, false) && taskText(value.remark, 2000, true) && taskText(value.command, 65536, false)
-    && value.cron === '' && optionalText(value.config_path, 1000) && optionalText(value.collection_id, 200) && optionalText(value.proxy_id, 200)
+    && taskText(value.cron, 300, true) && !/[\r\n\t]/.test(String(value.cron)) && optionalText(value.config_path, 1000) && optionalText(value.collection_id, 200) && optionalText(value.proxy_id, 200)
     && (value.config_path === null || typeof value.config_path === 'string' && validTaskConfigPath(value.config_path))
     && [value.collection_id, value.proxy_id].every(value => value === null || taskText(value, 200, false) && !/[\r\n\t]/.test(value))
     && typeof value.enabled === 'boolean' && typeof value.pinned === 'boolean' && isNotify(value.notify) && isDelay(value.random_delay) && isRetry(value.retry)
@@ -313,7 +313,7 @@ export async function getTask(id: string, signal?: AbortSignal): Promise<Task> {
 
 export function taskInputFrom(task: Task): TaskInput {
   return {
-    name: task.name, remark: task.remark, command: task.command, cron: '', config_path: task.config_path,
+    name: task.name, remark: task.remark, command: task.command, cron: task.cron, config_path: task.config_path,
     collection_id: task.collection_id, proxy_id: task.proxy_id, enabled: task.enabled, pinned: task.pinned,
     notify: { mode: task.notify.mode, ids: [...task.notify.ids] }, random_delay: { ...task.random_delay }, retry: { ...task.retry },
   }
@@ -345,6 +345,7 @@ export async function updateTask(id: string, revision: number, input: TaskInput,
 export interface TaskDraftFields {
   name: string
   remark: string
+  cron: string
   config_path: string | null
   enabled: boolean
   pinned: boolean

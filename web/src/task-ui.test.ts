@@ -82,7 +82,7 @@ it('creates with a persisted request reference, preserves advanced fields, and s
   let body: Record<string, unknown> | null = null
   let ref: RequestRef | null = null
   let created = false
-  const createdTask = taskFixture({ id: otherId, name: '新任务', command: 'echo 1\necho 2', revision: 1 })
+  const createdTask = taskFixture({ id: otherId, name: '新任务', command: 'echo 1\necho 2', cron: '0 8 * * 0', revision: 1 })
   const fetcher = vi.fn().mockImplementation(async (_url: string, options: RequestInit) => {
     if (options.method !== 'POST') return ok(createdTask)
     body = JSON.parse(options.body as string)
@@ -95,12 +95,13 @@ it('creates with a persisted request reference, preserves advanced fields, and s
   input(view.root, '#task-name', '新任务')
   input(view.root, '#task-remark', '多行\n备注')
   input(view.root, '#task-command', 'echo 1\necho 2')
+  input(view.root, '#task-cron', '0 8 * * 0')
   await vi.waitFor(() => expect(readTaskDraft(instance, 'admin', 'new')?.fields.remark).toBe('多行\n备注'))
   submit(view.root)
   await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('task-edit'))
   expect(created).toBe(true)
-  expect(body).toMatchObject({ name: '新任务', remark: '多行\n备注', command: 'echo 1\necho 2', cron: '', enabled: true, pinned: false, notify: { mode: 'none', ids: [] } })
+  expect(body).toMatchObject({ name: '新任务', remark: '多行\n备注', command: 'echo 1\necho 2', cron: '0 8 * * 0', enabled: true, pinned: false, notify: { mode: 'none', ids: [] } })
   expect(body).not.toHaveProperty('env')
   expect(view.router.currentRoute.value.params.id).toBe(otherId)
   expect(listReferences(instance, 'admin').find(item => item.request_id === ref!.request_id)?.status).toBe('succeeded')
@@ -162,7 +163,7 @@ it('persists an allowed draft and lets 401 leave without a dirty confirmation', 
 })
 
 it('loads the latest task on stale revision without overwriting the draft, then applies it only explicitly', async () => {
-  saveTaskDraft(instance, 'admin', createTaskDraft(taskId, task, { name: '本地草稿', remark: '保留', config_path: null, enabled: true, pinned: false }))
+  saveTaskDraft(instance, 'admin', createTaskDraft(taskId, task, { name: '本地草稿', remark: '保留', cron: task.cron, config_path: null, enabled: true, pinned: false }))
   const latest = { ...task, revision: 5, name: '服务端最新' }
   let puts = 0
   let gets = 0

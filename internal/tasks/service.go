@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 )
 
@@ -34,11 +35,12 @@ func text(value string, max int, empty bool) bool {
 func validID(id string) bool { return text(id, 200, false) && !strings.ContainsAny(id, "\r\n\t") }
 
 func normalize(input Input) (Input, error) {
-	if !text(input.Name, 200, false) || !text(input.Remark, 2000, true) || !text(input.Command, 65536, false) {
+	if !text(input.Name, 200, false) || !text(input.Remark, 2000, true) || !text(input.Command, 65536, false) || !text(input.Cron, 300, true) {
 		return Input{}, ErrInvalid
 	}
-	if input.Cron != "" {
-		return Input{}, ErrUnsupported
+	input.Cron = strings.TrimSpace(input.Cron)
+	if input.Cron != "" && scheduler.Validate(input.Cron, time.UTC) != nil {
+		return Input{}, ErrInvalid
 	}
 	if input.ConfigPath != nil && (!text(*input.ConfigPath, 1000, false) || path.IsAbs(*input.ConfigPath) || path.Clean(*input.ConfigPath) != *input.ConfigPath || strings.HasPrefix(*input.ConfigPath, "../") || *input.ConfigPath == ".." || strings.ContainsAny(*input.ConfigPath, ":\\")) {
 		return Input{}, ErrInvalid
@@ -329,6 +331,9 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 		return operations.Receipt{}, err
 	}
 	return s.existing(ctx, request, "tasks.update", id, revision, input, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
+		if current.Cron != "" && !current.Enabled && input.Enabled != nil && *input.Enabled {
+			return operations.Change{}, ErrUnsupported
+		}
 		if err := s.refs(ctx, tx, input); err != nil {
 			return operations.Change{}, err
 		}
@@ -370,9 +375,6 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 		return operations.Receipt{}, ErrInvalid
 	}
 	return s.existing(ctx, request, "tasks.copy", id, revision, map[string]string{"source_id": id, "name": name}, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
-		if current.Cron != "" {
-			return operations.Change{}, ErrUnsupported
-		}
 		next, err := newID()
 		if err != nil {
 			return operations.Change{}, err
@@ -423,7 +425,7 @@ func (s *Service) Flag(ctx context.Context, request operations.Request, id strin
 		return operations.Receipt{}, ErrUnsupported
 	}
 	return s.existing(ctx, request, "tasks."+kind, id, revision, map[string]bool{kind: value}, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
-		if kind == "enabled" && current.Cron != "" {
+		if kind == "enabled" && value && !current.Enabled && current.Cron != "" {
 			return operations.Change{}, ErrUnsupported
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+kind+"=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", value, time.Now().UTC().Format(time.RFC3339Nano), id, revision)

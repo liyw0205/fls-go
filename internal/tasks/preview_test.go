@@ -116,13 +116,20 @@ func TestTaskPreviewValidatesReferencesRevisionsAndInput(t *testing.T) {
 	if _, err := s.ops.Preview(context.Background(), "admin", operations.PreviewRequest{Kind: "tasks.delete", Targets: []string{task.ID}, Revisions: map[string]int64{task.ID: 2}}); !errors.Is(err, ErrStale) {
 		t.Fatal(err)
 	}
-	if _, err := s.ops.Preview(context.Background(), "admin", operations.PreviewRequest{Kind: "tasks.create", Options: json.RawMessage(`{"name":"Task","command":"true","cron":"* * * * *"}`)}); !errors.Is(err, ErrUnsupported) {
-		t.Fatal(err)
+	if _, err := s.ops.Preview(context.Background(), "admin", operations.PreviewRequest{Kind: "tasks.create", Options: json.RawMessage(`{"name":"Task","command":"true","cron":"bad cron"}`)}); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid cron preview accepted", err)
 	}
 	var count int
-	db.DB.QueryRow("SELECT count(*) FROM operation_confirmations").Scan(&count)
-	if count != 0 {
-		t.Fatal("invalid previews minted confirmations", count)
+	if err := db.DB.QueryRow("SELECT count(*) FROM operation_confirmations").Scan(&count); err != nil || count != 0 {
+		t.Fatal("invalid previews minted confirmations", count, err)
+	}
+	valid := previewTest(t, s, "tasks.create", "", 0, Input{Name: "Scheduled", Command: "true", Cron: "0 8 * * 0"})
+	data, _ := json.Marshal(valid)
+	if !strings.Contains(string(data), `"scheduler_apply":"scheduler_pending"`) || !strings.Contains(string(data), `"cron":"0 8 * * 0"`) {
+		t.Fatal("scheduled preview did not report pending apply", string(data))
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM operation_confirmations").Scan(&count); err != nil || count != 1 {
+		t.Fatal("valid preview confirmation missing", count, err)
 	}
 }
 

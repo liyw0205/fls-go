@@ -1,7 +1,7 @@
 import { isTask, taskID, type Task, type TaskDraftFields } from './models'
 
 export const draftSchema = 'fls-go.task-draft.v1'
-export const draftRevision = 1
+export const draftRevision = 2
 
 export interface TaskDraft {
   schema: typeof draftSchema
@@ -17,7 +17,8 @@ const maxDraftBytes = 8 * 1024
 export const maxTaskDrafts = 50
 const maxScopeBytes = 128 * 1024
 const fields = ['schema', 'revision', 'target', 'task_id', 'source_revision', 'fields', 'updated_at']
-const fieldNames = ['name', 'remark', 'config_path', 'enabled', 'pinned']
+const fieldNames = ['name', 'remark', 'cron', 'config_path', 'enabled', 'pinned']
+const legacyFieldNames = ['name', 'remark', 'config_path', 'enabled', 'pinned']
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const encoder = new TextEncoder()
 const utf8Length = (value: string): number => encoder.encode(value).byteLength
@@ -46,6 +47,14 @@ export function draftKey(instanceId: string, subject: string, target: string): s
 function validFields(value: unknown): value is TaskDraftFields {
   if (!isObject(value) || Object.keys(value).length !== fieldNames.length || !Object.keys(value).every(key => fieldNames.includes(key))) return false
   if (!boundedText(value.name, 200) || !boundedText(value.remark, 2000)) return false
+  if (!boundedText(value.cron, 300)) return false
+  if (!(value.config_path === null || boundedText(value.config_path, 1000))) return false
+  return typeof value.enabled === 'boolean' && typeof value.pinned === 'boolean'
+}
+
+function validLegacyFields(value: unknown): value is Omit<TaskDraftFields, 'cron'> {
+  if (!isObject(value) || Object.keys(value).length !== legacyFieldNames.length || !Object.keys(value).every(key => legacyFieldNames.includes(key))) return false
+  if (!boundedText(value.name, 200) || !boundedText(value.remark, 2000)) return false
   if (!(value.config_path === null || boundedText(value.config_path, 1000))) return false
   return typeof value.enabled === 'boolean' && typeof value.pinned === 'boolean'
 }
@@ -57,6 +66,18 @@ function validate(value: unknown, target: string): value is TaskDraft {
   return typeof value.updated_at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.updated_at) && Number.isFinite(Date.parse(value.updated_at))
 }
 
+function readStored(value: unknown, target: string): TaskDraft | null {
+  if (!isObject(value) || Object.keys(value).length !== fields.length || !Object.keys(value).every(key => fields.includes(key))) return null
+  if (value.schema !== draftSchema || value.target !== target) return null
+  if (target === 'new' ? value.task_id !== null || value.source_revision !== null : value.task_id !== target || !Number.isSafeInteger(value.source_revision) || Number(value.source_revision) < 1) return null
+  if (typeof value.updated_at !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.updated_at) || !Number.isFinite(Date.parse(value.updated_at))) return null
+  if (value.revision === draftRevision && validFields(value.fields)) return { ...value, fields: { ...value.fields } } as TaskDraft
+  if (value.revision === 1 && validLegacyFields(value.fields)) {
+    return { ...value, revision: draftRevision, fields: { ...value.fields, cron: '' } } as TaskDraft
+  }
+  return null
+}
+
 export function readTaskDraft(instanceId: string, subject: string, target: string): TaskDraft | null {
   const storageKey = draftKey(instanceId, subject, target)
   let raw: string | null
@@ -65,18 +86,19 @@ export function readTaskDraft(instanceId: string, subject: string, target: strin
   if (new TextEncoder().encode(raw).byteLength > maxDraftBytes) throw new TaskDraftError('corrupt')
   let value: unknown
   try { value = JSON.parse(raw) } catch { throw new TaskDraftError('corrupt') }
-  if (!validate(value, target)) throw new TaskDraftError('corrupt')
-  return { ...value, fields: { ...value.fields } }
+  const stored = readStored(value, target)
+  if (!stored) throw new TaskDraftError('corrupt')
+  return stored
 }
 
-function selectedFields(value: { name: string; remark: string; config_path: string | null; enabled: boolean; pinned: boolean }): TaskDraftFields {
+function selectedFields(value: TaskDraftFields): TaskDraftFields {
   // Explicit allowlist: command, env, tokens and full request bodies never enter storage.
-  const result: unknown = { name: value.name, remark: value.remark, config_path: value.config_path, enabled: value.enabled, pinned: value.pinned }
+  const result: unknown = { name: value.name, remark: value.remark, cron: value.cron, config_path: value.config_path, enabled: value.enabled, pinned: value.pinned }
   if (!validFields(result)) throw new TaskDraftError('invalid')
   return { ...result }
 }
 
-export function createTaskDraft(target: string, source: Task | null, value: { name: string; remark: string; config_path: string | null; enabled: boolean; pinned: boolean }): TaskDraft {
+export function createTaskDraft(target: string, source: Task | null, value: TaskDraftFields): TaskDraft {
   if (!validTarget(target)) throw new TaskDraftError('scope')
   // Editing drafts require a loaded server task; a new-task draft never claims a task identity.
   if (target !== 'new' && (!source || source.id !== target)) throw new TaskDraftError('scope')
@@ -119,7 +141,7 @@ export function listTaskDrafts(instanceId: string, subject: string): TaskDraft[]
   return result.sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 }
 
-export function hasChanged(source: Task, draft: { name: string; remark: string; config_path: string | null; enabled: boolean; pinned: boolean }): boolean {
+export function hasChanged(source: Task, draft: TaskDraftFields): boolean {
   if (!isTask(source)) return false
-  return source.name !== draft.name || source.remark !== draft.remark || source.config_path !== draft.config_path || source.enabled !== draft.enabled || source.pinned !== draft.pinned
+  return source.name !== draft.name || source.remark !== draft.remark || source.cron !== draft.cron || source.config_path !== draft.config_path || source.enabled !== draft.enabled || source.pinned !== draft.pinned
 }

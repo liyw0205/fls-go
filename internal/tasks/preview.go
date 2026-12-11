@@ -214,6 +214,9 @@ func (s *Service) preview(ctx context.Context, tx *sql.Tx, request operations.Pr
 		item.Name = task.Name
 		switch request.Kind {
 		case "tasks.update":
+			if task.Cron != "" && !task.Enabled && input.Enabled != nil && *input.Enabled {
+				return operations.PreviewDetails{}, ErrUnsupported
+			}
 			effects["task"] = previewInputEffects(input, &task, false)
 			if err := s.refs(ctx, tx, input); err != nil {
 				return operations.PreviewDetails{}, err
@@ -222,13 +225,17 @@ func (s *Service) preview(ctx context.Context, tx *sql.Tx, request operations.Pr
 			if err := s.deletable(ctx, tx, id); err != nil {
 				return operations.PreviewDetails{}, err
 			}
-		case "tasks.copy", "tasks.enabled":
+		case "tasks.copy":
+			effects["source"] = task
+			effects["environment"] = map[string]any{"mode": "copied_and_reencrypted", "keys": sortedEnvKeys(task.EnvSet), "count": len(task.EnvSet)}
+		case "tasks.enabled":
 			if task.Cron != "" {
-				return operations.PreviewDetails{}, ErrUnsupported
-			}
-			if request.Kind == "tasks.copy" {
-				effects["source"] = task
-				effects["environment"] = map[string]any{"mode": "copied_and_reencrypted", "keys": sortedEnvKeys(task.EnvSet), "count": len(task.EnvSet)}
+				var flags struct {
+					Enabled *bool `json:"enabled"`
+				}
+				if previewOptions(request.Options, &flags) != nil || flags.Enabled == nil || *flags.Enabled && !task.Enabled {
+					return operations.PreviewDetails{}, ErrUnsupported
+				}
 			}
 		}
 	}
