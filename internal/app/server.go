@@ -18,6 +18,7 @@ import (
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
@@ -70,6 +71,34 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err = taskService.RegisterPreviews(true); err != nil {
 		return err
 	}
+	schedulerRuntime, err := scheduler.NewRuntime(func(ctx context.Context) ([]scheduler.Task, error) {
+		page, err := taskService.List(ctx, 1, 100, "", "", nil)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]scheduler.Task, 0, page.Total)
+		appendPage := func(tasks []tasks.Task) {
+			for _, task := range tasks {
+				items = append(items, scheduler.Task{ID: task.ID, Name: task.Name, Cron: task.Cron, Enabled: task.Enabled})
+			}
+		}
+		appendPage(page.Items)
+		for page.Page*page.PageSize < page.Total {
+			page.Page++
+			next, listErr := taskService.List(ctx, page.Page, page.PageSize, "", "", nil)
+			if listErr != nil {
+				return nil, listErr
+			}
+			appendPage(next.Items)
+		}
+		return items, nil
+	}, time.Local, 0)
+	if err != nil {
+		return err
+	}
+	if err := schedulerRuntime.Start(ctx, time.Minute); err != nil {
+		return err
+	}
 	if err := jobService.Recover(ctx); err != nil {
 		return err
 	}
@@ -96,7 +125,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		jobService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Jobs: jobService, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Tasks: taskService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

@@ -14,6 +14,7 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
 	"github.com/go-chi/chi/v5"
@@ -22,6 +23,7 @@ import (
 type Services struct {
 	Tasks      *tasks.Service
 	Jobs       *jobs.Service
+	Scheduler  *scheduler.Runtime
 	Video      *video.Service
 	Onboarding *onboarding.Service
 }

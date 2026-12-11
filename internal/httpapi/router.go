@@ -43,6 +43,9 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerVideo(router, services[0].Video)
 	}
 	registerOperations(router, operationService, jobService)
+	if len(services) > 0 {
+		registerScheduler(router, services[0].Scheduler)
+	}
 	health := Health{Info: buildinfo.Current(), InstanceID: instanceID, StartedAt: started.UTC().Format(time.RFC3339Nano), Status: "ok"}
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

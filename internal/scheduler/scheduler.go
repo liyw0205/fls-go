@@ -20,11 +20,11 @@ type Task struct {
 }
 
 type Entry struct {
-	TaskID      string
-	TaskName    string
-	Cron        string
-	NextVirtual time.Time
-	NextReal    time.Time
+	TaskID      string    `json:"task_id"`
+	TaskName    string    `json:"task_name"`
+	Cron        string    `json:"cron"`
+	NextVirtual time.Time `json:"next_virtual"`
+	NextReal    time.Time `json:"next_real"`
 }
 
 type Plan struct {
@@ -34,10 +34,10 @@ type Plan struct {
 }
 
 type Failure struct {
-	TaskID   string
-	TaskName string
-	Code     string
-	Error    string
+	TaskID   string `json:"task_id,omitempty"`
+	TaskName string `json:"task_name,omitempty"`
+	Code     string `json:"code"`
+	Error    string `json:"error"`
 }
 
 type PlanError struct {

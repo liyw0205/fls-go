@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"fls-go/internal/buildinfo"
+	"fls-go/internal/scheduler"
+	"github.com/go-chi/chi/v5"
 )
 
 func TestHealthAndEmbeddedAssets(t *testing.T) {
@@ -73,5 +76,24 @@ func TestRealHTTP(t *testing.T) {
 	data, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != 200 || !strings.Contains(string(data), "isolation") {
 		t.Fatalf("real HTTP: %s %v", data, err)
+	}
+}
+
+func TestSchedulerStatusExposesActivePlanAndDiagnostics(t *testing.T) {
+	service, err := scheduler.NewRuntime(func(context.Context) ([]scheduler.Task, error) {
+		return []scheduler.Task{{ID: "task_00000000000000000000000000000001", Name: "morning", Cron: "0 8 * * *", Enabled: true}}, nil
+	}, time.UTC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	registerScheduler(router, service)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/scheduler", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"ready"`) || !strings.Contains(response.Body.String(), `"scheduled_count":1`) {
+		t.Fatalf("scheduler status: %d %s", response.Code, response.Body.String())
 	}
 }
