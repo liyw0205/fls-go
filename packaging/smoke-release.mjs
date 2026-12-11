@@ -96,18 +96,21 @@ async function authenticationSmoke(url,dataDir,schemaMax) {
     const initial=await request('/api/v1/onboarding',{headers:{Cookie:cookie}});assert.equal(initial.status,200);
     let onboarding=(await initial.json()).data;
     if(onboarding.next_step==='') {
-      assert.equal(onboarding.complete,true);
-      assert.equal(onboarding.notification.status,'not_required');assert.equal(onboarding.bots.status,'not_required');
+      assert.equal(onboarding.complete,true);assert.equal(onboarding.next_step,'');
+      for(const step of ['notification','bots']) {
+        assert.ok(['not_required','skipped'].includes(onboarding[step].status));
+        assert.equal(onboarding[step].configuration_available,false);
+      }
     } else {
-    assert.equal(onboarding.revision,1);assert.equal(onboarding.next_step,'notification');
-    assert.equal(onboarding.notification.configuration_available,false);assert.equal(onboarding.bots.configuration_available,false);
-    for(const [index,step] of ['notification','bots'].entries()) {
-      const requestId=(index+1).toString(16).padStart(32,'0');const key=(index+101).toString(16).padStart(32,'0');
-      const result=await request('/api/v1/onboarding',{method:'PUT',headers:{'Content-Type':'application/json',Origin:url,Cookie:cookie,'X-CSRF-Token':data.session.csrf_token,'X-Request-ID':requestId,'Idempotency-Key':key},body:JSON.stringify({step,action:'skip',revision:onboarding.revision})});
-      assert.equal(result.status,200);const receipt=(await result.json()).data;assert.equal(receipt.state,'succeeded');onboarding=receipt.result.onboarding;assert.equal(onboarding.revision,index+2);
-      const original=await request('/api/v1/operations/by-request/'+requestId,{headers:{Cookie:cookie}});assert.equal(original.status,200);assert.equal((await original.json()).data.id,receipt.id);
-    }
-    assert.equal(onboarding.complete,true);assert.equal(onboarding.next_step,'');
+      assert.equal(onboarding.revision,1);assert.equal(onboarding.next_step,'notification');
+      assert.equal(onboarding.notification.configuration_available,false);assert.equal(onboarding.bots.configuration_available,false);
+      for(const [index,step] of ['notification','bots'].entries()) {
+        const requestId=(index+1).toString(16).padStart(32,'0');const key=(index+101).toString(16).padStart(32,'0');
+        const result=await request('/api/v1/onboarding',{method:'PUT',headers:{'Content-Type':'application/json',Origin:url,Cookie:cookie,'X-CSRF-Token':data.session.csrf_token,'X-Request-ID':requestId,'Idempotency-Key':key},body:JSON.stringify({step,action:'skip',revision:onboarding.revision})});
+        assert.equal(result.status,200);const receipt=(await result.json()).data;assert.equal(receipt.state,'succeeded');onboarding=receipt.result.onboarding;assert.equal(onboarding.revision,index+2);
+        const original=await request('/api/v1/operations/by-request/'+requestId,{headers:{Cookie:cookie}});assert.equal(original.status,200);assert.equal((await original.json()).data.id,receipt.id);
+      }
+      assert.equal(onboarding.complete,true);assert.equal(onboarding.next_step,'');
     }
   }
   assert.equal((await post('/api/v1/auth/logout',{}, {Cookie:cookie})).status,403);
