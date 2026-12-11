@@ -39,7 +39,10 @@ test('first run skips notification and bots, then lands on the panel', async ({ 
   await expect(page.getByText('跳过不等于已经连接或验证过任何机器人。')).toBeVisible()
   await expect.poll(() => noOverflow(page)).toBe(true)
   await page.goto('/tasks')
-  await expect(page).toHaveURL(/\/onboarding\?return=%2Ftasks$/)
+  await expect.poll(() => {
+    const url = new URL(page.url())
+    return { pathname: url.pathname, returnTo: url.searchParams.get('return') }
+  }).toEqual({ pathname: '/onboarding', returnTo: '/tasks' })
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('机器人接入')
 
   await page.setViewportSize({ width: 1280, height: 800 })
