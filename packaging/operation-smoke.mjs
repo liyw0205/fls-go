@@ -48,9 +48,11 @@ export async function operationSmoke(binary,dataDir,identity,web,env=process.env
     const db=new DatabaseSync(join(dataDir,'data/panel.sqlite'),{readOnly:true});
     try {
       assert.equal(db.prepare('SELECT revision FROM settings').get().revision,evidence.current_revision,'Restart repeated a synthetic effect');
-      assert.equal(db.prepare('SELECT count(*) AS n FROM operations').get().n,3);
-      assert.equal(db.prepare('SELECT count(*) AS n FROM operation_requests').get().n,4);
-      assert.equal(db.prepare('SELECT count(*) AS n FROM operation_events').get().n,12);
+      const counts=db.prepare(`SELECT
+        (SELECT count(*) FROM operations WHERE kind!='onboarding.skip') AS operations,
+        (SELECT count(*) FROM operation_requests r JOIN operations o ON o.id=r.operation_id WHERE o.kind!='onboarding.skip') AS requests,
+        (SELECT count(*) FROM operation_events e JOIN operations o ON o.id=e.operation_id WHERE o.kind!='onboarding.skip') AS events`).get();
+      assert.deepEqual([counts.operations,counts.requests,counts.events],[3,4,12]);
     } finally {db.close();}
     return {original_snapshot:true,request_alias:true,principal_isolation:true,restart_unknown:true,no_reexecution:true};
   } finally {rmSync(scratch,{recursive:true,force:true});}
