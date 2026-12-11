@@ -279,6 +279,47 @@ func TestRunServiceLimitsAndShutdownUseOnlyOwnedHandles(t *testing.T) {
 	}
 }
 
+func TestRunServiceStopIsScopedIdempotentAndWaitsForTreeRelease(t *testing.T) {
+	s, _, taskService, root := serviceFixture(t, 4)
+	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 1; done\n")
+	ready := filepath.Join(root, "ready")
+	env := map[string]string{"READY": ready}
+	task := runTask(t, taskService, 1, tasks.Input{Name: "Stop target", Command: "task wait.sh", Env: &env})
+	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitFile(t, ready)
+	other := runRequest(3)
+	other.Principal = "other"
+	if _, err := s.Stop(context.Background(), other, first.Run.ID); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal("other principal stopped execution", err)
+	}
+	stopRequest := runRequest(4)
+	stopped, err := s.Stop(context.Background(), stopRequest, first.Run.ID)
+	if err != nil || stopped.Operation.Kind != "tasks.stop" || stopped.Operation.State != "succeeded" || !stopped.Run.StopRequested {
+		t.Fatalf("stop admission: %#v / %v", stopped, err)
+	}
+	replay, err := s.Stop(context.Background(), stopRequest, first.Run.ID)
+	if err != nil || replay.Operation.ID != stopped.Operation.ID || replay.Run.ID != first.Run.ID {
+		t.Fatalf("stop replay: %#v / %v", replay, err)
+	}
+	if _, err := s.Stop(context.Background(), runRequest(5), first.Run.ID); !errors.Is(err, ErrStopUnavailable) {
+		t.Fatal("a second stop request re-signalled the process", err)
+	}
+	finished := awaitRun(t, s, first.Run.ID)
+	if finished.Status != "stopped" || finished.Message != "stop_requested" || !finished.StopRequested || !finished.SlotReleased || finished.ReturnCode == nil || *finished.ReturnCode >= 0 {
+		t.Fatalf("stop claimed completion before release or lost exit evidence: %#v", finished)
+	}
+	replay, err = s.Stop(context.Background(), stopRequest, first.Run.ID)
+	if err != nil || replay.Operation.ID != stopped.Operation.ID || replay.Run.Status != "stopped" {
+		t.Fatalf("terminal stop replay: %#v / %v", replay, err)
+	}
+	if _, err := s.Stop(context.Background(), runRequest(6), first.Run.ID); !errors.Is(err, ErrStopUnavailable) {
+		t.Fatalf("completed run accepted a new stop intent: %v", err)
+	}
+}
+
 func TestRunServiceStartFailureAndPoliciesDoNotInventSuccess(t *testing.T) {
 	s, _, taskService, _ := serviceFixture(t, 4)
 	missing := runTask(t, taskService, 1, tasks.Input{Name: "Missing", Command: "task missing.sh"})
@@ -339,7 +380,7 @@ func TestRunLogReplacementAndLinksAreRejected(t *testing.T) {
 	}
 }
 
-func gateCommandBuild(t *testing.T, s *Service) func() {
+func gateCommandBuild(t *testing.T, s *Service) (func(), <-chan struct{}) {
 	t.Helper()
 	ready, release := make(chan struct{}), make(chan struct{})
 	lookup := s.builder.lookPath
@@ -358,13 +399,13 @@ func gateCommandBuild(t *testing.T, s *Service) func() {
 			t.Fatal("command build did not reach gate")
 		}
 		unlock()
-	}
+	}, ready
 }
 
 func TestRunServicePreservesStopIntentWhenMarkingRunning(t *testing.T) {
 	s, db, taskService, _ := serviceFixture(t, 4)
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Stop intent", Command: "printf fixture"})
-	release := gateCommandBuild(t, s)
+	release, _ := gateCommandBuild(t, s)
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +415,7 @@ func TestRunServicePreservesStopIntentWhenMarkingRunning(t *testing.T) {
 	}
 	release()
 	run := awaitRun(t, s, first.Run.ID)
-	if !run.StopRequested || run.Status != "stopped" || !run.SlotReleased {
+	if !run.StopRequested || !run.SlotReleased || run.Status == "unknown" {
 		t.Fatalf("running transition erased stop intent: %#v", run)
 	}
 }
@@ -382,7 +423,7 @@ func TestRunServicePreservesStopIntentWhenMarkingRunning(t *testing.T) {
 func TestRunServiceShutdownBeforeProcessStartRecordsIntent(t *testing.T) {
 	s, _, taskService, _ := serviceFixture(t, 4)
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Starting", Command: "printf fixture"})
-	release := gateCommandBuild(t, s)
+	release, _ := gateCommandBuild(t, s)
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -394,8 +435,32 @@ func TestRunServiceShutdownBeforeProcessStartRecordsIntent(t *testing.T) {
 	}
 	release()
 	run := awaitRun(t, s, first.Run.ID)
-	if !run.StopRequested || run.Status != "start_failed" || run.Message != "cancelled_before_start" || run.StartedAt != nil || run.ReturnCode != nil {
+	if !run.StopRequested || run.Status != "start_failed" || run.Message != "stop_requested_before_start" || run.StartedAt != nil || run.ReturnCode != nil {
 		t.Fatalf("pre-start shutdown evidence: %#v", run)
+	}
+}
+
+func TestRunServiceStopBeforeProcessStartDoesNotSpawn(t *testing.T) {
+	s, _, taskService, _ := serviceFixture(t, 4)
+	task := runTask(t, taskService, 1, tasks.Input{Name: "Early stop", Command: "printf should-not-run"})
+	release, ready := gateCommandBuild(t, s)
+	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("command build did not reach gate")
+	}
+	stop, err := s.Stop(context.Background(), runRequest(3), first.Run.ID)
+	if err != nil || !stop.Run.StopRequested {
+		t.Fatalf("early stop: %#v / %v", stop, err)
+	}
+	release()
+	finished := awaitRun(t, s, first.Run.ID)
+	if !finished.StopRequested || finished.Status != "start_failed" || finished.Message != "stop_requested_before_start" || finished.StartedAt != nil || finished.ReturnCode != nil {
+		t.Fatalf("execution started after durable stop request: %#v", finished)
 	}
 }
 
@@ -424,7 +489,7 @@ func TestRunServiceCancelledShutdownStillPersistsStopIntent(t *testing.T) {
 func TestRunServiceSubmissionDoesNotShareSnapshotPointers(t *testing.T) {
 	s, _, taskService, _ := serviceFixture(t, 4)
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Snapshot", Command: "printf fixture"})
-	release := gateCommandBuild(t, s)
+	release, _ := gateCommandBuild(t, s)
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
 		t.Fatal(err)

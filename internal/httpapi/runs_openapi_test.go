@@ -47,7 +47,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	walk(document)
 	paths := document["paths"].(map[string]any)
-	want := map[string]string{"/tasks/{id}/runs": "post", "/runs/{id}": "get", "/logs/{id}/download": "get"}
+	want := map[string]string{"/tasks/{id}/runs": "post", "/runs/{id}": "get", "/runs/{id}/stop": "post", "/logs/{id}/download": "get"}
 	if len(paths) != len(want) {
 		t.Fatal("execution route drift")
 	}
@@ -68,7 +68,11 @@ func TestRunOpenAPIContract(t *testing.T) {
 		ids[id] = true
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	for name, value := range map[string]any{"Run": runner.Run{}, "Submission": runner.Submission{}, "Operation": operations.Receipt{}} {
+	for name, value := range map[string]any{
+		"Run": runner.Run{}, "Submission": runner.Submission{}, "StopSubmission": runner.StopSubmission{}, "Operation": operations.Receipt{},
+		"RunResult":  map[string]any{"run_id": "run_00000000000000000000000000000000", "run": runner.Run{}},
+		"StopResult": map[string]any{"run_id": "run_00000000000000000000000000000000", "stop_requested": true},
+	} {
 		data, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -87,5 +91,25 @@ func TestRunOpenAPIContract(t *testing.T) {
 				t.Fatal("undocumented execution field", name, field)
 			}
 		}
+	}
+	operationProperties := schemas["Operation"].(map[string]any)["properties"].(map[string]any)
+	resultSchema := operationProperties["result"].(map[string]any)
+	variants, ok := resultSchema["anyOf"].([]any)
+	if !ok || len(variants) != 3 {
+		t.Fatal("operation result must describe both run kinds and null")
+	}
+	refs := map[string]bool{}
+	allowsEmpty := false
+	for _, variant := range variants {
+		shape := variant.(map[string]any)
+		if ref, ok := shape["$ref"].(string); ok {
+			refs[ref] = true
+		}
+		if shape["type"] == "object" && shape["additionalProperties"] == false && shape["maxProperties"] == float64(0) {
+			allowsEmpty = true
+		}
+	}
+	if !refs["#/components/schemas/RunResult"] || !refs["#/components/schemas/StopResult"] || !allowsEmpty {
+		t.Fatal("operation result variants drifted")
 	}
 }

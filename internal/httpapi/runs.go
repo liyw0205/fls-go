@@ -52,6 +52,26 @@ func registerRuns(router chi.Router, service *runner.Service) {
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": run})
 	})
+	router.Post("/api/v1/runs/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if r.URL.RawQuery != "" {
+			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		var input struct{}
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		result, err := service.Stop(r.Context(), request, chi.URLParam(r, "id"))
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "request_id": request.RequestID, "data": result})
+	})
 	router.Get("/api/v1/logs/{id}/download", func(w http.ResponseWriter, r *http.Request) {
 		session, ok := r.Context().Value(sessionKey{}).(auth.Session)
 		if !ok {

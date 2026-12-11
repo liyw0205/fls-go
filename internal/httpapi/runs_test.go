@@ -148,3 +148,79 @@ func TestRunHTTPRealExecutionReplayAndDownload(t *testing.T) {
 	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/runs/"+first.Data.Run.ID+"?unexpected=1", "", map[string]string{"Authorization": "Bearer " + token})
 	assertAuthCode(t, response, 400, "invalid_request")
 }
+
+func TestRunHTTPStopUsesIdempotentOwnedProcessHandle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process fixture")
+	}
+	handler, service := runsRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	response := authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/tasks", `{"name":"Stop API","command":"while :; do sleep 1; done"}`, writeHeaders(token, 101))
+	assertAuthCode(t, response, 201, "")
+	_, task := receiptTask(t, response.Body.Bytes())
+	path := "http://example.test/api/v1/tasks/" + task.ID + "/runs"
+	response = authRequest(t, handler, http.MethodPost, path, `{"revision":1}`, writeHeaders(token, 102))
+	assertAuthCode(t, response, 202, "")
+	var submitted struct {
+		Data runner.Submission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if run, err := service.Get(context.Background(), "admin", submitted.Data.Run.ID); err != nil {
+			t.Fatal(err)
+		} else if run.Status == "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run did not enter running state")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stopPath := "http://example.test/api/v1/runs/" + submitted.Data.Run.ID + "/stop"
+	response = authRequest(t, handler, http.MethodPost, stopPath, `{}`, writeHeaders(token, 103))
+	assertAuthCode(t, response, 202, "")
+	var first struct {
+		Data runner.StopSubmission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &first); err != nil || first.Data.Operation.State != "succeeded" || !first.Data.Run.StopRequested {
+		t.Fatal("stop request not durably accepted", response.Body, err)
+	}
+	var stopResult struct {
+		RunID         string `json:"run_id"`
+		StopRequested bool   `json:"stop_requested"`
+	}
+	if err := json.Unmarshal(first.Data.Operation.Result, &stopResult); err != nil || stopResult.RunID != submitted.Data.Run.ID || !stopResult.StopRequested {
+		t.Fatal("stop operation result drifted", string(first.Data.Operation.Result), err)
+	}
+	response = authRequest(t, handler, http.MethodPost, stopPath, `{}`, writeHeaders(token, 103))
+	assertAuthCode(t, response, 202, "")
+	var replay struct {
+		Data runner.StopSubmission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &replay); err != nil || replay.Data.Operation.ID != first.Data.Operation.ID {
+		t.Fatal("stop replay differed", response.Body, err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/runs/"+submitted.Data.Run.ID, "", map[string]string{"Authorization": "Bearer " + token})
+		var payload struct {
+			Data runner.Run `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Data.SlotReleased {
+			if payload.Data.Status != "stopped" || payload.Data.ReturnCode == nil || *payload.Data.ReturnCode >= 0 {
+				t.Fatal("stop completed without process release evidence", payload.Data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stopped process did not release its slot", response.Body)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

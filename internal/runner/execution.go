@@ -104,6 +104,15 @@ func (e *Execution) PID() int {
 	return e.process.PID()
 }
 
+func (e *Execution) completed() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Execution) StartedAt() *time.Time {
 	if e.startedAt == nil {
 		return nil

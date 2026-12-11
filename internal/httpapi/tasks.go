@@ -88,6 +88,8 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "unsupported_operation", "Task execution policy is not available")
 	case errors.Is(err, runner.ErrLog):
 		apiError(w, 409, "log_unavailable", "Execution log identity is unavailable or changed")
+	case errors.Is(err, runner.ErrStopUnavailable):
+		apiError(w, 409, "execution_unavailable", "Execution has no active process handle to stop")
 	case errors.Is(err, tasks.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid task input or reference")
 	case errors.Is(err, tasks.ErrStale):

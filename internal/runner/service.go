@@ -41,6 +41,8 @@ type activeRun struct {
 	execution                       *Execution
 	released                        bool
 	stopRequested                   bool
+	stopSignalSent                  bool
+	stopReason                      string
 }
 
 func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
@@ -263,6 +265,75 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	s.wg.Add(1)
 	go s.execute(active)
 	return Submission{Operation: receipt, Run: run}, nil
+}
+
+// Stop persists an idempotent stop request for one live Run before signalling
+// only the process handle owned by this service instance.
+func (s *Service) Stop(ctx context.Context, request operations.Request, id string) (StopSubmission, error) {
+	if !validResource(id) {
+		return StopSubmission{}, ErrInvalid
+	}
+	options, _ := json.Marshal(map[string]string{"run_id": id})
+	request.Intent = operations.Intent{Kind: "tasks.stop", ResourceType: "run", ResourceID: id, Options: options}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.closing {
+		return StopSubmission{}, ErrClosed
+	}
+	tx, err := s.database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	defer tx.Rollback()
+	current, err := s.loadRun(ctx, tx, request.Principal, id)
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	claim, err := s.ops.ClaimTx(ctx, tx, request)
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	if !claim.Owner {
+		if claim.Receipt.Kind != "tasks.stop" || claim.Receipt.ResourceType != "run" || claim.Receipt.ResourceID == nil || *claim.Receipt.ResourceID != id {
+			return StopSubmission{}, operations.ErrConflict
+		}
+		return StopSubmission{Operation: claim.Receipt, Run: current}, tx.Commit()
+	}
+	active := s.active[id]
+	if active == nil || active.stopRequested || current.SlotReleased || current.Status == "unknown" {
+		return StopSubmission{}, ErrStopUnavailable
+	}
+	if active.execution != nil {
+		if active.execution.completed() {
+			return StopSubmission{}, ErrStopUnavailable
+		}
+	}
+	update, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1 WHERE id=? AND slot_released=0 AND stop_requested=0", id)
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	if count, err := update.RowsAffected(); err != nil || count != 1 {
+		return StopSubmission{}, ErrStopUnavailable
+	}
+	current.StopRequested = true
+	receipt, err := s.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "running", Phase: "request"})
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	result, _ := json.Marshal(map[string]any{"run_id": id, "stop_requested": true})
+	receipt, err = s.ops.AdvanceTx(ctx, tx, request.Principal, receipt.ID, receipt.Version, operations.Change{State: "succeeded", Phase: "complete", Result: result})
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return StopSubmission{}, err
+	}
+	active.stopRequested = true
+	active.stopReason = "stop_requested"
+	if active.execution != nil {
+		active.stopSignalSent = active.execution.Terminate() == nil
+	}
+	return StopSubmission{Operation: receipt, Run: current}, nil
 }
 
 func runResult(run Run) json.RawMessage {

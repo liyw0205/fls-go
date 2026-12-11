@@ -3,7 +3,7 @@
   "info": {
     "title": "fls-go Manual Execution API",
     "version": "1.0.0",
-    "description": "Implemented manual execution subset, schema12. No Cron dispatch, user stop, timeout, waiting queue, retry, delay, proxy, ordinary notification, unknown-run reconciliation or log cursor API. Tasks using unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET routes and POST admission reject query parameters. On an uncertain POST response, query the original operation by request ID, never issue a new key automatically. Published packages have the capabilities of their specific version."
+    "description": "Implemented manual execution subset, schema12. No Cron dispatch, timeout, waiting queue, retry, delay, proxy, ordinary notification, unknown-run reconciliation or log cursor API. Tasks using unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET routes and POST admission reject query parameters. On an uncertain POST response, query the original operation by request ID, never issue a new key automatically. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
@@ -32,6 +32,19 @@
         }
       }
     },
+    "/runs/{id}/stop": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}}],
+      "post": {
+        "operationId": "requestRunStop",
+        "description": "Persists an idempotent stop request and then signals only the still-owned process handle for this exact Run. A 202 means the stop request is durable, not that execution has exited; poll GET /runs/{id} until slot_released. An Operation succeeds when the stop intent is stored. The Run is marked stopped only when the platform confirms a stop signal outcome and the process tree and log are released. A second different stop intent is rejected. Completed, restart-unknown or unowned Runs cannot be stopped. The same intent/key replays its receipt without signalling again.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "maxProperties": 0}}}},
+        "responses": {
+          "202": {"description": "Durable stop intent and the current Run snapshot.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/StopSubmission"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/logs/{id}/download": {
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^log_[a-f0-9]{32}$"}}],
       "get": {
@@ -56,11 +69,14 @@
       "Origin": {"name": "Origin", "in": "header", "required": false, "description": "Cookie writes require the exact listener origin. Supplied Bearer origins must match.", "schema": {"type": "string", "format": "uri"}}
     },
     "responses": {
-      "Error": {"description": "Stable codes: 400 invalid_request/invalid_request_id, 401 unauthenticated/session_expired, 403 csrf_failed, 404 not_found, 409 stale_revision/resource_busy/unsupported_operation/idempotency_conflict/log_unavailable, 413 body_too_large, 429 execution_limit, 503 service_stopping/storage_busy/maintenance_required. execution_limit includes Retry-After: 5. Error message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}},
+      "Error": {"description": "Stable codes: 400 invalid_request/invalid_request_id, 401 unauthenticated/session_expired, 403 csrf_failed, 404 not_found, 409 stale_revision/resource_busy/execution_unavailable/unsupported_operation/idempotency_conflict/log_unavailable, 413 body_too_large, 429 execution_limit, 503 service_stopping/storage_busy/maintenance_required. execution_limit includes Retry-After: 5. Error message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}},
       "Log": {"description": "Verified log attachment. Script output is not redacted and may contain values printed by the script.", "headers": {"Content-Disposition": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"text/plain": {"schema": {"type": "string"}}}}
     },
     "schemas": {
       "Submission": {"type": "object", "additionalProperties": false, "required": ["operation", "run"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "run": {"$ref": "#/components/schemas/Run"}}},
+      "StopSubmission": {"type": "object", "additionalProperties": false, "required": ["operation", "run"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "run": {"$ref": "#/components/schemas/Run"}}},
+      "RunResult": {"type": "object", "additionalProperties": false, "required": ["run_id", "run"], "properties": {"run_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}, "run": {"$ref": "#/components/schemas/Run"}}},
+      "StopResult": {"type": "object", "additionalProperties": false, "required": ["run_id", "stop_requested"], "properties": {"run_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}, "stop_requested": {"const": true}}},
       "Run": {
         "type": "object",
         "additionalProperties": false,
@@ -92,14 +108,14 @@
         "properties": {
           "id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"},
           "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
-          "kind": {"const": "tasks.run"},
+          "kind": {"enum": ["tasks.run", "tasks.stop"]},
           "resource_type": {"const": "run"},
           "resource_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"},
           "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "state": {"enum": ["accepted", "running", "succeeded", "failed", "cancelled", "unknown"]},
           "code": {"type": "string"},
           "message": {"type": "string"},
-          "result": {"type": "object", "additionalProperties": false, "required": ["run_id", "run"], "properties": {"run_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}, "run": {"$ref": "#/components/schemas/Run"}}},
+          "result": {"anyOf": [{"$ref": "#/components/schemas/RunResult"}, {"$ref": "#/components/schemas/StopResult"}, {"type": "object", "additionalProperties": false, "maxProperties": 0}]},
           "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "created_at": {"type": "string", "format": "date-time"},
           "updated_at": {"type": "string", "format": "date-time"},

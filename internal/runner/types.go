@@ -8,13 +8,14 @@ import (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid run request")
-	ErrStale       = errors.New("task revision changed")
-	ErrBusy        = errors.New("task execution has not released its slot")
-	ErrLimit       = errors.New("execution concurrency limit reached")
-	ErrClosed      = errors.New("runner is not accepting work")
-	ErrUnsupported = errors.New("task execution policy is not available")
-	ErrLog         = errors.New("execution log identity is unavailable or changed")
+	ErrInvalid         = errors.New("invalid run request")
+	ErrStale           = errors.New("task revision changed")
+	ErrBusy            = errors.New("task execution has not released its slot")
+	ErrLimit           = errors.New("execution concurrency limit reached")
+	ErrClosed          = errors.New("runner is not accepting work")
+	ErrUnsupported     = errors.New("task execution policy is not available")
+	ErrLog             = errors.New("execution log identity is unavailable or changed")
+	ErrStopUnavailable = errors.New("execution has no owned process handle to stop")
 )
 
 type Run struct {
@@ -38,6 +39,11 @@ type Run struct {
 }
 
 type Submission struct {
+	Operation operations.Receipt `json:"operation"`
+	Run       Run                `json:"run"`
+}
+
+type StopSubmission struct {
 	Operation operations.Receipt `json:"operation"`
 	Run       Run                `json:"run"`
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"fls-go/internal/operations"
@@ -51,9 +52,13 @@ func (s *Service) execute(active *activeRun) {
 		return
 	}
 	s.mu.Lock()
-	if s.closing {
+	if s.closing || active.stopRequested {
 		s.mu.Unlock()
-		s.failBeforeStart(active, file, "cancelled_before_start")
+		code := "cancelled_before_start"
+		if active.stopRequested {
+			code = "stop_requested_before_start"
+		}
+		s.failBeforeStart(active, file, code)
 		return
 	}
 	execution := StartExecution(command, active.env, file)
@@ -179,8 +184,13 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if run.Status == "unknown" {
 		state = "unknown"
 	}
-	if run.StopRequested && run.SlotReleased && run.Status != "start_failed" {
-		run.Status, run.Message, state = "stopped", "service_shutdown", "cancelled"
+	stopped := active.stopSignalSent && run.SlotReleased && result.ReturnCode != nil && (runtime.GOOS == "windows" || *result.ReturnCode < 0)
+	if stopped && run.Status != "start_failed" {
+		reason := active.stopReason
+		if reason == "" {
+			reason = "service_shutdown"
+		}
+		run.Status, run.Message, state = "stopped", reason, "cancelled"
 	}
 	receipt, err := s.ops.GetTx(ctx, tx, active.principal, active.operationID)
 	if err != nil {
@@ -237,23 +247,24 @@ func (s *Service) Close(ctx context.Context) error {
 		s.closing = true
 		go func() { s.wg.Wait(); close(s.done) }()
 	}
-	var executions []*Execution
 	var ids []string
+	var stopErr error
 	for _, active := range s.active {
 		active.stopRequested = true
+		if active.stopReason == "" {
+			active.stopReason = "service_shutdown"
+		}
 		ids = append(ids, active.run.ID)
 		if active.execution != nil {
-			executions = append(executions, active.execution)
+			err := active.execution.Terminate()
+			active.stopSignalSent = active.stopSignalSent || err == nil
+			stopErr = errors.Join(stopErr, err)
 		}
 	}
 	s.mu.Unlock()
 	// Claim IDs include workers not yet marked running. If this write fails,
 	// completion still persists the in-memory intent with the final evidence.
 	flagErr := s.flagShutdown(ctx, ids)
-	var stopErr error
-	for _, execution := range executions {
-		stopErr = errors.Join(stopErr, execution.Terminate())
-	}
 	select {
 	case <-s.done:
 		s.mu.Lock()
