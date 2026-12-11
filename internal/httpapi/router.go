@@ -44,7 +44,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	}
 	registerOperations(router, operationService, jobService)
 	if len(services) > 0 {
-		registerScheduler(router, services[0].Scheduler)
+		registerScheduler(router, services[0].Scheduler, services[0].Jobs)
 	}
 	health := Health{Info: buildinfo.Current(), InstanceID: instanceID, StartedAt: started.UTC().Format(time.RFC3339Nano), Status: "ok"}
 	healthHandler := func(w http.ResponseWriter, r *http.Request) {

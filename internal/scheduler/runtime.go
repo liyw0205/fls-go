@@ -2,7 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"sort"
 	"sync"
 	"time"
 )
@@ -15,12 +18,15 @@ type Runtime struct {
 	source       Source
 	loc          *time.Location
 	panelOffset  time.Duration
+	reloadMu     sync.Mutex
 	mu           sync.RWMutex
 	state        string
 	plan         Plan
 	failures     []Failure
 	revision     uint64
+	fingerprint  [32]byte
 	lastReloadAt time.Time
+	done         chan struct{}
 }
 
 type Snapshot struct {
@@ -33,6 +39,9 @@ type Snapshot struct {
 	Failures       []Failure `json:"failures"`
 }
 
+var ErrStaleRevision = errors.New("scheduler plan revision changed")
+var ErrAlreadyStarted = errors.New("scheduler runtime already started")
+
 func NewRuntime(source Source, loc *time.Location, panelOffset time.Duration) (*Runtime, error) {
 	if source == nil || loc == nil {
 		return nil, errors.New("scheduler runtime requires a source and location")
@@ -44,9 +53,33 @@ func NewRuntime(source Source, loc *time.Location, panelOffset time.Duration) (*
 // only when every enabled scheduled task is valid. A failed reload leaves the
 // previous plan intact and records bounded diagnostics for the status API.
 func (r *Runtime) Reload(ctx context.Context) error {
+	return r.reload(ctx, nil)
+}
+
+// ReloadExpected applies a candidate only when the caller still observes the
+// active plan revision. It prevents a stale UI from overwriting a newer plan.
+func (r *Runtime) ReloadExpected(ctx context.Context, expected uint64) error {
+	return r.reload(ctx, &expected)
+}
+
+func (r *Runtime) reload(ctx context.Context, expected *uint64) error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	if expected != nil {
+		r.mu.RLock()
+		current := r.revision
+		r.mu.RUnlock()
+		if current != *expected {
+			return ErrStaleRevision
+		}
+	}
 	tasks, err := r.source(ctx)
 	if err != nil {
 		r.mu.Lock()
+		if expected != nil && r.revision != *expected {
+			r.mu.Unlock()
+			return ErrStaleRevision
+		}
 		r.state = "degraded"
 		r.failures = failuresOf(err)
 		r.lastReloadAt = time.Now().UTC()
@@ -54,9 +87,16 @@ func (r *Runtime) Reload(ctx context.Context) error {
 		return err
 	}
 	candidate, err := BuildPlan(tasks, time.Now(), r.loc, r.panelOffset)
+	fingerprint, fingerprintErr := taskFingerprint(tasks)
+	if err == nil && fingerprintErr != nil {
+		err = fingerprintErr
+	}
 	now := time.Now().UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if expected != nil && r.revision != *expected {
+		return ErrStaleRevision
+	}
 	r.lastReloadAt = now
 	if err != nil {
 		r.state = "degraded"
@@ -65,9 +105,22 @@ func (r *Runtime) Reload(ctx context.Context) error {
 	}
 	r.plan = clonePlan(candidate)
 	r.failures = []Failure{}
-	r.revision++
+	if r.revision == 0 || r.fingerprint != fingerprint {
+		r.revision++
+		r.fingerprint = fingerprint
+	}
 	r.state = "ready"
 	return nil
+}
+
+func taskFingerprint(tasks []Task) ([32]byte, error) {
+	ordered := append([]Task(nil), tasks...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	data, err := json.Marshal(ordered)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(data), nil
 }
 
 func failuresOf(err error) []Failure {
@@ -124,8 +177,17 @@ func (r *Runtime) Start(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
 		return errors.New("scheduler reload interval must be positive")
 	}
+	r.mu.Lock()
+	if r.done != nil {
+		r.mu.Unlock()
+		return ErrAlreadyStarted
+	}
+	done := make(chan struct{})
+	r.done = done
+	r.mu.Unlock()
 	_ = r.Reload(ctx)
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -138,4 +200,13 @@ func (r *Runtime) Start(ctx context.Context, interval time.Duration) error {
 		}
 	}()
 	return nil
+}
+
+func (r *Runtime) Wait() {
+	r.mu.RLock()
+	done := r.done
+	r.mu.RUnlock()
+	if done != nil {
+		<-done
+	}
 }

@@ -13,11 +13,12 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
 
-func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.Store, *jobs.Service) {
+func taskRouterTest(t *testing.T, handler jobs.Handler, schedulerRuntimes ...*scheduler.Runtime) (http.Handler, *store.Store, *jobs.Service) {
 	t.Helper()
 	root := t.TempDir()
 	db, err := store.Open(context.Background(), root)
@@ -47,6 +48,13 @@ func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.St
 	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {
 		t.Fatal(err)
 	}
+	var schedulerRuntime *scheduler.Runtime
+	if len(schedulerRuntimes) > 0 {
+		schedulerRuntime = schedulerRuntimes[0]
+		if schedulerRuntime == nil || jobService.Register("scheduler.reload", SchedulerReloadHandler(schedulerRuntime)) != nil {
+			t.Fatal("failed to register scheduler reload")
+		}
+	}
 	if err = taskService.RegisterPreviews(true); err != nil {
 		t.Fatal(err)
 	}
@@ -62,12 +70,44 @@ func taskRouterTest(t *testing.T, handler jobs.Handler) (http.Handler, *store.St
 		_ = jobService.Stop(ctx)
 		jobService.Wait()
 	})
-	return NewRouter("tasks-test", time.Now(), authentication, receipts, Services{Tasks: taskService, Jobs: jobService}), db, jobService
+	return NewRouter("tasks-test", time.Now(), authentication, receipts, Services{Tasks: taskService, Jobs: jobService, Scheduler: schedulerRuntime}), db, jobService
 }
 
 func writeHeaders(token string, n int) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + token, "X-Request-ID": fmt.Sprintf("%032x", n), "Idempotency-Key": fmt.Sprintf("%032x", n)}
 }
+
+func TestDecodeSchedulerReloadRevisionRequiresOneKnownValue(t *testing.T) {
+	tests := []struct {
+		name string
+		data string
+		want uint64
+		bad  bool
+	}{
+		{name: "revision zero", data: `{"expected_config_revision":0}`, want: 0},
+		{name: "revision", data: `{"expected_config_revision":7}`, want: 7},
+		{name: "missing", data: `{}`, bad: true},
+		{name: "null", data: `{"expected_config_revision":null}`, bad: true},
+		{name: "unknown field", data: `{"expected_config_revision":1,"extra":true}`, bad: true},
+		{name: "trailing value", data: `{"expected_config_revision":1}{}`, bad: true},
+		{name: "invalid JSON", data: `{"expected_config_revision":`, bad: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := decodeSchedulerReloadRevision([]byte(test.data))
+			if test.bad {
+				if err == nil {
+					t.Fatalf("accepted invalid input %q", test.data)
+				}
+				return
+			}
+			if err != nil || got != test.want {
+				t.Fatalf("decodeSchedulerReloadRevision(%q) = %d, %v; want %d", test.data, got, err, test.want)
+			}
+		})
+	}
+}
+
 func receiptTask(t *testing.T, data []byte) (operations.Receipt, tasks.Task) {
 	t.Helper()
 	var body struct {
@@ -136,6 +176,77 @@ func TestCookieTaskFormSavePreservesSecretsAndOriginalRevision(t *testing.T) {
 	receipt, saved := receiptTask(t, response.Body.Bytes())
 	if receipt.ID != original.ID || saved.Revision != 1 || saved.Name != "Cookie form" || !saved.Enabled {
 		t.Fatal("original save receipt must not become the latest task", response.Body.String())
+	}
+}
+
+func TestSchedulerReloadUsesAuthenticatedJobAndChecksPlanRevision(t *testing.T) {
+	runtime, err := scheduler.NewRuntime(func(context.Context) ([]scheduler.Task, error) {
+		return []scheduler.Task{{ID: "task_00000000000000000000000000000001", Cron: "0 8 * * *", Enabled: true}}, nil
+	}, time.UTC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	handler, _, jobService := taskRouterTest(t, nil, runtime)
+	_, token, session := apiLoginTest(t, handler, "bearer")
+	if _, err := operations.Digest(session.Subject, schedulerReloadIntent(1)); err != nil {
+		t.Fatalf("authenticated scheduler reload intent invalid for %q: %v", session.Subject, err)
+	}
+	response := authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/scheduler", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, http.StatusOK, "")
+	if !strings.Contains(response.Body.String(), `"revision":1`) || !strings.Contains(response.Body.String(), `"scheduled_count":1`) {
+		t.Fatal("scheduler status did not return active plan", response.Body.String())
+	}
+
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/scheduler/reload", `{}`, writeHeaders(token, 901))
+	assertAuthCode(t, response, http.StatusBadRequest, "invalid_request")
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/scheduler/reload", `{"expected_config_revision":1,"unexpected":true}`, writeHeaders(token, 904))
+	assertAuthCode(t, response, http.StatusBadRequest, "invalid_request")
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/scheduler/reload", `{"expected_config_revision":1}{}`, writeHeaders(token, 905))
+	assertAuthCode(t, response, http.StatusBadRequest, "invalid_request")
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/scheduler/reload", `{"expected_config_revision":1}`, writeHeaders(token, 902))
+	assertAuthCode(t, response, http.StatusAccepted, "")
+	var submitted struct {
+		Data jobs.Submission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var job jobs.Job
+	for time.Now().Before(deadline) {
+		job, err = jobService.Get(context.Background(), "admin", submitted.Data.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.Status == "succeeded" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if job.Status != "succeeded" || runtime.Snapshot().Revision != 1 {
+		t.Fatalf("reload job failed or changed unchanged config: job=%#v plan=%#v", job, runtime.Snapshot())
+	}
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/scheduler/reload", `{"expected_config_revision":0}`, writeHeaders(token, 903))
+	assertAuthCode(t, response, http.StatusAccepted, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		job, err = jobService.Get(context.Background(), "admin", submitted.Data.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.Status == "failed" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if job.Status != "failed" || job.Code != "stale_revision" || runtime.Snapshot().Revision != 1 {
+		t.Fatalf("stale reload was not rejected: job=%#v plan=%#v", job, runtime.Snapshot())
 	}
 }
 

@@ -50,3 +50,45 @@ func TestRuntimeRecordsSourceFailureWithoutPanicking(t *testing.T) {
 		t.Fatalf("source failure diagnosis missing: %#v", snapshot)
 	}
 }
+
+func TestRuntimeReloadExpectedRejectsStalePlan(t *testing.T) {
+	cron := "0 8 * * *"
+	runtime, err := NewRuntime(func(context.Context) ([]Task, error) {
+		return []Task{{ID: "task", Cron: cron, Enabled: true}}, nil
+	}, time.UTC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.ReloadExpected(context.Background(), 0); !errors.Is(err, ErrStaleRevision) {
+		t.Fatalf("stale reload accepted: %v", err)
+	}
+	if got := runtime.Snapshot().Revision; got != 1 {
+		t.Fatalf("stale reload changed revision: %d", got)
+	}
+	cron = "0 9 * * *"
+	if err := runtime.ReloadExpected(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtime.Snapshot().Revision; got != 2 {
+		t.Fatalf("expected reload did not advance revision: %d", got)
+	}
+}
+
+func TestRuntimeWaitStopsRefreshLoop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	runtime, err := NewRuntime(func(context.Context) ([]Task, error) { return nil, nil }, time.UTC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Start(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	runtime.Wait()
+	if err := runtime.Start(context.Background(), time.Hour); !errors.Is(err, ErrAlreadyStarted) {
+		t.Fatalf("runtime started a second refresh loop: %v", err)
+	}
+}

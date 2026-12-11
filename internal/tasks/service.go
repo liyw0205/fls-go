@@ -233,6 +233,36 @@ func (s *Service) List(ctx context.Context, page, size int, q, collection string
 	return result, tx.Commit()
 }
 
+// SchedulerTasks returns one consistent, bounded task snapshot for candidate
+// plan construction. It intentionally reads no command or secret fields.
+func (s *Service) SchedulerTasks(ctx context.Context) ([]scheduler.Task, error) {
+	tx, err := s.database.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT id,name,cron,enabled FROM tasks ORDER BY id LIMIT 100001")
+	if err != nil {
+		return nil, err
+	}
+	items := make([]scheduler.Task, 0)
+	for rows.Next() {
+		var task scheduler.Task
+		if err = rows.Scan(&task.ID, &task.Name, &task.Cron, &task.Enabled); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		items = append(items, task)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if len(items) > 100000 {
+		return nil, operations.ErrCapacity
+	}
+	return items, tx.Commit()
+}
+
 func (s *Service) env(ctx context.Context, tx *sql.Tx, id string, values *map[string]string) error {
 	if values == nil {
 		return nil

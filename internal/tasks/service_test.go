@@ -12,6 +12,7 @@ import (
 
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 )
 
@@ -127,6 +128,36 @@ func TestConcurrentRevisionHasExactlyOneWinner(t *testing.T) {
 	current, err := s.Get(context.Background(), task.ID)
 	if err != nil || winners != 1 || current.Revision != 2 || !current.Pinned {
 		t.Fatal(current, winners, err)
+	}
+}
+
+func TestSchedulerTasksReturnsStableSchedulingSnapshot(t *testing.T) {
+	service, _ := fixture(t)
+	enabledInput := input()
+	enabledInput.Name = "scheduled task"
+	enabledInput.Cron = "0 8 * * *"
+	enabled, _ := created(t, service, 1, enabledInput)
+	disabledInput := input()
+	disabledInput.Name = "disabled task"
+	disabledInput.Cron = "0 9 * * *"
+	disabled, _ := created(t, service, 2, disabledInput)
+	if _, err := service.Flag(context.Background(), request(3), disabled.ID, disabled.Revision, "enabled", false); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := service.SchedulerTasks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ID >= items[1].ID {
+		t.Fatalf("scheduler snapshot must include both rows in stable order: %#v", items)
+	}
+	got := map[string]scheduler.Task{items[0].ID: items[0], items[1].ID: items[1]}
+	if got[enabled.ID] != (scheduler.Task{ID: enabled.ID, Name: enabled.Name, Cron: enabled.Cron, Enabled: true}) {
+		t.Fatalf("enabled scheduling fields were not preserved: %#v", got[enabled.ID])
+	}
+	if got[disabled.ID] != (scheduler.Task{ID: disabled.ID, Name: disabled.Name, Cron: disabled.Cron, Enabled: false}) {
+		t.Fatalf("disabled scheduling fields were not preserved: %#v", got[disabled.ID])
 	}
 }
 

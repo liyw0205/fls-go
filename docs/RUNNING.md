@@ -1,6 +1,6 @@
 # 运行基础工程
 
-当前交付服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑和基础离线管理。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。调度、脚本执行和完整任务批量界面尚未交付。公开预发布见 Releases；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
+当前交付服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑和基础离线管理。Cron 候选计划与调度状态/重载诊断已接入；实际 Cron 触发、脚本执行和完整任务批量界面尚未交付。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。公开预发布见 Releases；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
 
 ## 从源码构建
 
@@ -195,11 +195,13 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | POST `/api/v1/tasks/{id}/copy` | revision、可选 name/confirmation_token；新任务与重新加密环境 |
 | POST `/api/v1/tasks/{id}/enabled`、`/pinned` | revision、显式 enabled/pinned 布尔值、可选 confirmation_token |
 | POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）、可选 confirmation_token；202，操作与作业 |
+| GET `/api/v1/scheduler` | 当前候选计划、修订、下次虚拟/真实时间及重载诊断 |
+| POST `/api/v1/scheduler/reload` | expected_config_revision；202，提交有界重载作业 |
 | GET `/api/v1/jobs`、`/api/v1/jobs/{id}` | 分页可筛 kind/status；只返回当前主体作业 |
 | POST `/api/v1/jobs/{id}/cancel` | expected_version；202，独立取消回执 |
 | POST `/api/v1/operations/{id}/reconcile` | expected_version、action (`verify`/`confirm_applied`/`confirm_not_applied`)；200，独立幂等核对回执；需要未知状态的作业和回执 |
 
-创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、enabled、pinned；引用必须存在。非空 Cron 返回409 unsupported_operation，回执中的 `scheduler_apply` 为 `not_available/scheduler_pending`，启停目前只保存标记，不执行脚本或更新调度。
+创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、cron、enabled、pinned；引用必须存在。Cron 保存与计划应用分离，回执中的 `scheduler_apply` 为 `not_available/scheduler_pending`。运行时启动时及每分钟从任务表构建候选计划；失败时保留上一有效计划并报告诊断。手动重载需提交当前计划修订号，配置未变化时不会增加修订号。调度层目前只计算并报告计划，不会触发 Cron 或执行脚本。
 
 批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。作业和原操作为 `unknown` 时，reconcile 在单一事务中追加事件并同步更新作业及原操作；需新请求 ID、幂等键和当前 `expected_version`。目前仅 `tasks.bulk` 注册核对器：它校验每项派生请求 ID、规范化意图摘要及同事务终态回执，不读取任务当前字段，也不会重排缺少回执的项。`verify` 按证据生成全成功/部分/未应用结果；`confirm_applied` 要求全部存在成功回执，`confirm_not_applied` 要求一项也没有，证据混合或损坏会拒绝并保持 `unknown`。新数据库事务保证回执、作业和原操作共同提交或共同回滚。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
 

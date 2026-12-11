@@ -71,32 +71,11 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err = taskService.RegisterPreviews(true); err != nil {
 		return err
 	}
-	schedulerRuntime, err := scheduler.NewRuntime(func(ctx context.Context) ([]scheduler.Task, error) {
-		page, err := taskService.List(ctx, 1, 100, "", "", nil)
-		if err != nil {
-			return nil, err
-		}
-		items := make([]scheduler.Task, 0, page.Total)
-		appendPage := func(tasks []tasks.Task) {
-			for _, task := range tasks {
-				items = append(items, scheduler.Task{ID: task.ID, Name: task.Name, Cron: task.Cron, Enabled: task.Enabled})
-			}
-		}
-		appendPage(page.Items)
-		for page.Page*page.PageSize < page.Total {
-			page.Page++
-			next, listErr := taskService.List(ctx, page.Page, page.PageSize, "", "", nil)
-			if listErr != nil {
-				return nil, listErr
-			}
-			appendPage(next.Items)
-		}
-		return items, nil
-	}, time.Local, 0)
+	schedulerRuntime, err := scheduler.NewRuntime(taskService.SchedulerTasks, time.Local, 0)
 	if err != nil {
 		return err
 	}
-	if err := schedulerRuntime.Start(ctx, time.Minute); err != nil {
+	if err = jobService.Register("scheduler.reload", httpapi.SchedulerReloadHandler(schedulerRuntime)); err != nil {
 		return err
 	}
 	if err := jobService.Recover(ctx); err != nil {
@@ -111,6 +90,15 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if _, err := rand.Read(identity); err != nil {
 		return err
 	}
+	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
+	if err := schedulerRuntime.Start(schedulerCtx, time.Minute); err != nil {
+		cancelScheduler()
+		return err
+	}
+	defer func() {
+		cancelScheduler()
+		schedulerRuntime.Wait()
+	}()
 	if err = jobService.Start(); err != nil {
 		return err
 	}

@@ -90,7 +90,7 @@ func TestSchedulerStatusExposesActivePlanAndDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	router := chi.NewRouter()
-	registerScheduler(router, service)
+	registerScheduler(router, service, nil)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/scheduler", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"ready"`) || !strings.Contains(response.Body.String(), `"scheduled_count":1`) {
