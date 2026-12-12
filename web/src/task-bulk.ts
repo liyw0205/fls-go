@@ -9,7 +9,7 @@ export interface TaskBulkPreviewItem {
   name: string
   revision: number
   can_apply: boolean
-  code?: 'not_found' | 'stale_revision' | 'resource_busy' | 'unsupported_operation' | 'invalid_request'
+  code?: 'not_found' | 'stale_revision' | 'resource_busy' | 'unsupported_operation' | 'invalid_request' | 'collection_conflict'
 }
 
 export interface TaskBulkPreview {
@@ -48,7 +48,7 @@ const hex = (value: unknown, size: number) => typeof value === 'string' && new R
 const date = (value: unknown) => typeof value === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
   && Number.isFinite(Date.parse(value))
-const previewCodes = ['not_found', 'stale_revision', 'resource_busy', 'unsupported_operation', 'invalid_request'] as const
+const previewCodes = ['not_found', 'stale_revision', 'resource_busy', 'unsupported_operation', 'invalid_request', 'collection_conflict'] as const
 const bulkResultCodes = [...previewCodes, 'maintenance_required', 'storage_busy', 'not_applied'] as const
 
 export function validTaskBulkTargets(tasks: Task[]): boolean {

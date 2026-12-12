@@ -91,6 +91,16 @@ it('accepts the not-applied result produced by original-transaction reconciliati
   expect(isTaskBulkResult({ ...result, items: [{ ...result.items[0], code: 'unrecognized_code' }] })).toBe(false)
 })
 
+it('reads collection-conflict receipts without exposing unsupported membership controls', () => {
+  const result = {
+    items: [{ id: task.id, state: 'failed', request_id: '5'.repeat(32), code: 'collection_conflict' }],
+    total: 1, applied: 0, failed: 1, cancelled: false, unprocessed: 0,
+  }
+  expect(isTaskBulkResult(result)).toBe(true)
+  expect(isTaskBulkAction('move')).toBe(false)
+  expect(isTaskBulkAction('remove')).toBe(false)
+})
+
 it('submits exactly once with the saved request reference and rejects a malformed acknowledgement as unknown', async () => {
   const fetcher = vi.fn().mockResolvedValue(ok({ operation, job }, 202))
   vi.stubGlobal('fetch', fetcher)

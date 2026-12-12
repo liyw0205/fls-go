@@ -283,6 +283,10 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 		return
 	}
 	router.Post("/api/v1/tasks/bulk", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
 		request, ok := businessRequest(w, r)
 		if !ok {
 			return

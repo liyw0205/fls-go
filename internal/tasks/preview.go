@@ -266,12 +266,14 @@ func (s *Service) previewBulk(ctx context.Context, tx *sql.Tx, request operation
 	}
 	var input Bulk
 	var options struct {
-		Action string `json:"action"`
+		Action       string  `json:"action"`
+		CollectionID *string `json:"collection_id"`
 	}
 	if err := previewOptions(request.Options, &options); err != nil {
 		return operations.PreviewDetails{}, err
 	}
 	input.Action = options.Action
+	input.CollectionID = options.CollectionID
 	seen := make(map[string]bool)
 	for _, id := range request.Targets {
 		input.Items = append(input.Items, BulkItem{ID: id, Revision: request.Revisions[id]})
@@ -289,23 +291,33 @@ func (s *Service) previewBulk(ctx context.Context, tx *sql.Tx, request operation
 	}
 	items := make([]operations.PreviewItem, 0, len(input.Items))
 	for _, target := range input.Items {
-		kind := "tasks." + input.Action
-		var option any = map[string]any{}
-		switch input.Action {
-		case "enable", "disable":
-			kind = "tasks.enabled"
-			option = map[string]bool{"enabled": input.Action == "enable"}
-		case "pin", "unpin":
-			kind = "tasks.pinned"
-			option = map[string]bool{"pinned": input.Action == "pin"}
+		var item operations.PreviewItem
+		var err error
+		if input.Action == "move" || input.Action == "remove" {
+			item, err = s.previewTaskMembership(ctx, tx, target, input.Action, *input.CollectionID)
+		} else {
+			kind := "tasks." + input.Action
+			var option any = map[string]any{}
+			switch input.Action {
+			case "enable", "disable":
+				kind = "tasks.enabled"
+				option = map[string]bool{"enabled": input.Action == "enable"}
+			case "pin", "unpin":
+				kind = "tasks.pinned"
+				option = map[string]bool{"pinned": input.Action == "pin"}
+			}
+			data, _ := json.Marshal(option)
+			var detail operations.PreviewDetails
+			detail, err = s.preview(ctx, tx, operations.PreviewRequest{Kind: kind, Targets: []string{target.ID}, Revisions: map[string]int64{target.ID: target.Revision}, Options: data})
+			if err == nil {
+				item = detail.Items[0]
+			}
 		}
-		data, _ := json.Marshal(option)
-		detail, err := s.preview(ctx, tx, operations.PreviewRequest{Kind: kind, Targets: []string{target.ID}, Revisions: map[string]int64{target.ID: target.Revision}, Options: data})
 		if err == nil {
-			items = append(items, detail.Items[0])
+			items = append(items, item)
 			continue
 		}
-		item := operations.PreviewItem{ID: target.ID, Revision: target.Revision}
+		item = operations.PreviewItem{ID: target.ID, Revision: target.Revision}
 		switch {
 		case errors.Is(err, operations.ErrNotFound):
 			item.Code = "not_found"
@@ -313,6 +325,8 @@ func (s *Service) previewBulk(ctx context.Context, tx *sql.Tx, request operation
 			item.Code = "stale_revision"
 		case errors.Is(err, ErrBusy):
 			item.Code = "resource_busy"
+		case errors.Is(err, ErrCollectionConflict):
+			item.Code = "collection_conflict"
 		case errors.Is(err, ErrUnsupported):
 			item.Code = "unsupported_operation"
 		case errors.Is(err, ErrInvalid):
@@ -322,5 +336,11 @@ func (s *Service) previewBulk(ctx context.Context, tx *sql.Tx, request operation
 		}
 		items = append(items, item)
 	}
-	return operations.PreviewDetails{Intent: intent, Items: items, Effects: map[string]any{"action": input.Action, "total": len(items)}}, nil
+	effects := map[string]any{"action": input.Action, "total": len(items)}
+	if input.CollectionID != nil {
+		effects["collection_id"] = *input.CollectionID
+		effects["tasks_retained"] = true
+		effects["runs_retained"] = true
+	}
+	return operations.PreviewDetails{Intent: intent, Items: items, Effects: effects}, nil
 }

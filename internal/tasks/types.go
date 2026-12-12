@@ -71,6 +71,7 @@ type BulkItem struct {
 	Revision int64  `json:"revision"`
 }
 type Bulk struct {
-	Action string     `json:"action"`
-	Items  []BulkItem `json:"items"`
+	Action       string     `json:"action"`
+	Items        []BulkItem `json:"items"`
+	CollectionID *string    `json:"collection_id,omitempty"`
 }

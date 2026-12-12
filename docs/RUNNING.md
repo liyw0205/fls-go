@@ -59,7 +59,7 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、
 
 schema17 为任务插入、删除和真实归属变化增加触发器，更新相关合集 revision 和时间；其他任务 API 同样会使旧合集版本失效。每个实际归属变更使任务 revision 增加1；原操作、任务与合集变更同一事务提交，失败不留下成功回执。归属修改与执行认领协调，提交后异步请求调度重载；回滚、原请求重放和无变化不重载。
 
-上述五种写入支持 `/api/v1/operations/preview`，kind 为 `collections.create/update/delete/members.add/members.remove`；除创建外 targets 只含合集 ID，revisions 只含该合集版本。options 是元数据、task_ids/task_revisions 或删除的空对象，不包含 revision/confirmation_token；versions 必须为空。预览不改变业务数据，只保存绑定意图、主体、实例及120秒期限的确认记录。写入可附 `confirmation_token`；原请求重放只返回原回执，即使合集已删除，历史结果也不改成当前成员数。响应丢失后先查询 `/api/v1/operations/by-request/{request_id}`，不自动换键重发。批量任务移动/移出作业与 Web 合集页面仍未交付，见[合集 OpenAPI 3.1](collections-openapi.json)。
+上述五种写入支持 `/api/v1/operations/preview`，kind 为 `collections.create/update/delete/members.add/members.remove`；除创建外 targets 只含合集 ID，revisions 只含该合集版本。options 是元数据、task_ids/task_revisions 或删除的空对象，不包含 revision/confirmation_token；versions 必须为空。预览不改变业务数据，只保存绑定意图、主体、实例及120秒期限的确认记录。写入可附 `confirmation_token`；原请求重放只返回原回执，即使合集已删除，历史结果也不改成当前成员数。响应丢失后先查询 `/api/v1/operations/by-request/{request_id}`，不自动换键重发。逐项事务的移动/移出使用下方批量任务接口，不与此处整批原子成员 API 混用；Web 合集页面仍未交付，见[合集 OpenAPI 3.1](collections-openapi.json)。
 
 ## 认证基础 API
 
@@ -197,7 +197,7 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 ### 操作预览
 
-`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前仅注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；其他动作返回409，不会产生令牌。
+`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前任务类注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；合集类见上方五种写入，未注册动作返回409，不会产生令牌。
 
 返回预览项、脱敏影响、精确意图摘要、一次性确认令牌和两分钟过期时间。批量输入按真实执行器规则合并重复目标，逐项提供 `can_apply` 和失败码；不可执行项不会产生对应业务变更，但会由有界作业留下分项失败记录，令牌仍绑定完整批量意图。令牌认证绑定认证主体和当前实例密钥，SQLite 仅保存意图摘要与消费映射，最多4096条；只清理未消费过期项，已消费证据不可变更或删除。
 
@@ -214,7 +214,7 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | DELETE `/api/v1/tasks/{id}` | revision、可选 confirmation_token；拒绝未释放执行，保留历史和日志 |
 | POST `/api/v1/tasks/{id}/copy` | revision、可选 name/confirmation_token；新任务与重新加密环境 |
 | POST `/api/v1/tasks/{id}/enabled`、`/pinned` | revision、显式 enabled/pinned 布尔值、可选 confirmation_token |
-| POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）、可选 confirmation_token；202，操作与作业 |
+| POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100），move/remove 另需 collection_id，可选 confirmation_token；202，操作与作业 |
 | GET `/api/v1/settings/time` | 只读返回设置修订号、时区偏移和面板时间偏移，不暴露其余设置 |
 | GET `/api/v1/scheduler` | 当前有效计划、修订、下次虚拟/真实时间及重载/触发诊断 |
 | POST `/api/v1/scheduler/reload` | expected_config_revision；202，提交有界重载作业 |
@@ -227,6 +227,14 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条件取交集。读取已存 `timezone_offset_hours`（默认8，范围-23..23）和 `panel_time_offset_seconds`（默认0）换算面板虚拟时间；设置写入与调度预览 API 尚未提供。相同表达式重载保留下次触发时间、刷新任务修订，不因频繁刷新推迟执行。每个到期时间只消费一次；迟到超过1秒跳过并推进下次时间，不补跑积压或停机期间的任务。忙碌、队列满或不支持的代理/通知策略会跳过该次触发，不重试触发本身。已认领的 Cron Run 可按自身策略失败重试，不取消已有待重试任务。
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
+
+### 批量任务归属 API
+
+`POST /api/v1/tasks/bulk` 支持原六种动作及 `move/remove`；后两者必须带非空 `collection_id`。`move` 指定目标合集，允许从其他合集显式移动；`remove` 指定原合集，其他合集的成员返回分项 `collection_conflict`，未归属任务成功记录 `unchanged`。目标合集每项在事务内重查，不要求整批合集 revision。输入1..100项，相同 ID/revision 去重，冲突 revision 拒绝，按首次出现顺序执行。旧六种动作须省略 collection_id 或设为 null。写入拒绝任何查询参数，包括裸 `?`，并沿用严格 JSON、请求身份和 Cookie Origin/CSRF 规则。
+
+每项独立检查任务 revision，归属、任务/合集 revision 与派生 `tasks.collection` 原回执同一事务提交；一项失败不回滚已成功项。只更新归属与修订时间，不改加密环境、Run 快照或执行状态；不停止正在运行的任务。无变化、回滚、重放不请求调度重载。202仅表示认领作业，最终结果从原 `job` 读取；`applied` 是成功事务数，**包含 unchanged，不等于实际归属变化数**。取消只停止未处理项，已成功项保留；重启不自动重排中断作业。
+
+预览 `kind=tasks.bulk`，targets/revisions 绑定任务与版本，options 为 `{"action":"move","collection_id":"目标合集 ID"}` 或 remove，versions 为空；确认不得替换动作、合集或任务顺序。分项原回执的 `result.member` 只含 id/revision/collection_id/state，state 为 moved/removed/unchanged，`previous_collection_id` 保存事务前归属。父作业仍提供 succeeded/failed/unknown 分项及原请求 ID。响应丢失先查原请求；unknown 核对仅使用绑定动作/目标的持久分项回执，不用当前资源推断历史，缺少回执记 not_applied，不重试未提交项。任务或合集后来删除不替换历史结果。契约见[批量任务 OpenAPI 3.1](task-bulk-openapi.json)。Web 仍只提供原六种动作，归属选择器未交付。
 
 ### 仪表盘只读 API
 

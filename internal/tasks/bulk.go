@@ -35,16 +35,21 @@ func bulkRequestID(jobID, taskID string) string {
 	return hex.EncodeToString(digest[:16])
 }
 
-func bulkItemIntent(action string, item BulkItem) (operations.Intent, error) {
-	switch action {
+func bulkItemIntent(input Bulk, item BulkItem) (operations.Intent, error) {
+	switch input.Action {
 	case "enable", "disable":
-		return taskIntent("tasks.enabled", item.ID, item.Revision, map[string]bool{"enabled": action == "enable"})
+		return taskIntent("tasks.enabled", item.ID, item.Revision, map[string]bool{"enabled": input.Action == "enable"})
 	case "pin", "unpin":
-		return taskIntent("tasks.pinned", item.ID, item.Revision, map[string]bool{"pinned": action == "pin"})
+		return taskIntent("tasks.pinned", item.ID, item.Revision, map[string]bool{"pinned": input.Action == "pin"})
 	case "copy":
 		return taskIntent("tasks.copy", item.ID, item.Revision, map[string]string{"source_id": item.ID, "name": ""})
 	case "delete":
 		return taskIntent("tasks.delete", item.ID, item.Revision, map[string]any{})
+	case "move", "remove":
+		if input.CollectionID == nil {
+			return operations.Intent{}, ErrInvalid
+		}
+		return taskMembershipIntent(item, input.Action, *input.CollectionID)
 	default:
 		return operations.Intent{}, ErrUnsupported
 	}
@@ -56,6 +61,13 @@ func BulkIntent(input Bulk) (operations.Intent, error) {
 	}
 	switch input.Action {
 	case "enable", "disable", "pin", "unpin", "copy", "delete":
+		if input.CollectionID != nil {
+			return operations.Intent{}, ErrInvalid
+		}
+	case "move", "remove":
+		if input.CollectionID == nil || !validID(*input.CollectionID) {
+			return operations.Intent{}, ErrInvalid
+		}
 	default:
 		return operations.Intent{}, ErrUnsupported
 	}
@@ -109,6 +121,8 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 			receipt, err = s.Copy(ctx, request, item.ID, item.Revision, "")
 		case "delete":
 			receipt, err = s.Delete(ctx, request, item.ID, item.Revision)
+		case "move", "remove":
+			receipt, err = s.changeTaskMembership(ctx, request, item, input.Action, *input.CollectionID)
 		default:
 			kind := "pinned"
 			if input.Action == "enable" || input.Action == "disable" {
@@ -127,6 +141,8 @@ func (s *Service) BulkHandler(ctx context.Context, job jobs.Job, progress jobs.P
 				row.Code = "resource_busy"
 			case errors.Is(err, operations.ErrNotFound):
 				row.Code = "not_found"
+			case errors.Is(err, ErrCollectionConflict):
+				row.Code = "collection_conflict"
 			case errors.Is(err, ErrUnsupported):
 				row.Code = "unsupported_operation"
 			case errors.Is(err, ErrInvalid):
@@ -248,7 +264,7 @@ func (s *Service) ReconcileBulk(ctx context.Context, tx *sql.Tx, job jobs.Job, a
 		case err != nil:
 			return operations.Change{}, err
 		default:
-			itemIntent, intentErr := bulkItemIntent(input.Action, item)
+			itemIntent, intentErr := bulkItemIntent(input, item)
 			if intentErr != nil {
 				return operations.Change{}, operations.ErrCorrupt
 			}
@@ -276,6 +292,9 @@ func (s *Service) ReconcileBulk(ctx context.Context, tx *sql.Tx, job jobs.Job, a
 					return operations.Change{}, operations.ErrCorrupt
 				}
 			} else if *receipt.ResourceID != item.ID {
+				return operations.Change{}, operations.ErrCorrupt
+			}
+			if (input.Action == "move" || input.Action == "remove") && !validMembershipReceipt(receipt.Result, item, input.Action, *input.CollectionID) {
 				return operations.Change{}, operations.ErrCorrupt
 			}
 			applied = true
