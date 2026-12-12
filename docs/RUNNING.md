@@ -208,6 +208,14 @@ Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条�
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
 
+### 仪表盘只读 API
+
+`GET /api/v1/dashboard` 要求 Cookie 或 Bearer 会话，拒绝所有查询参数。返回 `tasks`（总数、启用、禁用）、`runs`（总数、未释放占位、完整十一种状态计数）、`recent_runs`（最近十条完整 Run）和 `scheduler`。契约见[仪表盘 OpenAPI 3.1](dashboard-openapi.json)。
+
+任务计数与任务列表一样为共享数据；运行统计与近期记录仅包含当前主体的原提交绑定，不猜测未绑定历史的归属。任务统计、运行统计和近期记录来自同一 SQLite 读事务，近期排序与 `/runs` 一致。删除任务保留名称/命令快照与空任务引用；null 退出码不当0，unknown 不当成功，`occupied` 按 `slot_released=false` 计数，不表示正在执行的进程数。
+
+调度状态为随后独立读取的内存快照，与数据库统计不保证原子一致；`pending/degraded` 可以保留旧计划，计划时间不保证执行。数据库不可用或所选近期记录损坏返回503和 `Retry-After: 5`，不返回部分成功；可独立读取 `/api/v1/scheduler`，修复后显式重新读取。接口不缓存，不产生业务写入、作业、操作回执、任务执行或调度重载。仪表盘页面和通用维护状态服务尚未交付。
+
 ### 执行与历史 API
 
 契约见 [执行 OpenAPI 3.1](runs-openapi.json)。以下接口需要 Cookie 或 Bearer 会话；POST 沿用上述请求 ID、幂等键与 Cookie CSRF 规则，不支持查询参数。

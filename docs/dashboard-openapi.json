@@ -1,0 +1,75 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Dashboard Read API",
+    "version": "1.0.0",
+    "description": "Implemented authenticated read-only dashboard API. No dashboard Web view or general maintenance-status service yet. Task counts are shared like GET /tasks; Run counts and recent records include only the authenticated subject's immutable run_submissions bindings. Old unbound Runs are excluded, not assigned inferred owners. No business writes, operation claims, automatic executions or scheduler reloads. Published packages have the capabilities of their specific version."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/dashboard": {
+      "get": {
+        "operationId": "readDashboard",
+        "description": "Rejects all query parameters, including a bare query delimiter. Task counts, subject-isolated Run counts and the latest ten Run snapshots share one SQLite read transaction. Counts cover all matching records, not tasks.run_count or just the recent list. All eleven status counts include zero entries. occupied counts slot_released=false independently of status; queued/retry_wait/delaying/unknown do not imply a running process or success. Recent order matches GET /runs: actual created_at at nanosecond precision descending, then ID descending. Deleted-task snapshots and null values retain all 25 Run fields. Selected-record corruption or storage failure returns JSON error without partial data; this is not a full-history corruption audit. scheduler is a separate subsequent in-memory Snapshot, not atomic with stored statistics. pending/degraded can retain an older plan; compare state/revision/entry task_revision and never treat next_real or ready as guaranteed execution. GET /scheduler remains independently readable when the database-backed dashboard read fails. No cache, business write or automatic retry.",
+        "responses": {
+          "200": {
+            "description": "Stored statistics and recent Runs, plus the separate current scheduler snapshot.",
+            "headers": {"Cache-Control": {"schema": {"const": "no-store"}}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "additionalProperties": false, "required": ["ok", "data"],
+              "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Dashboard"}}
+            }}}
+          },
+          "400": {"description": "Query parameters are not supported.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "401": {"description": "A valid Cookie or Bearer session is required.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "405": {"description": "Only GET is implemented.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+          "503": {
+            "description": "storage_busy or maintenance_required; no partial data.",
+            "headers": {"Retry-After": {"schema": {"const": "5"}}, "Cache-Control": {"schema": {"const": "no-store"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "schemas": {
+      "Count": {"type": "integer", "minimum": 0},
+      "TaskCounts": {
+        "type": "object", "additionalProperties": false, "required": ["total", "enabled", "disabled"],
+        "properties": {"total": {"$ref": "#/components/schemas/Count"}, "enabled": {"$ref": "#/components/schemas/Count"}, "disabled": {"$ref": "#/components/schemas/Count"}}
+      },
+      "StatusCounts": {
+        "type": "object", "additionalProperties": false,
+        "required": ["queued", "retry_wait", "delaying", "starting", "running", "success", "failed", "timeout", "stopped", "start_failed", "unknown"],
+        "properties": {
+          "queued": {"$ref": "#/components/schemas/Count"}, "retry_wait": {"$ref": "#/components/schemas/Count"}, "delaying": {"$ref": "#/components/schemas/Count"},
+          "starting": {"$ref": "#/components/schemas/Count"}, "running": {"$ref": "#/components/schemas/Count"}, "success": {"$ref": "#/components/schemas/Count"},
+          "failed": {"$ref": "#/components/schemas/Count"}, "timeout": {"$ref": "#/components/schemas/Count"}, "stopped": {"$ref": "#/components/schemas/Count"},
+          "start_failed": {"$ref": "#/components/schemas/Count"}, "unknown": {"$ref": "#/components/schemas/Count"}
+        }
+      },
+      "RunCounts": {
+        "type": "object", "additionalProperties": false, "required": ["total", "occupied", "by_status"],
+        "properties": {"total": {"$ref": "#/components/schemas/Count"}, "occupied": {"$ref": "#/components/schemas/Count"}, "by_status": {"$ref": "#/components/schemas/StatusCounts"}}
+      },
+      "Dashboard": {
+        "type": "object", "additionalProperties": false, "required": ["tasks", "runs", "recent_runs", "scheduler"],
+        "properties": {
+          "tasks": {"$ref": "#/components/schemas/TaskCounts"}, "runs": {"$ref": "#/components/schemas/RunCounts"},
+          "recent_runs": {"type": "array", "maxItems": 10, "items": {"$ref": "runs-openapi.json#/components/schemas/Run"}},
+          "scheduler": {"$ref": "scheduler-openapi.json#/components/schemas/Snapshot"}
+        }
+      },
+      "Error": {
+        "type": "object", "additionalProperties": false, "required": ["ok", "error"],
+        "properties": {"ok": {"const": false}, "error": {
+          "type": "object", "additionalProperties": false, "required": ["code", "message"],
+          "properties": {"code": {"type": "string"}, "message": {"type": "string"}}
+        }}
+      }
+    }
+  }
+}

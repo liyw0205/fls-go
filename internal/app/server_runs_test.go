@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -175,6 +176,23 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 	}
 	request("POST", "/api/v1/auth/setup", `{"username":"admin","password":"12345678"}`, 0, 201)
 	login()
+	readDashboard := func() runner.Dashboard {
+		t.Helper()
+		var payload struct {
+			Data struct {
+				runner.Dashboard
+				Scheduler scheduler.Snapshot `json:"scheduler"`
+			} `json:"data"`
+		}
+		data := request("GET", "/api/v1/dashboard", "", 0, 200)
+		if err := json.Unmarshal(data, &payload); err != nil || !payload.Data.Scheduler.DispatchEnabled || len(payload.Data.Runs.ByStatus) != 11 || payload.Data.RecentRuns == nil {
+			t.Fatal("missing production dashboard", err, string(data))
+		}
+		return payload.Data.Dashboard
+	}
+	if initial := readDashboard(); initial.Tasks.Total != 0 || initial.Runs.Total != 0 || len(initial.RecentRuns) != 0 {
+		t.Fatal("new production dashboard is not empty", initial)
+	}
 	input := map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}, "retry": tasks.Retry{Attempts: attempts, IntervalSeconds: 3600}}
 	if cron {
 		input["cron"] = "*/2 * * * * *"
@@ -246,6 +264,9 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 		}
 		if err := json.Unmarshal(data, &occupied); err != nil || occupied.Data.Total != 1 || len(occupied.Data.Items) != 1 || occupied.Data.Items[0].ID != submitted.Data.Run.ID || occupied.Data.Items[0].Status != "delaying" || occupied.Data.Items[0].ReturnCode != nil || occupied.Data.Items[0].StartedAt != nil {
 			t.Fatal("real HTTP refresh could not discover the occupied Run", err, string(data))
+		}
+		if dashboard := readDashboard(); dashboard.Runs.Total != 1 || dashboard.Runs.Occupied != 1 || dashboard.Runs.ByStatus["delaying"] != 1 || len(dashboard.RecentRuns) != 1 || dashboard.RecentRuns[0].StartedAt != nil || dashboard.RecentRuns[0].ReturnCode != nil {
+			t.Fatal("production dashboard misrepresented the occupied delay", dashboard)
 		}
 		request("GET", "/api/v1/logs/"+*submitted.Data.Run.LogID+"/download", "", 0, 409)
 		if action == "disable" {
@@ -351,6 +372,9 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 		if json.Unmarshal(data, &next) != nil || next.Data.Status != "retry_wait" || next.Data.RetryOf == nil || *next.Data.RetryOf != run.ID || next.Data.RetryAttempt != 1 || next.Data.StartedAt != nil {
 			t.Fatal("production retry missing independent waiting evidence", string(data))
 		}
+		if dashboard := readDashboard(); dashboard.Runs.Total != 2 || dashboard.Runs.Occupied != 1 || dashboard.Runs.ByStatus["retry_wait"] != 1 || dashboard.Runs.ByStatus["failed"] != 1 || len(dashboard.RecentRuns) != 2 {
+			t.Fatal("production dashboard misrepresented the independent retry wait", dashboard)
+		}
 		request("GET", "/api/v1/logs/"+*next.Data.LogID+"/download", "", 0, 409)
 		if action == "retry_disable" {
 			request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)
@@ -391,6 +415,22 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
+	var savedDashboard runner.Dashboard
+	if !cron {
+		savedDashboard = readDashboard()
+		if savedDashboard.Tasks.Total != 1 || savedDashboard.Runs.Total != 1+attempts || savedDashboard.Runs.Occupied != 0 || savedDashboard.Runs.ByStatus[expectedStatus] != 1 || len(savedDashboard.RecentRuns) != 1+attempts {
+			t.Fatal("production dashboard disagrees with completed execution", savedDashboard)
+		}
+		found := false
+		for _, item := range savedDashboard.RecentRuns {
+			if item.ID == run.ID {
+				found = reflect.DeepEqual(item, run)
+			}
+		}
+		if !found {
+			t.Fatal("production dashboard lost original execution evidence", savedDashboard, run)
+		}
+	}
 	stop()
 	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
 	if err != nil {
@@ -427,4 +467,7 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 		t.Fatal("restart replayed a completed execution", err, string(data))
 	}
 	request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, logStatus)
+	if restored := readDashboard(); !reflect.DeepEqual(restored, savedDashboard) {
+		t.Fatal("restart or original request replay changed dashboard evidence", restored, savedDashboard)
+	}
 }
