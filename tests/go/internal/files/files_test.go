@@ -1,0 +1,305 @@
+package files
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func fileTest(t *testing.T) (*Service, string) {
+	t.Helper()
+	runtime := t.TempDir()
+	if err := os.Mkdir(filepath.Join(runtime, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, runtime
+}
+
+func putFile(t *testing.T, runtime, name string, data []byte) {
+	t.Helper()
+	file := filepath.Join(runtime, "scripts", filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScriptReadSnapshotVersionAndImmutability(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "nested/config.json", []byte("original"))
+	ctx := context.Background()
+	first, err := s.Read(ctx, "nested/config.json", "")
+	if err != nil || !first.Editable || first.Kind != "file" || first.Size != 8 || !validVersion(first.Version) || string(first.Data) != "original" {
+		t.Fatal(first, err)
+	}
+	replay, err := s.Read(ctx, "nested/config.json", first.Version)
+	if err != nil || !reflect.DeepEqual(first, replay) {
+		t.Fatal("unchanged read did not retain version", replay, err)
+	}
+	putFile(t, runtime, "nested/config.json", []byte("modified"))
+	filename := filepath.Join(runtime, "scripts/nested/config.json")
+	if err := os.Chtimes(filename, first.ModifiedAt, first.ModifiedAt); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.Read(ctx, "nested/config.json", "")
+	if err != nil || first.Version == next.Version || string(next.Data) != "modified" || string(first.Data) != "original" {
+		t.Fatal("same-size/same-time content change lost or old bytes mutated", first, next, err)
+	}
+	if result, err := s.Read(ctx, "nested/config.json", first.Version); !errors.Is(err, ErrStale) || len(result.Data) != 0 {
+		t.Fatal("stale request returned replacement contents", result, err)
+	}
+	if _, err := s.Read(ctx, "missing", ""); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("missing file error lost", err)
+	}
+}
+
+func TestScriptReadBinaryAndLimits(t *testing.T) {
+	s, runtime := fileTest(t)
+	for _, data := range [][]byte{{0, 1, 2}, {1, 2}, {0xff, 0xfe}, []byte(""), []byte("normal text\n")} {
+		putFile(t, runtime, "content", data)
+		read, err := s.Read(context.Background(), "content", "")
+		wantEditable := len(data) == 0 || bytes.Equal(data, []byte("normal text\n"))
+		if err != nil || !bytes.Equal(read.Data, data) || read.Editable != wantEditable {
+			t.Fatal("binary/text classification drift", read, err)
+		}
+	}
+	putFile(t, runtime, "content", bytes.Repeat([]byte{'x'}, MaxContent))
+	if read, err := s.Read(context.Background(), "content", ""); err != nil || len(read.Data) != MaxContent {
+		t.Fatal("exact read limit failed", len(read.Data), err)
+	}
+	putFile(t, runtime, "content", bytes.Repeat([]byte{'x'}, MaxContent+1))
+	if read, err := s.Read(context.Background(), "content", ""); !errors.Is(err, ErrTooLarge) || len(read.Data) != 0 {
+		t.Fatal("oversized read was truncated or exposed", len(read.Data), err)
+	}
+}
+
+func TestScriptPathsQueriesAndVersionsAreStrict(t *testing.T) {
+	s, _ := fileTest(t)
+	for _, name := range []string{".", "..", "../secret", "/absolute", "a/../b", "a/./b", "a//b", "a/", "a\\b", "C:secret", "a\x00b", "a\nb", "a\tb", "trailing.", "trailing ", "CON", "nul.txt", "COM1.js", "LPT9", "a/PRN", "a*b", "a?b", "a|b", "a<b", "a>b", "a\"b", strings.Repeat("a", 1001), string([]byte{0xff})} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			if _, err := s.Read(context.Background(), name, ""); !errors.Is(err, ErrInvalid) {
+				t.Fatal("invalid file path accepted", name, err)
+			}
+			if _, err := s.List(context.Background(), name, "", 1, 20); !errors.Is(err, ErrInvalid) {
+				t.Fatal("invalid directory path accepted", name, err)
+			}
+		})
+	}
+	if _, err := s.Read(context.Background(), "", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatal("file root accepted", err)
+	}
+	for _, version := range []string{"bad", strings.Repeat("A", 64), strings.Repeat("g", 64), strings.Repeat("0", 63)} {
+		if _, err := s.Read(context.Background(), "file", version); !errors.Is(err, ErrInvalid) {
+			t.Fatal("invalid version accepted", err)
+		}
+	}
+	for _, query := range []string{"\x00", "a\n", strings.Repeat("x", 201), string([]byte{0xff})} {
+		if _, err := s.List(context.Background(), "", query, 1, 20); !errors.Is(err, ErrInvalid) {
+			t.Fatal("invalid query accepted", err)
+		}
+	}
+	for _, pair := range [][2]int{{0, 20}, {1000001, 20}, {1, 0}, {1, 101}} {
+		if _, err := s.List(context.Background(), "", "", pair[0], pair[1]); !errors.Is(err, ErrInvalid) {
+			t.Fatal("invalid page accepted", pair, err)
+		}
+	}
+}
+
+func TestScriptTreePaginationBreadcrumbsAndNamespaceVersions(t *testing.T) {
+	s, runtime := fileTest(t)
+	for i := 0; i < 106; i++ {
+		putFile(t, runtime, fmt.Sprintf("file-%03d", i), []byte("small"))
+	}
+	putFile(t, runtime, "directory/nested/script.py", []byte("print(1)"))
+	putFile(t, runtime, "literal%name", nil)
+	ctx := context.Background()
+	first, err := s.List(ctx, "", "", 1, 20)
+	if err != nil || first.Total != 108 || len(first.Items) != 20 || first.Items[0].Kind != "directory" || !validVersion(first.Version) || !reflect.DeepEqual(first.Breadcrumbs, []Breadcrumb{{Path: "", Name: "scripts"}}) {
+		t.Fatal(first, err)
+	}
+	last, err := s.List(ctx, "", "FILE-", 6, 20)
+	if err != nil || last.Total != 106 || len(last.Items) != 6 || last.Items[0].Name != "file-100" || last.Version != first.Version {
+		t.Fatal("search/page truncates namespace or changes version", last, err)
+	}
+	empty, err := s.List(ctx, "", "FILE-", 1000000, 20)
+	if err != nil || empty.Total != 106 || len(empty.Items) != 0 || empty.Items == nil {
+		t.Fatal("out-of-range page lost real total or returned null", empty, err)
+	}
+	literal, err := s.List(ctx, "", "%", 1, 20)
+	if err != nil || literal.Total != 1 || literal.Items[0].Name != "literal%name" {
+		t.Fatal("search interpreted wildcard", literal, err)
+	}
+	nested, err := s.List(ctx, "directory/nested", "", 1, 20)
+	want := []Breadcrumb{{Path: "", Name: "scripts"}, {Path: "directory", Name: "directory"}, {Path: "directory/nested", Name: "nested"}}
+	if err != nil || !reflect.DeepEqual(nested.Breadcrumbs, want) || nested.Items[0].Path != "directory/nested/script.py" {
+		t.Fatal("nested path/breadcrumb drift", nested, err)
+	}
+	putFile(t, runtime, "new-file", nil)
+	next, err := s.List(ctx, "", "", 1, 20)
+	if err != nil || next.Total != 109 || next.Version == first.Version {
+		t.Fatal("namespace mutation did not change directory version", next, err)
+	}
+}
+
+func TestScriptTreeDoesNotReturnPartialOversizedDirectory(t *testing.T) {
+	s, runtime := fileTest(t)
+	for i := 0; i <= MaxEntries; i++ {
+		putFile(t, runtime, fmt.Sprintf("item-%05d", i), nil)
+	}
+	if tree, err := s.List(context.Background(), "", "", 1, 20); !errors.Is(err, ErrTooLarge) || len(tree.Items) != 0 || tree.Total != 0 {
+		t.Fatal("oversized tree was presented as complete", tree, err)
+	}
+}
+
+func TestScriptCloseAndContextCancellation(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "content", []byte("original"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Read(ctx, "content", ""); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled read succeeded", err)
+	}
+	if _, err := s.List(ctx, "", "", 1, 20); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled list succeeded", err)
+	}
+	if n, err := (contextReader{ctx, strings.NewReader("secret")}).Read(make([]byte, 10)); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal("reader ignored cancellation", n, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal("repeat close failed", err)
+	}
+	if _, err := s.Read(context.Background(), "content", ""); !errors.Is(err, ErrClosed) {
+		t.Fatal("read after close succeeded", err)
+	}
+	if _, err := s.List(context.Background(), "", "", 1, 20); !errors.Is(err, ErrClosed) {
+		t.Fatal("list after close succeeded", err)
+	}
+}
+
+func TestScriptIdentitiesDetectFileParentAndRootReplacement(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "nested/content", []byte("old"))
+	before, err := s.inspect("nested/content", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(runtime, "scripts/nested"), filepath.Join(runtime, "scripts/previous")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, runtime, "nested/content", []byte("new"))
+	if err := s.verify(before); !errors.Is(err, ErrStale) {
+		t.Fatal("parent replacement was not detected", err)
+	}
+	before, err = s.inspect("nested/content", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(runtime, "scripts/nested/content"), time.Now(), time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verify(before); !errors.Is(err, ErrStale) {
+		t.Fatal("file metadata replacement was not detected", err)
+	}
+	if err := os.Rename(filepath.Join(runtime, "scripts"), filepath.Join(runtime, "old-scripts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(runtime, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []func() error{
+		func() error { _, err := s.Read(context.Background(), "nested/content", ""); return err },
+		func() error { _, err := s.List(context.Background(), "", "", 1, 20); return err },
+	} {
+		if err := read(); !errors.Is(err, ErrStale) {
+			t.Fatal("detached old root was read", err)
+		}
+	}
+}
+
+func TestScriptOpenDoesNotCreateOrAcceptMissingRoot(t *testing.T) {
+	runtime := t.TempDir()
+	if s, err := Open(runtime); s != nil || !errors.Is(err, ErrUnsafe) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("missing scripts created or accepted", s, err)
+	}
+	if _, err := os.Stat(filepath.Join(runtime, "scripts")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("read core created scripts", err)
+	}
+	if err := os.WriteFile(filepath.Join(runtime, "scripts"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(runtime); s != nil || !errors.Is(err, ErrUnsafe) {
+		t.Fatal("regular file accepted as script root", s, err)
+	}
+}
+
+func TestScriptVersionSerializationFailureCannotLookValid(t *testing.T) {
+	if version, err := digest(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)); version != "" || !errors.Is(err, ErrUnsafe) {
+		t.Fatal("invalid timestamp produced a usable version", version, err)
+	}
+}
+
+func TestScriptTreeVersionIsMetadataNotAChildContentDigest(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "content", []byte("old"))
+	ctx := context.Background()
+	before, err := s.List(ctx, "", "", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := s.Read(ctx, "content", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, runtime, "content", []byte("new"))
+	if err := os.Chtimes(filepath.Join(runtime, "scripts/content"), original.ModifiedAt, original.ModifiedAt); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.List(ctx, "", "", 1, 20)
+	if err != nil || after.Version != before.Version {
+		t.Fatal("directory version unexpectedly claims a child content digest", after, err)
+	}
+	if _, err := s.Read(ctx, "content", original.Version); !errors.Is(err, ErrStale) {
+		t.Fatal("file version did not detect changed child content", err)
+	}
+}
+
+func TestScriptConcurrentCloseWaitsForReaders(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "content", bytes.Repeat([]byte{'x'}, 100000))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			read, err := s.Read(context.Background(), "content", "")
+			if err != nil && !errors.Is(err, ErrClosed) || err == nil && len(read.Data) != 100000 {
+				t.Errorf("close interrupted a reader or exposed partial data: size=%d error=%v", len(read.Data), err)
+			}
+		}()
+	}
+	close(start)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+}
