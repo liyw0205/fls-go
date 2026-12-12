@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +27,60 @@ func assertFixtureExited(t *testing.T, pid int) {
 	fields := strings.Fields(string(data[end+1:]))
 	if len(fields) == 0 || fields[0] != "Z" && fields[0] != "X" {
 		t.Fatalf("fixture child remains live: %s", data)
+	}
+}
+
+func TestManagedProcessInterruptAllowsGracefulExit(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("graceful signal fixture needs sh")
+	}
+	dir := t.TempDir()
+	output, err := os.CreateTemp(dir, "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer output.Close()
+	ready, stopped := filepath.Join(dir, "ready"), filepath.Join(dir, "stopped")
+	script := `trap 'printf stopped > "$STOP_MARKER"; exit 0' TERM; printf ready > "$READY_MARKER"; while :; do sleep 1; done`
+	process, err := StartManagedProcess(ProcessSpec{
+		Args: []string{shell, "-c", script}, WorkingDir: dir,
+		Env: append(os.Environ(), "READY_MARKER="+ready, "STOP_MARKER="+stopped), Output: output,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = process.Terminate()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = process.Wait(ctx)
+	}()
+	waitForFixture(t, ready, "ready")
+	if err := process.Interrupt(2 * time.Second); err != nil {
+		t.Fatal("graceful interrupt:", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, err := process.Wait(ctx)
+	if err != nil || !result.TreeReleased || result.ReturnCode == nil || *result.ReturnCode != 0 {
+		t.Fatalf("graceful completion evidence: %#v / %v", result, err)
+	}
+	if data, err := os.ReadFile(stopped); err != nil || string(data) != "stopped" {
+		t.Fatalf("TERM handler did not complete: %q / %v", data, err)
+	}
+}
+
+func TestManagedProcessInterruptEscalatesAfterGrace(t *testing.T) {
+	process, _, _ := managedFixture(t, "waiting")
+	if err := process.Interrupt(50 * time.Millisecond); err != nil {
+		t.Fatal("graceful interrupt:", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, err := process.Wait(ctx)
+	if err != nil || !result.TreeReleased {
+		t.Fatalf("forced release evidence: %#v / %v", result, err)
 	}
 }
 

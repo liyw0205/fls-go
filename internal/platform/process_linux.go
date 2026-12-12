@@ -61,7 +61,25 @@ func (p *processImpl) terminate() error {
 	return err
 }
 
-func (p *processImpl) drain() error {
+func (p *processImpl) interrupt() error {
+	err := unix.Kill(-p.pid(), unix.SIGTERM)
+	if errors.Is(err, unix.ESRCH) {
+		return ErrProcessGone
+	}
+	return err
+}
+
+func (p *processImpl) drain(gracefulUntil time.Time) error {
+	for time.Now().Before(gracefulUntil) {
+		live, err := liveGroup(p.pid())
+		if err != nil {
+			return err
+		}
+		if !live {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := p.terminate(); err != nil {
 		return err
 	}

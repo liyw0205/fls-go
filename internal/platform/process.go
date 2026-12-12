@@ -6,10 +6,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 var ErrProcessSpec = errors.New("invalid managed process specification")
 var ErrProcessTree = errors.New("managed process tree has not been released")
+var ErrProcessGone = errors.New("managed process tree exited before stop signal")
 
 type ProcessSpec struct {
 	Args               []string
@@ -34,6 +36,8 @@ type ManagedProcess struct {
 	err       error
 	released  bool
 	signalErr error
+	stopUntil time.Time
+	interrupt bool
 }
 
 func StartManagedProcess(spec ProcessSpec) (*ManagedProcess, error) {
@@ -98,7 +102,7 @@ func (p *ManagedProcess) RetryRelease(ctx context.Context) (ProcessExit, error) 
 		if err := ctx.Err(); err != nil {
 			return ProcessExit{}, err
 		}
-		if err := p.impl.drain(); err != nil {
+		if err := p.impl.drain(time.Time{}); err != nil {
 			return ProcessExit{}, err
 		}
 		p.exit, p.err = p.impl.release()
@@ -129,6 +133,44 @@ func (p *ManagedProcess) Terminate() error {
 	return p.impl.terminate()
 }
 
+// Interrupt requests a graceful stop, then escalates through the same owned
+// process handle if the process tree has not released before grace expires.
+func (p *ManagedProcess) Interrupt(grace time.Duration) error {
+	p.mu.Lock()
+	if p.released {
+		p.mu.Unlock()
+		return ErrProcessGone
+	}
+	if p.signalErr != nil {
+		err := p.signalErr
+		p.mu.Unlock()
+		return err
+	}
+	if p.interrupt {
+		p.mu.Unlock()
+		return nil
+	}
+	p.stopUntil = time.Now().Add(grace)
+	if err := p.impl.interrupt(); err != nil {
+		p.stopUntil = time.Time{}
+		p.mu.Unlock()
+		return err
+	}
+	p.interrupt = true
+	p.mu.Unlock()
+
+	go func() {
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-p.done:
+		case <-timer.C:
+			_ = p.Terminate()
+		}
+	}()
+	return nil
+}
+
 func (p *ManagedProcess) observe() {
 	err := p.impl.waitLeader()
 	if err != nil {
@@ -138,7 +180,10 @@ func (p *ManagedProcess) observe() {
 		p.signalErr = err
 		p.mu.Unlock()
 	} else {
-		err = p.impl.drain()
+		p.mu.Lock()
+		stopUntil := p.stopUntil
+		p.mu.Unlock()
+		err = p.impl.drain(stopUntil)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

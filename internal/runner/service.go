@@ -300,7 +300,7 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		return StopSubmission{Operation: claim.Receipt, Run: current}, tx.Commit()
 	}
 	active := s.active[id]
-	if active == nil || active.stopRequested || current.SlotReleased || current.Status == "unknown" {
+	if active == nil || active.stopSignalSent || current.SlotReleased || current.Status == "unknown" || active.stopRequested && active.execution == nil {
 		return StopSubmission{}, ErrStopUnavailable
 	}
 	if active.execution != nil {
@@ -308,7 +308,7 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 			return StopSubmission{}, ErrStopUnavailable
 		}
 	}
-	update, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1 WHERE id=? AND slot_released=0 AND stop_requested=0", id)
+	update, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1 WHERE id=? AND slot_released=0", id)
 	if err != nil {
 		return StopSubmission{}, err
 	}
@@ -331,7 +331,7 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 	active.stopRequested = true
 	active.stopReason = "stop_requested"
 	if active.execution != nil {
-		active.stopSignalSent = active.execution.Terminate() == nil
+		active.stopSignalSent = active.execution.Interrupt(5*time.Second) == nil
 	}
 	return StopSubmission{Operation: receipt, Run: current}, nil
 }

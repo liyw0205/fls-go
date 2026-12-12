@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/platform"
 )
 
 func (s *Service) execute(active *activeRun) {
@@ -184,7 +184,7 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if run.Status == "unknown" {
 		state = "unknown"
 	}
-	stopped := active.stopSignalSent && run.SlotReleased && result.ReturnCode != nil && (runtime.GOOS == "windows" || *result.ReturnCode < 0)
+	stopped := active.stopSignalSent && run.SlotReleased
 	if stopped && run.Status != "start_failed" {
 		reason := active.stopReason
 		if reason == "" {
@@ -255,10 +255,12 @@ func (s *Service) Close(ctx context.Context) error {
 			active.stopReason = "service_shutdown"
 		}
 		ids = append(ids, active.run.ID)
-		if active.execution != nil {
-			err := active.execution.Terminate()
+		if active.execution != nil && !active.stopSignalSent {
+			err := active.execution.Interrupt(5 * time.Second)
 			active.stopSignalSent = active.stopSignalSent || err == nil
-			stopErr = errors.Join(stopErr, err)
+			if !errors.Is(err, platform.ErrProcessGone) {
+				stopErr = errors.Join(stopErr, err)
+			}
 		}
 	}
 	s.mu.Unlock()

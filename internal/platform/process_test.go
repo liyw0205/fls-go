@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -135,6 +136,9 @@ func TestManagedProcessReportsOutputWorkingDirectoryAndExit(t *testing.T) {
 	}
 	if err = process.Terminate(); err != nil {
 		t.Fatal("completed handle must not signal:", err)
+	}
+	if err = process.Interrupt(time.Second); !errors.Is(err, ErrProcessGone) {
+		t.Fatal("completed handle accepted a graceful signal:", err)
 	}
 }
 

@@ -90,7 +90,7 @@ func startProcess(spec ProcessSpec) (_ *processImpl, startErr error) {
 		env = &environment[0]
 	}
 	var info windows.ProcessInformation
-	err = windows.CreateProcess(application, &command[0], nil, nil, true, windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT, env, directory, &startup.StartupInfo, &info)
+	err = windows.CreateProcess(application, &command[0], nil, nil, true, windows.EXTENDED_STARTUPINFO_PRESENT|windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NEW_PROCESS_GROUP, env, directory, &startup.StartupInfo, &info)
 	runtime.KeepAlive(environment)
 	runtime.KeepAlive(handles)
 	if err != nil {
@@ -115,14 +115,39 @@ func (p *processImpl) waitLeader() error {
 
 func (p *processImpl) terminate() error { return windows.TerminateJobObject(p.job, 1) }
 
-func (p *processImpl) drain() error {
-	if err := p.terminate(); err != nil {
-		return err
+func (p *processImpl) interrupt() error {
+	if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.processID)); err == nil {
+		return nil
+	} else if terminateErr := p.terminate(); terminateErr != nil {
+		return errors.Join(err, terminateErr)
 	}
+	return nil
+}
+
+func (p *processImpl) drain(gracefulUntil time.Time) error {
 	// JOBOBJECT_BASIC_ACCOUNTING_INFORMATION uses only fixed-width fields.
 	var accounting struct {
 		TotalUserTime, TotalKernelTime, ThisPeriodTotalUserTime, ThisPeriodTotalKernelTime int64
 		TotalPageFaultCount, TotalProcesses, ActiveProcesses, TotalTerminatedProcesses     uint32
+	}
+	for time.Now().Before(gracefulUntil) {
+		err := windows.QueryInformationJobObject(p.job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil)
+		if err != nil {
+			return err
+		}
+		if accounting.ActiveProcesses == 0 {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	err := windows.QueryInformationJobObject(p.job, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil)
+	if err != nil {
+		return err
+	}
+	if accounting.ActiveProcesses > 0 {
+		if err := p.terminate(); err != nil {
+			return err
+		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {

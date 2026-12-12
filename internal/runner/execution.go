@@ -128,6 +128,13 @@ func (e *Execution) Terminate() error {
 	return e.process.Terminate()
 }
 
+func (e *Execution) Interrupt(grace time.Duration) error {
+	if e.process == nil {
+		return nil
+	}
+	return e.process.Interrupt(grace)
+}
+
 func (e *Execution) Wait(ctx context.Context) (Result, error) {
 	select {
 	case <-e.done:

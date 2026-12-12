@@ -320,6 +320,27 @@ func TestRunServiceStopIsScopedIdempotentAndWaitsForTreeRelease(t *testing.T) {
 	}
 }
 
+func TestRunServiceGracefulStopCanExitSuccessfully(t *testing.T) {
+	s, _, taskService, root := serviceFixture(t, 4)
+	ready, stopped := filepath.Join(root, "ready"), filepath.Join(root, "stopped")
+	writeScript(t, root, "grace.sh", "trap 'echo stopped > \"$STOPPED\"; exit 0' TERM\necho ready > \"$READY\"\nwhile :; do sleep 1; done\n")
+	env := map[string]string{"READY": ready, "STOPPED": stopped}
+	task := runTask(t, taskService, 1, tasks.Input{Name: "Graceful stop", Command: "task grace.sh", Env: &env})
+	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitFile(t, ready)
+	if _, err := s.Stop(context.Background(), runRequest(3), first.Run.ID); err != nil {
+		t.Fatal("request graceful stop:", err)
+	}
+	finished := awaitRun(t, s, first.Run.ID)
+	if finished.Status != "stopped" || finished.Message != "stop_requested" || !finished.SlotReleased || finished.ReturnCode == nil || *finished.ReturnCode != 0 {
+		t.Fatalf("graceful stop evidence: %#v", finished)
+	}
+	awaitFile(t, stopped)
+}
+
 func TestRunServiceStartFailureAndPoliciesDoNotInventSuccess(t *testing.T) {
 	s, _, taskService, _ := serviceFixture(t, 4)
 	missing := runTask(t, taskService, 1, tasks.Input{Name: "Missing", Command: "task missing.sh"})
