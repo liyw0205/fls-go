@@ -6,6 +6,7 @@ import TaskFilters from '../components/TaskFilters.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
 import { ApiError } from '../api'
+import { isCollectionID } from '../collections'
 import { listTasks, type Operation, type TaskPage, type TaskQuery } from '../models'
 import type { TaskBulkAction } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
@@ -53,7 +54,7 @@ function queryFromRoute(): TaskQuery {
   const q = typeof route.query.q === 'string' ? route.query.q : ''
   const enabled = route.query.enabled === 'true' || route.query.enabled === 'false' ? route.query.enabled : ''
   const pageRaw = typeof route.query.page === 'string' && /^\d{1,7}$/.test(route.query.page) ? Number(route.query.page) : 1
-  return { q: q.slice(0, 201), enabled, page: pageRaw >= 1 && pageRaw <= 1000000 ? pageRaw : 1, pageSize: 20 }
+  return { q: q.slice(0, 201), enabled, collectionId: isCollectionID(route.query.collection_id) ? route.query.collection_id : '', page: pageRaw >= 1 && pageRaw <= 1000000 ? pageRaw : 1, pageSize: 20 }
 }
 const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
 const selectedTaskIDs = ref(new Set<string>())
@@ -63,7 +64,7 @@ const openTaskMenu = ref<string | null>(null)
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
 const selectedTasks = computed(() => (result.value?.items ?? []).filter(task => selectedTaskIDs.value.has(task.id)))
 const empty = computed(() => !loading.value && !error.value && result.value !== null && result.value.items.length === 0)
-const filtered = computed(() => Boolean(query.value.q) || Boolean(query.value.enabled))
+const filtered = computed(() => Boolean(query.value.q) || Boolean(query.value.enabled) || Boolean(query.value.collectionId))
 const canGoBack = computed(() => query.value.page > 1)
 const blocked = computed(() => Boolean(runError.value || storageError.value || unresolved.value.length))
 
@@ -129,6 +130,7 @@ function routeFor(value: TaskQuery) {
   const next: Record<string, string> = {}
   if (value.q) next.q = value.q
   if (value.enabled) next.enabled = value.enabled
+  if (value.collectionId) next.collection_id = value.collectionId
   if (value.page > 1) next.page = String(value.page)
   return { name: 'tasks', query: next }
 }
@@ -589,7 +591,7 @@ defineExpose({ refresh })
       <div v-if="empty" class="empty-state">
         <p class="title-3">{{ filtered ? '没有符合条件的任务' : '还没有任务' }}</p>
         <RouterLink v-if="!filtered" to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
-        <button v-else type="button" class="button-sm" @click="applyQuery({ ...query, q: '', enabled: '', page: 1 })">清除筛选</button>
+        <button v-else type="button" class="button-sm" @click="applyQuery({ ...query, q: '', enabled: '', collectionId: '', page: 1 })">清除筛选</button>
       </div>
       <ul v-else class="task-list" aria-label="任务列表">
         <li v-for="task in result.items" :key="task.id" class="task-row">
@@ -604,6 +606,7 @@ defineExpose({ refresh })
             <p class="task-command mono body-6" :title="task.command">{{ task.command }}</p>
             <dl class="task-meta">
               <div><dt>配置</dt><dd class="mono">{{ task.config_path ?? '未设置' }}</dd></div>
+              <div><dt>合集</dt><dd><RouterLink v-if="isCollectionID(task.collection_id)" :to="`/collections/${task.collection_id}`">{{ task.collection_id }}</RouterLink><span v-else>{{ task.collection_id ?? '未归属' }}</span></dd></div>
               <div><dt>修订</dt><dd>{{ task.revision }}</dd></div>
               <div><dt>运行次数</dt><dd>{{ task.run_count }}</dd></div>
               <div><dt>最近运行</dt><dd>{{ formatDate(task.last_run_at) }}</dd></div>

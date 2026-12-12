@@ -10,6 +10,7 @@ import ServiceView from './views/ServiceView.vue'
 import DashboardView from './views/DashboardView.vue'
 import TasksView from './views/TasksView.vue'
 import { parseRunHistorySearch } from './run-history'
+import { isCollectionID } from './collections'
 
 function taskReturnPath(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -54,6 +55,14 @@ export function safeReturnPath(value: unknown): string {
   try { url = new URL(value, 'http://panel.invalid') } catch { return '/service' }
   if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}`) return '/service'
   if (value === '/') return '/'
+  if (url.pathname === '/collections' || /^\/collections\/collection_[a-f0-9]{32}$/.test(url.pathname)) {
+    const entries = [...url.searchParams.entries()]
+    if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
+      key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000')
+      || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000
+      || key === 'tab' && url.pathname !== '/collections' && item === 'add')) return `${url.pathname}${url.search}`
+    return url.pathname
+  }
   const runsPath = runsReturnPath(url)
   if (runsPath) return runsPath
   const runDetailPath = runDetailReturnPath(url)
@@ -61,7 +70,7 @@ export function safeReturnPath(value: unknown): string {
   const taskPath = taskReturnPath(url.pathname + url.search)
   if (taskPath) {
     const entries = Array.from(url.searchParams.entries())
-    if (!entries.length || new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) => key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000') || key === 'enabled' && (item === 'true' || item === 'false') || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000))
+    if (!entries.length || new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) => key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000') || key === 'enabled' && (item === 'true' || item === 'false') || key === 'collection_id' && isCollectionID(item) || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000))
       return taskPath
     return '/tasks'
   }
@@ -88,6 +97,8 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/operations', name: 'operations', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/tasks', name: 'tasks', component: TasksView, meta: { title: '任务', requiresAuth: true } },
+      { path: '/collections', name: 'collections', component: () => import('./views/CollectionsView.vue'), meta: { title: '合集', requiresAuth: true } },
+      { path: '/collections/:id(collection_[a-f0-9]{32})', name: 'collection', component: () => import('./views/CollectionsView.vue'), meta: { title: '合集详情', requiresAuth: true } },
       { path: '/runs', name: 'runs', component: () => import('./views/RunsView.vue'), meta: { title: '运行记录', requiresAuth: true } },
       { path: '/runs/:id(run_[a-f0-9]{32})', name: 'run', component: () => import('./views/RunDetailView.vue'), meta: { title: '运行详情', requiresAuth: true } },
       { path: '/tasks/new', name: 'task-new', component: () => import('./views/TaskFormView.vue'), meta: { title: '新建任务', requiresAuth: true } },

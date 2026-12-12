@@ -63,7 +63,8 @@ afterEach(() => {
 })
 
 it('uses the row-selected action and invalidates its preview when the action changes', async () => {
-  const fetcher = vi.fn().mockResolvedValue(ok(preview()))
+  const value = preview()
+  const fetcher = vi.fn().mockResolvedValue(ok({ ...value, effects: { ...value.effects, action: 'enable' } }))
   vi.stubGlobal('fetch', fetcher)
   const view = await mount('enable')
   clickText(view.root, '预览')

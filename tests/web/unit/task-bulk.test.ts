@@ -91,14 +91,28 @@ it('accepts the not-applied result produced by original-transaction reconciliati
   expect(isTaskBulkResult({ ...result, items: [{ ...result.items[0], code: 'unrecognized_code' }] })).toBe(false)
 })
 
-it('reads collection-conflict receipts without exposing unsupported membership controls', () => {
+it('reads collection-conflict receipts and exposes the implemented membership actions', () => {
   const result = {
     items: [{ id: task.id, state: 'failed', request_id: '5'.repeat(32), code: 'collection_conflict' }],
     total: 1, applied: 0, failed: 1, cancelled: false, unprocessed: 0,
   }
   expect(isTaskBulkResult(result)).toBe(true)
-  expect(isTaskBulkAction('move')).toBe(false)
-  expect(isTaskBulkAction('remove')).toBe(false)
+  expect(isTaskBulkAction('move')).toBe(true)
+  expect(isTaskBulkAction('remove')).toBe(true)
+})
+
+it.each(['move', 'remove'] as const)('binds %s previews and submissions to a required collection target', async action => {
+  const collectionID = `collection_${'a'.repeat(32)}`
+  const value = { ...preview, effects: { action, total: 1, collection_id: collectionID, tasks_retained: true, runs_retained: true } }
+  const fetcher = vi.fn().mockResolvedValueOnce(ok(value)).mockResolvedValueOnce(ok({ operation, job }, 202))
+  vi.stubGlobal('fetch', fetcher)
+  await expect(previewTaskBulk(action, [task])).rejects.toMatchObject({ kind: 'invalid_request' })
+  await previewTaskBulk(action, [task], undefined, collectionID)
+  await submitTaskBulk(action, [task], value.confirmation_token, reference, collectionID)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body).options.collection_id).toBe(collectionID)
+  expect(JSON.parse(fetcher.mock.calls[1]![1].body).collection_id).toBe(collectionID)
+  expect(isTaskBulkPreview(value, [task], action, `collection_${'b'.repeat(32)}`)).toBe(false)
+  expect(isTaskBulkPreview({ ...value, effects: { ...value.effects, action: 'delete' } }, [task], action, collectionID)).toBe(false)
 })
 
 it('submits exactly once with the saved request reference and rejects a malformed acknowledgement as unknown', async () => {

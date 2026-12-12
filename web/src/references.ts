@@ -30,7 +30,7 @@ function validate(value: unknown): value is StoredReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const ref = value as Record<string, unknown>
   return Object.keys(ref).every(field => fields.has(field)) && hex(ref.request_id) && hex(ref.idempotency_key)
-    && (ref.target === undefined || typeof ref.target === 'string' && /^(?:operations|jobs|tasks)\.[a-z][a-z0-9_.-]{0,63}$/.test(ref.target))
+    && (ref.target === undefined || typeof ref.target === 'string' && /^(?:operations|jobs|tasks|collections)\.[a-z][a-z0-9_.-]{0,63}$/.test(ref.target))
     && (ref.status === undefined || typeof ref.status === 'string' && statuses.includes(ref.status))
     && (ref.operation_id === undefined || typeof ref.operation_id === 'string' && /^op_[0-9a-f]{32}$/.test(ref.operation_id))
 }

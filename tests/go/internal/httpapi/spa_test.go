@@ -93,6 +93,40 @@ func TestTaskSPAPathsDoNotChangeAPIAuthenticationOrJSONErrors(t *testing.T) {
 	}
 }
 
+func TestCollectionSPAPathAndAPIBoundaries(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	id := "collection_" + strings.Repeat("a", 32)
+	for _, path := range []string{"/collections?q=example&page=2", "/collections/" + id + "?tab=add"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			if method == http.MethodPost {
+				if response.Code != http.StatusMethodNotAllowed || strings.Contains(response.Body.String(), `id="app"`) {
+					t.Fatalf("collection write became HTML: %s %d", path, response.Code)
+				}
+				continue
+			}
+			if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || response.Header().Get("Cache-Control") != "no-cache" || method == http.MethodHead && response.Body.Len() != 0 || method == http.MethodGet && !strings.Contains(response.Body.String(), `id="app"`) {
+				t.Fatalf("collection shell missing: %s %s %d", method, path, response.Code)
+			}
+		}
+	}
+	for _, path := range []string{"/collections/", "/collections/invalid", "/collections/" + id + "/edit", "/collections/collection_" + strings.Repeat("a", 31), "/collections/collection_" + strings.Repeat("A", 32), "/collections/%63ollection_" + strings.Repeat("a", 32), "/collections/" + id + "%2fextra", "/collections/%2e%2e"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatalf("invalid collection became HTML: %s %d", path, response.Code)
+		}
+	}
+	for _, path := range []string{"/api/v1/collections", "/api/v1/collections/" + id, "/api/v1/collections/" + id + "/members"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusUnauthorized || !strings.Contains(response.Header().Get("Content-Type"), "application/json") || strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatalf("collection API lost auth JSON boundary: %s %d", path, response.Code)
+		}
+	}
+}
+
 func TestRunHistorySPAPathAndAPIBoundaries(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {

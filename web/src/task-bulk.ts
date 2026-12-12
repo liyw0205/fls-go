@@ -1,7 +1,8 @@
 import { api, ApiError, type RequestRef } from './api'
 import { isJob, isObject, isOperation, type Job, type Operation, type Task } from './models'
+import { isCollectionID } from './collections'
 
-export const taskBulkActions = ['enable', 'disable', 'pin', 'unpin', 'copy', 'delete'] as const
+export const taskBulkActions = ['enable', 'disable', 'pin', 'unpin', 'copy', 'delete', 'move', 'remove'] as const
 export type TaskBulkAction = typeof taskBulkActions[number]
 
 export interface TaskBulkPreviewItem {
@@ -61,7 +62,7 @@ export function isTaskBulkAction(value: unknown): value is TaskBulkAction {
   return typeof value === 'string' && taskBulkActions.includes(value as TaskBulkAction)
 }
 
-export function isTaskBulkPreview(value: unknown, tasks: Task[]): value is TaskBulkPreview {
+export function isTaskBulkPreview(value: unknown, tasks: Task[], action?: TaskBulkAction, collectionID?: string): value is TaskBulkPreview {
   if (!validTaskBulkTargets(tasks) || !isObject(value) || Object.keys(value).some(key => ![
     'kind', 'items', 'effects', 'intent_hash', 'confirmation_token', 'expires_at',
   ].includes(key))) return false
@@ -69,6 +70,12 @@ export function isTaskBulkPreview(value: unknown, tasks: Task[]): value is TaskB
     || !isObject(value.effects) || !hex(value.intent_hash, 64)
     || typeof value.confirmation_token !== 'string' || !/^[0-9a-f]{32}\.[0-9a-f]{32,480}$/.test(value.confirmation_token)
     || !date(value.expires_at)) return false
+  if (action && (Object.keys(value.effects).some(key => !(action === 'move' || action === 'remove'
+      ? ['action', 'total', 'collection_id', 'tasks_retained', 'runs_retained'] : ['action', 'total']).includes(key))
+    || value.effects.action !== action || value.effects.total !== tasks.length
+    || (action === 'move' || action === 'remove'
+      ? value.effects.collection_id !== collectionID || value.effects.tasks_retained !== true || value.effects.runs_retained !== true
+      : value.effects.collection_id !== undefined))) return false
   return value.items.every((raw, index) => {
     const task = tasks[index]
     if (!task || !isObject(raw) || Object.keys(raw).some(key => !['id', 'name', 'revision', 'can_apply', 'code'].includes(key))) return false
@@ -80,13 +87,17 @@ export function isTaskBulkPreview(value: unknown, tasks: Task[]): value is TaskB
   })
 }
 
-export async function previewTaskBulk(action: TaskBulkAction, tasks: Task[], signal?: AbortSignal): Promise<TaskBulkPreview> {
-  if (!isTaskBulkAction(action) || !validTaskBulkTargets(tasks)) throw new ApiError('invalid_request')
+function validCollectionTarget(action: TaskBulkAction, collectionID?: string): boolean {
+  return action === 'move' || action === 'remove' ? isCollectionID(collectionID) : collectionID === undefined
+}
+
+export async function previewTaskBulk(action: TaskBulkAction, tasks: Task[], signal?: AbortSignal, collectionID?: string): Promise<TaskBulkPreview> {
+  if (!isTaskBulkAction(action) || !validTaskBulkTargets(tasks) || !validCollectionTarget(action, collectionID)) throw new ApiError('invalid_request')
   const revisions = Object.fromEntries(tasks.map(task => [task.id, task.revision]))
   const result = await api.request('operations/preview', (value, status): value is TaskBulkPreview =>
-    status === 200 && isTaskBulkPreview(value, tasks), {
+    status === 200 && isTaskBulkPreview(value, tasks, action, collectionID), {
     method: 'POST', signal,
-    body: { kind: 'tasks.bulk', targets: tasks.map(task => task.id), revisions, options: { action } },
+    body: { kind: 'tasks.bulk', targets: tasks.map(task => task.id), revisions, options: { action, ...(collectionID ? { collection_id: collectionID } : {}) } },
   })
   if (result.kind !== 'tasks.bulk') throw new ApiError('read_error')
   return result
@@ -135,8 +146,9 @@ export async function submitTaskBulk(
   tasks: Task[],
   confirmationToken: string,
   reference: RequestRef,
+  collectionID?: string,
 ): Promise<TaskBulkSubmission> {
-  if (!isTaskBulkAction(action) || !validTaskBulkTargets(tasks)
+  if (!isTaskBulkAction(action) || !validTaskBulkTargets(tasks) || !validCollectionTarget(action, collectionID)
     || !/^[0-9a-f]{32}\.[0-9a-f]{32,480}$/.test(confirmationToken)
     || !hex(reference.request_id, 32) || !hex(reference.idempotency_key, 32)) throw new ApiError('invalid_request', undefined, reference)
   const result = await api.request('tasks/bulk', (value, status): value is TaskBulkSubmission =>
@@ -144,6 +156,7 @@ export async function submitTaskBulk(
     method: 'POST', reference,
     body: {
       action,
+      ...(collectionID ? { collection_id: collectionID } : {}),
       items: tasks.map(({ id, revision }) => ({ id, revision })),
       confirmation_token: confirmationToken,
     },

@@ -291,16 +291,20 @@ export interface TaskQuery {
   enabled: '' | 'true' | 'false'
   page: number
   pageSize: number
+  collectionId?: string
 }
 
 export async function listTasks(query: TaskQuery, signal?: AbortSignal): Promise<TaskPage> {
   const q = query.q.trim()
+  if (query.collectionId && !/^collection_[0-9a-f]{32}$/.test(query.collectionId)) throw new ApiError('invalid_request')
   if (utf8Length(q) > 200 || q.includes('\u0000') || !['', 'true', 'false'].includes(query.enabled) || !Number.isSafeInteger(query.page) || query.page < 1 || query.page > 1000000 || !Number.isSafeInteger(query.pageSize) || query.pageSize < 1 || query.pageSize > 100) throw new ApiError('invalid_request')
   const params: Record<string, string | number> = { page: query.page, page_size: query.pageSize }
   if (q) params.q = q
   if (query.enabled) params.enabled = query.enabled
+  if (query.collectionId) params.collection_id = query.collectionId
   const result = await api.request('tasks', isTaskPageResponse, { query: params, signal })
-  if (result.page !== query.page || result.page_size !== query.pageSize || result.items.length > result.page_size || result.total === 0 && result.items.length > 0) throw new ApiError('read_error')
+  if (result.page !== query.page || result.page_size !== query.pageSize || result.items.length > result.page_size || result.total === 0 && result.items.length > 0
+    || query.collectionId && result.items.some(task => task.collection_id !== query.collectionId)) throw new ApiError('read_error')
   return result
 }
 

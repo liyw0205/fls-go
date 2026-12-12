@@ -5,17 +5,23 @@ import { RefreshCw, Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import type { Task } from '../models'
 import OperationPanel from './OperationPanel.vue'
+import CollectionPicker from './CollectionPicker.vue'
+import type { Collection } from '../collections'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import { isTaskBulkAction, previewTaskBulk, submitTaskBulk, taskBulkActions, type TaskBulkAction, type TaskBulkPreview, type TaskBulkSubmission } from '../task-bulk'
 
-const props = defineProps<{ tasks: Task[] }>()
+const props = defineProps<{ tasks: Task[]; collection?: Collection; actions?: readonly TaskBulkAction[] }>()
 const action = defineModel<TaskBulkAction>('action', { required: true })
 const emit = defineEmits<{ completed: [] }>()
 const session = useSessionStore()
 const router = useRouter()
 const preview = ref<TaskBulkPreview | null>(null)
 const previewAction = ref<TaskBulkAction | null>(null)
+const collectionID = ref('')
+const previewCollectionID = ref<string | undefined>()
+const membership = computed(() => action.value === 'move' || action.value === 'remove')
+const targetCollectionID = computed(() => membership.value ? props.collection?.id ?? collectionID.value : undefined)
 const now = ref(Date.now())
 const loading = ref(false)
 const writing = ref(false)
@@ -25,7 +31,7 @@ const confirmation = ref(false)
 const pendingReference = ref<StoredReference | null>(null)
 const recoveryBlocked = ref(false)
 const submission = ref<TaskBulkSubmission | null>(null)
-const actionNames: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除' }
+const actionNames: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除', move: '移动到合集', remove: '移出合集' }
 let controller: AbortController | null = null
 let expiryTimer: ReturnType<typeof setInterval> | null = null
 let generation = 0
@@ -46,7 +52,7 @@ const canApply = computed(() => preview.value?.items.filter(item => item.can_app
 const expired = computed(() => Boolean(preview.value && Date.parse(preview.value.expires_at) <= now.value))
 const exportCount = computed(() => preview.value?.items.length ?? 0)
 const hasUnresolvedReference = computed(() => Boolean(pendingReference.value
-  && ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown'].includes(pendingReference.value.status ?? 'unknown')))
+    && ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown', 'not_found'].includes(pendingReference.value.status ?? 'unknown')))
 const completedReference = computed(() => Boolean(pendingReference.value?.operation_id
   && ['succeeded', 'failed', 'partial', 'cancelled'].includes(pendingReference.value.status ?? '')))
 const blocked = computed(() => loading.value || writing.value || recoveryBlocked.value || hasUnresolvedReference.value || !props.tasks.length || !session.authenticated)
@@ -60,7 +66,7 @@ function syncStoredReference() {
   }
   try {
     const references = listReferences(scope.instanceId, scope.subject).filter(reference => reference.target === 'tasks.bulk')
-    const unresolved = references.filter(reference => ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown'].includes(reference.status ?? 'unknown'))
+    const unresolved = references.filter(reference => ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown', 'not_found'].includes(reference.status ?? 'unknown'))
     recoveryBlocked.value = unresolved.length > 0
     if (unresolved.length) pendingReference.value = unresolved.at(-1) ?? null
     else if (pendingReference.value) pendingReference.value = references.find(reference => reference.request_id === pendingReference.value?.request_id) ?? null
@@ -79,6 +85,8 @@ function changeAction() {
   stop()
   preview.value = null
   previewAction.value = null
+  previewCollectionID.value = undefined
+  closeConfirmation()
 }
 
 function safeMessage(cause: unknown): string {
@@ -122,8 +130,10 @@ function onConfirmKeydown(event: KeyboardEvent) {
 async function makePreview() {
   syncStoredReference()
   const scope = scoped()
-  if (!scope || blocked.value || !isTaskBulkAction(action.value)) return
+  if (!scope || blocked.value || !isTaskBulkAction(action.value) || props.actions && !props.actions.includes(action.value)) return
+  if (membership.value && !targetCollectionID.value) { error.value = '请先选择目标合集。'; return }
   const requestedAction = action.value
+  const requestedCollectionID = targetCollectionID.value
   controller?.abort()
   const epoch = ++generation
   const currentController = new AbortController()
@@ -137,10 +147,11 @@ async function makePreview() {
   storageError.value = ''
   loading.value = true
   try {
-    const result = await previewTaskBulk(requestedAction, props.tasks, signal)
+    const result = await previewTaskBulk(requestedAction, props.tasks, signal, requestedCollectionID)
     if (!current(scope, epoch, signal)) return
     preview.value = result
     previewAction.value = requestedAction
+    previewCollectionID.value = requestedCollectionID
   } catch (cause) {
     if (current(scope, epoch, signal) && !(cause instanceof ApiError && cause.kind === 'cancelled')) error.value = safeMessage(cause)
   } finally {
@@ -158,7 +169,7 @@ async function confirmBulk() {
   const requestedAction = previewAction.value
   const scope = scoped()
   syncStoredReference()
-  if (!scope || !value || !requestedAction || action.value !== requestedAction || expired.value || !canApply.value || blocked.value || writing.value) {
+  if (!scope || !value || !requestedAction || action.value !== requestedAction || previewCollectionID.value !== targetCollectionID.value || expired.value || !canApply.value || blocked.value || writing.value) {
     if (expired.value) { preview.value = null; error.value = '预览已过期，请重新预览。' }
     closeConfirmation()
     return
@@ -173,7 +184,7 @@ async function confirmBulk() {
   pendingReference.value = reference
   writing.value = true
   try {
-    const result = await submitTaskBulk(action.value, props.tasks, value.confirmation_token, reference)
+    const result = await submitTaskBulk(requestedAction, props.tasks, value.confirmation_token, reference, previewCollectionID.value)
     if (epoch !== writeGeneration || !current(scope, generation)) return
     updateReference(scope.instanceId, scope.subject, reference.request_id, { status: result.operation.state, operation_id: result.operation.id })
     pendingReference.value = { ...reference, status: result.operation.state, operation_id: result.operation.id }
@@ -211,12 +222,14 @@ watch(() => props.tasks.map(task => `${task.id}:${task.revision}`).join(','), ()
   error.value = ''
 })
 watch(action, changeAction, { flush: 'sync' })
+watch([targetCollectionID, () => props.collection?.revision, () => props.actions], changeAction, { flush: 'sync' })
 watch([() => session.instanceId, () => session.session], () => {
   stop()
   writeGeneration++
   preview.value = null
   previewAction.value = null
   submission.value = null
+  collectionID.value = ''
   pendingReference.value = null
   closeConfirmation()
   error.value = ''
@@ -259,7 +272,9 @@ function inspectOperation(id: string) {
 <template>
   <section class="task-bulk" aria-label="批量任务管理">
     <div class="task-bulk-toolbar">
-      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="blocked || writing"><option v-for="item in taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
+      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="blocked || writing"><option v-for="item in actions ?? taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
+      <CollectionPicker v-if="membership && !collection" v-model="collectionID" label="目标合集" :disabled="blocked || writing" />
+      <span v-if="membership && collection" class="body-5">目标合集：{{ collection.name }}</span>
       <button type="button" class="button-sm" :disabled="blocked || loading || writing" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? '正在预览' : '预览' }}</button>
       <span class="body-6">已选 {{ tasks.length }} 项</span>
     </div>
@@ -268,6 +283,7 @@ function inspectOperation(id: string) {
     <p v-if="loading" class="body-6" role="status">正在读取批量预览</p>
     <div v-if="preview" class="task-bulk-preview" :aria-busy="loading">
       <div class="task-bulk-preview-heading"><h2 class="title-3">{{ actionNames[action] }}预览</h2><p class="body-6">提交 {{ exportCount }} 项，可应用 {{ canApply }} 项，不可应用 {{ exportCount - canApply }} 项</p></div>
+      <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。{{ action === 'move' ? '其他合集的任务将改变归属。' : '只移出该合集的任务。' }}任务与运行记录保留。</p>
       <p class="body-6">不可应用项也会进入逐项处理并记录结果；确认前请检查每项状态。预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}。</p>
       <ul class="task-bulk-preview-list"><li v-for="item in preview.items" :key="item.id"><strong>{{ item.name || '任务不可用' }}</strong><span class="mono">{{ item.id }}</span><span :data-applicable="item.can_apply">{{ item.can_apply ? '可应用' : `不可应用：${item.code ?? '原因未提供'}` }}</span></li></ul>
       <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
@@ -285,6 +301,7 @@ function inspectOperation(id: string) {
         <section class="task-bulk-confirm" role="alertdialog" aria-modal="true" aria-labelledby="task-bulk-confirm-title" @keydown="onConfirmKeydown">
           <h2 id="task-bulk-confirm-title" class="heading-6">{{ action === 'delete' ? '确认删除任务' : `确认${actionNames[action]}任务` }}</h2>
           <p class="body-5">动作：{{ actionNames[action] }}。将提交 {{ preview.items.length }} 项，可应用 {{ canApply }} 项，不可应用 {{ preview.items.length - canApply }} 项。</p>
+          <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。不删除任务，不停止运行。</p>
           <p v-if="action === 'delete'" class="error body-6">删除不可撤销；每项结果仍以服务端原操作回执为准。</p>
           <p class="mono body-6">预览令牌于 {{ preview.expires_at }} 过期</p>
           <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">返回</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? '正在提交' : action === 'delete' ? '确认删除' : `确认${actionNames[action]}` }}</button></footer>

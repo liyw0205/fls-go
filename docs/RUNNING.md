@@ -59,7 +59,9 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、
 
 schema17 为任务插入、删除和真实归属变化增加触发器，更新相关合集 revision 和时间；其他任务 API 同样会使旧合集版本失效。每个实际归属变更使任务 revision 增加1；原操作、任务与合集变更同一事务提交，失败不留下成功回执。归属修改与执行认领协调，提交后异步请求调度重载；回滚、原请求重放和无变化不重载。
 
-上述五种写入支持 `/api/v1/operations/preview`，kind 为 `collections.create/update/delete/members.add/members.remove`；除创建外 targets 只含合集 ID，revisions 只含该合集版本。options 是元数据、task_ids/task_revisions 或删除的空对象，不包含 revision/confirmation_token；versions 必须为空。预览不改变业务数据，只保存绑定意图、主体、实例及120秒期限的确认记录。写入可附 `confirmation_token`；原请求重放只返回原回执，即使合集已删除，历史结果也不改成当前成员数。响应丢失后先查询 `/api/v1/operations/by-request/{request_id}`，不自动换键重发。逐项事务的移动/移出使用下方批量任务接口，不与此处整批原子成员 API 混用；Web 合集页面仍未交付，见[合集 OpenAPI 3.1](collections-openapi.json)。
+上述五种写入支持 `/api/v1/operations/preview`，kind 为 `collections.create/update/delete/members.add/members.remove`；除创建外 targets 只含合集 ID，revisions 只含该合集版本。options 是元数据、task_ids/task_revisions 或删除的空对象，不包含 revision/confirmation_token；versions 必须为空。预览不改变业务数据，只保存绑定意图、主体、实例及120秒期限的确认记录。写入可附 `confirmation_token`；原请求重放只返回原回执，即使合集已删除，历史结果也不改成当前成员数。响应丢失后先查询 `/api/v1/operations/by-request/{request_id}`，不自动换键重发。逐项事务的移动/移出使用下方批量任务接口，不与此处整批原子成员 API 混用；见[合集 OpenAPI 3.1](collections-openapi.json)。
+
+Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备注、预览删除并查看成员。成员页可选择当前页任务执行启停、置顶、复制、删除或移出；添加任务页选择任务后移动到当前合集，其他合集的成员会显式改变归属。两者使用逐项作业，保留部分成功及原操作回执，完成后显式刷新成员。删除合集只解除归属，成员页的“删除”动作则删除所选任务，两者不可混淆。任务页另有合集筛选和可分页搜索的归属选择器。合集 CRUD 写入前保存原请求引用，未知结果锁定后先查询原请求；版本冲突保留草稿并提供重读版本入口。
 
 ## 认证基础 API
 
@@ -234,7 +236,7 @@ Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条�
 
 每项独立检查任务 revision，归属、任务/合集 revision 与派生 `tasks.collection` 原回执同一事务提交；一项失败不回滚已成功项。只更新归属与修订时间，不改加密环境、Run 快照或执行状态；不停止正在运行的任务。无变化、回滚、重放不请求调度重载。202仅表示认领作业，最终结果从原 `job` 读取；`applied` 是成功事务数，**包含 unchanged，不等于实际归属变化数**。取消只停止未处理项，已成功项保留；重启不自动重排中断作业。
 
-预览 `kind=tasks.bulk`，targets/revisions 绑定任务与版本，options 为 `{"action":"move","collection_id":"目标合集 ID"}` 或 remove，versions 为空；确认不得替换动作、合集或任务顺序。分项原回执的 `result.member` 只含 id/revision/collection_id/state，state 为 moved/removed/unchanged，`previous_collection_id` 保存事务前归属。父作业仍提供 succeeded/failed/unknown 分项及原请求 ID。响应丢失先查原请求；unknown 核对仅使用绑定动作/目标的持久分项回执，不用当前资源推断历史，缺少回执记 not_applied，不重试未提交项。任务或合集后来删除不替换历史结果。契约见[批量任务 OpenAPI 3.1](task-bulk-openapi.json)。Web 仍只提供原六种动作，归属选择器未交付。
+预览 `kind=tasks.bulk`，targets/revisions 绑定任务与版本，options 为 `{"action":"move","collection_id":"目标合集 ID"}` 或 remove，versions 为空；确认不得替换动作、合集或任务顺序。分项原回执的 `result.member` 只含 id/revision/collection_id/state，state 为 moved/removed/unchanged，`previous_collection_id` 保存事务前归属。父作业仍提供 succeeded/failed/unknown 分项及原请求 ID。响应丢失先查原请求；unknown 核对仅使用绑定动作/目标的持久分项回执，不用当前资源推断历史，缺少回执记 not_applied，不重试未提交项。任务或合集后来删除不替换历史结果。契约见[批量任务 OpenAPI 3.1](task-bulk-openapi.json)。Web 已提供八种动作与真实可分页搜索的合集选择器，确认前检查目标 ID 和每项状态。
 
 ### 仪表盘只读 API
 
@@ -294,7 +296,7 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。作业和原操作为 `unknown` 时，reconcile 在单一事务中追加事件并同步更新作业及原操作；需新请求 ID、幂等键和当前 `expected_version`。目前仅 `tasks.bulk` 注册核对器：它校验每项派生请求 ID、规范化意图摘要及同事务终态回执，不读取任务当前字段，也不会重排缺少回执的项。`verify` 按证据生成全成功/部分/未应用结果；`confirm_applied` 要求全部存在成功回执，`confirm_not_applied` 要求一项也没有，证据混合或损坏会拒绝并保持 `unknown`。新数据库事务保证回执、作业和原操作共同提交或共同回滚。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
 
-任务页可选择当前页任务并预览上述六种批量动作，也可从每行“更多任务操作”选择启停、置顶、复制或删除，复用单项预览与作业。确认后显示原操作、关联作业及逐项结果；结果保留至显式刷新列表。预览有效期内仍可能发生版本冲突，逐项失败不会覆盖其他成功结果。写入前必须保存原请求引用；保存失败不提交，写入结果未知时跨页面重挂载保持锁定，先查询原请求，不自动换键重试。选择不跨页保留。时间配置目前仅有认证只读 API，返回 `revision`、`timezone_offset_hours` 和 `panel_time_offset_seconds`，不接受查询参数；时间设置写入及配置页面尚未提供。
+任务页可选择当前页任务并预览上述八种批量动作，也可从每行“更多任务操作”选择启停、置顶、复制或删除，复用单项预览与作业。确认后显示原操作、关联作业及逐项结果；结果保留至显式刷新列表。预览有效期内仍可能发生版本冲突，逐项失败不会覆盖其他成功结果。写入前必须保存原请求引用；保存失败不提交，写入结果未知时跨页面重挂载保持锁定，先查询原请求，不自动换键重试。选择不跨页保留。时间配置目前仅有认证只读 API，返回 `revision`、`timezone_offset_hours` 和 `panel_time_offset_seconds`，不接受查询参数；时间设置写入及配置页面尚未提供。
 
 ## 迁移检查点
 

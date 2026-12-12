@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { X } from '@lucide/vue'
 
-defineProps<{ title: string; target: string; version: string; confirmLabel: string }>()
+withDefaults(defineProps<{ title: string; target: string; version: string; confirmLabel: string; disabled?: boolean; targetLabel?: string }>(), { disabled: false, targetLabel: '作业' })
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
 const titleId = useId()
 const dialog = ref<HTMLElement | null>(null)
@@ -40,8 +40,9 @@ onBeforeUnmount(() => {
     <div class="confirmation-backdrop" @click.self="emit('cancel')">
       <section ref="dialog" class="confirmation-dialog" role="alertdialog" aria-modal="true" :aria-labelledby="titleId" @keydown="keydown">
         <header><h2 :id="titleId" class="heading-6">{{ title }}</h2><button class="icon-button" type="button" aria-label="关闭确认" title="关闭确认" @click="emit('cancel')"><X :size="18" aria-hidden="true" /></button></header>
-        <dl><div><dt>作业</dt><dd class="mono">{{ target }}</dd></div><div><dt>版本</dt><dd class="mono">{{ version }}</dd></div></dl>
-        <footer><button ref="cancelButton" type="button" @click="emit('cancel')">返回</button><button class="primary-button" type="button" @click="emit('confirm')">{{ confirmLabel }}</button></footer>
+        <dl><div><dt>{{ targetLabel }}</dt><dd class="mono">{{ target }}</dd></div><div><dt>版本</dt><dd class="mono">{{ version }}</dd></div></dl>
+        <slot />
+        <footer><button ref="cancelButton" type="button" @click="emit('cancel')">返回</button><button class="primary-button" type="button" :disabled="disabled" @click="emit('confirm')">{{ confirmLabel }}</button></footer>
       </section>
     </div>
   </Teleport>
