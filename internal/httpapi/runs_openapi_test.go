@@ -20,7 +20,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	if err = json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" {
 		t.Fatal("invalid execution contract", err)
 	}
-	if document["info"].(map[string]any)["version"] != "1.7.0" {
+	if document["info"].(map[string]any)["version"] != "1.8.0" {
 		t.Fatal("execution contract version drift")
 	}
 	var walk func(any)
@@ -51,7 +51,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	walk(document)
 	paths := document["paths"].(map[string]any)
-	want := map[string]string{"/runs": "get", "/runs/export": "get", "/tasks/{id}/runs": "post", "/runs/{id}": "get", "/runs/{id}/stop": "post", "/logs/{id}/download": "get"}
+	want := map[string]string{"/runs": "get", "/runs/export": "get", "/tasks/{id}/runs": "post", "/runs/{id}": "get", "/runs/{id}/operation": "get", "/runs/{id}/stop": "post", "/logs/{id}/download": "get"}
 	if len(paths) != len(want) {
 		t.Fatal("execution route drift")
 	}
@@ -76,6 +76,11 @@ func TestRunOpenAPIContract(t *testing.T) {
 		ids[id] = true
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
+	original := paths["/runs/{id}/operation"].(map[string]any)["get"].(map[string]any)
+	originalResponse := original["responses"].(map[string]any)["200"].(map[string]any)
+	if originalResponse["headers"].(map[string]any)["Cache-Control"].(map[string]any)["schema"].(map[string]any)["const"] != "no-store" || originalResponse["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)["data"].(map[string]any)["$ref"] != "#/components/schemas/Operation" {
+		t.Fatal("original operation response/cache contract drift")
+	}
 	status := schemas["Run"].(map[string]any)["properties"].(map[string]any)["status"].(map[string]any)["enum"].([]any)
 	wantStatus := []string{"queued", "retry_wait", "delaying", "starting", "running", "success", "failed", "timeout", "stopped", "start_failed", "unknown"}
 	if len(status) != len(wantStatus) {

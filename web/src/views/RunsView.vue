@@ -200,7 +200,7 @@ defineExpose({ refresh })
               </div>
               <p class="run-command mono body-6" :title="run.command">{{ run.command }}</p>
               <dl class="run-meta">
-                <div class="run-id"><dt>Run ID</dt><dd class="mono">{{ run.id }}</dd></div>
+                <div class="run-id"><dt>Run ID</dt><dd><RouterLink :to="{ name: 'run', params: { id: run.id }, query: { return: route.fullPath } }" class="run-detail-link mono" :aria-label="`查看运行 ${run.id} 的详情`">{{ run.id }}</RouterLink></dd></div>
                 <div><dt>任务</dt><dd><RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="task-link mono">{{ run.task_id }}</RouterLink><span v-else>任务已删除</span></dd></div>
                 <div><dt>来源</dt><dd>{{ sourceLabels[run.source] }}</dd></div>
                 <div><dt>实际退出码</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
@@ -255,6 +255,7 @@ defineExpose({ refresh })
 .run-meta dt { white-space: nowrap; }
 .run-meta dd { min-width: 0; overflow-wrap: anywhere; }
 .run-id { grid-column: span 2; }
+.run-detail-link { color: #056451; text-decoration: underline; text-decoration-color: #a9cec5; text-underline-offset: 3px; }
 .task-link { color: #056451; overflow-wrap: anywhere; }
 .retry-relation { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: #60646c; }
 .retry-relation b { color: #30343a; font-weight: 500; overflow-wrap: anywhere; }

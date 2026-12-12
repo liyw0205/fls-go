@@ -25,6 +25,7 @@ func TestRunHistoryHTTPAuthenticationValidationAndDeletion(t *testing.T) {
 	}
 	_, token, _ := apiLoginTest(t, handler, "bearer")
 	headers := map[string]string{"Authorization": "Bearer " + token}
+	assertAuthCode(t, authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/runs/missing", "", headers), 400, "invalid_request")
 	for _, query := range []string{"page=0", "page=1000001", "page_size=101", "q=" + strings.Repeat("x", 201), "q=%00", "q=%FF", "status=made_up", "source=debug", "task_id=%00", "slot_released=1", "slot_released=", "q=x&q=y", "extra=1", "q=%zz", "page=1;status=success"} {
 		for _, path := range []string{"/api/v1/runs", "/api/v1/runs/export"} {
 			assertAuthCode(t, authRequest(t, handler, "GET", "http://example.test"+path+"?"+query, "", headers), 400, "invalid_request")

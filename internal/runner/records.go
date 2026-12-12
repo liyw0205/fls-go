@@ -17,6 +17,8 @@ import (
 
 const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,r.log_id,r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at`
 
+var runIDPattern = regexp.MustCompile(`^run_[a-f0-9]{32}$`)
+
 func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string) (Run, error) {
 	return scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?", principal, id))
 }
@@ -98,7 +100,7 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 }
 
 func (s *Service) Get(ctx context.Context, principal, id string) (Run, error) {
-	if !validResource(principal) || !validResource(id) {
+	if !validResource(principal) || !runIDPattern.MatchString(id) {
 		return Run{}, ErrInvalid
 	}
 	tx, err := s.database.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -111,6 +113,43 @@ func (s *Service) Get(ctx context.Context, principal, id string) (Run, error) {
 		return Run{}, err
 	}
 	return run, tx.Commit()
+}
+
+// GetOperation reads the immutable submission binding, not a later stop receipt
+// or a receipt inferred from the current task or retry chain.
+func (s *Service) GetOperation(ctx context.Context, principal, id string) (operations.Receipt, error) {
+	if !validResource(principal) || !runIDPattern.MatchString(id) {
+		return operations.Receipt{}, ErrInvalid
+	}
+	tx, err := s.database.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return operations.Receipt{}, err
+	}
+	defer tx.Rollback()
+	var operation string
+	var source sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT s.operation_id,r.source FROM run_submissions s LEFT JOIN runs r ON r.id=s.run_id WHERE s.principal=? AND s.run_id=?`, principal, id).Scan(&operation, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return operations.Receipt{}, operations.ErrNotFound
+	}
+	if err != nil {
+		return operations.Receipt{}, err
+	}
+	kind := map[string]string{"manual": "tasks.run", "cron": "tasks.cron", "retry": "tasks.retry"}[source.String]
+	if !source.Valid || kind == "" {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	receipt, err := s.ops.GetTx(ctx, tx, principal, operation)
+	if errors.Is(err, operations.ErrNotFound) {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	if err != nil {
+		return operations.Receipt{}, err
+	}
+	if receipt.Kind != kind || receipt.ResourceType != "run" || receipt.ResourceID == nil || *receipt.ResourceID != id {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	return receipt, tx.Commit()
 }
 
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

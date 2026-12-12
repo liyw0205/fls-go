@@ -12,7 +12,7 @@ const revision = ref(0)
 const currentView = ref<{ refresh?: () => unknown } | null>(null)
 
 function refreshPage(): void {
-  if (route.path.startsWith('/tasks') || route.path === '/runs' || route.path === '/videos') { void currentView.value?.refresh?.(); return }
+  if (route.path.startsWith('/tasks') || route.path === '/runs' || route.name === 'run' || route.path === '/videos') { void currentView.value?.refresh?.(); return }
   revision.value++
 }
 

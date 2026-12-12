@@ -113,7 +113,7 @@ func TestRunHistorySPAPathAndAPIBoundaries(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/runs/", "/runs/export", "/runs/run_" + strings.Repeat("a", 32), "/%72uns", "/runs%2fextra"} {
+	for _, path := range []string{"/runs/", "/runs/export", "/runs/run_invalid", "/%72uns", "/runs%2fextra"} {
 		t.Run(path, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
@@ -130,5 +130,35 @@ func TestRunHistorySPAPathAndAPIBoundaries(t *testing.T) {
 				t.Fatalf("history API lost its authenticated JSON boundary: %d %s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestRunDetailSPAPathAndAPIBoundaries(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	path := "/runs/run_" + strings.Repeat("a", 32)
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, path+"?return=%2Fruns%3Fpage%3D2", nil))
+		if method == http.MethodPost {
+			if response.Code != http.StatusMethodNotAllowed || strings.Contains(response.Body.String(), `id="app"`) {
+				t.Fatal("detail write became HTML", response.Code)
+			}
+			continue
+		}
+		if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || response.Header().Get("Cache-Control") != "no-cache" || method == http.MethodHead && response.Body.Len() != 0 || method == http.MethodGet && !strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatal("detail shell missing", method, response.Code)
+		}
+	}
+	for _, invalid := range []string{path + "/", path + "/operation", "/runs/run_" + strings.Repeat("A", 32), "/runs/run_" + strings.Repeat("a", 31), "/runs/%72un_" + strings.Repeat("a", 32)} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, invalid, nil))
+		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatal("invalid detail became HTML", invalid, response.Code)
+		}
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1"+path+"/operation", nil))
+	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Header().Get("Content-Type"), "application/json") || strings.Contains(response.Body.String(), `id="app"`) {
+		t.Fatal("original-operation API lost auth JSON boundary", response.Code)
 	}
 }

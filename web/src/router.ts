@@ -24,6 +24,29 @@ function runsReturnPath(url: URL): string | null {
   catch { return '/runs' }
 }
 
+function strictRunsReturnPath(value: string): string | null {
+  if (!value.startsWith('/runs')) return null
+  let url: URL
+  try { url = new URL(value, 'http://panel.invalid') } catch { return null }
+  if (url.origin !== 'http://panel.invalid' || url.pathname !== '/runs'
+    || value !== `${url.pathname}${url.search}`) return null
+  try {
+    decodeURIComponent(url.search)
+    parseRunHistorySearch(url.search)
+  } catch { return null }
+  return `${url.pathname}${url.search}`
+}
+
+function runDetailReturnPath(url: URL): string | null {
+  if (!/^\/runs\/run_[a-f0-9]{32}$/.test(url.pathname)) return null
+  if (!url.search) return url.pathname
+  try { decodeURIComponent(url.search) } catch { return null }
+  const entries = [...url.searchParams.entries()]
+  if (entries.length !== 1 || entries[0][0] !== 'return') return null
+  const historyPath = strictRunsReturnPath(entries[0][1])
+  return historyPath ? `${url.pathname}${url.search}` : null
+}
+
 export function safeReturnPath(value: unknown): string {
   if (typeof value !== 'string') return '/service'
   let url: URL
@@ -31,6 +54,8 @@ export function safeReturnPath(value: unknown): string {
   if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}`) return '/service'
   const runsPath = runsReturnPath(url)
   if (runsPath) return runsPath
+  const runDetailPath = runDetailReturnPath(url)
+  if (runDetailPath) return runDetailPath
   const taskPath = taskReturnPath(url.pathname + url.search)
   if (taskPath) {
     const entries = Array.from(url.searchParams.entries())
@@ -62,6 +87,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/tasks', name: 'tasks', component: TasksView, meta: { title: '任务', requiresAuth: true } },
       { path: '/runs', name: 'runs', component: () => import('./views/RunsView.vue'), meta: { title: '运行记录', requiresAuth: true } },
+      { path: '/runs/:id(run_[a-f0-9]{32})', name: 'run', component: () => import('./views/RunDetailView.vue'), meta: { title: '运行详情', requiresAuth: true } },
       { path: '/tasks/new', name: 'task-new', component: () => import('./views/TaskFormView.vue'), meta: { title: '新建任务', requiresAuth: true } },
       { path: '/tasks/:id(task_[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
