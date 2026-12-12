@@ -23,6 +23,8 @@ Current releases are prereleases. The source backend provides manual and Cron ta
 
 The source now includes an authenticated read-only dashboard API with task counts, subject-isolated run statistics, the ten latest Runs, and a separate scheduler snapshot. The [API contract](docs/dashboard-openapi.json) describes consistency and failure boundaries. A dashboard Web view is not available yet.
 
+The source provides an authenticated collection list, details, and actual member counts through a [read-only API](docs/collections-openapi.json), sharing membership data with the task list. Collection writes, member operations, and collection Web pages are not available yet.
+
 ## Download
 
 Download the archive for your platform and the matching `SHA256SUMS` from [GitHub Releases](https://github.com/liyw0205/fls-go/releases):

@@ -41,6 +41,12 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、
 
 `GET /healthz` 和 `GET /api/v1/health` 返回公共健康 JSON；业务 API 未认证时返回 JSON 401，认证后未实现的路径返回 JSON 404。`Ctrl+C` 或 SIGTERM 关闭服务并释放实例锁；同一运行目录的第二个进程退出码为 6。
 
+## 合集只读 API
+
+`GET /api/v1/collections` 支持 `page`、`page_size`、`q`，默认第1页、每页20项；`q` 对名称与备注做区分大小写的字面子串匹配，最多200个 UTF-8 字节。列表按 ID 升序返回，每次读取的总数、元数据与成员数量在同一 SQLite 读事务中；不同页请求之间数据仍可变化。重复/未知查询键、非法分页和编码返回400。
+
+`GET /api/v1/collections/{id}` 返回既有合集元数据和全部成员数量，启用与禁用任务都计入，不支持查询参数；不存在返回404，读取失败返回503而非部分成功。两条接口要求有效 Cookie 或 Bearer 会话，不产生原请求 ID、作业或 Operation；不返回成员命令、环境变量或运行记录。成员任务可用已有任务列表的 `collection_id` 筛选读取。合集写入、成员增删、批量移动/移出和 Web 合集页面尚未实现，见[合集 OpenAPI 3.1](collections-openapi.json)。
+
 ## 认证基础 API
 
 首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。

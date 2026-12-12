@@ -1,0 +1,67 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Collections API",
+    "version": "1.0.0",
+    "description": "Authenticated, shared collection metadata and actual membership counts from existing storage. Read-only: no collection creation, mutation, membership writes, bulk move/remove, or Web collection page yet. Metadata, list total and member counts share one SQLite read transaction. Members include enabled and disabled tasks. Search is a case-sensitive literal substring of name or remark, not SQL LIKE syntax. Lists sort by ID ascending; separate offset page requests are not an atomic snapshot. No command, environment secret, Run or Operation evidence is returned. Existing collection IDs are preserved rather than rewritten or inferred. Published packages retain their version-specific capabilities."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/collections": {
+      "get": {
+        "operationId": "listCollections",
+        "description": "Defaults: page=1, page_size=20, q empty. Duplicate/unknown query keys, malformed encoding, invalid pagination, q over 200 UTF-8 bytes or containing NUL are rejected. Returns an empty items array for empty or out-of-range pages, retaining the true matching total.",
+        "parameters": [
+          {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 1000000, "default": 1}},
+          {"name": "page_size", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}},
+          {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 200}}
+        ],
+        "responses": {
+          "200": {"description": "Collection page.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/CollectionPage"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/collections/{id}": {
+      "get": {
+        "operationId": "readCollection",
+        "description": "Exact stored ID lookup. ID must be nonempty valid UTF-8, at most 200 bytes, without NUL, CR, LF or TAB. Query parameters are not supported. A missing collection returns 404, never a fabricated empty collection.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 200}}],
+        "responses": {
+          "200": {"description": "Collection metadata and current membership count.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Collection"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "responses": {"Error": {"description": "JSON errors: invalid_request (400), unauthenticated/session_expired (401), not_found (404), method_not_allowed (405), storage_busy/maintenance_required (503). No partial data on failure; 503 has Retry-After: 5. Collection reads create no request_id, job or Operation. Error message wording is not a contract.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "additionalProperties": false, "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}},
+    "schemas": {
+      "Collection": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "name", "remark", "revision", "created_at", "updated_at", "task_count"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 200},
+          "name": {"type": "string", "minLength": 1, "maxLength": 200},
+          "remark": {"type": "string", "maxLength": 2000},
+          "revision": {"type": "integer", "minimum": 1},
+          "created_at": {"type": "string", "format": "date-time"},
+          "updated_at": {"type": "string", "format": "date-time"},
+          "task_count": {"type": "integer", "minimum": 0}
+        }
+      },
+      "CollectionPage": {
+        "type": "object", "additionalProperties": false,
+        "required": ["items", "page", "page_size", "total"],
+        "properties": {
+          "items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Collection"}},
+          "page": {"type": "integer", "minimum": 1, "maximum": 1000000},
+          "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+          "total": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}

@@ -23,6 +23,8 @@ MissAV 当前仅提供官网跳转和面板本地收藏；官网账号登录及�
 
 源码新增认证仪表盘只读 API，提供真实任务计数、主体隔离的运行统计与最近十条记录，并附带独立调度快照；[接口契约](docs/dashboard-openapi.json)列明一致性与失败边界。仪表盘页面尚未交付。
 
+源码提供认证合集列表、详情与真实成员数量的[只读 API](docs/collections-openapi.json)，与任务列表共享归属数据；合集写入、成员操作和合集页面尚未交付。
+
 ## 下载
 
 从 [GitHub Releases](https://github.com/liyw0205/fls-go/releases) 下载对应平台的归档及同一版本的 `SHA256SUMS`：
