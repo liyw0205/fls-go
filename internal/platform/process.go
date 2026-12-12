@@ -26,11 +26,20 @@ type ProcessExit struct {
 	TreeReleased bool
 }
 
+type ownedProcess interface {
+	pid() int
+	waitLeader() error
+	interrupt() error
+	terminate() error
+	drain(time.Time) error
+	release() (ProcessExit, error)
+}
+
 // ManagedProcess owns its process identity until the entire managed group or
 // Job Object is drained. Wait cancellation only cancels observation.
 type ManagedProcess struct {
 	mu        sync.Mutex
-	impl      *processImpl
+	impl      ownedProcess
 	done      chan struct{}
 	exit      ProcessExit
 	err       error
@@ -38,6 +47,7 @@ type ManagedProcess struct {
 	signalErr error
 	stopUntil time.Time
 	interrupt bool
+	stopErr   error
 }
 
 func StartManagedProcess(spec ProcessSpec) (*ManagedProcess, error) {
@@ -102,7 +112,7 @@ func (p *ManagedProcess) RetryRelease(ctx context.Context) (ProcessExit, error) 
 		if err := ctx.Err(); err != nil {
 			return ProcessExit{}, err
 		}
-		if err := p.impl.drain(time.Time{}); err != nil {
+		if err := p.impl.drain(p.stopUntil); err != nil {
 			return ProcessExit{}, err
 		}
 		p.exit, p.err = p.impl.release()
@@ -130,7 +140,40 @@ func (p *ManagedProcess) Terminate() error {
 	if p.signalErr != nil {
 		return p.signalErr
 	}
-	return p.impl.terminate()
+	p.stopErr = p.impl.terminate()
+	return p.stopErr
+}
+
+// StopRetryAvailable never grants authority after the leader identity is lost.
+// An accepted signal can be retried only after failed escalation/observation.
+func (p *ManagedProcess) StopRetryAvailable() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.released || p.signalErr != nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return p.stopErr != nil
+	}
+}
+
+// ReleasePending distinguishes failed observation from failed escalation of
+// a still-running leader, so callers do not block further signal retries.
+func (p *ManagedProcess) ReleasePending() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.released || p.signalErr != nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Interrupt requests a graceful stop, then escalates through the same owned
@@ -146,7 +189,13 @@ func (p *ManagedProcess) Interrupt(grace time.Duration) error {
 		p.mu.Unlock()
 		return err
 	}
-	if p.interrupt {
+	observed := false
+	select {
+	case <-p.done:
+		observed = true
+	default:
+	}
+	if p.interrupt && p.stopErr == nil && !observed {
 		p.mu.Unlock()
 		return nil
 	}
@@ -157,6 +206,7 @@ func (p *ManagedProcess) Interrupt(grace time.Duration) error {
 		return err
 	}
 	p.interrupt = true
+	p.stopErr = nil
 	p.mu.Unlock()
 
 	go func() {

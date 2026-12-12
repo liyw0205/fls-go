@@ -23,6 +23,7 @@ func (s *Service) removeQueued(active *activeRun) {
 
 func (s *Service) cancelQueued(active *activeRun) {
 	defer s.wg.Done()
+	defer close(active.workerDone)
 	ended := time.Now().UTC()
 	result := Result{Status: "stopped", Code: "stop_requested_while_queued", EndedAt: &ended, TreeReleased: true, LogReleased: true}
 	if err := s.finish(active, result); err != nil {

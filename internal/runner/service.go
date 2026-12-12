@@ -32,6 +32,8 @@ type Service struct {
 	started, closing bool
 	rootClosed       bool
 	fault            error
+	persistentFault  error
+	releaseFaults    map[string]bool
 	wg               sync.WaitGroup
 	done             chan struct{}
 }
@@ -46,6 +48,8 @@ type activeRun struct {
 	stopSignalSent                  bool
 	stopReason                      string
 	queued                          bool
+	workerDone                      chan struct{}
+	recovering                      bool
 }
 
 func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
@@ -92,7 +96,7 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		logs.Close()
 		return nil, err
 	}
-	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), done: make(chan struct{})}, nil
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), done: make(chan struct{})}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -172,9 +176,6 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if !s.started || s.closing {
 		return Submission{}, ErrClosed
 	}
-	if s.fault != nil {
-		return Submission{}, operations.ErrCorrupt
-	}
 	tx, err := s.database.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Submission{}, err
@@ -194,6 +195,9 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 			return Submission{}, err
 		}
 		return Submission{Operation: claim.Receipt, Run: run}, tx.Commit()
+	}
+	if s.fault != nil {
+		return Submission{}, operations.ErrCorrupt
 	}
 	var name, raw, notify, delay, retry string
 	var current int64
@@ -279,7 +283,7 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
 	timeoutSnapshot := timeout
 	snapshot.TimeoutSeconds = &timeoutSnapshot
-	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued}
+	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{})}
 	s.active[id] = active
 	s.wg.Add(1)
 	if queued {
@@ -323,11 +327,15 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		return StopSubmission{Operation: claim.Receipt, Run: current}, tx.Commit()
 	}
 	active := s.active[id]
-	if active == nil || active.stopSignalSent || current.SlotReleased || current.Status == "unknown" || active.stopRequested && active.execution == nil {
+	if active == nil || active.recovering || current.SlotReleased || active.stopRequested && active.execution == nil {
+		return StopSubmission{}, ErrStopUnavailable
+	}
+	retry := active.execution != nil && active.execution.StopRetryAvailable()
+	if (active.stopSignalSent || current.Status == "unknown") && !retry {
 		return StopSubmission{}, ErrStopUnavailable
 	}
 	if active.execution != nil {
-		if active.execution.completed() {
+		if active.execution.completed() && !retry {
 			return StopSubmission{}, ErrStopUnavailable
 		}
 	}
@@ -362,7 +370,12 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		s.removeQueued(active)
 		go s.cancelQueued(active)
 	} else if active.execution != nil {
-		active.stopSignalSent = active.execution.Interrupt(5*time.Second) == nil
+		active.stopSignalSent = active.execution.Interrupt(5*time.Second) == nil || active.stopSignalSent
+		if active.execution.completed() || retry && active.execution.releasePending() {
+			active.recovering = true
+			s.wg.Add(1)
+			go s.recoverRelease(active)
+		}
 	}
 	return StopSubmission{Operation: receipt, Run: current}, nil
 }

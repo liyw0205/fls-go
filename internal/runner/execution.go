@@ -24,9 +24,19 @@ type Result struct {
 	Code            string     `json:"code"`
 }
 
+type managedProcess interface {
+	PID() int
+	Wait(context.Context) (platform.ProcessExit, error)
+	RetryRelease(context.Context) (platform.ProcessExit, error)
+	Terminate() error
+	Interrupt(time.Duration) error
+	StopRetryAvailable() bool
+	ReleasePending() bool
+}
+
 type Execution struct {
 	mu        sync.Mutex
-	process   *platform.ManagedProcess
+	process   managedProcess
 	started   time.Time
 	startedAt *time.Time
 	output    *os.File
@@ -56,11 +66,13 @@ func StartExecution(command Command, env []string, output *os.File) *Execution {
 		close(execution.done)
 		return execution
 	}
-	execution.process = process
-	execution.started = started
+	return trackExecution(process, started, output)
+}
+
+func trackExecution(process managedProcess, started time.Time, output *os.File) *Execution {
+	execution := &Execution{process: process, started: started, output: output, done: make(chan struct{})}
 	stamp := started.UTC()
 	execution.startedAt = &stamp
-	execution.output = output
 	go func() {
 		exit, waitErr := process.Wait(context.Background())
 		ended := time.Now()
@@ -86,7 +98,9 @@ func StartExecution(command Command, env []string, output *os.File) *Execution {
 		default:
 			result.Status, result.Code = "failed", "nonzero_exit"
 		}
+		execution.mu.Lock()
 		execution.result, execution.err = result, errors.Join(waitErr, logErr)
+		execution.mu.Unlock()
 		close(execution.done)
 	}()
 	return execution
@@ -137,6 +151,14 @@ func (e *Execution) Interrupt(grace time.Duration) error {
 	return e.process.Interrupt(grace)
 }
 
+func (e *Execution) StopRetryAvailable() bool {
+	return e.process != nil && e.process.StopRetryAvailable()
+}
+
+func (e *Execution) releasePending() bool {
+	return e.process != nil && e.process.ReleasePending()
+}
+
 func (e *Execution) Wait(ctx context.Context) (Result, error) {
 	select {
 	case <-e.done:
@@ -166,8 +188,8 @@ func (e *Execution) Wait(ctx context.Context) (Result, error) {
 }
 
 // RecheckRelease closes a retained log only after the original process handle
-// proves that its group/Job Object has drained. The original outcome remains
-// unknown; this is resource cleanup, not an automatic task retry.
+// proves that its group/Job Object has drained. New exit/log evidence may
+// resolve an unknown outcome, but this never starts another task execution.
 func (e *Execution) RecheckRelease(ctx context.Context) (Result, error) {
 	select {
 	case <-e.done:
@@ -182,12 +204,26 @@ func (e *Execution) RecheckRelease(ctx context.Context) (Result, error) {
 	exit, err := e.process.RetryRelease(ctx)
 	if !exit.TreeReleased {
 		e.mu.Unlock()
-		return Result{Status: "unknown"}, err
+		result, _ := e.Wait(ctx)
+		return result, err
 	}
 	logErr := closeOutput(e.output)
 	ended := time.Now().UTC()
 	e.result.TreeReleased, e.result.LogReleased = true, logErr == nil
 	e.result.ReturnCode, e.result.EndedAt = exit.ReturnCode, &ended
+	duration := time.Since(e.started).Seconds()
+	e.result.DurationSeconds = &duration
+	e.result.Status, e.result.Code = "unknown", "execution_evidence_failed"
+	if err == nil && logErr == nil {
+		switch {
+		case exit.ReturnCode == nil:
+			e.result.Code = "exit_code_unknown"
+		case *exit.ReturnCode == 0:
+			e.result.Status, e.result.Code = "success", ""
+		default:
+			e.result.Status, e.result.Code = "failed", "nonzero_exit"
+		}
+	}
 	e.err = errors.Join(err, logErr)
 	e.mu.Unlock()
 	return e.Wait(ctx)

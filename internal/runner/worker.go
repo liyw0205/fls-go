@@ -14,6 +14,7 @@ import (
 
 func (s *Service) execute(active *activeRun) {
 	defer s.wg.Done()
+	defer close(active.workerDone)
 	file, err := s.logs.OpenFile(active.logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		s.failBeforeStart(active, nil, "log_create_failed")
@@ -198,7 +199,7 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if run.Status == "unknown" {
 		state = "unknown"
 	}
-	stopped := active.stopSignalSent && run.SlotReleased
+	stopped := active.stopSignalSent && run.SlotReleased && result.ReturnCode != nil && result.Status != "unknown"
 	if stopped && run.Status != "start_failed" {
 		reason := active.stopReason
 		if reason == "" {
@@ -227,19 +228,33 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if count, err := updated.RowsAffected(); err != nil || count != 1 {
 		return operations.ErrCorrupt
 	}
-	if _, err := s.ops.AdvanceTx(ctx, tx, active.principal, active.operationID, receipt.Version, operations.Change{State: state, Phase: "complete", Code: run.Message, Result: runResult(run)}); err != nil {
+	change := operations.Change{State: state, Phase: "complete", Code: run.Message, Result: runResult(run)}
+	if receipt.State == "unknown" && run.SlotReleased && state != "unknown" {
+		change.Phase = "reconcile"
+		_, err = s.ops.ReconcileTx(ctx, tx, active.principal, active.operationID, receipt.Version, change)
+	} else {
+		_, err = s.ops.AdvanceTx(ctx, tx, active.principal, active.operationID, receipt.Version, change)
+	}
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if active.released {
+	if run.SlotReleased {
 		delete(s.active, active.run.ID)
 	}
 	if !run.SlotReleased {
-		s.fault = operations.ErrCorrupt
-	} else if err := s.dispatchQueued(); err != nil {
-		s.fault = err
+		s.releaseFaults[run.ID] = true
+	} else {
+		delete(s.releaseFaults, run.ID)
+	}
+	s.refreshFault()
+	if err := s.dispatchQueued(); err != nil {
+		if s.persistentFault == nil {
+			s.persistentFault = err
+		}
+		s.refreshFault()
 	}
 	return nil
 }
@@ -249,12 +264,6 @@ func timeValue(value *time.Time) any {
 		return nil
 	}
 	return value.UTC().Format(time.RFC3339Nano)
-}
-
-func (s *Service) persistFault(active *activeRun, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fault = err
 }
 
 // Close stops admission before touching live handles. It never resolves old
@@ -276,7 +285,7 @@ func (s *Service) Close(ctx context.Context) error {
 		if active.queued {
 			s.removeQueued(active)
 			go s.cancelQueued(active)
-		} else if active.execution != nil && !active.stopSignalSent {
+		} else if active.execution != nil && (!active.stopSignalSent || active.execution.StopRetryAvailable()) {
 			err := active.execution.Interrupt(5 * time.Second)
 			active.stopSignalSent = active.stopSignalSent || err == nil
 			if !errors.Is(err, platform.ErrProcessGone) {
@@ -345,12 +354,9 @@ func (s *Service) Wait() {
 			if active.execution == nil {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			result, _ := active.execution.RecheckRelease(ctx)
-			cancel()
-			s.mu.Lock()
-			active.released = result.TreeReleased
-			s.mu.Unlock()
+			if err := s.recheckRelease(active); err != nil {
+				s.persistFault(active, err)
+			}
 		}
 		time.Sleep(time.Second)
 	}
