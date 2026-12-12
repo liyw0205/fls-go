@@ -292,7 +292,7 @@ func TestScriptConcurrentCloseWaitsForReaders(t *testing.T) {
 			defer wg.Done()
 			<-start
 			read, err := s.Read(context.Background(), "content", "")
-			if err != nil && !errors.Is(err, ErrClosed) || err == nil && len(read.Data) != 100000 {
+			if err != nil && !errors.Is(err, ErrClosed) && !errors.Is(err, ErrBusy) || err == nil && len(read.Data) != 100000 {
 				t.Errorf("close interrupted a reader or exposed partial data: size=%d error=%v", len(read.Data), err)
 			}
 		}()

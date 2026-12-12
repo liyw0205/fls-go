@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -147,5 +148,48 @@ func TestScriptLinkSwapNeverReturnsOutsideContents(t *testing.T) {
 	}
 	if read, err := s.Read(context.Background(), "real/content", ""); err != nil || string(read.Data) != "inside" {
 		t.Fatal("failed symlink reads damaged the real file", read, err)
+	}
+}
+
+func TestFileSnapshotDirectoryAndRecoveryDoNotFollowLinks(t *testing.T) {
+	s, root := fileTest(t)
+	outside := t.TempDir()
+	putFile(t, root, "content", []byte("original"))
+	info, err := s.Inspect(t.Context(), "content", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, snapshotDirectory)); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.OpenDownload(t.Context(), "content", info.Version); d != nil || !errors.Is(err, ErrUnsafe) {
+		t.Fatal("spool directory link accepted", err)
+	}
+	if err := s.RecoverReadSnapshots(t.Context()); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("linked spool directory recovered", err)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("spool wrote outside directory", err)
+	}
+	if err := os.Remove(filepath.Join(root, snapshotDirectory)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, snapshotDirectory), 0700); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "secret")
+	if err := os.WriteFile(outsideFile, []byte("outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := "read_" + strings.Repeat("a", 64) + ".tmp"
+	if err := os.Symlink(outsideFile, filepath.Join(root, snapshotDirectory, name)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecoverReadSnapshots(t.Context()); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("linked snapshot recovered", err)
+	}
+	if data, err := os.ReadFile(outsideFile); err != nil || string(data) != "outside" {
+		t.Fatal("recovery changed outside file", err)
 	}
 }

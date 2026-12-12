@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	MaxContent = 2 << 20
-	MaxEntries = 10000
+	MaxContent  = 2 << 20
+	MaxEntries  = 10000
+	MaxSnapshot = 512 << 20
+	MaxReads    = 4
 )
 
 var (
@@ -29,6 +31,7 @@ var (
 	ErrStale    = errors.New("script snapshot changed")
 	ErrTooLarge = errors.New("script snapshot exceeds the read limit")
 	ErrClosed   = errors.New("script root is closed")
+	ErrBusy     = errors.New("script read capacity reached")
 )
 
 type Entry struct {
@@ -65,6 +68,7 @@ type Service struct {
 	mu               sync.RWMutex
 	runtime, scripts *os.Root
 	closed           bool
+	reads            chan struct{}
 }
 
 // Open pins an existing scripts directory; it does not create or modify it.
@@ -83,7 +87,7 @@ func Open(runtimeRoot string) (*Service, error) {
 		runtime.Close()
 		return nil, err
 	}
-	s := &Service{runtime: runtime, scripts: scripts}
+	s := &Service{runtime: runtime, scripts: scripts, reads: make(chan struct{}, MaxReads)}
 	actual, err := scripts.Stat(".")
 	if err != nil || !os.SameFile(before, actual) {
 		s.Close()
@@ -104,6 +108,25 @@ func (s *Service) Close() error {
 	}
 	s.closed = true
 	return errors.Join(s.scripts.Close(), s.runtime.Close())
+}
+
+func (s *Service) begin(ctx context.Context) (func(), error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return nil, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.RUnlock()
+		return nil, err
+	}
+	select {
+	case s.reads <- struct{}{}:
+		return func() { <-s.reads; s.mu.RUnlock() }, nil
+	default:
+		s.mu.RUnlock()
+		return nil, ErrBusy
+	}
 }
 
 func validPath(value string, root bool) bool {
@@ -251,6 +274,15 @@ type contextReader struct {
 	reader io.Reader
 }
 
+type boundedContent struct{ bytes.Buffer }
+
+func (buffer *boundedContent) Write(data []byte) (int, error) {
+	if buffer.Len()+len(data) > MaxContent {
+		return 0, ErrStale
+	}
+	return buffer.Buffer.Write(data)
+}
+
 func (r contextReader) Read(buffer []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
@@ -259,35 +291,54 @@ func (r contextReader) Read(buffer []byte) (int, error) {
 }
 
 func (s *Service) Read(ctx context.Context, name, expectedVersion string) (Snapshot, error) {
+	return s.inspectFile(ctx, name, expectedVersion, MaxContent)
+}
+
+// Inspect hashes large files without collecting their contents in memory.
+func (s *Service) Inspect(ctx context.Context, name, expectedVersion string) (Snapshot, error) {
+	return s.inspectFile(ctx, name, expectedVersion, MaxSnapshot)
+}
+
+func (s *Service) inspectFile(ctx context.Context, name, expectedVersion string, maximum int64) (Snapshot, error) {
 	if !validPath(name, false) || expectedVersion != "" && !validVersion(expectedVersion) {
 		return Snapshot{}, ErrInvalid
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed {
-		return Snapshot{}, ErrClosed
-	}
-	if err := ctx.Err(); err != nil {
+	end, err := s.begin(ctx)
+	if err != nil {
 		return Snapshot{}, err
 	}
+	defer end()
+	return s.readInto(ctx, name, expectedVersion, maximum, nil)
+}
+
+func (s *Service) readInto(ctx context.Context, name, expectedVersion string, maximum int64, output io.Writer) (Snapshot, error) {
 	file, before, err := s.open(name, false)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	defer file.Close()
 	info := before[len(before)-1].info
-	if info.Size() > MaxContent {
+	if info.Size() > maximum {
 		return Snapshot{}, ErrTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(contextReader{ctx, file}, MaxContent+1))
+	hash := sha256.New()
+	writers := []io.Writer{hash}
+	var contents boundedContent
+	if info.Size() <= MaxContent {
+		writers = append(writers, &contents)
+	}
+	if output != nil {
+		writers = append(writers, output)
+	}
+	n, err := io.Copy(io.MultiWriter(writers...), io.LimitReader(contextReader{ctx, file}, maximum+1))
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if len(data) > MaxContent {
+	if n > maximum {
 		return Snapshot{}, ErrTooLarge
 	}
 	actual, err := file.Stat()
-	if err != nil || int64(len(data)) != info.Size() || !sameMetadata(info, actual) {
+	if err != nil || n != info.Size() || !sameMetadata(info, actual) {
 		return Snapshot{}, errors.Join(ErrStale, err)
 	}
 	if err := singleLink(file, actual); err != nil {
@@ -299,20 +350,20 @@ func (s *Service) Read(ctx context.Context, name, expectedVersion string) (Snaps
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	sum := sha256.Sum256(data)
 	item := entry(name, actual)
 	version, err := digest(struct {
 		Entry  Entry
 		Mode   os.FileMode
 		SHA256 string
-	}{item, actual.Mode(), hex.EncodeToString(sum[:])})
+	}{item, actual.Mode(), hex.EncodeToString(hash.Sum(nil))})
 	if err != nil {
 		return Snapshot{}, err
 	}
 	if expectedVersion != "" && version != expectedVersion {
 		return Snapshot{}, ErrStale
 	}
-	editable := utf8.Valid(data) && !bytes.ContainsFunc(data, func(r rune) bool {
+	data := contents.Bytes()
+	editable := n <= MaxContent && utf8.Valid(data) && !bytes.ContainsFunc(data, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
 	})
 	return Snapshot{Entry: item, Version: version, Editable: editable, Data: data}, nil
@@ -322,14 +373,11 @@ func (s *Service) List(ctx context.Context, name, query string, page, pageSize i
 	if !validPath(name, true) || len(query) > 200 || !utf8.ValidString(query) || strings.ContainsFunc(query, unicode.IsControl) || page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 {
 		return Tree{}, ErrInvalid
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.closed {
-		return Tree{}, ErrClosed
-	}
-	if err := ctx.Err(); err != nil {
+	end, err := s.begin(ctx)
+	if err != nil {
 		return Tree{}, err
 	}
+	defer end()
 	file, before, err := s.open(name, true)
 	if err != nil {
 		return Tree{}, err

@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
@@ -22,6 +23,7 @@ import (
 )
 
 type Services struct {
+	Files      *files.Service
 	Tasks      *tasks.Service
 	Runner     *runner.Service
 	Jobs       *jobs.Service

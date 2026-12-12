@@ -1,0 +1,261 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fls-go/internal/auth"
+	"fls-go/internal/files"
+	"fls-go/internal/operations"
+	"fls-go/internal/store"
+	"fls-go/internal/tasks"
+)
+
+func filesRouterTest(t *testing.T) (http.Handler, *files.Service, *store.Store, string) {
+	t.Helper()
+	root := t.TempDir()
+	db, err := store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	authentication, err := auth.New(t.Context(), db, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authentication.SetupAccount(t.Context(), "admin", apiCredential); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := files.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.Close() })
+	receipts := operations.New(db)
+	return NewRouter("file-test", time.Now(), authentication, receipts, Services{Files: service, Tasks: tasks.New(db, receipts)}), service, db, root
+}
+
+func fileFixture(t *testing.T, root, name string, data []byte) {
+	t.Helper()
+	filename := filepath.Join(root, "scripts", name)
+	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScriptReadHTTPAuthenticationQueriesReferencesAndReadOnly(t *testing.T) {
+	handler, _, db, root := filesRouterTest(t)
+	fileFixture(t, root, "nested/space name.txt", []byte("original"))
+	for i := 0; i < 106; i++ {
+		if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES(?,?,?,?,'2026-12-12T00:00:00Z','2026-12-12T00:00:00Z')`, fmt.Sprintf("task-%03d", i), "reference", "private command", "nested/space name.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,created_at,updated_at) VALUES('no-config','No config','private command','2026-12-12T00:00:00Z','2026-12-12T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	base := "http://example.test"
+	fileURL := "/api/v1/scripts/file?path=nested%2Fspace%20name.txt"
+	for _, path := range []string{"/api/v1/scripts/tree", fileURL, "/api/v1/scripts/file/download?path=missing", "/api/v1/tasks/task-000/config-file"} {
+		assertAuthCode(t, authRequest(t, handler, "GET", base+path, "", nil), 401, "unauthenticated")
+	}
+	for _, mode := range []string{"cookie", "bearer"} {
+		cookie, token, _ := apiLoginTest(t, handler, mode)
+		headers := map[string]string{"Authorization": "Bearer " + token}
+		if mode == "cookie" {
+			headers = map[string]string{"Cookie": cookie.String()}
+		}
+		response := authRequest(t, handler, "GET", base+fileURL, "", headers)
+		assertAuthCode(t, response, 200, "")
+		var payload struct {
+			Data scriptFile `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Content == nil || *payload.Data.Content != "original" || !payload.Data.Editable || payload.Data.References.ConfigTasks != 106 || payload.Data.ReferenceScope != "config_path" || len(payload.Data.Version) != 64 || strings.Contains(response.Body.String(), "private command") {
+			t.Fatal("file metadata/reference drift", response.Body.String(), err)
+		}
+		if response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("X-Request-ID") != "" {
+			t.Fatal("file read cache/identity drift")
+		}
+		response = authRequest(t, handler, "GET", base+"/api/v1/tasks/task-000/config-file", "", headers)
+		assertAuthCode(t, response, 200, "")
+		var config struct {
+			Data struct {
+				scriptFile
+				TaskID       string `json:"task_id"`
+				TaskRevision int64  `json:"task_revision"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &config); err != nil || config.Data.TaskID != "task-000" || config.Data.TaskRevision != 1 || config.Data.Version != payload.Data.Version || config.Data.Content == nil || *config.Data.Content != "original" {
+			t.Fatal("configuration binding drift", response.Body.String(), err)
+		}
+		response = authRequest(t, handler, "GET", base+"/api/v1/scripts/tree?path=nested&q=SPACE&page_size=1", "", headers)
+		assertAuthCode(t, response, 200, "")
+		var tree struct {
+			Data files.Tree `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil || tree.Data.Total != 1 || tree.Data.Items[0].Path != "nested/space name.txt" || len(tree.Data.Breadcrumbs) != 2 {
+			t.Fatal("file tree drift", response.Body.String(), err)
+		}
+		for _, path := range []string{"/api/v1/scripts/tree?", "/api/v1/scripts/tree?page=0", "/api/v1/scripts/tree?page_size=101", "/api/v1/scripts/tree?path=x&path=y", "/api/v1/scripts/tree?q=%zz", "/api/v1/scripts/tree?q=%00", "/api/v1/scripts/tree?q=" + strings.Repeat("x", 201), "/api/v1/scripts/file", "/api/v1/scripts/file?path=..%2Fsecret", "/api/v1/scripts/file?path=%2Fsecret", "/api/v1/scripts/file?path=a%5Cb", "/api/v1/scripts/file?path=CON", fileURL + "&extra=1", "/api/v1/scripts/file/download?path=x", "/api/v1/scripts/file/download?path=x&expected_version=bad", "/api/v1/tasks/task-000/config-file?", "/api/v1/tasks/task-000/config-file?page=1"} {
+			assertAuthCode(t, authRequest(t, handler, "GET", base+path, "", headers), 400, "invalid_request")
+		}
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"/api/v1/scripts/file?path=missing", "", headers), 404, "not_found")
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"/api/v1/tasks/no-config/config-file", "", headers), 404, "config_file_not_set")
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"/api/v1/tasks/missing/config-file", "", headers), 404, "not_found")
+	}
+	for _, table := range []string{"operations", "operation_events", "jobs", "runs"} {
+		var count int
+		if err := db.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("read created business work", table, count, err)
+		}
+	}
+	var revision int
+	if err := db.DB.QueryRow("SELECT revision FROM tasks WHERE id='task-000'").Scan(&revision); err != nil || revision != 1 {
+		t.Fatal("read changed task", revision, err)
+	}
+}
+
+func TestScriptDownloadHTTPBinaryLargeVersionAndNativeRange(t *testing.T) {
+	handler, _, _, root := filesRouterTest(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	for _, data := range [][]byte{{0, 0xff, 1, 2}, bytes.Repeat([]byte{'x'}, files.MaxContent+10000)} {
+		fileFixture(t, root, "binary.dat", data)
+		response := authRequest(t, handler, "GET", "http://example.test/api/v1/scripts/file?path=binary.dat", "", headers)
+		assertAuthCode(t, response, 200, "")
+		var payload struct {
+			Data scriptFile `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Content != nil || payload.Data.Editable {
+			t.Fatal("binary/large content exposed as editor text", err)
+		}
+		path := "http://example.test/api/v1/scripts/file/download?" + url.Values{"path": {"binary.dat"}, "expected_version": {payload.Data.Version}}.Encode()
+		response = authRequest(t, handler, "GET", path, "", headers)
+		if response.Code != 200 || !bytes.Equal(response.Body.Bytes(), data) || response.Header().Get("Content-Type") != "application/octet-stream" || response.Header().Get("Content-Disposition") != "attachment; filename=binary.dat" || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("download content/headers drift", response.Code, response.Header())
+		}
+		headers["Range"] = "bytes=1-2"
+		response = authRequest(t, handler, "GET", path, "", headers)
+		if response.Code != 206 || !bytes.Equal(response.Body.Bytes(), data[1:3]) {
+			t.Fatal("range bytes drift", response.Code)
+		}
+		delete(headers, "Range")
+		fileFixture(t, root, "binary.dat", []byte("replacement"))
+		assertAuthCode(t, authRequest(t, handler, "GET", path, "", headers), 409, "stale_file")
+		entries, err := os.ReadDir(filepath.Join(root, ".file-read"))
+		if err != nil || len(entries) != 0 {
+			t.Fatal("HTTP download leaked snapshots", len(entries), err)
+		}
+	}
+	for _, method := range []string{"POST", "PUT", "DELETE", "HEAD"} {
+		for _, path := range []string{"/api/v1/scripts/tree", "/api/v1/scripts/file", "/api/v1/scripts/file/download", "/api/v1/tasks/missing/config-file"} {
+			assertAuthCode(t, authRequest(t, handler, method, "http://example.test"+path, "", headers), 405, "method_not_allowed")
+		}
+	}
+}
+
+func TestScriptHTTPReadCapacityStorageFailureAndClosedRecovery(t *testing.T) {
+	handler, service, db, root := filesRouterTest(t)
+	fileFixture(t, root, "content", []byte("small"))
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	info, err := service.Inspect(t.Context(), "content", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downloads []*files.Download
+	for i := 0; i < files.MaxReads; i++ {
+		d, err := service.OpenDownload(t.Context(), "content", info.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		downloads = append(downloads, d)
+		t.Cleanup(func() { d.Close() })
+	}
+	response := authRequest(t, handler, "GET", "http://example.test/api/v1/scripts/file?path=content", "", headers)
+	assertAuthCode(t, response, 429, "read_capacity")
+	if response.Header().Get("Retry-After") != "5" || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("capacity headers drift")
+	}
+	for _, d := range downloads {
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DB.Exec("ALTER TABLE tasks RENAME TO unavailable_tasks"); err != nil {
+		t.Fatal(err)
+	}
+	response = authRequest(t, handler, "GET", "http://example.test/api/v1/scripts/file?path=content", "", headers)
+	assertAuthCode(t, response, 503, "storage_busy")
+	if strings.Contains(response.Body.String(), `"data"`) || response.Header().Get("Retry-After") != "5" {
+		t.Fatal("reference error looked successful")
+	}
+	if _, err := db.DB.Exec("ALTER TABLE unavailable_tasks RENAME TO tasks"); err != nil {
+		t.Fatal(err)
+	}
+	assertAuthCode(t, authRequest(t, handler, "GET", "http://example.test/api/v1/scripts/file?path=content", "", headers), 200, "")
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertAuthCode(t, authRequest(t, handler, "GET", "http://example.test/api/v1/scripts/file?path=content", "", headers), 503, "service_stopping")
+}
+
+func TestScriptDownloadHTTPConditionsAndRangeErrorsKeepNoStore(t *testing.T) {
+	t.Setenv("GODEBUG", "httpservecontentkeepheaders=0")
+	handler, service, _, root := filesRouterTest(t)
+	data := []byte("private snapshot content")
+	fileFixture(t, root, "content", data)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	snapshot, err := service.Inspect(t.Context(), "content", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "http://example.test/api/v1/scripts/file/download?" + url.Values{"path": {"content"}, "expected_version": {snapshot.Version}}.Encode()
+	for _, test := range []struct {
+		name    string
+		headers map[string]string
+		status  int
+		body    []byte
+	}{
+		{"not-modified", map[string]string{"If-None-Match": `"` + snapshot.Version + `"`}, 304, nil},
+		{"precondition-failed", map[string]string{"If-Match": `"other-version"`}, 412, nil},
+		{"if-range-changed", map[string]string{"Range": "bytes=1-2", "If-Range": `"other-version"`}, 200, data},
+		{"no-overlap", map[string]string{"Range": "bytes=1000-"}, 416, nil},
+		{"malformed-range", map[string]string{"Range": "bytes=invalid"}, 416, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			test.headers["Authorization"] = "Bearer " + token
+			response := authRequest(t, handler, "GET", path, "", test.headers)
+			if response.Code != test.status || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("conditional/range status or cache policy drift", response.Code, response.Header())
+			}
+			if test.status == 416 {
+				if bytes.Contains(response.Body.Bytes(), data) {
+					t.Fatal("range failure exposed file bytes")
+				}
+			} else if !bytes.Equal(response.Body.Bytes(), test.body) {
+				t.Fatal("conditional/range body drift")
+			}
+			entries, err := os.ReadDir(filepath.Join(root, ".file-read"))
+			if err != nil || len(entries) != 0 {
+				t.Fatal("conditional/range response leaked snapshots", len(entries), err)
+			}
+		})
+	}
+	fileFixture(t, root, "content", []byte("replacement"))
+	assertAuthCode(t, authRequest(t, handler, "GET", path, "", map[string]string{"Authorization": "Bearer " + token, "If-None-Match": `"` + snapshot.Version + `"`}), 409, "stale_file")
+}

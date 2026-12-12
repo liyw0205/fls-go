@@ -63,6 +63,25 @@ schema17 为任务插入、删除和真实归属变化增加触发器，更新�
 
 Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备注、预览删除并查看成员。成员页可选择当前页任务执行启停、置顶、复制、删除或移出；添加任务页选择任务后移动到当前合集，其他合集的成员会显式改变归属。两者使用逐项作业，保留部分成功及原操作回执，完成后显式刷新成员。删除合集只解除归属，成员页的“删除”动作则删除所选任务，两者不可混淆。任务页另有合集筛选和可分页搜索的归属选择器。合集 CRUD 写入前保存原请求引用，未知结果锁定后先查询原请求；版本冲突保留草稿并提供重读版本入口。
 
+## 脚本文件只读 API
+
+以下接口只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。没有文件 Web 页面或写入/重命名/删除/导入/调试接口。机器可读契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/scripts/tree` | `path` 默认空即根目录，`q` 为文件名的大小写不敏感字面子串；默认第1页、每页20项，最多100项；返回面包屑、目录版本与真实总数 |
+| GET `/api/v1/scripts/file` | 必填相对 `path`；返回文件元数据、内容版本、editable/content、references/reference_scope |
+| GET `/api/v1/scripts/file/download` | 必填 `path` 和读取所得 `expected_version`；先校验快照，再返回 attachment/octet-stream，支持原生 Range 与条件请求 |
+| GET `/api/v1/tasks/{id}/config-file` | 不接受查询参数，使用任务存储的 config_path；附带 task_id/task_revision；未设置配置路径返回404 config_file_not_set |
+
+路径最多1000个 UTF-8 字节，拒绝绝对路径、父级/点路径、控制字符、反斜线、平台保留名及尾随空格/点。不跟随符号链接，不读取特殊文件或多硬链接；目录可列出链接/特殊项但不能读取。目录最多10000项，超限拒绝而非截断；目录优先、名称稳定排序，`q` 最多200个 UTF-8 字节。未知/重复查询键、非法编码或分页、裸 `?` 返回400。目录版本覆盖全部观察到的元数据，不随分页/筛选变化，也不覆盖每个子文件的实际内容。
+
+文件检查和下载最大512 MiB，文本内容最大2 MiB；合法 UTF-8 且无禁用控制字符才返回 `editable:true` 和字符串 `content`，空文件内容为空字符串。二进制或大文件返回 `editable:false/content:null`，可按版本下载。`editable` 仅表示文本可用于后续编辑，不表示当前存在写接口。版本绑定实际内容摘要与元数据；观察到文件或路径身份变化返回409 `stale_file`，过期版本不返回替代字节。下载先复制到运行根私有 `.file-read/` 独占快照，再验证版本，传输不重新打开同名脚本。关闭、取消或失败删除本请求快照；启动在持实例锁、监听前只清理合法命名的私有中断快照。原脚本与数据库不写入。
+
+4个共享读取占位覆盖目录、文件检查及正在传输的下载，容量不足返回429 `read_capacity`，`Retry-After: 5`；超限返回413 `read_too_large`，不安全路径返回403 `unsafe_path`，不存在返回404，读取不可用返回503。响应使用 `Cache-Control: no-store`，不泄露绝对路径或原始文件错误；下载的304/412/416遵循原生 HTTP 条件/范围语义，不是 JSON 成功响应。数据库引用查询失败不返回部分成功。
+
+`references.config_tasks` 是全部任务中精确匹配 `config_path` 的引用总数，`reference_scope` 固定为 `config_path`；不解析任意 Shell 命令，不作为重命名安全证明。任务配置接口在文件读取前后核对任务 revision/config_path，观察到变化返回409 `stale_revision`；不持数据库事务等待文件 IO。文件、引用数和任务读取仍是不同快照，外部原地写入也不是跨进程原子事务。
+
 ## 认证基础 API
 
 首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。
