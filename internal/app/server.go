@@ -109,6 +109,11 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := fileService.RecoverReadSnapshots(ctx); err != nil {
 		return err
 	}
+	fileWriter := files.NewWriter(database, receipts, fileService)
+	defer func() { runErr = errors.Join(runErr, fileWriter.Close()) }()
+	if err := fileWriter.Recover(ctx); err != nil {
+		return err
+	}
 	if err := runnerService.Start(ctx); err != nil {
 		return err
 	}

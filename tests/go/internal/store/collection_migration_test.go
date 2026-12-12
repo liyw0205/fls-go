@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaSeventeenPreservesCollectionsTasksAndOriginalReceipts(t *testing.T) {
@@ -50,7 +52,7 @@ func TestSchemaSeventeenPreservesCollectionsTasksAndOriginalReceipts(t *testing.
 		t.Fatal("collection migration checkpoint missing", err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 16 || checkpoint.ToSchema != 17 {
+	if err != nil || checkpoint.FromSchema != 16 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("collection checkpoint verification failed", checkpoint, err)
 	}
 }
