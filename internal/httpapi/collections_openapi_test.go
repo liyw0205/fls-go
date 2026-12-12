@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"fls-go/internal/operations"
 	"fls-go/internal/tasks"
 )
 
@@ -16,7 +17,7 @@ func TestCollectionsOpenAPIContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	var document map[string]any
-	if err := json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" || document["info"].(map[string]any)["version"] != "1.0.0" {
+	if err := json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" || document["info"].(map[string]any)["version"] != "1.1.0" {
 		t.Fatal("invalid collection contract", err)
 	}
 	var walk func(any)
@@ -50,17 +51,32 @@ func TestCollectionsOpenAPIContract(t *testing.T) {
 		t.Fatal("collection authentication contract drift")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 2 {
+	if len(paths) != 4 {
 		t.Fatal("unimplemented collection routes documented")
 	}
-	for path, id := range map[string]string{"/collections": "listCollections", "/collections/{id}": "readCollection"} {
+	for path, methods := range map[string]map[string]string{
+		"/collections":              {"get": "listCollections", "post": "createCollection"},
+		"/collections/{id}":         {"get": "readCollection", "put": "updateCollection", "delete": "deleteCollection"},
+		"/collections/{id}/members": {"post": "addCollectionMembers", "delete": "removeCollectionMembers"},
+		"/operations/preview":       {"post": "previewCollectionChange"},
+	} {
 		route := paths[path].(map[string]any)
-		if len(route) != 1 || route["get"].(map[string]any)["operationId"] != id {
+		if len(route) != len(methods) {
 			t.Fatal("collection route contract drift", path)
+		}
+		for method, id := range methods {
+			action := route[method].(map[string]any)
+			if action["operationId"] != id || action["responses"].(map[string]any)["default"] == nil {
+				t.Fatal("collection method contract drift", path, method)
+			}
+			if method != "get" && action["requestBody"].(map[string]any)["required"] != true {
+				t.Fatal("collection mutation body is not required", path, method)
+			}
 		}
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	for name, value := range map[string]any{"Collection": tasks.Collection{}, "CollectionPage": tasks.CollectionPage{Items: []tasks.Collection{}}} {
+	id := "collection"
+	for name, value := range map[string]any{"Collection": tasks.Collection{}, "CollectionPage": tasks.CollectionPage{Items: []tasks.Collection{}}, "CollectionMemberResult": tasks.CollectionMemberResult{}, "Operation": operations.Receipt{ResourceID: &id}} {
 		data, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -83,5 +99,15 @@ func TestCollectionsOpenAPIContract(t *testing.T) {
 	page := schemas["CollectionPage"].(map[string]any)["properties"].(map[string]any)
 	if page["items"].(map[string]any)["maxItems"] != float64(100) || page["items"].(map[string]any)["items"].(map[string]any)["$ref"] != "#/components/schemas/Collection" {
 		t.Fatal("collection page bounds or record contract drift")
+	}
+	membership := schemas["CollectionMembershipWrite"].(map[string]any)
+	fields := membership["properties"].(map[string]any)
+	ids := fields["task_ids"].(map[string]any)
+	if ids["minItems"] != float64(1) || ids["maxItems"] != float64(100) || ids["uniqueItems"] != true || fields["task_revisions"].(map[string]any)["maxProperties"] != float64(100) {
+		t.Fatal("atomic collection target bounds drift")
+	}
+	kinds := schemas["Operation"].(map[string]any)["properties"].(map[string]any)["kind"].(map[string]any)["enum"]
+	if !reflect.DeepEqual(kinds, []any{"collections.create", "collections.update", "collections.delete", "collections.members.add", "collections.members.remove"}) {
+		t.Fatal("unimplemented collection operation advertised", kinds)
 	}
 }

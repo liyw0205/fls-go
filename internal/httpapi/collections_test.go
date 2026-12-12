@@ -57,8 +57,8 @@ func TestCollectionsHTTPAuthenticationQueriesAndReadOnly(t *testing.T) {
 		if mode == "cookie" {
 			headers["Origin"], headers["X-CSRF-Token"] = "http://example.test", session.CSRFToken
 		}
-		for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
-			for _, path := range []string{base, base + "/legacy-collection"} {
+		for path, methods := range map[string][]string{base: {"PUT", "PATCH", "DELETE"}, base + "/legacy-collection": {"POST", "PATCH"}} {
+			for _, method := range methods {
 				assertAuthCode(t, authRequest(t, handler, method, path, `{}`, headers), 405, "method_not_allowed")
 			}
 		}

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaSixteenPreservesHistoricalRunsWithoutInventingSchedules(t *testing.T) {
@@ -44,7 +46,7 @@ func TestSchemaSixteenPreservesHistoricalRunsWithoutInventingSchedules(t *testin
 		t.Fatal("checkpoint missing", entries, err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 15 || checkpoint.ToSchema != 16 {
+	if err != nil || checkpoint.FromSchema != 15 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("checkpoint verification", checkpoint, err)
 	}
 }

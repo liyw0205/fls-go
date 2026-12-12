@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Collections API",
-    "version": "1.0.0",
-    "description": "Authenticated, shared collection metadata and actual membership counts from existing storage. Read-only: no collection creation, mutation, membership writes, bulk move/remove, or Web collection page yet. Metadata, list total and member counts share one SQLite read transaction. Members include enabled and disabled tasks. Search is a case-sensitive literal substring of name or remark, not SQL LIKE syntax. Lists sort by ID ascending; separate offset page requests are not an atomic snapshot. No command, environment secret, Run or Operation evidence is returned. Existing collection IDs are preserved rather than rewritten or inferred. Published packages retain their version-specific capabilities."
+    "version": "1.1.0",
+    "description": "Authenticated shared collection CRUD, actual membership counts, atomic member add/remove and exact-intent previews, schema17. Reads expose no commands, environment secrets or execution evidence. Metadata, list total and member counts share one SQLite read transaction; separate pages are separate snapshots. Search is a case-sensitive literal substring of name or remark. Writes use one transaction for revisions, membership and the original Operation receipt. Task insertion, deletion or changed membership increments each affected collection revision, including writes through other task APIs; unchanged membership does not. Each affected member increments its task revision once. Delete detaches members but retains tasks, encrypted environments and Runs; it never stops execution. Add does not move a task out of another collection; remove does not erase another collection's ownership. A foreign member returns collection_conflict, and any stale/missing member or storage failure rolls back the whole request. Writes coordinate with runner admission and request scheduler reload after committed task changes only, never after replay, rollback or no-op membership. JSON body limit 1 MiB; duplicate/unknown fields and extra values are rejected. All writes reject query parameters and require request identity/idempotency headers; Cookie writes additionally require exact Origin and CSRF. A missing confirmation token preserves existing write API compatibility; supplied tokens bind the normalized intent, principal, instance and 120-second expiry. Replays retain original results even after changes or deletion. After an uncertain write, read /operations/by-request/{request_id}; never automatically issue a new key. Bulk task move/remove jobs and the Web collection page are not implemented. Published packages retain their version-specific capabilities."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
@@ -21,6 +21,13 @@
           "200": {"description": "Collection page.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/CollectionPage"}}}}}},
           "default": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "post": {
+        "operationId": "createCollection",
+        "description": "Creates a collection with revision 1 and a generated collection_ ID. Name is required, 1..200 Unicode code points; remark is optional, at most 2000 code points, omitted/null means empty. NUL is rejected. Returns the original saved snapshot on replay, not current metadata.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionCreate"}}}},
+        "responses": {"201": {"$ref": "#/components/responses/Mutation"}, "default": {"$ref": "#/components/responses/Error"}}
       }
     },
     "/collections/{id}": {
@@ -32,12 +39,61 @@
           "200": {"description": "Collection metadata and current membership count.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Collection"}}}}}},
           "default": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "put": {
+        "operationId": "updateCollection",
+        "description": "Replaces name and remark at the exact collection revision, increments revision once. Omitted/null remark becomes empty; it is not a merge. Does not change task membership or execution.",
+        "parameters": [{"$ref": "#/components/parameters/CollectionID"}, {"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionUpdate"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Mutation"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "delete": {
+        "operationId": "deleteCollection",
+        "description": "Checks the current collection revision then detaches all members, incrementing each affected task revision once, and deletes the collection atomically. Does not delete tasks/environments/Runs or signal running, delaying, queued or unknown executions. detached is the original transaction's member count. Replay is supported after deletion.",
+        "parameters": [{"$ref": "#/components/parameters/CollectionID"}, {"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionDelete"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Mutation"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/collections/{id}/members": {
+      "post": {
+        "operationId": "addCollectionMembers",
+        "description": "Atomically adds 1..100 distinct tasks. Checks collection revision and every task revision before writing. task_revisions must contain exactly the task_ids set. A task already in this collection is unchanged; a task in any other collection rejects the whole request. IDs are normalized in ascending order for preview/write/replay; each actual ownership change increments the collection revision. No implicit cross-collection move, execution or secret exposure.",
+        "parameters": [{"$ref": "#/components/parameters/CollectionID"}, {"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionMembershipWrite"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Mutation"}, "default": {"$ref": "#/components/responses/Error"}}
+      },
+      "delete": {
+        "operationId": "removeCollectionMembers",
+        "description": "Same atomic revision and target validation as add. Removes only members of this exact collection; an already unassigned task is unchanged, a foreign member rejects the whole request. Does not delete or stop tasks. Result items contain only ID, revision, collection_id and added/removed/unchanged state, with applied/skipped counts.",
+        "parameters": [{"$ref": "#/components/parameters/CollectionID"}, {"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionMembershipWrite"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Mutation"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/operations/preview": {
+      "post": {
+        "operationId": "previewCollectionChange",
+        "description": "Collection subset of the shared preview API. kinds: collections.create/update/delete/members.add/members.remove. Create has empty targets/revisions; other kinds have exactly one collection target and its revision. versions must be empty. options contain name/remark for create/update, task_ids/task_revisions for membership, or an empty object for delete; never revision or confirmation_token. Checks current revisions/ownership and returns exact-intent token plus sanitized effects without changing collections/tasks or creating an Operation/job. Token persistence is a bounded preview write, not a business action. Cookie Origin/CSRF are required; request identity headers are not required for preview.",
+        "parameters": [{"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CollectionPreviewRequest"}}}},
+        "responses": {"200": {"description": "Preview and exact-intent confirmation.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Preview"}}}}}}, "default": {"$ref": "#/components/responses/Error"}}
       }
     }
   },
   "components": {
     "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
-    "responses": {"Error": {"description": "JSON errors: invalid_request (400), unauthenticated/session_expired (401), not_found (404), method_not_allowed (405), storage_busy/maintenance_required (503). No partial data on failure; 503 has Retry-After: 5. Collection reads create no request_id, job or Operation. Error message wording is not a contract.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "additionalProperties": false, "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}},
+    "parameters": {
+      "CollectionID": {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 200}},
+      "RequestID": {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+      "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+      "CSRF": {"name": "X-CSRF-Token", "in": "header", "description": "Required for Cookie writes only.", "schema": {"type": "string"}},
+      "Origin": {"name": "Origin", "in": "header", "description": "Exact same Origin required for Cookie writes only.", "schema": {"type": "string", "format": "uri"}}
+    },
+    "responses": {
+      "Mutation": {"description": "Committed transaction or unchanged original receipt replay. no-store; X-Request-ID echoes this request, data.request_id remains the original request ID. No async job is created.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}, "X-Request-ID": {"schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/Operation"}}}}}},
+      "Error": {"description": "JSON errors: invalid_request/invalid_request_id (400), unauthenticated/session_expired (401), csrf_failed (403), not_found (404), method_not_allowed (405), stale_revision/collection_conflict/idempotency_conflict/confirmation_required (409), body_too_large (413), storage_busy/maintenance_required (503). No partial business changes; 503 includes Retry-After: 5. Receipt/preview capacity exhaustion requires maintenance, not automatic eviction of original evidence. Collection reads create no request_id, job or Operation. Error message wording is not a contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "request_id": {"type": "string"}, "error": {"type": "object", "additionalProperties": false, "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}
+    },
     "schemas": {
       "Collection": {
         "type": "object", "additionalProperties": false,
@@ -52,6 +108,27 @@
           "task_count": {"type": "integer", "minimum": 0}
         }
       },
+      "CollectionCreate": {"type": "object", "additionalProperties": false, "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 200}, "remark": {"type": ["string", "null"], "maxLength": 2000}, "confirmation_token": {"type": ["string", "null"], "maxLength": 512}}},
+      "CollectionUpdate": {"type": "object", "additionalProperties": false, "required": ["name", "revision"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 200}, "remark": {"type": ["string", "null"], "maxLength": 2000}, "revision": {"type": "integer", "minimum": 1}, "confirmation_token": {"type": ["string", "null"], "maxLength": 512}}},
+      "CollectionDelete": {"type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}, "confirmation_token": {"type": ["string", "null"], "maxLength": 512}}},
+      "CollectionMembershipWrite": {"type": "object", "additionalProperties": false, "required": ["revision", "task_ids", "task_revisions"], "properties": {"revision": {"type": "integer", "minimum": 1}, "task_ids": {"type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}}, "task_revisions": {"type": "object", "minProperties": 1, "maxProperties": 100, "additionalProperties": {"type": "integer", "minimum": 1}}, "confirmation_token": {"type": ["string", "null"], "maxLength": 512}}},
+      "CollectionMemberResult": {"type": "object", "additionalProperties": false, "required": ["id", "revision", "collection_id", "state"], "properties": {"id": {"type": "string", "minLength": 1, "maxLength": 200}, "revision": {"type": "integer", "minimum": 1}, "collection_id": {"type": ["string", "null"]}, "state": {"enum": ["added", "removed", "unchanged"]}}},
+      "CollectionSaved": {"type": "object", "additionalProperties": false, "required": ["collection", "saved"], "properties": {"collection": {"$ref": "#/components/schemas/Collection"}, "saved": {"const": true}}},
+      "CollectionMemberChange": {"type": "object", "additionalProperties": false, "required": ["collection", "items", "applied", "skipped"], "properties": {"collection": {"$ref": "#/components/schemas/Collection"}, "items": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/components/schemas/CollectionMemberResult"}}, "applied": {"type": "integer", "minimum": 0, "maximum": 100}, "skipped": {"type": "integer", "minimum": 0, "maximum": 100}}},
+      "CollectionDeleted": {"type": "object", "additionalProperties": false, "required": ["collection_id", "deleted", "tasks_retained", "detached"], "properties": {"collection_id": {"type": "string", "minLength": 1, "maxLength": 200}, "deleted": {"const": true}, "tasks_retained": {"const": true}, "detached": {"type": "integer", "minimum": 0}}},
+      "Operation": {
+        "type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+          "kind": {"enum": ["collections.create", "collections.update", "collections.delete", "collections.members.add", "collections.members.remove"]}, "resource_type": {"const": "collection"}, "resource_id": {"type": "string", "minLength": 1, "maxLength": 200},
+          "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "state": {"const": "succeeded"}, "code": {"type": "string"}, "message": {"type": "string"},
+          "result": {"oneOf": [{"$ref": "#/components/schemas/CollectionSaved"}, {"$ref": "#/components/schemas/CollectionMemberChange"}, {"$ref": "#/components/schemas/CollectionDeleted"}]},
+          "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"},
+          "events": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}}
+        }
+      },
+      "CollectionPreviewRequest": {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"enum": ["collections.create", "collections.update", "collections.delete", "collections.members.add", "collections.members.remove"]}, "targets": {"type": ["array", "null"], "maxItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 200}}, "revisions": {"type": ["object", "null"], "maxProperties": 1, "additionalProperties": {"type": "integer", "minimum": 1}}, "versions": {"type": ["object", "null"], "maxProperties": 0}, "options": {"type": "object"}}},
+      "Preview": {"type": "object", "additionalProperties": false, "required": ["kind", "items", "effects", "intent_hash", "confirmation_token", "expires_at"], "properties": {"kind": {"type": "string"}, "items": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "revision", "can_apply"], "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "revision": {"type": "integer", "minimum": 0}, "can_apply": {"const": true}, "code": {"type": "string"}}}}, "effects": {"type": "object"}, "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "confirmation_token": {"type": "string", "maxLength": 512}, "expires_at": {"type": "string", "format": "date-time"}}},
       "CollectionPage": {
         "type": "object", "additionalProperties": false,
         "required": ["items", "page", "page_size", "total"],

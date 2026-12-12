@@ -118,7 +118,7 @@ func TestServerCollectionsHTTPReadAndRestart(t *testing.T) {
 			Data tasks.CollectionPage `json:"data"`
 		}
 		request("GET", "/api/v1/collections?q=literal_%25&page_size=1", "", 200, &page)
-		if page.Data.Total != 1 || len(page.Data.Items) != 1 || page.Data.Items[0].TaskCount != 1 || page.Data.Items[0].Revision != 1 {
+		if page.Data.Total != 1 || len(page.Data.Items) != 1 || page.Data.Items[0].TaskCount != 1 || page.Data.Items[0].Revision != 2 {
 			t.Fatal("production collection read drift", page)
 		}
 		var detail struct {

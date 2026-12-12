@@ -24,7 +24,7 @@ type migration struct {
 }
 
 func migrations() []migration {
-	names := []string{"001_settings.sql", "002_business.sql", "003_auth.sql", "004_auth_totp.sql", "005_auth_notification.sql", "006_operation_receipts.sql", "007_jobs.sql", "008_operation_confirmations.sql", "009_auth_accounts.sql", "010_video_favorites.sql", "011_onboarding.sql", "012_run_submissions.sql", "013_run_timeout.sql", "014_run_delay.sql", "015_run_retry.sql", "016_run_schedules.sql"}
+	names := []string{"001_settings.sql", "002_business.sql", "003_auth.sql", "004_auth_totp.sql", "005_auth_notification.sql", "006_operation_receipts.sql", "007_jobs.sql", "008_operation_confirmations.sql", "009_auth_accounts.sql", "010_video_favorites.sql", "011_onboarding.sql", "012_run_submissions.sql", "013_run_timeout.sql", "014_run_delay.sql", "015_run_retry.sql", "016_run_schedules.sql", "017_collection_membership.sql"}
 	if schema.Current().Max != len(names) {
 		panic("schema compatibility differs from embedded migrations")
 	}

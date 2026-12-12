@@ -96,6 +96,8 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "stale_revision", "Task revision changed")
 	case errors.Is(err, tasks.ErrBusy):
 		apiError(w, 409, "resource_busy", "Task execution has not released its slot")
+	case errors.Is(err, tasks.ErrCollectionConflict):
+		apiError(w, 409, "collection_conflict", "Task belongs to another collection")
 	case errors.Is(err, tasks.ErrUnsupported), errors.Is(err, jobs.ErrUnsupported):
 		apiError(w, 409, "unsupported_operation", "Requested action is not available")
 	case errors.Is(err, jobs.ErrQueue):

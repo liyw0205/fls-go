@@ -35,7 +35,7 @@ func TestCollectionReadPaginationSearchAndActualMembers(t *testing.T) {
 		}
 	}
 	first, err := s.ListCollections(t.Context(), 1, 2, "")
-	if err != nil || first.Total != 3 || len(first.Items) != 2 || first.Items[0].ID != fmt.Sprintf("collection_%032x", 1) || first.Items[1].TaskCount != 3 || first.Items[1].Revision != 1 || first.Items[1].CreatedAt.Nanosecond() != 123456789 {
+	if err != nil || first.Total != 3 || len(first.Items) != 2 || first.Items[0].ID != fmt.Sprintf("collection_%032x", 1) || first.Items[1].TaskCount != 3 || first.Items[1].Revision != 4 || first.Items[1].CreatedAt.Nanosecond() != 123456789 {
 		t.Fatal("collection pagination/count drift", first, err)
 	}
 	last, err := s.ListCollections(t.Context(), 2, 2, "")
@@ -56,7 +56,7 @@ func TestCollectionReadPaginationSearchAndActualMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail, err := s.GetCollection(t.Context(), id)
-	if err != nil || detail.TaskCount != 2 || detail.ID != first.Items[1].ID || detail.Revision != 1 {
+	if err != nil || detail.TaskCount != 2 || detail.ID != first.Items[1].ID || detail.Revision != 5 {
 		t.Fatal("fresh collection detail drift", detail, err)
 	}
 	if _, err := db.DB.Exec(`DELETE FROM collections WHERE id=?`, id); err != nil {

@@ -14,6 +14,70 @@ type reloadCounter struct{ count int }
 
 func (r *reloadCounter) RequestReload() { r.count++ }
 
+func TestCollectionSchedulerNotificationsOnlyFollowCommittedMembershipChanges(t *testing.T) {
+	s, db := fixture(t)
+	task, _ := created(t, s, 1, input())
+	collection, _ := createdCollection(t, s, 2)
+	empty, _ := createdCollection(t, s, 3)
+	changes := &reloadCounter{}
+	s.SetScheduler(changes)
+	check := func(want int) {
+		t.Helper()
+		if changes.count != want {
+			t.Fatalf("reload notifications = %d, want %d", changes.count, want)
+		}
+	}
+	if _, err := s.UpdateCollection(t.Context(), request(4), empty.ID, 1, CollectionInput{Name: "Renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(5), collection.ID, 1, members(task), false); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	original := members(task)
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(6), collection.ID, 1, original, true); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(6), collection.ID, 1, original, true); err != nil {
+		t.Fatal(err)
+	}
+	task, _ = s.Get(t.Context(), task.ID)
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(7), collection.ID, 2, members(task), true); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if _, err := db.DB.Exec("CREATE TRIGGER reject_collection_change BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT,'injected'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(8), collection.ID, 2, members(task), false); err == nil {
+		t.Fatal("forced rollback succeeded")
+	}
+	check(1)
+	if _, err := db.DB.Exec("DROP TRIGGER reject_collection_change"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(8), collection.ID, 2, members(task), false); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := s.DeleteCollection(t.Context(), request(9), empty.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	task, _ = s.Get(t.Context(), task.ID)
+	if _, err := s.ChangeCollectionMembers(t.Context(), request(10), collection.ID, 3, members(task), true); err != nil {
+		t.Fatal(err)
+	}
+	check(3)
+	for range 2 {
+		if _, err := s.DeleteCollection(t.Context(), request(11), collection.ID, 4); err != nil {
+			t.Fatal(err)
+		}
+		check(4)
+	}
+}
+
 func TestTaskSchedulerNotificationsFollowCommitNotReplayOrRollback(t *testing.T) {
 	s, db := fixture(t)
 	changes := &reloadCounter{}

@@ -23,7 +23,7 @@ Current releases are prereleases. The source backend provides manual and Cron ta
 
 The source now includes an authenticated read-only dashboard API with task counts, subject-isolated run statistics, the ten latest Runs, and a separate scheduler snapshot. The [API contract](docs/dashboard-openapi.json) describes consistency and failure boundaries. A dashboard Web view is not available yet.
 
-The source provides an authenticated collection list, details, and actual member counts through a [read-only API](docs/collections-openapi.json), sharing membership data with the task list. Collection writes, member operations, and collection Web pages are not available yet.
+The source provides authenticated collection CRUD, actual member counts, and atomic add/remove of up to 100 members through the [Collections API](docs/collections-openapi.json), sharing membership data with the task list. Writes support revision checks, real previews, and original operation receipts. Deleting a collection only detaches members; it never deletes or stops tasks. Bulk task move/remove jobs and collection Web pages are not available yet.
 
 ## Download
 

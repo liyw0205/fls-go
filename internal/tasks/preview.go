@@ -18,6 +18,9 @@ func (s *Service) RegisterPreviews(bulk bool) error {
 			return err
 		}
 	}
+	if err := s.registerCollectionPreviews(); err != nil {
+		return err
+	}
 	if bulk {
 		return s.ops.RegisterPreview("tasks.bulk", s.previewBulk)
 	}

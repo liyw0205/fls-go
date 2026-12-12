@@ -41,11 +41,25 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、
 
 `GET /healthz` 和 `GET /api/v1/health` 返回公共健康 JSON；业务 API 未认证时返回 JSON 401，认证后未实现的路径返回 JSON 404。`Ctrl+C` 或 SIGTERM 关闭服务并释放实例锁；同一运行目录的第二个进程退出码为 6。
 
-## 合集只读 API
+## 合集 API
 
 `GET /api/v1/collections` 支持 `page`、`page_size`、`q`，默认第1页、每页20项；`q` 对名称与备注做区分大小写的字面子串匹配，最多200个 UTF-8 字节。列表按 ID 升序返回，每次读取的总数、元数据与成员数量在同一 SQLite 读事务中；不同页请求之间数据仍可变化。重复/未知查询键、非法分页和编码返回400。
 
-`GET /api/v1/collections/{id}` 返回既有合集元数据和全部成员数量，启用与禁用任务都计入，不支持查询参数；不存在返回404，读取失败返回503而非部分成功。两条接口要求有效 Cookie 或 Bearer 会话，不产生原请求 ID、作业或 Operation；不返回成员命令、环境变量或运行记录。成员任务可用已有任务列表的 `collection_id` 筛选读取。合集写入、成员增删、批量移动/移出和 Web 合集页面尚未实现，见[合集 OpenAPI 3.1](collections-openapi.json)。
+`GET /api/v1/collections/{id}` 返回既有合集元数据和全部成员数量，启用与禁用任务都计入，不支持查询参数；不存在返回404，读取失败返回503而非部分成功。两条接口要求有效 Cookie 或 Bearer 会话，不产生原请求 ID、作业或 Operation；不返回成员命令、环境变量或运行记录。成员任务可用已有任务列表的 `collection_id` 筛选读取。
+
+| 方法/路径 | 输入/行为 |
+| --- | --- |
+| POST `/api/v1/collections` | name 必填，1..200个 Unicode 码点；remark 最多2000个，省略或 null 为空；生成 ID，revision=1，返回201与原回执 |
+| PUT `/api/v1/collections/{id}` | name、remark、revision；替换元数据，省略或 null remark 清空备注，修订号增加1 |
+| DELETE `/api/v1/collections/{id}` | revision；原子解除全部成员归属并删合集；保留任务、加密环境及 Run，不停止执行 |
+| POST `/api/v1/collections/{id}/members` | revision、1..100个不同 task_ids、精确对应的 task_revisions；未归属任务加入，已有同合集成员 unchanged |
+| DELETE `/api/v1/collections/{id}/members` | 同上；只解除本合集归属，未归属任务 unchanged；不删除任务 |
+
+写入禁止查询参数，要求 `X-Request-ID` 与 `Idempotency-Key`；Cookie 写入另需同源 Origin 和 CSRF。接收单个 JSON 对象，最大1 MiB，拒绝重复/未知键、多余值、非法版本或目标集合。全部合集与任务 revision 先核对再写，任一缺失、版本冲突或数据库失败整体回滚。任何其他合集的成员返回409 `collection_conflict`，不会隐式移动或清除。成员回执按 ID 排序，只返回任务 ID、revision、归属与状态以及 applied/skipped，不暴露任务命令或环境。
+
+schema17 为任务插入、删除和真实归属变化增加触发器，更新相关合集 revision 和时间；其他任务 API 同样会使旧合集版本失效。每个实际归属变更使任务 revision 增加1；原操作、任务与合集变更同一事务提交，失败不留下成功回执。归属修改与执行认领协调，提交后异步请求调度重载；回滚、原请求重放和无变化不重载。
+
+上述五种写入支持 `/api/v1/operations/preview`，kind 为 `collections.create/update/delete/members.add/members.remove`；除创建外 targets 只含合集 ID，revisions 只含该合集版本。options 是元数据、task_ids/task_revisions 或删除的空对象，不包含 revision/confirmation_token；versions 必须为空。预览不改变业务数据，只保存绑定意图、主体、实例及120秒期限的确认记录。写入可附 `confirmation_token`；原请求重放只返回原回执，即使合集已删除，历史结果也不改成当前成员数。响应丢失后先查询 `/api/v1/operations/by-request/{request_id}`，不自动换键重发。批量任务移动/移出作业与 Web 合集页面仍未交付，见[合集 OpenAPI 3.1](collections-openapi.json)。
 
 ## 认证基础 API
 
