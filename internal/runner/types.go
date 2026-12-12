@@ -19,26 +19,29 @@ var (
 )
 
 type Run struct {
-	ID              string     `json:"id"`
-	TaskID          *string    `json:"task_id"`
-	TaskName        string     `json:"task_name"`
-	Command         string     `json:"command"`
-	Source          string     `json:"source"`
-	Status          string     `json:"status"`
-	RetryAttempt    int        `json:"retry_attempt"`
-	MaxRetries      int        `json:"max_retries"`
-	TimeoutSeconds  *int64     `json:"timeout_seconds"`
-	DelaySeconds    *int       `json:"delay_seconds"`
-	StartedAt       *time.Time `json:"start_at"`
-	EndedAt         *time.Time `json:"end_at"`
-	DurationSeconds *float64   `json:"duration_seconds"`
-	ReturnCode      *int       `json:"return_code"`
-	LogID           *string    `json:"log_id"`
-	Message         string     `json:"message"`
-	StopRequested   bool       `json:"stop_requested"`
-	StopReason      string     `json:"stop_reason"`
-	SlotReleased    bool       `json:"slot_released"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID                   string     `json:"id"`
+	TaskID               *string    `json:"task_id"`
+	TaskName             string     `json:"task_name"`
+	Command              string     `json:"command"`
+	Source               string     `json:"source"`
+	Status               string     `json:"status"`
+	RetryAttempt         int        `json:"retry_attempt"`
+	MaxRetries           int        `json:"max_retries"`
+	TimeoutSeconds       *int64     `json:"timeout_seconds"`
+	DelaySeconds         *int       `json:"delay_seconds"`
+	RetryIntervalSeconds *int       `json:"retry_interval_seconds"`
+	RetryOf              *string    `json:"retry_of"`
+	RetryRunID           *string    `json:"retry_run_id"`
+	StartedAt            *time.Time `json:"start_at"`
+	EndedAt              *time.Time `json:"end_at"`
+	DurationSeconds      *float64   `json:"duration_seconds"`
+	ReturnCode           *int       `json:"return_code"`
+	LogID                *string    `json:"log_id"`
+	Message              string     `json:"message"`
+	StopRequested        bool       `json:"stop_requested"`
+	StopReason           string     `json:"stop_reason"`
+	SlotReleased         bool       `json:"slot_released"`
+	CreatedAt            time.Time  `json:"created_at"`
 }
 
 type Submission struct {

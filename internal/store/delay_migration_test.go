@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaFourteenPreservesRunsWithoutInventingDelay(t *testing.T) {
@@ -46,7 +48,7 @@ func TestSchemaFourteenPreservesRunsWithoutInventingDelay(t *testing.T) {
 		t.Fatal("delay migration lost checkpoint", entries, err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 13 || checkpoint.ToSchema != 14 {
+	if err != nil || checkpoint.FromSchema != 13 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("delay migration checkpoint failed verification", checkpoint, err)
 	}
 }

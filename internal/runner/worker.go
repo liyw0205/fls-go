@@ -78,7 +78,6 @@ func (s *Service) execute(active *activeRun) {
 	}
 	execution := StartExecution(command, active.env, file)
 	active.execution = execution
-	active.env = nil
 	s.mu.Unlock()
 	if execution.PID() > 0 {
 		if err := s.markRunning(active); err != nil {
@@ -242,6 +241,13 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if count, err := updated.RowsAffected(); err != nil || count != 1 {
 		return operations.ErrCorrupt
 	}
+	var next *activeRun
+	if receipt.State != "unknown" {
+		next, err = s.scheduleRetryTx(ctx, tx, active, &run)
+		if err != nil {
+			return err
+		}
+	}
 	change := operations.Change{State: state, Phase: "complete", Code: run.Message, Result: runResult(run)}
 	if receipt.State == "unknown" && run.SlotReleased && state != "unknown" {
 		change.Phase = "reconcile"
@@ -257,6 +263,12 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	}
 	if run.SlotReleased {
 		delete(s.active, active.run.ID)
+		active.env = nil
+	}
+	if next != nil {
+		s.active[next.run.ID] = next
+		s.wg.Add(1)
+		go s.awaitRetry(next)
 	}
 	if !run.SlotReleased {
 		s.releaseFaults[run.ID] = true

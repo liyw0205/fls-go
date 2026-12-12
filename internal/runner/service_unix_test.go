@@ -366,9 +366,9 @@ func TestRunServiceStartFailureAndPoliciesDoNotInventSuccess(t *testing.T) {
 	if _, err := s.Submit(context.Background(), runRequest(3), missing.ID, 2); !errors.Is(err, ErrStale) {
 		t.Fatal(err)
 	}
-	policy := runTask(t, taskService, 4, tasks.Input{Name: "Retry", Command: "echo no", Retry: tasks.Retry{Attempts: 1, IntervalSeconds: 60}})
+	policy := runTask(t, taskService, 4, tasks.Input{Name: "Notification", Command: "echo no", Notify: tasks.Notify{Mode: "default"}})
 	if _, err := s.Submit(context.Background(), runRequest(5), policy.ID, 1); !errors.Is(err, ErrUnsupported) {
-		t.Fatal("unsupported retry policy silently ignored", err)
+		t.Fatal("unsupported notification policy silently ignored", err)
 	}
 }
 

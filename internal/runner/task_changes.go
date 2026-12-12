@@ -50,7 +50,7 @@ func (s *Service) cancelPendingTx(ctx context.Context, tx *sql.Tx, active *activ
 	if err != nil {
 		return nil, err
 	}
-	if run.SlotReleased || run.Status != "queued" && run.Status != "delaying" && run.Status != "starting" {
+	if run.SlotReleased || run.Status != "queued" && run.Status != "delaying" && run.Status != "starting" && run.Status != "retry_wait" {
 		return nil, nil
 	}
 	run.StopRequested = true
@@ -86,6 +86,7 @@ func (s *Service) cancelPendingTx(ctx context.Context, tx *sql.Tx, active *activ
 		s.cancelDelay(active)
 		if run.SlotReleased {
 			active.externallyCompleted, active.released = true, true
+			active.env = nil
 			if active.queued {
 				s.removeQueued(active)
 				s.wg.Done()

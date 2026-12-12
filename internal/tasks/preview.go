@@ -82,7 +82,7 @@ func (s *Service) previewDeletable(ctx context.Context, tx *sql.Tx, id string) e
 	}
 	var busy bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND slot_released=0 AND
-        (status NOT IN ('queued','delaying') OR NOT EXISTS(SELECT 1 FROM run_submissions WHERE run_id=runs.id)))`, id).Scan(&busy); err != nil {
+        (status NOT IN ('queued','delaying','retry_wait') OR NOT EXISTS(SELECT 1 FROM run_submissions WHERE run_id=runs.id)))`, id).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {

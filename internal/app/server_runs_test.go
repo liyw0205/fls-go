@@ -46,6 +46,28 @@ func TestServerRunHTTPDelayStopAndRestart(t *testing.T) {
 
 func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus string, timeout int64, delay int, action string) {
 	t.Helper()
+	serverRunHTTPRetryPoliciesAndRestart(t, command, expectedStatus, timeout, delay, action, 0)
+}
+
+func TestServerRunHTTPRetryStopAndRestart(t *testing.T) {
+	serverRunHTTPRetryAndRestart(t, "retry_stop")
+}
+
+func TestServerRunHTTPRetryDisableAndRestart(t *testing.T) {
+	serverRunHTTPRetryAndRestart(t, "retry_disable")
+}
+
+func serverRunHTTPRetryAndRestart(t *testing.T, action string) {
+	t.Helper()
+	command := "echo production-fixture; exit 7"
+	if runtime.GOOS == "windows" {
+		command = "echo production-fixture & exit /b 7"
+	}
+	serverRunHTTPRetryPoliciesAndRestart(t, command, "failed", 1800, 0, action, 1)
+}
+
+func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus string, timeout int64, delay int, action string, attempts int) {
+	t.Helper()
 	dir := t.TempDir()
 	if timeout != 1800 {
 		database, err := store.Open(context.Background(), dir)
@@ -143,7 +165,7 @@ func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus strin
 	}
 	request("POST", "/api/v1/auth/setup", `{"username":"admin","password":"12345678"}`, 0, 201)
 	login()
-	body, err := json.Marshal(map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}})
+	body, err := json.Marshal(map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}, "retry": tasks.Retry{Attempts: attempts, IntervalSeconds: 3600}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +188,7 @@ func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus strin
 	if err := json.Unmarshal(data, &submitted); err != nil || submitted.Data.Operation.State != "accepted" || submitted.Data.Run.ID == "" {
 		t.Fatal("missing execution claim", err)
 	}
-	if action != "" {
+	if delay > 0 && action != "" {
 		if submitted.Data.Run.Status != "delaying" || submitted.Data.Run.DelaySeconds == nil || *submitted.Data.Run.DelaySeconds < 1 || submitted.Data.Run.StartedAt != nil || submitted.Data.Run.ReturnCode != nil {
 			t.Fatal("missing real pending delay snapshot", submitted.Data)
 		}
@@ -203,7 +225,7 @@ func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus strin
 		if run.ReturnCode != nil || run.StartedAt != nil || !run.StopRequested || run.StopReason != "stop_requested" {
 			t.Fatal("delayed stop invented execution evidence", run)
 		}
-	} else if run.ReturnCode == nil || *run.ReturnCode != 0 {
+	} else if run.ReturnCode == nil || expectedStatus != "failed" && *run.ReturnCode != 0 || expectedStatus == "failed" && *run.ReturnCode != 7 {
 		t.Fatal("missing real process exit code", run)
 	}
 	if expectedStatus == "timeout" && (!run.StopRequested || run.StopReason != "task_timeout" || run.Message != "task_timeout") {
@@ -222,7 +244,7 @@ func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus strin
 		Data operations.Receipt `json:"data"`
 	}
 	expectedState := "succeeded"
-	if expectedStatus == "timeout" {
+	if expectedStatus == "timeout" || expectedStatus == "failed" {
 		expectedState = "failed"
 	}
 	if expectedStatus == "stopped" {
@@ -230,6 +252,41 @@ func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus strin
 	}
 	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Data.State != expectedState {
 		t.Fatal("run and receipt did not commit together", err, string(data))
+	}
+	if attempts > 0 {
+		if run.RetryRunID == nil || run.RetryIntervalSeconds == nil || *run.RetryIntervalSeconds != 3600 {
+			t.Fatal("production failure omitted retry claim", run)
+		}
+		data = request("GET", "/api/v1/runs/"+*run.RetryRunID, "", 0, 200)
+		var next struct {
+			Data runner.Run `json:"data"`
+		}
+		if json.Unmarshal(data, &next) != nil || next.Data.Status != "retry_wait" || next.Data.RetryOf == nil || *next.Data.RetryOf != run.ID || next.Data.RetryAttempt != 1 || next.Data.StartedAt != nil {
+			t.Fatal("production retry missing independent waiting evidence", string(data))
+		}
+		request("GET", "/api/v1/logs/"+*next.Data.LogID+"/download", "", 0, 409)
+		if action == "retry_disable" {
+			request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)
+		} else {
+			request("POST", "/api/v1/runs/"+next.Data.ID+"/stop", `{}`, 3, 202)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			data = request("GET", "/api/v1/runs/"+next.Data.ID, "", 0, 200)
+			if err := json.Unmarshal(data, &next); err != nil {
+				t.Fatal(err)
+			}
+			if next.Data.SlotReleased {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("production retry cancellation did not complete", next.Data)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if next.Data.Status != "stopped" || next.Data.ReturnCode != nil || next.Data.StartedAt != nil || next.Data.RetryRunID != nil {
+			t.Fatal("production retry cancellation invented process evidence", next.Data)
+		}
 	}
 	stop()
 	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))

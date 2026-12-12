@@ -20,7 +20,7 @@ func randomDelay(max int) (int, error) {
 	return int(value.Int64()) + 1, nil
 }
 
-func (s *Service) delayPolicy(ctx context.Context, tx *sql.Tx, raw string) (int, error) {
+func (s *Service) delayLimit(ctx context.Context, tx *sql.Tx, raw string) (int, error) {
 	var policy struct {
 		Mode    string `json:"mode"`
 		Seconds *int   `json:"seconds"`
@@ -55,10 +55,7 @@ func (s *Service) delayPolicy(ctx context.Context, tx *sql.Tx, raw string) (int,
 	default:
 		return 0, operations.ErrCorrupt
 	}
-	if max == 0 {
-		return 0, nil
-	}
-	return s.pickDelay(max)
+	return max, nil
 }
 
 func initialStatus(delay *int) string {

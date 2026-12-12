@@ -43,7 +43,7 @@ func (s *Service) dispatchQueued() error {
 	}
 	defer tx.Rollback()
 	var occupied int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status<>'queued'").Scan(&occupied); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status NOT IN ('queued','retry_wait')").Scan(&occupied); err != nil {
 		return err
 	}
 	count := min(s.maxActive-occupied, len(s.queue))
