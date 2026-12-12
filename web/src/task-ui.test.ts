@@ -4,7 +4,10 @@ import { createMemoryHistory } from 'vue-router'
 import { api, type RequestRef } from './api'
 import { createPanelRouter } from './router'
 import { useSessionStore } from './session'
-import { listReferences } from './references'
+import { listReferences, saveReference } from './references'
+import { taskRunTarget } from './runs'
+import { runFixture } from './test/run-fixture'
+import { operationFixture } from './test/operation-fixture'
 import { readTaskDraft, saveTaskDraft, createTaskDraft } from './task-drafts'
 import { taskFixture, receiptFixture } from './test/task-fixture'
 import PanelApp from './App.vue'
@@ -19,7 +22,7 @@ const page = (items = [task], pageNumber = 1, total = items.length) => ({ items,
 const apps: VueApp[] = []
 const stores: ReturnType<typeof useSessionStore>[] = []
 
-async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn> } = {}) {
+async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>; runs?: boolean } = {}) {
   const pinia = (await import('pinia')).createPinia()
   const store = useSessionStore(pinia)
   store.initialized = true
@@ -43,6 +46,9 @@ async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>
           next_step: '',
           complete: true,
         }))
+      }
+      if (!options.runs && url.startsWith('/api/v1/runs?')) {
+        return Promise.resolve(ok({ items: [], page: 1, page_size: 20, total: 0 }))
       }
       return fetcher(input, init)
     })
@@ -240,4 +246,156 @@ it('moves past an empty final page and reports read errors with retry', async ()
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法读取服务响应'))
   expect(view.root.textContent).not.toContain('private')
   expect(button(view.root, '重试')).toBeDefined()
+})
+
+it('restores terminal execution evidence twice without another business write', async () => {
+  const run = runFixture({ status: 'failed', return_code: 7, slot_released: true, duration_seconds: 1.25, log_id: `log_${'c'.repeat(32)}` })
+  const operation = operationFixture({ kind: 'tasks.run', resource_type: 'run', resource_id: run.id, state: 'failed' })
+  saveReference(instance, 'admin', { request_id: operation.request_id, idempotency_key: 'e'.repeat(32),
+    operation_id: operation.id, target: taskRunTarget('tasks.run', taskId), status: 'failed' })
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page())
+    if (url === `/api/v1/operations/${operation.id}`) return ok(operation)
+    if (url === `/api/v1/runs/${run.id}`) return ok(run)
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher })
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await vi.waitFor(() => {
+      expect(view.root.textContent).toContain('退出码 7')
+      expect(view.root.textContent).toContain(run.id)
+      expect(view.root.querySelector(`a[href="/api/v1/logs/${run.log_id}/download"]`)).not.toBeNull()
+      expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(false)
+    })
+    if (attempt < 2) {
+      view.root.querySelector<HTMLButtonElement>('[aria-label="刷新任务"]')!.click()
+      await tick()
+    }
+  }
+  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+  expect(listReferences(instance, 'admin')[0]).toMatchObject({ operation_id: operation.id, status: 'failed' })
+})
+
+it('keeps an unacknowledged original request attached to its task after a 404', async () => {
+  const requestId = 'a'.repeat(32)
+  saveReference(instance, 'admin', { request_id: requestId, idempotency_key: 'e'.repeat(32),
+    target: taskRunTarget('tasks.run', taskId), status: 'unknown' })
+  const fetcher = vi.fn().mockImplementation(async (url: string) => url.startsWith('/api/v1/tasks?')
+    ? ok(page()) : Response.json({ ok: false, error: { code: 'not_found', message: 'Synthetic missing receipt' } }, { status: 404 }))
+  const view = await mount('/tasks', { fetcher })
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查询原请求'))
+  expect(view.root.querySelector(`.task-row a[href*="request_id=${requestId}"]`)).not.toBeNull()
+  expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
+  expect(view.root.querySelector('.task-row')?.textContent).not.toContain('退出码')
+  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+})
+
+it.each(['success', 'error'] as const)('ignores an old list recovery %s after the same subject logs in again', async outcome => {
+  const requestId = 'a'.repeat(32)
+  const run = runFixture({ status: 'failed', return_code: 7, slot_released: true })
+  const operation = operationFixture({ request_id: requestId, kind: 'tasks.run', resource_type: 'run', resource_id: run.id, state: 'failed' })
+  saveReference(instance, 'admin', { request_id: requestId, idempotency_key: 'e'.repeat(32),
+    target: taskRunTarget('tasks.run', taskId), status: 'unknown' })
+  let resolveOld!: (response: Response) => void
+  let rejectOld!: (error: Error) => void
+  let receiptReads = 0
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page())
+    if (url.includes('/operations/by-request/')) {
+      if (++receiptReads === 1) return new Promise<Response>((resolve, reject) => { resolveOld = resolve; rejectOld = reject })
+      return Response.json({ ok: false, error: { code: 'not_found', message: 'Synthetic missing receipt' } }, { status: 404 })
+    }
+    if (url === `/api/v1/runs/${run.id}`) return ok(run)
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher })
+  await vi.waitFor(() => expect(receiptReads).toBe(1))
+  view.store.session = { ...sessionRecord(), csrf_token: '2'.repeat(64) }
+  await vi.waitFor(() => expect(receiptReads).toBe(2))
+  if (outcome === 'success') resolveOld(ok(operation))
+  else rejectOld(new TypeError('Synthetic stale read'))
+  await tick()
+  await tick()
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查询原请求'))
+  expect(view.root.textContent).not.toContain(run.id)
+  expect(view.root.textContent).not.toContain('退出码 7')
+  expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
+  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+})
+
+it('locks controls and exposes storage failure when a recovered receipt cannot be saved', async () => {
+  const run = runFixture({ status: 'failed', return_code: 7, slot_released: true })
+  const operation = operationFixture({ kind: 'tasks.run', resource_type: 'run', resource_id: run.id, state: 'failed' })
+  saveReference(instance, 'admin', { request_id: operation.request_id, idempotency_key: 'e'.repeat(32),
+    target: taskRunTarget('tasks.run', taskId), status: 'unknown' })
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Synthetic quota') })
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page())
+    if (url.includes('/operations/by-request/')) return ok(operation)
+    if (url === `/api/v1/runs/${run.id}`) return ok(run)
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher })
+  await vi.waitFor(() => expect(view.root.textContent).toContain('无法更新原请求记录'))
+  expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
+  expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
+})
+
+it('clears obsolete run notices when a refreshed task query becomes empty', async () => {
+  saveReference(instance, 'admin', { request_id: 'a'.repeat(32), idempotency_key: 'e'.repeat(32),
+    target: taskRunTarget('tasks.run', taskId), status: 'unknown' })
+  let empty = false
+  const fetcher = vi.fn().mockImplementation(async (url: string) => url.startsWith('/api/v1/tasks?')
+    ? ok(page(empty ? [] : [task])) : Response.json({ ok: false, error: { code: 'not_found', message: 'Synthetic missing receipt' } }, { status: 404 }))
+  const view = await mount('/tasks', { fetcher })
+  await vi.waitFor(() => expect(view.root.textContent).toContain('每日同步'))
+  empty = true
+  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新任务"]')!.click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('还没有任务'))
+  expect(view.root.querySelector('.run-notice')).toBeNull()
+  expect(listReferences(instance, 'admin')).toHaveLength(1)
+})
+
+it('does not query or retain a global lock for a definitively rejected reference', async () => {
+  saveReference(instance, 'admin', { request_id: 'a'.repeat(32), idempotency_key: 'e'.repeat(32),
+    target: taskRunTarget('tasks.run', taskId), status: 'rejected' })
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page())
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher })
+  await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')?.disabled).toBe(false))
+  expect(view.root.querySelector('.run-notice')).toBeNull()
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(listReferences(instance, 'admin')[0]?.status).toBe('rejected')
+})
+
+it('limits original-reference recovery and slot discovery to four concurrent reads', async () => {
+  const run = runFixture({ status: 'success', slot_released: true, return_code: 0 })
+  const requestIds = Array.from({ length: 6 }, (_, index) => (index + 1).toString(16).repeat(32))
+  for (const requestId of requestIds) saveReference(instance, 'admin', { request_id: requestId,
+    idempotency_key: 'e'.repeat(32), target: taskRunTarget('tasks.run', taskId), status: 'unknown' })
+  let active = 0
+  let maximum = 0
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page())
+    active++
+    maximum = Math.max(maximum, active)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    active--
+    if (url.startsWith('/api/v1/runs?')) return ok({ items: [], page: 1, page_size: 20, total: 0 })
+    if (url.includes('/operations/by-request/')) {
+      const requestId = url.split('/').at(-1)!
+      return ok(operationFixture({ id: `op_${requestId}`, request_id: requestId, kind: 'tasks.run',
+        resource_type: 'run', resource_id: run.id, state: 'succeeded' }))
+    }
+    if (url === `/api/v1/runs/${run.id}`) return ok(run)
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher, runs: true })
+  await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')?.disabled).toBe(false))
+  expect(maximum).toBe(4)
+  expect(active).toBe(0)
+  expect(listReferences(instance, 'admin').every(reference => reference.status === 'succeeded')).toBe(true)
+  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
 })

@@ -10,13 +10,14 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 - Username/password setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
 - Optional first-login notification and bot steps can be skipped; ordinary notification channels and bot configuration are not available yet.
 - Task search, filtering, pagination, creation and editing, with non-sensitive drafts and explicit revision-conflict recovery.
+- Task execution and stop controls, Run status and exit codes, log downloads, and original-request recovery after refresh.
 - Original operation receipts, linked job progress, cancellation, and unknown bulk-job reconciliation.
 - A built-in MissAV link and panel-local favorites isolated by the current account.
 - SQLite storage, encrypted task environment values, and offline installation, updates, and uninstallation.
 
 MissAV currently provides an external site link and panel-local favorites only. Sign-in to the site and synchronization with its favorites are not implemented. Favorites store a page URL and a custom title; video content is not scraped.
 
-Current releases are prereleases. The source backend provides manual and Cron task execution, stop, bounded queuing, random delays, execution timeouts, failure retries, pending-run cancellation on task disable/delete, filtered/paginated run history and CSV exports, run status, and authenticated log download APIs; published packages have the capabilities of their specific version. Cron triggers scheduled tasks automatically without backfilling missed executions after restart; save receipts and plan application status are separate. The Web UI does not yet expose execution, stop, run history or full bulk-management workflows. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
+Current releases are prereleases. The source backend provides manual and Cron task execution, stop, bounded queuing, random delays, execution timeouts, failure retries, pending-run cancellation on task disable/delete, filtered/paginated run history and CSV exports, run status, and authenticated log download APIs; published packages have the capabilities of their specific version. The task page supports execution, stop, and refresh recovery. A stop request is not proof of process exit; an uncertain write retains its original request for lookup instead of being automatically repeated. Cron triggers scheduled tasks automatically without backfilling missed executions after restart; save receipts and plan application status are separate. Run-history pages, CSV download buttons, and full bulk-management workflows are not available yet. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
 
 ## Download
 
