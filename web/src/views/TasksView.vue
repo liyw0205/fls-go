@@ -3,6 +3,7 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { ChevronLeft, ChevronRight, Pencil, Pin, Plus, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
+import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
 import { ApiError } from '../api'
 import { listTasks, type Operation, type TaskPage, type TaskQuery } from '../models'
@@ -54,7 +55,9 @@ function queryFromRoute(): TaskQuery {
   return { q: q.slice(0, 201), enabled, page: pageRaw >= 1 && pageRaw <= 1000000 ? pageRaw : 1, pageSize: 20 }
 }
 const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
+const selectedTaskIDs = ref(new Set<string>())
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
+const selectedTasks = computed(() => (result.value?.items ?? []).filter(task => selectedTaskIDs.value.has(task.id)))
 const empty = computed(() => !loading.value && !error.value && result.value !== null && result.value.items.length === 0)
 const filtered = computed(() => Boolean(query.value.q) || Boolean(query.value.enabled))
 const canGoBack = computed(() => query.value.page > 1)
@@ -489,12 +492,21 @@ function foreground(event: Event) {
   if ((event instanceof PageTransitionEvent && event.persisted) || document.visibilityState === 'visible') void refresh()
 }
 
+function toggleTask(task: TaskPage['items'][number], checked: boolean) {
+  const next = new Set(selectedTaskIDs.value)
+  if (checked && next.size < 100) next.add(task.id)
+  else if (!checked) next.delete(task.id)
+  selectedTaskIDs.value = next
+}
+
 watch(() => route.fullPath, () => {
+  selectedTaskIDs.value = new Set()
   query.value = queryFromRoute()
   void refresh()
 }, { immediate: true })
 watch([() => session.instanceId, () => session.session], () => {
   stop()
+  selectedTaskIDs.value = new Set()
   result.value = null
   request.value = null
   runs.value = []
@@ -537,6 +549,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
+    <TaskBulkControls v-if="selectedTasks.length" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
     <p v-if="loading" class="loading-state body-6" role="status">正在读取任务</p>
     <div v-else-if="error" class="read-error" role="alert">
       <p class="error body-6">{{ error }}</p>
@@ -566,6 +579,7 @@ defineExpose({ refresh })
         <li v-for="task in result.items" :key="task.id" class="task-row">
           <div class="task-main">
             <div class="task-title-line">
+              <label class="task-selection"><input type="checkbox" :checked="selectedTaskIDs.has(task.id)" :aria-label="`选择任务 ${task.name}`" :disabled="!selectedTaskIDs.has(task.id) && selectedTaskIDs.size >= 100" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
               <Pin v-if="task.pinned" :size="16" aria-label="已置顶" title="已置顶" />
               <h2 class="title-3">{{ task.name }}</h2>
               <span class="task-status body-6" :data-enabled="task.enabled">{{ task.enabled ? '已启用' : '已停用' }}</span>
@@ -626,6 +640,8 @@ defineExpose({ refresh })
 .run-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid #e6c3c9; border-radius: 4px; background: #fff7f8; color: #9d2938; overflow-wrap: anywhere; }
 .run-notice a { color: #9d2938; }
 .task-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.task-selection { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; flex: 0 0 44px; }
+.task-selection input { width: 20px; height: 20px; accent-color: #057a65; }
 .task-title-line svg { color: #057a65; flex-shrink: 0; }
 .task-title-line h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .task-status { padding: 2px 8px; border-radius: 4px; background: #ecedf0; color: #51545b; font-weight: 500; white-space: nowrap; }

@@ -143,6 +143,18 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	if service == nil {
 		return
 	}
+	router.Get("/api/v1/settings/time", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		settings, err := service.ReadTimeSettings(r.Context())
+		if err != nil {
+			operationError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": settings})
+	})
 	router.Get("/api/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
 		page, size, ok := queryPage(w, r, "q", "collection_id", "enabled")
 		if !ok {

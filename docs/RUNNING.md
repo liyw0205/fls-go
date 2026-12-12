@@ -195,6 +195,7 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | POST `/api/v1/tasks/{id}/copy` | revision、可选 name/confirmation_token；新任务与重新加密环境 |
 | POST `/api/v1/tasks/{id}/enabled`、`/pinned` | revision、显式 enabled/pinned 布尔值、可选 confirmation_token |
 | POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）、可选 confirmation_token；202，操作与作业 |
+| GET `/api/v1/settings/time` | 只读返回设置修订号、时区偏移和面板时间偏移，不暴露其余设置 |
 | GET `/api/v1/scheduler` | 当前有效计划、修订、下次虚拟/真实时间及重载/触发诊断 |
 | POST `/api/v1/scheduler/reload` | expected_config_revision；202，提交有界重载作业 |
 | GET `/api/v1/jobs`、`/api/v1/jobs/{id}` | 分页可筛 kind/status；只返回当前主体作业 |
@@ -254,6 +255,8 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 终态 Run 与原 Operation 同事务保存；成功要求真实退出码为0、受管进程组/Job Object已释放、日志已同步关闭。日志建档或进程启动失败不伪造开始时间、退出码或成功；终态保存失败保留占位并拒绝新认领。下载校验原日志文件身份，拒绝替换、符号链接和硬链接；排队、重试等待、延迟或准备前取消的 Run 只有日志记录，下载返回409 `log_unavailable`，不返回空的成功日志。关闭取消等待队列、重试等待与延迟，只停止本次会话拥有的句柄，并等进程和日志资源回收后释放实例锁。重启时旧未释放记录（含 `queued/retry_wait/delaying`）与原 Operation 共同记为 `unknown`，不按旧 PID 接管或杀进程、不自动出队或重跑；仍保留占位与已存重试关系/间隔/延迟/超时/停止原因。通用未知执行核对或日志尾读接口尚未实现；执行容量和队列容量目前是服务选项，尚无设置 API。原 Operation 保留其历史快照形状，旧结果可能没有 `retry_of/retry_run_id/retry_interval_seconds/delay_seconds/timeout_seconds/stop_reason`；客户端应读取 Run 接口获取当前完整字段。
 
 批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。作业和原操作为 `unknown` 时，reconcile 在单一事务中追加事件并同步更新作业及原操作；需新请求 ID、幂等键和当前 `expected_version`。目前仅 `tasks.bulk` 注册核对器：它校验每项派生请求 ID、规范化意图摘要及同事务终态回执，不读取任务当前字段，也不会重排缺少回执的项。`verify` 按证据生成全成功/部分/未应用结果；`confirm_applied` 要求全部存在成功回执，`confirm_not_applied` 要求一项也没有，证据混合或损坏会拒绝并保持 `unknown`。新数据库事务保证回执、作业和原操作共同提交或共同回滚。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
+
+任务页可选择当前页任务并预览上述六种批量动作，确认后显示原操作、关联作业及逐项结果；结果保留至显式刷新列表。预览有效期内仍可能发生版本冲突，逐项失败不会覆盖其他成功结果。写入前必须保存原请求引用；保存失败不提交，写入结果未知时跨页面重挂载保持锁定，先查询原请求，不自动换键重试。选择不跨页保留。时间配置目前仅有认证只读 API，返回 `revision`、`timezone_offset_hours` 和 `panel_time_offset_seconds`，不接受查询参数；时间设置写入及配置页面尚未提供。
 
 ## 迁移检查点
 

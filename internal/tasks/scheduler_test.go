@@ -2,9 +2,12 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"fls-go/internal/operations"
 )
 
 type reloadCounter struct{ count int }
@@ -59,6 +62,90 @@ func TestTaskSchedulerClockReadsDefaultsAndRejectsInvalidValues(t *testing.T) {
 		db.DB.Exec("UPDATE settings SET value_json=?", raw)
 		if _, err := s.SchedulerClock(context.Background()); err == nil {
 			t.Fatal("invalid clock accepted", raw)
+		}
+	}
+}
+
+func TestReadTimeSettingsDefaultsValidationAndRevision(t *testing.T) {
+	s, db := fixture(t)
+	changes := &reloadCounter{}
+	s.SetScheduler(changes)
+	settings, err := s.ReadTimeSettings(context.Background())
+	if err != nil || settings.Revision != 1 || settings.TimezoneOffsetHours != 8 || settings.PanelTimeOffsetSeconds != 0 {
+		t.Fatal("time settings defaults", settings, err)
+	}
+	if _, err := db.DB.Exec("UPDATE settings SET revision=7, value_json=?", `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic"}`); err != nil {
+		t.Fatal(err)
+	}
+	settings, err = s.ReadTimeSettings(context.Background())
+	if err != nil || settings.Revision != 7 || settings.TimezoneOffsetHours != -23 || settings.PanelTimeOffsetSeconds != 9223372036 {
+		t.Fatal("time settings explicit values", settings, err)
+	}
+	clock, err := s.SchedulerClock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, offset := time.Now().In(clock.Location).Zone()
+	if offset != -23*3600 || clock.Offset != time.Duration(settings.PanelTimeOffsetSeconds)*time.Second {
+		t.Fatal("time settings and scheduler clock disagree", settings, clock)
+	}
+	var revision int64
+	var persisted string
+	if err := db.DB.QueryRow("SELECT revision, value_json FROM settings WHERE singleton=1").Scan(&revision, &persisted); err != nil || revision != 7 || persisted != `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic"}` || changes.count != 0 {
+		t.Fatal("time settings read mutated saved state or requested reload", revision, persisted, changes.count, err)
+	}
+	for _, raw := range []string{
+		`{"timezone_offset_hours":null}`,
+		`{"timezone_offset_hours":24}`,
+		`{"panel_time_offset_seconds":1.5}`,
+		`{"panel_time_offset_seconds":null}`,
+		`{"panel_time_offset_seconds":9223372037}`,
+		`{"timezone_offset_hours":8,"timezone_offset_hours":0}`,
+	} {
+		if _, err := db.DB.Exec("UPDATE settings SET value_json=?", raw); err != nil {
+			t.Fatal(err)
+		}
+		if settings, err := s.ReadTimeSettings(context.Background()); !errors.Is(err, operations.ErrCorrupt) || settings != (TimeSettings{}) {
+			t.Fatal("invalid persisted time settings accepted or partially exposed", raw, settings, err)
+		}
+	}
+}
+
+func TestParsePanelTimeOffsetsStrictObjectAndIntegerBounds(t *testing.T) {
+	for _, test := range []struct {
+		raw     string
+		hours   int64
+		seconds int64
+	}{
+		{raw: `{}`, hours: 8},
+		{raw: `{"unrelated":{"token":"synthetic"}}`, hours: 8},
+		{raw: `{"timezone_offset_hours":0}`, hours: 0},
+		{raw: `{"panel_time_offset_seconds":-90}`, hours: 8, seconds: -90},
+		{raw: `{"timezone_offset_hours":-23,"panel_time_offset_seconds":-9223372036}`, hours: -23, seconds: -9223372036},
+		{raw: `{"timezone_offset_hours":23,"panel_time_offset_seconds":9223372036}`, hours: 23, seconds: 9223372036},
+	} {
+		hours, seconds, err := parsePanelTimeOffsets(test.raw)
+		if err != nil || hours != test.hours || seconds != test.seconds {
+			t.Fatal("valid panel time offsets rejected", test, hours, seconds, err)
+		}
+	}
+	for _, raw := range []string{
+		``, `null`, `[]`, `"settings"`, `{`, `{} {}`,
+		`{"timezone_offset_hours":null}`, `{"panel_time_offset_seconds":null}`,
+		`{"timezone_offset_hours":-24}`, `{"timezone_offset_hours":24}`,
+		`{"panel_time_offset_seconds":-9223372037}`, `{"panel_time_offset_seconds":9223372037}`,
+		`{"timezone_offset_hours":"8"}`, `{"panel_time_offset_seconds":"0"}`,
+		`{"timezone_offset_hours":true}`, `{"panel_time_offset_seconds":{}}`,
+		`{"timezone_offset_hours":8.0}`, `{"panel_time_offset_seconds":1.5}`,
+		`{"panel_time_offset_seconds":1e0}`, `{"panel_time_offset_seconds":9223372036854775808}`,
+		`{"timezone_offset_hours":8,"timezone_offset_hours":0}`,
+		`{"panel_time_offset_seconds":0,"panel_time_offset_seconds":1}`,
+		`{"timezone_offset_hours":8,"timezone_offset_\u0068ours":0}`,
+		`{"unrelated":{"duplicate":1,"duplicate":2}}`,
+	} {
+		hours, seconds, err := parsePanelTimeOffsets(raw)
+		if !errors.Is(err, operations.ErrCorrupt) || hours != 0 || seconds != 0 {
+			t.Fatal("invalid panel time offsets accepted or partially exposed", raw, hours, seconds, err)
 		}
 	}
 }

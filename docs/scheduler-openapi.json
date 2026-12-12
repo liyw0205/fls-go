@@ -2,12 +2,22 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Scheduler API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Actual internal Cron dispatch, schema16. Supports five/six fields, Monday=0..Sunday=6 and day/weekday intersection. Saved timezone_offset_hours (default 8) and panel_time_offset_seconds (default 0) determine virtual deadlines; no settings-write or scheduler-preview API yet. Task commits request an asynchronous reload and return pending/scheduler_pending, not proof that the plan applied. Failed candidates preserve the last valid plan; each dispatch rechecks task revision, enabled flag and expression. Each deadline is consumed once, delays over one second are skipped, and missed executions are never backfilled after restart. Busy/full/unsupported triggers are skipped without retrying the trigger; accepted Runs may follow their own failure-retry policy. Recent dispatch diagnostics are in memory, bounded to 100 and reset after restart. Task/deadline Run identities are durable. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
   "paths": {
+    "/settings/time": {
+      "get": {
+        "operationId": "readPanelTimeSettings",
+        "description": "Authenticated read-only values used by panel clock and Cron scheduling. Missing time values default to timezone_offset_hours=8 and panel_time_offset_seconds=0. The response exposes only revision and these two values, never the complete settings document or request_id. Query parameters are not supported (400 invalid_request). No settings mutation, scheduler reload, job or Operation is created. Invalid persisted time values fail closed with 503 maintenance_required.",
+        "responses": {
+          "200": {"description": "Current panel time settings.", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/TimeSettings"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/scheduler": {
       "get": {
         "operationId": "readScheduler",
@@ -40,6 +50,7 @@
     "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
     "responses": {"Error": {"description": "JSON error. Stable codes include invalid_request/invalid_request_id (400), unauthenticated/session_expired (401), csrf_failed (403), idempotency_conflict (409), body_too_large (413), queue_full (429), storage_busy/maintenance_required/service_stopping (503). Message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}},
     "schemas": {
+      "TimeSettings": {"type": "object", "additionalProperties": false, "required": ["revision", "timezone_offset_hours", "panel_time_offset_seconds"], "properties": {"revision": {"type": "integer", "minimum": 1}, "timezone_offset_hours": {"type": "integer", "minimum": -23, "maximum": 23}, "panel_time_offset_seconds": {"type": "integer", "minimum": -9223372036, "maximum": 9223372036}}},
       "ReloadInput": {"type": "object", "additionalProperties": false, "required": ["expected_config_revision"], "properties": {"expected_config_revision": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}},
       "Snapshot": {
         "type": "object", "additionalProperties": false,

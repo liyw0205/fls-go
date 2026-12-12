@@ -12,6 +12,7 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/scheduler"
+	"fls-go/internal/tasks"
 )
 
 func TestSchedulerOpenAPIContract(t *testing.T) {
@@ -22,6 +23,9 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 	var document map[string]any
 	if err := json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" {
 		t.Fatal("invalid scheduler contract", err)
+	}
+	if document["info"].(map[string]any)["version"] != "1.1.0" {
+		t.Fatal("scheduler contract version must include the added read endpoint")
 	}
 	var walk func(any)
 	walk = func(value any) {
@@ -51,19 +55,36 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 	}
 	walk(document)
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 2 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 3 || len(document["security"].([]any)) != 2 {
 		t.Fatal("scheduler routes or authentication drift")
 	}
-	for path, method := range map[string]string{"/scheduler": "get", "/scheduler/reload": "post"} {
+	for path, method := range map[string]string{"/settings/time": "get", "/scheduler": "get", "/scheduler/reload": "post"} {
 		entry := paths[path].(map[string]any)
 		if len(entry) != 1 || entry[method].(map[string]any)["operationId"] == "" {
 			t.Fatal("scheduler route drift", path)
 		}
 	}
+	if !reflect.DeepEqual(document["security"], []any{map[string]any{"CookieSession": []any{}}, map[string]any{"BearerSession": []any{}}}) {
+		t.Fatal("scheduler authentication transport contract drift")
+	}
+	timeRead := paths["/settings/time"].(map[string]any)["get"].(map[string]any)
+	if timeRead["security"] != nil || timeRead["parameters"] != nil || timeRead["requestBody"] != nil {
+		t.Fatal("time settings read must inherit authentication without request fields")
+	}
+	timeResponse := timeRead["responses"].(map[string]any)["200"].(map[string]any)
+	if timeResponse["headers"].(map[string]any)["Cache-Control"].(map[string]any)["schema"].(map[string]any)["const"] != "no-store" {
+		t.Fatal("time settings response cache contract drift")
+	}
+	timeEnvelope := timeResponse["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	timeEnvelopeProperties := timeEnvelope["properties"].(map[string]any)
+	if timeEnvelope["additionalProperties"] != false || !reflect.DeepEqual(timeEnvelope["required"], []any{"ok", "data"}) || len(timeEnvelopeProperties) != 2 || timeEnvelopeProperties["ok"].(map[string]any)["const"] != true || timeEnvelopeProperties["data"].(map[string]any)["$ref"] != "#/components/schemas/TimeSettings" {
+		t.Fatal("time settings response envelope contract drift")
+	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
 	for name, value := range map[string]any{
 		"Snapshot": scheduler.Snapshot{}, "Entry": scheduler.Entry{}, "Dispatch": scheduler.Dispatch{},
 		"Failure": scheduler.Failure{TaskID: "id", TaskName: "name"}, "Submission": jobs.Submission{}, "Job": jobs.Job{}, "Operation": operations.Receipt{},
+		"TimeSettings": tasks.TimeSettings{},
 	} {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -88,6 +109,23 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 				t.Fatal("required scheduler field drift", name, field)
 			}
 		}
+	}
+	timeSettings := schemas["TimeSettings"].(map[string]any)
+	if !reflect.DeepEqual(timeSettings["required"], []any{"revision", "timezone_offset_hours", "panel_time_offset_seconds"}) {
+		t.Fatal("time settings required fields drift")
+	}
+	timeProperties := timeSettings["properties"].(map[string]any)
+	for field, bounds := range map[string][2]float64{
+		"timezone_offset_hours":     {-23, 23},
+		"panel_time_offset_seconds": {-9223372036, 9223372036},
+	} {
+		property := timeProperties[field].(map[string]any)
+		if property["type"] != "integer" || property["minimum"] != bounds[0] || property["maximum"] != bounds[1] {
+			t.Fatal("time settings integer bounds drift", field)
+		}
+	}
+	if property := timeProperties["revision"].(map[string]any); property["type"] != "integer" || property["minimum"] != float64(1) {
+		t.Fatal("time settings revision contract drift")
 	}
 	input := schemas["ReloadInput"].(map[string]any)
 	if !reflect.DeepEqual(input["required"], []any{"expected_config_revision"}) || len(input["properties"].(map[string]any)) != 1 || input["additionalProperties"] != false {

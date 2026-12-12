@@ -75,6 +75,25 @@ it('reads a cancellation receipt and identifies the original job owner', async (
   expect(button('查询原操作', view.root)).toBeDefined()
 })
 
+it('renders validated per-task receipts from a completed bulk job', async () => {
+  const itemRequestId = '7'.repeat(32)
+  const result = { items: [{ id: `task_${'8'.repeat(32)}`, state: 'failed', request_id: itemRequestId, code: 'stale_revision' }], total: 1, applied: 0, failed: 1, cancelled: false, unprocessed: 0 }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(envelope(operationFixture({ state: 'partial', resource_type: 'task_batch', resource_id: jobId, result: { job_id: jobId } }))).mockResolvedValueOnce(envelope(jobFixture({ status: 'partial', resource_type: 'task_batch', result }))))
+  const view = mountPanel()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('逐项结果'))
+  expect(view.root.textContent).toContain('失败 · stale_revision')
+  expect(view.root.textContent).toContain(`task_${'8'.repeat(32)}`)
+  expect(button('查询该项回执', view.root)).toBeDefined()
+})
+
+it('renders an unapplied item after the original bulk transaction is reconciled', async () => {
+  const result = { items: [{ id: `task_${'8'.repeat(32)}`, state: 'failed', request_id: '7'.repeat(32), code: 'not_applied' }], total: 1, applied: 0, failed: 1, cancelled: false, unprocessed: 0 }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(envelope(operationFixture({ state: 'failed', resource_type: 'task_batch', resource_id: jobId, result: { job_id: jobId } }))).mockResolvedValueOnce(envelope(jobFixture({ status: 'failed', resource_type: 'task_batch', result }))))
+  const view = mountPanel()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('失败 · not_applied'))
+  expect(button('查询该项回执', view.root)).toBeDefined()
+})
+
 it('saves a fresh reference before reconcile, sends current version, and retains unknown after a lost response without retry', async () => {
   const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
     if (options.method === 'POST') {

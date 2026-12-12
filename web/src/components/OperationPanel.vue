@@ -5,6 +5,7 @@ import { api, ApiError, newRequestRef } from '../api'
 import { isJob, isObject, isOperation, type Job, type Operation, type OperationState } from '../models'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
+import { isTaskBulkResult } from '../task-bulk'
 import ConfirmDialog from './ConfirmDialog.vue'
 
 const props = defineProps<{ requestId?: string; operationId?: string }>()
@@ -38,6 +39,9 @@ const summary = computed(() => {
   return Object.entries({ total: '总数', changed: '已变更', succeeded: '成功数', failed: '失败数', skipped: '跳过数' })
     .flatMap(([key, label]) => typeof result[key] === 'number' && Number.isSafeInteger(result[key]) && result[key] >= 0 ? [{ label, value: result[key] as number }] : [])
 })
+const bulkResult = computed(() => job.value?.kind === 'tasks.bulk' && job.value.resource_type === 'task_batch' && isTaskBulkResult(job.value.result)
+  ? job.value.result : null)
+const bulkStateLabels = { succeeded: '成功', failed: '失败', unknown: '结果未知' } as const
 
 function safeMessage(cause: unknown): string {
   return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法完成请求，请重新查询原操作。'
@@ -189,7 +193,9 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
       <p class="operation-state body-5" role="status" :data-state="operation.state">{{ labels[operation.state] }}</p>
       <dl><div><dt>操作 ID</dt><dd class="mono">{{ operation.id }}</dd></div><div><dt>请求 ID</dt><dd class="mono">{{ operation.request_id }}</dd></div><div><dt>类型</dt><dd>{{ operation.kind }}</dd></div><div><dt>版本</dt><dd class="mono">{{ operation.version }}</dd></div><div><dt>更新时间</dt><dd>{{ operation.updated_at }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div><div v-for="item in summary" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
       <div v-if="operation.events.length" class="event-list"><h3 class="title-3">操作事件</h3><ol><li v-for="event in operation.events" :key="event.seq"><span>{{ labels[event.state] }}</span><span>{{ event.phase }}</span><time>{{ event.created_at }}</time></li></ol></div>
-      <div v-if="job" class="job-details"><h3 class="title-3">关联作业</h3><dl><div><dt>作业 ID</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>所属原操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div><div><dt>版本</dt><dd class="mono">{{ job.version }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查询原操作</button></div>
+      <div v-if="job" class="job-details"><h3 class="title-3">关联作业</h3><dl><div><dt>作业 ID</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>所属原操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div><div><dt>版本</dt><dd class="mono">{{ job.version }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查询原操作</button>
+        <div v-if="bulkResult" class="bulk-results"><h4 class="title-3">逐项结果</h4><p class="body-6">成功 {{ bulkResult.applied }} 项，失败 {{ bulkResult.failed }} 项，未处理 {{ bulkResult.unprocessed }} 项</p><ol><li v-for="item in bulkResult.items" :key="item.id"><span>{{ item.id }}</span><span :data-state="item.state">{{ bulkStateLabels[item.state] }}{{ item.code ? ` · ${item.code}` : '' }}</span><button type="button" @click="emit('inspect-request', item.request_id)"><Search :size="18" aria-hidden="true" />查询该项回执</button></li></ol></div>
+      </div>
       <div class="operation-actions"><button v-if="operation.state === 'unknown' && operation.kind === 'tasks.bulk' && job" type="button" :disabled="!canReconcile" @click="reconcile"><ShieldCheck :size="18" aria-hidden="true" />核对原事务</button><button v-if="job && ['queued', 'running'].includes(job.status) && !job.cancel_requested" type="button" :disabled="!canCancel" @click="confirmation = { id: job.id, version: job.version }"><CircleStop :size="18" aria-hidden="true" />取消作业</button></div>
     </template>
     <div v-if="actionReference" class="action-reference"><span class="body-5">{{ writing ? '正在提交' : labels[actionReference.status as OperationState] ?? '结果未知' }}</span><span class="mono body-6">{{ actionReference.request_id }}</span><button type="button" :disabled="writing" @click="emit('inspect-request', actionReference.request_id)"><Search :size="18" aria-hidden="true" />查询该请求</button></div>
@@ -203,6 +209,14 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
 .operation-state[data-state="succeeded"] { color: #056451; }
 .operation-state[data-state="failed"], .operation-state[data-state="unknown"], .operation-state[data-state="partial"] { color: #a0263b; }
 .job-details, .event-list { border-top: 1px solid #dfe2e7; padding-top: 20px; margin-top: 20px; }
+.bulk-results { border-top: 1px solid #dfe2e7; padding-top: 16px; margin-top: 16px; }
+.bulk-results h4, .bulk-results p { margin: 0 0 12px; }
+.bulk-results ol { margin: 0; padding: 0; list-style: none; }
+.bulk-results li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 16px; padding: 10px 0; border-top: 1px solid #dfe2e7; }
+.bulk-results li > * { min-width: 0; overflow-wrap: anywhere; }
+.bulk-results li [data-state="succeeded"] { color: #056451; }
+.bulk-results li [data-state="failed"], .bulk-results li [data-state="unknown"] { color: #a0263b; }
+@media (max-width: 560px) { .bulk-results li { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
 .event-list ol { padding-left: 20px; margin: 12px 0 0; }
 .event-list li { margin-bottom: 12px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .event-list li span { display: inline-block; margin-right: 12px; }
