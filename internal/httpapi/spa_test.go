@@ -92,3 +92,43 @@ func TestTaskSPAPathsDoNotChangeAPIAuthenticationOrJSONErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRunHistorySPAPathAndAPIBoundaries(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, "/runs?q=history&source=manual&page=2", nil))
+			if method == http.MethodPost {
+				if response.Code != http.StatusMethodNotAllowed || !strings.Contains(response.Header().Get("Content-Type"), "application/json") {
+					t.Fatalf("history write must not serve a shell: %d %s", response.Code, response.Body.String())
+				}
+				return
+			}
+			if response.Code != http.StatusOK || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || response.Header().Get("Cache-Control") != "no-cache" {
+				t.Fatalf("history shell missing: %d %s", response.Code, response.Body.String())
+			}
+			if method == http.MethodGet && !strings.Contains(response.Body.String(), `id="app"`) || method == http.MethodHead && response.Body.Len() != 0 {
+				t.Fatal("unexpected history shell body")
+			}
+		})
+	}
+	for _, path := range []string{"/runs/", "/runs/export", "/runs/run_" + strings.Repeat("a", 32), "/%72uns", "/runs%2fextra"} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `id="app"`) {
+				t.Fatalf("unregistered history path became a shell: %d", response.Code)
+			}
+		})
+	}
+	for _, path := range []string{"/api/v1/runs", "/api/v1/runs/export", "/api/v1/runs/run_" + strings.Repeat("a", 32)} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusUnauthorized || !strings.Contains(response.Header().Get("Content-Type"), "application/json") || strings.Contains(response.Body.String(), `id="app"`) {
+				t.Fatalf("history API lost its authenticated JSON boundary: %d %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, ClipboardList, Film, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, ClipboardList, Film, History, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -65,6 +65,7 @@ async function logout() {
       <nav class="main-navigation">
         <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
         <RouterLink to="/tasks"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
+        <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>
         <RouterLink to="/videos"><Film :size="20" aria-hidden="true" /><span>视频源</span></RouterLink>
         <RouterLink to="/operations" :class="{ 'router-link-active': route.name === 'operation' }"><ClipboardList :size="20" aria-hidden="true" /><span>原操作</span></RouterLink>
       </nav>
