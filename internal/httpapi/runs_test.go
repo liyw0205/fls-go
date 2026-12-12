@@ -19,6 +19,11 @@ import (
 
 func runsRouterFixture(t *testing.T) (http.Handler, *runner.Service) {
 	t.Helper()
+	return runsRouterFixtureOptions(t, runner.Options{})
+}
+
+func runsRouterFixtureOptions(t *testing.T, options runner.Options) (http.Handler, *runner.Service) {
+	t.Helper()
 	root := t.TempDir()
 	db, err := store.Open(context.Background(), root)
 	if err != nil {
@@ -33,7 +38,8 @@ func runsRouterFixture(t *testing.T) (http.Handler, *runner.Service) {
 		t.Fatal(err)
 	}
 	ops := operations.New(db)
-	service, err := runner.NewService(db, ops, runner.Options{RuntimeRoot: root})
+	options.RuntimeRoot = root
+	service, err := runner.NewService(db, ops, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +55,70 @@ func runsRouterFixture(t *testing.T) (http.Handler, *runner.Service) {
 		service.Wait()
 	})
 	return NewRouter("run-test", time.Now(), authentication, ops, Services{Tasks: tasks.New(db, ops), Runner: service}), service
+}
+
+func TestRunHTTPQueueAdmissionRejectionAndCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process fixture")
+	}
+	handler, _ := runsRouterFixtureOptions(t, runner.Options{MaxActive: 1, MaxQueued: 1})
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	var queued runner.Submission
+	for i := 0; i < 3; i++ {
+		response := authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/tasks", `{"name":"Queue API","command":"while :; do sleep 1; done"}`, writeHeaders(token, 201+i))
+		assertAuthCode(t, response, 201, "")
+		_, task := receiptTask(t, response.Body.Bytes())
+		response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/tasks/"+task.ID+"/runs", `{"revision":1}`, writeHeaders(token, 210+i))
+		if i == 2 {
+			assertAuthCode(t, response, 429, "queue_full")
+			if response.Header().Get("Retry-After") != "5" {
+				t.Fatal("queue rejection missing retry hint")
+			}
+			continue
+		}
+		assertAuthCode(t, response, 202, "")
+		var body struct {
+			Data runner.Submission `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			queued = body.Data
+			if queued.Run.Status != "queued" || queued.Run.StartedAt != nil {
+				t.Fatal("full concurrency did not queue", queued)
+			}
+		}
+	}
+	stopPath := "http://example.test/api/v1/runs/" + queued.Run.ID + "/stop"
+	logPath := "http://example.test/api/v1/logs/" + *queued.Run.LogID + "/download"
+	response := authRequest(t, handler, http.MethodGet, logPath, "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 409, "log_unavailable")
+	response = authRequest(t, handler, http.MethodPost, stopPath, `{}`, writeHeaders(token, 220))
+	assertAuthCode(t, response, 202, "")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/runs/"+queued.Run.ID, "", map[string]string{"Authorization": "Bearer " + token})
+		assertAuthCode(t, response, 200, "")
+		var body struct {
+			Data runner.Run `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Data.SlotReleased {
+			if body.Data.Status != "stopped" || body.Data.StartedAt != nil || body.Data.ReturnCode != nil {
+				t.Fatal("queue cancellation spawned a process", body.Data)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queue cancellation did not complete")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	response = authRequest(t, handler, http.MethodGet, logPath, "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 409, "log_unavailable")
 }
 
 func TestRunHTTPRealExecutionReplayAndDownload(t *testing.T) {

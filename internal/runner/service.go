@@ -25,8 +25,10 @@ type Service struct {
 	logs             *os.Root
 	session          string
 	maxActive        int
+	maxQueued        int
 	mu               sync.Mutex
 	active           map[string]*activeRun
+	queue            []*activeRun
 	started, closing bool
 	rootClosed       bool
 	fault            error
@@ -43,6 +45,7 @@ type activeRun struct {
 	stopRequested                   bool
 	stopSignalSent                  bool
 	stopReason                      string
+	queued                          bool
 }
 
 func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
@@ -53,6 +56,12 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		options.MaxActive = 4
 	}
 	if options.MaxActive < 1 || options.MaxActive > 32 {
+		return nil, ErrInvalid
+	}
+	if options.MaxQueued == 0 {
+		options.MaxQueued = 100
+	}
+	if options.MaxQueued < 1 || options.MaxQueued > 100 {
 		return nil, ErrInvalid
 	}
 	root, err := os.OpenRoot(options.RuntimeRoot)
@@ -83,7 +92,7 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		logs.Close()
 		return nil, err
 	}
-	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, active: make(map[string]*activeRun), done: make(chan struct{})}, nil
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), done: make(chan struct{})}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -220,11 +229,12 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, ErrBusy
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0").Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status<>'queued'").Scan(&count); err != nil {
 		return Submission{}, err
 	}
-	if count >= s.maxActive {
-		return Submission{}, ErrLimit
+	queued := count >= s.maxActive || len(s.queue) > 0
+	if queued && len(s.queue) >= s.maxQueued {
+		return Submission{}, ErrQueue
 	}
 	env, err := s.environment(ctx, tx, taskID)
 	if err != nil {
@@ -240,11 +250,14 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	}
 	now := time.Now().UTC()
 	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", LogID: &logID, CreatedAt: now}
+	if queued {
+		run.Status = "queued"
+	}
 	logPath := logID + ".log"
 	if _, err = tx.ExecContext(ctx, "INSERT INTO logs(id,relative_path,source,resource_type,resource_id,created_at,updated_at) VALUES(?,?,'task','run',?,?,?)", logID, logPath, id, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,log_id,created_at) VALUES(?,?,?,?,'manual','starting',?,?)", id, taskID, name, raw, logID, now.Format(time.RFC3339Nano)); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?)", id, taskID, name, raw, run.Status, logID, now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
@@ -260,10 +273,14 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	snapshot := run
 	taskSnapshot, logSnapshot := taskID, logID
 	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
-	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env}
+	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued}
 	s.active[id] = active
 	s.wg.Add(1)
-	go s.execute(active)
+	if queued {
+		s.queue = append(s.queue, active)
+	} else {
+		go s.execute(active)
+	}
 	return Submission{Operation: receipt, Run: run}, nil
 }
 
@@ -330,7 +347,10 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 	}
 	active.stopRequested = true
 	active.stopReason = "stop_requested"
-	if active.execution != nil {
+	if active.queued {
+		s.removeQueued(active)
+		go s.cancelQueued(active)
+	} else if active.execution != nil {
 		active.stopSignalSent = active.execution.Interrupt(5*time.Second) == nil
 	}
 	return StopSubmission{Operation: receipt, Run: current}, nil

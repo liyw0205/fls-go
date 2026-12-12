@@ -11,7 +11,7 @@ var (
 	ErrInvalid         = errors.New("invalid run request")
 	ErrStale           = errors.New("task revision changed")
 	ErrBusy            = errors.New("task execution has not released its slot")
-	ErrLimit           = errors.New("execution concurrency limit reached")
+	ErrQueue           = errors.New("execution waiting queue is full")
 	ErrClosed          = errors.New("runner is not accepting work")
 	ErrUnsupported     = errors.New("task execution policy is not available")
 	ErrLog             = errors.New("execution log identity is unavailable or changed")
@@ -51,5 +51,6 @@ type StopSubmission struct {
 type Options struct {
 	RuntimeRoot string
 	MaxActive   int
+	MaxQueued   int
 	Builder     Config
 }

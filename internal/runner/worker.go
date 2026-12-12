@@ -53,11 +53,11 @@ func (s *Service) execute(active *activeRun) {
 	}
 	s.mu.Lock()
 	if s.closing || active.stopRequested {
-		s.mu.Unlock()
 		code := "cancelled_before_start"
 		if active.stopRequested {
 			code = "stop_requested_before_start"
 		}
+		s.mu.Unlock()
 		s.failBeforeStart(active, file, code)
 		return
 	}
@@ -181,6 +181,9 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if run.Status == "success" {
 		state = "succeeded"
 	}
+	if run.Status == "stopped" {
+		state = "cancelled"
+	}
 	if run.Status == "unknown" {
 		state = "unknown"
 	}
@@ -196,9 +199,8 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if err != nil {
 		return err
 	}
-	// A failure before a file/process starts still advances through running
-	// so the normal operation state machine records a truthful failed attempt.
-	if receipt.State == "accepted" {
+	// Failed attempts require a running transition; queued cancellation does not.
+	if receipt.State == "accepted" && state == "failed" {
 		receipt, err = s.ops.AdvanceTx(ctx, tx, active.principal, active.operationID, receipt.Version, operations.Change{State: "running", Phase: "start"})
 		if err != nil {
 			return err
@@ -222,6 +224,8 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	}
 	if !run.SlotReleased {
 		s.fault = operations.ErrCorrupt
+	} else if err := s.dispatchQueued(); err != nil {
+		s.fault = err
 	}
 	return nil
 }
@@ -255,7 +259,10 @@ func (s *Service) Close(ctx context.Context) error {
 			active.stopReason = "service_shutdown"
 		}
 		ids = append(ids, active.run.ID)
-		if active.execution != nil && !active.stopSignalSent {
+		if active.queued {
+			s.removeQueued(active)
+			go s.cancelQueued(active)
+		} else if active.execution != nil && !active.stopSignalSent {
 			err := active.execution.Interrupt(5 * time.Second)
 			active.stopSignalSent = active.stopSignalSent || err == nil
 			if !errors.Is(err, platform.ErrProcessGone) {

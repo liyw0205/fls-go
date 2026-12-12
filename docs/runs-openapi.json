@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Manual Execution API",
-    "version": "1.0.0",
-    "description": "Implemented manual execution subset, schema12. No Cron dispatch, timeout, waiting queue, retry, delay, proxy, ordinary notification, unknown-run reconciliation or log cursor API. Tasks using unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET routes and POST admission reject query parameters. On an uncertain POST response, query the original operation by request ID, never issue a new key automatically. Published packages have the capabilities of their specific version."
+    "version": "1.1.0",
+    "description": "Implemented manual execution subset with a bounded FIFO waiting queue, schema12. No Cron dispatch, task timeout, retry, delay, proxy, ordinary notification, unknown-run reconciliation or log cursor API. Tasks using unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET routes and POST admission reject query parameters. On an uncertain POST response, query the original operation by request ID, never issue a new key automatically. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
@@ -12,11 +12,12 @@
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^task_[a-f0-9]{32}$"}}],
       "post": {
         "operationId": "submitManualRun",
-        "description": "Atomically claims an Operation, Run and log record before starting any file/process work. A 202 response confirms admission only. The same intent/key returns the original Run without starting another process, even after task changes/deletion. Same-task occupied slots are rejected; global capacity defaults to four occupied slots, including unknown records. There is no waiting queue. JSON content type is required, body limit 1 MiB, duplicate/unknown keys and extra values are rejected. Cookie writes require exact Origin and CSRF; Bearer requests do not depend on CSRF.",
+        "description": "Atomically claims an Operation, Run and log record before starting any file/process work. A 202 response confirms admission only; data.run.status may be starting or queued. The same intent/key returns the original Run without starting another process, even after task changes/deletion. Same-task occupied slots, including queued Runs, are rejected. Global execution capacity defaults to four occupied slots, including starting/running/unknown records but excluding queued records. When full, work enters a FIFO queue of at most 100 waiting Runs by default. Waiting does not create a worker, log file or process. Capacity is released and work dequeued only after the predecessor's terminal Run/Operation commit and resource release; a fault prevents further dispatch/admission. Queue saturation returns 429 queue_full with Retry-After: 5 and rolls back the claim. Queued command/environment snapshots are fixed at admission; no automatic restart dispatch. JSON content type is required, body limit 1 MiB, duplicate/unknown keys and extra values are rejected. Cookie writes require exact Origin and CSRF; Bearer requests do not depend on CSRF.",
         "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}}}}},
         "responses": {
           "202": {"description": "Accepted claim or original submission replay. The Operation result is its phase snapshot; data.run is the Run snapshot read for this response.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/Submission"}}}}}},
+          "429": {"$ref": "#/components/responses/QueueFull"},
           "default": {"$ref": "#/components/responses/Error"}
         }
       }
@@ -36,7 +37,7 @@
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}}],
       "post": {
         "operationId": "requestRunStop",
-        "description": "Persists an idempotent stop request and then signals only the still-owned process handle for this exact Run. Linux/Android sends SIGTERM, waits up to five seconds, then sends SIGKILL and waits for release; Windows tries CTRL_BREAK_EVENT and falls back to its owned Job Object. A 202 means the stop request is durable, not that execution has exited; poll GET /runs/{id} until slot_released. An Operation succeeds when the stop intent is stored. The Run is marked stopped only when the platform accepts a stop signal and the process tree and log are released. A fresh key may retry when no signal was accepted; after a signal is accepted, a second distinct stop intent is rejected. Completed, restart-unknown or unowned Runs cannot be stopped. The same intent/key replays its receipt without signalling again.",
+        "description": "Persists an idempotent stop request for this exact Run. A queued Run is removed from the queue and completed as stopped with message stop_requested_while_queued, null start_at/return_code, no log file/process and a cancelled original run Operation. If already dequeued but not started, the existing start_failed/stop_requested_before_start result applies. Otherwise signals only the still-owned process handle. Linux/Android sends SIGTERM, waits up to five seconds, then sends SIGKILL and waits for release; Windows tries CTRL_BREAK_EVENT and falls back to its owned Job Object. A 202 means the stop request is durable, not that execution has exited; poll GET /runs/{id} until slot_released. A stop Operation succeeds when the stop intent is stored. A started Run is marked stopped only when the platform accepts a stop signal and the process tree and log are released. A fresh key may retry when no signal was accepted; after a signal is accepted, a second distinct stop intent is rejected. Completed, restart-unknown or unowned Runs cannot be stopped. The same intent/key replays its receipt without signalling again.",
         "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRF"}, {"$ref": "#/components/parameters/Origin"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "maxProperties": 0}}}},
         "responses": {
@@ -49,7 +50,7 @@
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^log_[a-f0-9]{32}$"}}],
       "get": {
         "operationId": "downloadRunLog",
-        "description": "Authenticated principal-isolated attachment, streamed from the original verified file identity. Does not accept a file path. Replacements, symbolic links and hard links are rejected. Active logs may grow; this is a download snapshot, not a tail/cursor API. HTTP Range and conditional requests use ServeContent semantics. No-store on successful responses.",
+        "description": "Authenticated principal-isolated attachment, streamed from the original verified file identity. Does not accept a file path. Queued and cancelled-before-dequeue Runs have only a log record and return 409 log_unavailable, not an empty successful download. Replacements, symbolic links and hard links are rejected. Active logs may grow; this is a download snapshot, not a tail/cursor API. HTTP Range and conditional requests use ServeContent semantics. No-store on successful responses.",
         "responses": {
           "200": {"$ref": "#/components/responses/Log"},
           "206": {"$ref": "#/components/responses/Log"},
@@ -69,7 +70,8 @@
       "Origin": {"name": "Origin", "in": "header", "required": false, "description": "Cookie writes require the exact listener origin. Supplied Bearer origins must match.", "schema": {"type": "string", "format": "uri"}}
     },
     "responses": {
-      "Error": {"description": "Stable codes: 400 invalid_request/invalid_request_id, 401 unauthenticated/session_expired, 403 csrf_failed, 404 not_found, 409 stale_revision/resource_busy/execution_unavailable/unsupported_operation/idempotency_conflict/log_unavailable, 413 body_too_large, 429 execution_limit, 503 service_stopping/storage_busy/maintenance_required. execution_limit includes Retry-After: 5. Error message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}},
+      "Error": {"description": "Stable codes: 400 invalid_request/invalid_request_id, 401 unauthenticated/session_expired, 403 csrf_failed, 404 not_found, 409 stale_revision/resource_busy/execution_unavailable/unsupported_operation/idempotency_conflict/log_unavailable, 413 body_too_large, 429 queue_full, 503 service_stopping/storage_busy/maintenance_required. queue_full includes Retry-After: 5. Error message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}},
+      "QueueFull": {"description": "Waiting queue is full. No Operation, Run or log record is committed.", "headers": {"Retry-After": {"schema": {"type": "string", "const": "5"}}}, "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"const": "queue_full"}, "message": {"type": "string"}}}}}}}},
       "Log": {"description": "Verified log attachment. Script output is not redacted and may contain values printed by the script.", "headers": {"Content-Disposition": {"schema": {"type": "string"}}, "Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"text/plain": {"schema": {"type": "string"}}}}
     },
     "schemas": {
@@ -87,7 +89,7 @@
           "task_name": {"type": "string"},
           "command": {"type": "string"},
           "source": {"const": "manual"},
-          "status": {"enum": ["starting", "running", "success", "failed", "stopped", "start_failed", "unknown"]},
+          "status": {"enum": ["queued", "starting", "running", "success", "failed", "stopped", "start_failed", "unknown"]},
           "retry_attempt": {"const": 0},
           "max_retries": {"const": 0},
           "start_at": {"type": ["string", "null"], "format": "date-time"},
@@ -97,7 +99,7 @@
           "log_id": {"type": ["string", "null"]},
           "message": {"type": "string"},
           "stop_requested": {"type": "boolean", "description": "Intent, not proof of release or successful termination."},
-          "slot_released": {"type": "boolean", "description": "Requires process-tree release and log sync/close evidence. Restart-unknown slots remain occupied."},
+          "slot_released": {"type": "boolean", "description": "Requires process-tree release and log sync/close evidence, or confirmed cancellation before any queued file/process starts. Queued Runs reserve their task but not execution capacity. Restart-unknown slots remain occupied."},
           "created_at": {"type": "string", "format": "date-time"}
         }
       },

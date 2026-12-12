@@ -79,9 +79,9 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "stale_revision", "Task revision changed")
 	case errors.Is(err, runner.ErrBusy):
 		apiError(w, 409, "resource_busy", "Task execution has not released its slot")
-	case errors.Is(err, runner.ErrLimit):
+	case errors.Is(err, runner.ErrQueue):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, 429, "execution_limit", "Execution concurrency limit reached")
+		apiError(w, 429, "queue_full", "Execution waiting queue is full")
 	case errors.Is(err, runner.ErrClosed):
 		apiError(w, 503, "service_stopping", "Runner is not accepting work")
 	case errors.Is(err, runner.ErrUnsupported):

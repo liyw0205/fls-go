@@ -24,6 +24,11 @@ import (
 
 func serviceFixture(t *testing.T, max int) (*Service, *store.Store, *tasks.Service, string) {
 	t.Helper()
+	return serviceFixtureLimits(t, max, 100)
+}
+
+func serviceFixtureLimits(t *testing.T, max, queued int) (*Service, *store.Store, *tasks.Service, string) {
+	t.Helper()
 	root := t.TempDir()
 	db, err := store.Open(context.Background(), root)
 	if err != nil {
@@ -35,7 +40,7 @@ func serviceFixture(t *testing.T, max int) (*Service, *store.Store, *tasks.Servi
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewService(db, ops, Options{RuntimeRoot: root, MaxActive: max, Builder: Config{Runners: map[string]string{"sh": shell}}})
+	s, err := NewService(db, ops, Options{RuntimeRoot: root, MaxActive: max, MaxQueued: queued, Builder: Config{Runners: map[string]string{"sh": shell}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +267,9 @@ func TestRunServiceLimitsAndShutdownUseOnlyOwnedHandles(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitFile(t, ready)
-	if _, err := s.Submit(context.Background(), runRequest(4), b.ID, 1); !errors.Is(err, ErrLimit) {
-		t.Fatal("limit exceeded", err)
+	queued, err := s.Submit(context.Background(), runRequest(4), b.ID, 1)
+	if err != nil || queued.Run.Status != "queued" {
+		t.Fatal("full concurrency did not queue", queued, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -273,6 +279,9 @@ func TestRunServiceLimitsAndShutdownUseOnlyOwnedHandles(t *testing.T) {
 	run := awaitRun(t, s, first.Run.ID)
 	if run.Status != "stopped" || !run.StopRequested || !run.SlotReleased || run.ReturnCode == nil {
 		t.Fatalf("shutdown evidence: %#v", run)
+	}
+	if run := awaitRun(t, s, queued.Run.ID); run.Status != "stopped" || !run.SlotReleased || run.StartedAt != nil || run.ReturnCode != nil {
+		t.Fatalf("shutdown spawned queued command: %#v", run)
 	}
 	if _, err := s.Submit(context.Background(), runRequest(5), b.ID, 1); !errors.Is(err, ErrClosed) {
 		t.Fatal("closed service admitted execution", err)

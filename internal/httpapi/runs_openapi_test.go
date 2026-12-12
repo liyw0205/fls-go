@@ -68,6 +68,29 @@ func TestRunOpenAPIContract(t *testing.T) {
 		ids[id] = true
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
+	status := schemas["Run"].(map[string]any)["properties"].(map[string]any)["status"].(map[string]any)["enum"].([]any)
+	wantStatus := []string{"queued", "starting", "running", "success", "failed", "stopped", "start_failed", "unknown"}
+	if len(status) != len(wantStatus) {
+		t.Fatal("run status contract drift")
+	}
+	for i, value := range wantStatus {
+		if status[i] != value {
+			t.Fatal("run status contract drift", status)
+		}
+	}
+	admission := paths["/tasks/{id}/runs"].(map[string]any)["post"].(map[string]any)
+	responses := admission["responses"].(map[string]any)
+	if responses["429"].(map[string]any)["$ref"] != "#/components/responses/QueueFull" {
+		t.Fatal("queue saturation response missing")
+	}
+	queueFull := document["components"].(map[string]any)["responses"].(map[string]any)["QueueFull"].(map[string]any)
+	if queueFull["headers"].(map[string]any)["Retry-After"].(map[string]any)["schema"].(map[string]any)["const"] != "5" {
+		t.Fatal("queue saturation retry hint drift")
+	}
+	errorProperties := queueFull["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)["properties"].(map[string]any)["error"].(map[string]any)["properties"].(map[string]any)
+	if errorProperties["code"].(map[string]any)["const"] != "queue_full" {
+		t.Fatal("queue saturation code drift")
+	}
 	for name, value := range map[string]any{
 		"Run": runner.Run{}, "Submission": runner.Submission{}, "StopSubmission": runner.StopSubmission{}, "Operation": operations.Receipt{},
 		"RunResult":  map[string]any{"run_id": "run_00000000000000000000000000000000", "run": runner.Run{}},
