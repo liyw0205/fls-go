@@ -36,28 +36,31 @@ func reopenUpdateFile(file *os.File, access, share uint32) (*os.File, error) {
 }
 
 func reopenUpdateDirectory(source *os.File, access, share uint32) (*os.File, error) {
-	// Empty ObjectName reopens the directory object itself, without a path walk.
-	// ReOpenFile cannot provide the required directory access on native Windows.
-	name, err := windows.NewNTUnicodeString("")
+	// Empty-name NtCreateFile does not enforce a fresh directory sharing mode.
+	// Reopen the handle-derived volume path, then verify the pinned identity.
+	name, err := finalUpdatePath(source)
 	if err != nil {
 		return nil, err
 	}
-	attributes := windows.OBJECT_ATTRIBUTES{
-		RootDirectory: windows.Handle(source.Fd()), ObjectName: name,
-		Attributes: windows.OBJ_DONT_REPARSE,
-	}
-	attributes.Length = uint32(unsafe.Sizeof(attributes))
-	var handle windows.Handle
-	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &attributes, &windows.IO_STATUS_BLOCK{}, nil, 0, share, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
-	runtime.KeepAlive(source)
-	runtime.KeepAlive(name)
+	before, err := source.Stat()
 	if err != nil {
-		if status, ok := err.(windows.NTStatus); ok {
-			err = status.Errno()
-		}
+		return nil, err
+	}
+	value, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	// Metadata-only access does not participate in Windows sharing checks.
+	handle, err := windows.CreateFile(value, access|windows.FILE_LIST_DIRECTORY, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
 		return nil, fmt.Errorf("open update directory handle: %w", err)
 	}
-	return os.NewFile(uintptr(handle), source.Name()), nil
+	file := os.NewFile(uintptr(handle), source.Name())
+	after, err := file.Stat()
+	if err != nil || !after.IsDir() || after.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, after) {
+		return nil, errors.Join(ErrUnsafe, err, file.Close())
+	}
+	return file, nil
 }
 
 func secureUpdateDirectory(root *os.Root, created bool) error {
@@ -204,7 +207,7 @@ func (locks *updatePathLocks) ancestors(name string) error {
 		if err != nil {
 			return err
 		}
-		h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES|windows.FILE_LIST_DIRECTORY, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 		if err != nil {
 			return err
 		}
