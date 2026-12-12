@@ -240,6 +240,13 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 		if submitted.Data.Run.Status != "delaying" || submitted.Data.Run.DelaySeconds == nil || *submitted.Data.Run.DelaySeconds < 1 || submitted.Data.Run.StartedAt != nil || submitted.Data.Run.ReturnCode != nil {
 			t.Fatal("missing real pending delay snapshot", submitted.Data)
 		}
+		data = request("GET", "/api/v1/runs?task_id="+created.Data.Result.Task.ID+"&slot_released=false", "", 0, 200)
+		var occupied struct {
+			Data runner.Page `json:"data"`
+		}
+		if err := json.Unmarshal(data, &occupied); err != nil || occupied.Data.Total != 1 || len(occupied.Data.Items) != 1 || occupied.Data.Items[0].ID != submitted.Data.Run.ID || occupied.Data.Items[0].Status != "delaying" || occupied.Data.Items[0].ReturnCode != nil || occupied.Data.Items[0].StartedAt != nil {
+			t.Fatal("real HTTP refresh could not discover the occupied Run", err, string(data))
+		}
 		request("GET", "/api/v1/logs/"+*submitted.Data.Run.LogID+"/download", "", 0, 409)
 		if action == "disable" {
 			request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)
@@ -268,6 +275,25 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 	}
 	if run.Status != expectedStatus || run.LogID == nil || run.TimeoutSeconds == nil || *run.TimeoutSeconds != timeout || run.DelaySeconds == nil {
 		t.Fatal("missing real terminal evidence", run)
+	}
+	data = request("GET", "/api/v1/runs?task_id="+created.Data.Result.Task.ID, "", 0, 200)
+	var history struct {
+		Data runner.Page `json:"data"`
+	}
+	if err := json.Unmarshal(data, &history); err != nil || history.Data.Total < 1 {
+		t.Fatal("real HTTP history did not discover the run", err, string(data))
+	}
+	found := false
+	for _, item := range history.Data.Items {
+		if item.ID == run.ID {
+			found = item.Status == expectedStatus
+			if (item.ReturnCode == nil) != (run.ReturnCode == nil) || item.ReturnCode != nil && *item.ReturnCode != *run.ReturnCode {
+				t.Fatal("real HTTP history changed the exit code", item, run)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("real HTTP history lost terminal evidence", string(data))
 	}
 	if cron {
 		request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)

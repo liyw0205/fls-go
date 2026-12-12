@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"os"
 	"strings"
@@ -18,6 +19,9 @@ func TestRunOpenAPIContract(t *testing.T) {
 	var document map[string]any
 	if err = json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" {
 		t.Fatal("invalid execution contract", err)
+	}
+	if document["info"].(map[string]any)["version"] != "1.7.0" {
+		t.Fatal("execution contract version drift")
 	}
 	var walk func(any)
 	walk = func(value any) {
@@ -47,14 +51,18 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	walk(document)
 	paths := document["paths"].(map[string]any)
-	want := map[string]string{"/tasks/{id}/runs": "post", "/runs/{id}": "get", "/runs/{id}/stop": "post", "/logs/{id}/download": "get"}
+	want := map[string]string{"/runs": "get", "/runs/export": "get", "/tasks/{id}/runs": "post", "/runs/{id}": "get", "/runs/{id}/stop": "post", "/logs/{id}/download": "get"}
 	if len(paths) != len(want) {
 		t.Fatal("execution route drift")
 	}
 	ids := make(map[string]bool)
 	for path, method := range want {
 		entry, ok := paths[path].(map[string]any)
-		if !ok || len(entry) != 2 {
+		fields := 1
+		if strings.Contains(path, "{id}") {
+			fields++
+		}
+		if !ok || len(entry) != fields {
 			t.Fatal("execution path drift", path)
 		}
 		operation, ok := entry[method].(map[string]any)
@@ -92,7 +100,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 		t.Fatal("queue saturation code drift")
 	}
 	for name, value := range map[string]any{
-		"Run": runner.Run{}, "Submission": runner.Submission{}, "StopSubmission": runner.StopSubmission{}, "Operation": operations.Receipt{},
+		"Run": runner.Run{}, "RunPage": runner.Page{}, "Submission": runner.Submission{}, "StopSubmission": runner.StopSubmission{}, "Operation": operations.Receipt{},
 		"RunResult":  map[string]any{"run_id": "run_00000000000000000000000000000000", "run": runner.Run{}},
 		"StopResult": map[string]any{"run_id": "run_00000000000000000000000000000000", "stop_requested": true},
 	} {
@@ -143,5 +151,68 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	if !refs["#/components/schemas/RunResult"] || !refs["#/components/schemas/HistoricalRunResult"] || !refs["#/components/schemas/StopResult"] || !allowsEmpty {
 		t.Fatal("operation result variants drifted")
+	}
+	parameters := document["components"].(map[string]any)["parameters"].(map[string]any)
+	for path, names := range map[string][]string{
+		"/runs":        {"q", "task_id", "status", "source", "slot_released", "page", "page_size"},
+		"/runs/export": {"q", "task_id", "status", "source", "slot_released"},
+	} {
+		operation := paths[path].(map[string]any)["get"].(map[string]any)
+		items := operation["parameters"].([]any)
+		if len(items) != len(names) {
+			t.Fatal("history parameter count drift", path)
+		}
+		for i, item := range items {
+			ref := item.(map[string]any)["$ref"].(string)
+			parameter := parameters[strings.TrimPrefix(ref, "#/components/parameters/")].(map[string]any)
+			if parameter["name"] != names[i] || parameter["in"] != "query" || parameter["required"] != false {
+				t.Fatal("history parameter drift", path, parameter)
+			}
+		}
+	}
+	for name, field := range map[string]string{"RunStatus": "status", "RunSource": "source"} {
+		filter := parameters[name].(map[string]any)["schema"].(map[string]any)["enum"].([]any)
+		values := runProperties[field].(map[string]any)["enum"].([]any)
+		if len(filter) != len(values)+1 || filter[0] != "" {
+			t.Fatal("history filter enum drift", name, filter)
+		}
+		for i, value := range values {
+			if filter[i+1] != value {
+				t.Fatal("history filter enum drift", name, filter)
+			}
+		}
+	}
+	for _, bound := range []struct {
+		name         string
+		maximum, def float64
+	}{{"Page", 1000000, 1}, {"PageSize", 100, 20}} {
+		paging := parameters[bound.name].(map[string]any)["schema"].(map[string]any)
+		if paging["minimum"] != float64(1) || paging["maximum"] != bound.maximum || paging["default"] != bound.def {
+			t.Fatal("history paging bounds drift", bound.name, paging)
+		}
+	}
+	export := paths["/runs/export"].(map[string]any)["get"].(map[string]any)
+	columns := export["x-csv-columns"].([]any)
+	handler, _ := runsRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	response := authRequest(t, handler, "GET", "http://example.test/api/v1/runs/export", "", map[string]string{"Authorization": "Bearer " + token})
+	rows, err := csv.NewReader(strings.NewReader(response.Body.String())).ReadAll()
+	if err != nil || response.Code != 200 || len(rows) != 1 || len(rows[0]) != len(columns) || len(columns) != len(runProperties) {
+		t.Fatal("CSV header/schema drift", response.Code, rows, err)
+	}
+	for i, field := range rows[0] {
+		if columns[i] != field || runProperties[field] == nil {
+			t.Fatal("CSV column contract drift", i, field)
+		}
+	}
+	csvResponse := export["responses"].(map[string]any)["200"].(map[string]any)
+	if csvResponse["content"].(map[string]any)["text/csv"] == nil {
+		t.Fatal("CSV media contract missing")
+	}
+	for name, header := range csvResponse["headers"].(map[string]any) {
+		value := header.(map[string]any)["schema"].(map[string]any)["const"]
+		if value != response.Header().Get(name) {
+			t.Fatal("CSV header contract drift", name, value, response.Header())
+		}
 	}
 }

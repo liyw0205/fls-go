@@ -13,6 +13,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 	if service == nil {
 		return
 	}
+	registerRunHistory(router, service)
 	router.Post("/api/v1/tasks/{id}/runs", func(w http.ResponseWriter, r *http.Request) {
 		request, ok := businessRequest(w, r)
 		if !ok {

@@ -15,13 +15,19 @@ import (
 	"fls-go/internal/operations"
 )
 
+const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,r.log_id,r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at`
+
 func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string) (Run, error) {
+	return scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?", principal, id))
+}
+
+func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var run Run
 	var task, log, start, end, retryOf, retryRun, scheduled, virtual sql.NullString
 	var duration sql.NullFloat64
 	var code, timeout, delay, interval sql.NullInt64
 	var created string
-	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,timeout_seconds,delay_seconds,retry_interval_seconds,retry_of,retry_run_id,scheduled_at,scheduled_virtual_at,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,stop_reason,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &scheduled, &virtual, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
+	err := row.Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &scheduled, &virtual, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, operations.ErrNotFound
 	}

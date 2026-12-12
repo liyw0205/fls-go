@@ -207,16 +207,24 @@ Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条�
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
 
-### 手动执行 API
+### 执行与历史 API
 
 契约见 [执行 OpenAPI 3.1](runs-openapi.json)。以下接口需要 Cookie 或 Bearer 会话；POST 沿用上述请求 ID、幂等键与 Cookie CSRF 规则，不支持查询参数。
 
 | 方法/路径 | 输入与返回 |
 | --- | --- |
+| GET `/api/v1/runs` | `page/page_size/q/task_id/status/source/slot_released`；返回 `items/page/page_size/total`，包含未释放占位与历史记录 |
+| GET `/api/v1/runs/export` | 与列表相同的筛选，但不接受分页；UTF-8 CSV 附件，当前25列 |
 | POST `/api/v1/tasks/{id}/runs` | `{"revision":1}`；202，`data.operation` 与 `data.run`；仅表示认领已提交 |
 | GET `/api/v1/runs/{id}` | 原执行快照、状态、真实退出码、时间、日志 ID 和占位释放标志 |
 | POST `/api/v1/runs/{id}/stop` | `{}`；202，持久化停止意图和当前 Run 快照 |
 | GET `/api/v1/logs/{id}/download` | 认证主体所属执行的纯文本附件，支持 HTTP Range；不接收文件路径 |
+
+列表默认第1页、每页20项，页号最多1000000、每页最多100项；筛选只接受一个值，未知、重复和非法参数返回400。`q` 是任务名称或命令快照的字面量子串，最多200个 UTF-8 字节；ASCII 大小写不敏感，不支持 Unicode 大小写折叠，`%` 和 `_` 不作通配符。`status/source/task_id` 精确匹配，留空不筛选；`source` 当前为 `manual/cron/retry`，`slot_released` 传入时必须是 `true/false`。用 `slot_released=false` 可在刷新后发现排队、延迟、重试等待及未知占位，不只表示正在运行的进程。只返回当前主体的记录，不推断旧未绑定记录的归属。任务删除后保留名称和命令，`task_id` 为 null；按已删除任务 ID 筛选不会匹配该记录，可使用名称查询。
+
+记录按创建时间的真实瞬间纳秒精度倒序，同一瞬间再按 ID 倒序。单次列表的总数和内容来自同一读事务；不同请求各自读取当前快照，记录变化可能移动分页位置。空结果或超出末页时 `items=[]`；未知退出码仍是 null，不能显示为0。
+
+导出与列表共用筛选、排序和字段，但使用独立请求的单一读事务，不拼接多页；两次请求之间若状态变化，结果可以不同。空匹配仍有列头，null 为留空单元格，布尔值为 `true/false`，时间为 RFC3339Nano。文本按 CSV 规则转义；首字符为制表/换行/回车，或忽略前导空白/BOM 后以 `= + - @` 开始的文本会加单引号，避免表格公式执行；数值列保持数值。查询和首条损坏在发送 CSV 前返回 JSON 错误；中途损坏、取消或写入失败会中断传输，不追加 JSON，也不把截短文件当成功。客户端下载必须确认传输完整。导出期间持有数据库连接，慢下载会暂时延迟其他数据库操作；生产服务 HTTP 写入超时为15秒。列表和导出均为只读、禁止缓存，不会自动执行或重跑任务。
 
 Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时间的执行入口。原执行 `source=cron`、Operation 为 `tasks.cron`；不可变的 `scheduled_at` 保存 UTC 计划时间，`scheduled_virtual_at` 保存原面板时区/偏移下的时间。schema16 将 `(task_id, scheduled_at)` 永久绑定原 Run；同一触发在修改、删除、重启后仍只读取原记录，不产生第二次执行。绑定、Run、日志记录与原 Operation 同事务提交，失败整体回滚；手动/重试及历史 Run 的两项时间为 null。Cron 的重试只通过 `retry_of` 关联原执行，不复制计划身份。当前 Run 为25字段，原 Operation 的17/19/20/23字段历史结果保持不变；机器可读契约见 [执行 OpenAPI 3.1](runs-openapi.json)。
 
