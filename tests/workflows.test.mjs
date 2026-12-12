@@ -42,17 +42,18 @@ function audit(workflow,release) {
       if(step.run) {
         assert.ok(!step.run.includes('${{'),'Event values may not be interpolated into shell source');
         assert.ok(!/(?:doc\/|\.ai-memory\/|--clobber|curl\s.*\|\s*sh)/.test(step.run),'Unsafe upload or command');
-        for(const path of step.run.matchAll(/(?:packaging|tests)\/[A-Za-z0-9_.-]+\.mjs/g))assert.ok(existsSync(join(ROOT,path[0])),'Missing workflow executable: '+path[0]);
+        for(const path of step.run.matchAll(/(?:packaging|tests|scripts)\/[A-Za-z0-9_.-]+\.mjs/g))assert.ok(existsSync(join(ROOT,path[0])),'Missing workflow executable: '+path[0]);
       }
       if(step.env?.GITHUB_TOKEN)assert.ok(release && ['create-draft','publish-release'].includes(id) && step.run.startsWith('node packaging/publish-release.mjs'),'Token outside publication command');
     }
     assert.ok(command(job).includes('npm install --global npm@'+toolchains.npm));
   }
   const quality=workflow.jobs[release?'quality-go':'go'];const source=command(quality);
-  assert.ok(source.includes('go test -count=1 -p 1') && source.includes('go test -race -count=1 -p 1'),'Argon2 tests must not compete across packages on bounded runners');
-  for(const gate of ['go test -count=1','go vet','go test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(source.includes(gate),'Quality gate missing: '+gate);
+  assert.ok(command(workflow.jobs[release?'quality-web':'web']).includes('tests/test-layout.test.mjs'),'Root test layout must be checked before Go gates');
+  assert.ok(source.includes('node scripts/go-tests.mjs test -count=1 -p 1') && source.includes('node scripts/go-tests.mjs test -race -count=1 -p 1'),'Argon2 tests must not compete across packages on bounded runners');
+  for(const gate of ['node scripts/go-tests.mjs test -count=1','node scripts/go-tests.mjs vet','node scripts/go-tests.mjs test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(source.includes(gate),'Quality gate missing: '+gate);
   const download=steps(quality).findIndex(step=>step.with?.name==='web-dist' && step.with.path==='web/dist');
-  assert.ok(download>=0 && download<steps(quality).findIndex(step=>step.run?.startsWith('go test')),'Go checks must consume this Web dist first');
+  assert.ok(download>=0 && download<steps(quality).findIndex(step=>step.run?.startsWith('node scripts/go-tests.mjs test')),'Go checks must consume this Web dist first');
   if(release) {
     assert.deepEqual(workflow.jobs['verify-assets'].needs,['validate-tag','quality-web','quality-go','build-web','build-matrix','smoke-matrix']);
     assert.ok(command(workflow.jobs['verify-assets']).includes('--require-smoke'),'Native smoke may not be optional');
@@ -67,7 +68,7 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   assert.deepEqual(ci.jobs.go.strategy.matrix.include.map(row=>row.target),['linux_amd64','linux_arm64','windows_amd64']);
   const web=command(ci.jobs.web);assert.equal(web.match(/packaging\/build-web\.mjs/g).length,1);
   assert.ok(web.includes('typecheck') && web.includes('run test') && web.includes('audit'));
-  const go=command(ci.jobs.go);for(const gate of ['go test -count=1','go vet','go test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(go.includes(gate),'Missing '+gate);
+  const go=command(ci.jobs.go);for(const gate of ['node scripts/go-tests.mjs test -count=1','node scripts/go-tests.mjs vet','node scripts/go-tests.mjs test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(go.includes(gate),'Missing '+gate);
   assert.ok(web.includes('tests/installer.test.mjs'),'Linux installer tests must run in CI');
   const root=steps(ci.jobs.go).find(step=>step.name==='Isolated Linux root PATH regression');
   assert.equal(root?.if,"matrix.target == 'linux_amd64'");
@@ -79,7 +80,7 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
 test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
   const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
   const script=readFileSync(path,'utf8');
-  for(const gate of ['git diff --check','git diff --cached --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','"$GO" test -p 1 "$@"'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
+  for(const gate of ['git diff --check','git diff --cached --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','GO="$GO" node scripts/go-tests.mjs test -p 1 "$@"','tests/test-layout.test.mjs'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
   for(const gate of ['-race','govulncheck','test:e2e','npm audit'])assert.ok(!script.includes(gate),'Heavy gate belongs to manual CI or release validation: '+gate);
 });
 
@@ -87,8 +88,11 @@ function localFixture(t) {
   const root=mkdtempSync(join(tmpdir(),'fls local check ')),bin=join(root,'tools'),calls=join(root,'calls.jsonl');
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const localGo='doc/tools/toolchains/go1.26.12/go/bin';
-  for(const path of ['scripts','web/node_modules/.bin','tools',localGo])mkdirSync(join(root,path),{recursive:true});
+  for(const path of ['scripts','web/node_modules/.bin','tools',localGo,'internal/fixture','tests/go/internal/fixture'])mkdirSync(join(root,path),{recursive:true});
   copyFileSync(join(ROOT,'scripts/check-local.sh'),join(root,'scripts/check-local.sh'));
+  copyFileSync(join(ROOT,'scripts/go-tests.mjs'),join(root,'scripts/go-tests.mjs'));
+  writeFileSync(join(root,'internal/fixture/fixture.go'),'package fixture\n');
+  writeFileSync(join(root,'tests/go/internal/fixture/fixture_test.go'),'package fixture\n');
   const source=join(root,'main file.go');writeFileSync(source,'package main\n');
   writeFileSync(join(root,'web/node_modules/.bin/vue-tsc'),'#!/bin/sh\n',{mode:0o700});
   execFileSync('git',['init','-q'],{cwd:root});execFileSync('git',['add','--','main file.go'],{cwd:root});
@@ -101,6 +105,7 @@ if(tool===process.env.CHECK_FAIL||(tool==='pinned-go'&&args[0]!=='version'&&proc
 `);
   const wrapper=tool=>`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root,'mock.mjs'))} ${quote(tool)} "$@"\n`;
   for(const tool of ['npm','node','go','gofmt'])writeFileSync(join(bin,tool),wrapper(tool),{mode:0o700});
+  writeFileSync(join(bin,'node'),`#!/bin/sh\nif [ "$1" = scripts/go-tests.mjs ]; then exec ${quote(process.execPath)} "$@"; fi\n${wrapper('node').split('\n').slice(1).join('\n')}`,{mode:0o700});
   writeFileSync(join(root,localGo,'go'),wrapper('pinned-go'),{mode:0o700});
   writeFileSync(join(root,localGo,'gofmt'),wrapper('pinned-gofmt'),{mode:0o700});
   const env={...process.env,PATH:bin+':'+process.env.PATH,GO:'',GOFMT:'',CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
@@ -108,7 +113,11 @@ if(tool===process.env.CHECK_FAIL||(tool==='pinned-go'&&args[0]!=='version'&&proc
     writeFileSync(calls,'');
     return spawnSync('sh',[join(root,'scripts/check-local.sh'),...args],{cwd:root,env:{...env,...extra},encoding:'utf8',timeout:15000});
   };
-  const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
+  const recorded=()=>readFileSync(calls,'utf8').trim().split('\n').filter(Boolean).map(line=>{
+    const call=JSON.parse(line),index=call.args.indexOf('-overlay');
+    if(index>=0) {assert.ok(!existsSync(call.args[index+1]),'Temporary overlay must be removed');call.args.splice(index,2);}
+    return call;
+  });
   return {root,source,run,recorded};
 }
 
@@ -119,7 +128,7 @@ localTest('Local check reuses dependencies, preserves spaced paths and runs cach
   const calls=f.recorded();
   assert.deepEqual(calls.filter(c=>c.tool==='npm').map(c=>c.args),['typecheck','test','build'].map(name=>['--prefix','web','run',name]));
   assert.ok(calls.some(c=>c.tool==='pinned-go'&&c.args[0]==='version'),'Use the available project Go toolchain');
-  assert.deepEqual(calls.find(c=>c.tool==='pinned-gofmt').args,['-l','main file.go']);
+  assert.deepEqual(calls.find(c=>c.tool==='pinned-gofmt'&&c.args.at(-1)==='main file.go').args,['-l','main file.go']);
   assert.deepEqual(calls.at(-1),{tool:'pinned-go',args:['test','-p','1','./internal/store','./internal/schema']});
   assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','1','./...']);
 });
@@ -165,7 +174,7 @@ test('Release binds all jobs to validated Tag commit and enforces the complete g
 
 test('quality and artifact audit rejects malicious or incomplete workflow variants',()=>{
   const original=load('release');
-  for(const mutate of [w=>w.permissions.contents='write',w=>w.jobs['quality-go'].steps[0].uses='actions/checkout@main',w=>w.jobs['build-matrix']['continue-on-error']=true,w=>w.jobs['verify-assets'].steps.at(-1).with.path='.',w=>w.jobs['quality-web'].env.GITHUB_TOKEN='secret',w=>w.jobs['build-matrix'].steps.find(step=>step.run?.includes('build-release')).run+=' ${{ github.ref_name }}',w=>w.jobs['quality-go'].steps.find(step=>step.run?.includes('go test -race')).run='echo skipped',w=>w.jobs['verify-assets'].needs.pop(),w=>w.jobs['verify-assets'].steps.find(step=>step.run?.includes('verify-release')).run='node packaging/verify-release.mjs']) {
+  for(const mutate of [w=>w.permissions.contents='write',w=>w.jobs['quality-go'].steps[0].uses='actions/checkout@main',w=>w.jobs['build-matrix']['continue-on-error']=true,w=>w.jobs['verify-assets'].steps.at(-1).with.path='.',w=>w.jobs['quality-web'].env.GITHUB_TOKEN='secret',w=>w.jobs['build-matrix'].steps.find(step=>step.run?.includes('build-release')).run+=' ${{ github.ref_name }}',w=>w.jobs['quality-go'].steps.find(step=>step.run?.includes('node scripts/go-tests.mjs test -race')).run='echo skipped',w=>w.jobs['verify-assets'].needs.pop(),w=>w.jobs['verify-assets'].steps.find(step=>step.run?.includes('verify-release')).run='node packaging/verify-release.mjs']) {
     const workflow=structuredClone(original);mutate(workflow);assert.throws(()=>audit(workflow,true));
   }
 });

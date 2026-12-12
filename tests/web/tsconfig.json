@@ -1,0 +1,8 @@
+{
+  "extends": "../../web/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["../../web/node_modules/@types", "../../web/node_modules"],
+    "paths": { "*": ["../../web/node_modules/*"] }
+  },
+  "include": ["unit/**/*.ts", "fixtures/**/*.ts", "e2e/**/*.ts", "../../web/src/**/*.ts", "../../web/src/**/*.vue"]
+}

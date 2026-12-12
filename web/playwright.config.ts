@@ -9,12 +9,12 @@ process.env.FLS_GO_E2E_USERNAME = 'admin'
 process.env.FLS_GO_E2E_PASSWORD = 'synthetic-browser-credential'
 
 export default defineConfig({
-  testDir: './e2e',
+  testDir: '../tests/web/e2e',
   timeout: 120000,
   retries: 0,
   fullyParallel: false,
   workers: 1,
-  globalSetup: './e2e/global-setup.ts',
+  globalSetup: '../tests/web/e2e/global-setup.ts',
   use: { baseURL, browserName: 'chromium', ...(chromiumExecutable ? { launchOptions: { executablePath: chromiumExecutable } } : {}) },
   reporter: 'list',
   outputDir: process.env.CI ? 'test-results' : '../doc/verification/browser',

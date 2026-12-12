@@ -1,7 +1,9 @@
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
+import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
+  resolve: { dedupe: ['vue', 'pinia', 'vue-router', 'vitest'] },
   plugins: [vue(), {
     name: 'build-identity',
     generateBundle() {
@@ -9,6 +11,6 @@ export default defineConfig({
     },
   }],
   build: { sourcemap: false },
-  server: { proxy: { '/api': 'http://127.0.0.1:5700' } },
-  test: { environment: 'jsdom', include: ['src/**/*.test.ts'], restoreMocks: true },
+  server: { fs: { allow: [fileURLToPath(new URL('.', import.meta.url)), fileURLToPath(new URL('../tests/web', import.meta.url))] }, proxy: { '/api': 'http://127.0.0.1:5700' } },
+  test: { environment: 'jsdom', include: ['../tests/web/unit/**/*.test.ts'], restoreMocks: true },
 })

@@ -45,10 +45,10 @@ npm --prefix web run test
 npm --prefix web run build
 
 printf '%s\n' 'Checking workflow contracts...'
-node --test tests/workflows.test.mjs
+node --test tests/workflows.test.mjs tests/test-layout.test.mjs
 
 if [ "$#" -eq 0 ]; then
   set -- ./...
 fi
 printf 'Running Go tests for: %s\n' "$*"
-"$GO" test -p 1 "$@"
+GO="$GO" node scripts/go-tests.mjs test -p 1 "$@"

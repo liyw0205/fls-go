@@ -246,6 +246,14 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({ previewSelected })
+
+function inspectRequest(id: string) {
+  void router.push({ name: 'operations', query: { request_id: id } })
+}
+
+function inspectOperation(id: string) {
+  void router.push({ name: 'operation', params: { id } })
+}
 </script>
 
 <template>
@@ -270,7 +278,7 @@ defineExpose({ previewSelected })
       <span class="mono body-6">{{ pendingReference.request_id }}</span>
       <RouterLink :to="{ name: 'operations', query: { request_id: pendingReference.request_id } }" class="button-sm"><Search :size="18" aria-hidden="true" />查询原请求</RouterLink>
     </div>
-    <OperationPanel v-if="pendingReference?.operation_id" :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" @inspect-request="id => router.push({ name: 'operations', query: { request_id: id } })" @inspect-operation="id => router.push({ name: 'operation', params: { id } })" />
+    <OperationPanel v-if="pendingReference?.operation_id" :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" @inspect-request="inspectRequest" @inspect-operation="inspectOperation" />
     <button v-if="completedReference" type="button" class="button-sm" @click="emit('completed')"><RefreshCw :size="18" aria-hidden="true" />刷新任务列表</button>
     <Teleport to="body">
       <div v-if="confirmation && preview" class="task-bulk-backdrop" @click.self="closeConfirmation">
