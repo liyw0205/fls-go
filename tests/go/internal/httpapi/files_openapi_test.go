@@ -30,7 +30,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	for _, path := range []string{"/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
-		if path == "/scripts/file" {
+		if path == "/scripts/file" || path == "/tasks/{id}/config-file" {
 			expected = 2
 		}
 		if len(methods) != expected || methods["get"] == nil {
@@ -47,7 +47,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
-	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
+	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "ConfigPreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -102,11 +102,25 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	if len(write["parameters"].([]any)) != 3 || write["responses"].(map[string]any)["202"] == nil {
 		t.Fatal("write identity or unknown contract omitted")
 	}
+	configWrite := paths["/tasks/{id}/config-file"].(map[string]any)["put"].(map[string]any)
+	configInput := schemas["ConfigUpdate"].(map[string]any)
+	if len(configWrite["parameters"].([]any)) != 4 || configWrite["parameters"].([]any)[0].(map[string]any)["name"] != "id" || configWrite["responses"].(map[string]any)["202"] == nil || configInput["additionalProperties"] != false || len(configInput["required"].([]any)) != 3 || len(configInput["properties"].(map[string]any)) != 4 {
+		t.Fatal("strict configuration write contract drift")
+	}
+	preview := paths["/operations/preview"].(map[string]any)["post"].(map[string]any)
+	if preview["responses"].(map[string]any)["404"] == nil {
+		t.Fatal("missing task configuration preview status omitted")
+	}
 	encoded, _ := json.Marshal(files.WriteResult{Path: "content", BeforeVersion: strings.Repeat("a", 64), AfterVersion: strings.Repeat("b", 64), Outcome: files.UpdateApplied})
 	var resultFields map[string]any
 	json.Unmarshal(encoded, &resultFields)
 	if len(resultFields) != len(schemas["WriteResult"].(map[string]any)["properties"].(map[string]any)) {
 		t.Fatal("write result fields drift")
+	}
+	encoded, _ = json.Marshal(files.WriteResult{Path: "content", BeforeVersion: strings.Repeat("a", 64), AfterVersion: strings.Repeat("b", 64), Outcome: files.UpdateApplied, TaskID: "task-config", TaskRevision: 1})
+	json.Unmarshal(encoded, &resultFields)
+	if len(resultFields) != len(schemas["ConfigWriteResult"].(map[string]any)["properties"].(map[string]any)) {
+		t.Fatal("bound result fields drift")
 	}
 	parameters := paths["/scripts/file/download"].(map[string]any)["get"].(map[string]any)["parameters"].([]any)
 	if len(parameters) != 2 || parameters[1].(map[string]any)["required"] != true {

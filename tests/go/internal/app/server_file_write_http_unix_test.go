@@ -56,12 +56,19 @@ func startFileWriteHTTP(t *testing.T, root string) (string, func()) {
 }
 
 func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
-	for _, fault := range []string{"none", "prepared", "terminal", "cleanup"} {
-		t.Run(fault, func(t *testing.T) {
+	for _, name := range []string{"none", "prepared", "terminal", "cleanup", "bound-none", "bound-prepared", "bound-terminal", "bound-cleanup"} {
+		t.Run(name, func(t *testing.T) {
+			bound := strings.HasPrefix(name, "bound-")
+			fault := strings.TrimPrefix(name, "bound-")
 			root := t.TempDir()
 			db, err := store.Open(t.Context(), root)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if bound {
+				if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES('task-config','Config','private command','content','2026-12-13T00:00:00Z','2026-12-13T00:00:00Z')`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			trigger := ""
 			if fault == "prepared" {
@@ -93,6 +100,11 @@ func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
 			client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
 			defer client.CloseIdleConnections()
 			var original operations.Receipt
+			writeBody := ""
+			writePath := "/api/v1/scripts/file"
+			if bound {
+				writePath = "/api/v1/tasks/task-config/config-file"
+			}
 			key := strings.Repeat("a", 32)
 			for attempt := range 2 {
 				origin, stop := startFileWriteHTTP(t, root)
@@ -147,7 +159,13 @@ func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
 				}
 				request("GET", "/api/v1/scripts/file?path=content", "", 200, &file)
 				if attempt == 0 {
-					body, _ := json.Marshal(map[string]string{"path": "content", "content": "replacement", "expected_version": file.Data.Version})
+					input := map[string]any{"path": "content", "content": "replacement", "expected_version": file.Data.Version}
+					if bound {
+						delete(input, "path")
+						input["task_revision"] = 1
+					}
+					body, _ := json.Marshal(input)
+					writeBody = string(body)
 					var payload struct {
 						Data           operations.Receipt `json:"data"`
 						CleanupPending bool               `json:"cleanup_pending"`
@@ -156,10 +174,13 @@ func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
 					if fault == "prepared" || fault == "terminal" {
 						status = 202
 					}
-					request("PUT", "/api/v1/scripts/file", string(body), status, &payload)
+					request("PUT", writePath, writeBody, status, &payload)
 					original = payload.Data
 					if original.ID == "" || fault == "cleanup" && (!payload.CleanupPending || original.State != "succeeded") {
 						t.Fatal(payload)
+					}
+					if bound && original.Kind != "tasks.config.update" {
+						t.Fatal("bound route used ordinary file intent", original)
 					}
 					request("GET", "/api/v1/operations/by-request/"+key, "", 200, &payload)
 					if payload.Data.Version != original.Version {
@@ -178,6 +199,13 @@ func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
 					if payload.Data.ID != original.ID || payload.Data.State != want || (fault == "none" || fault == "cleanup") && payload.Data.Version != original.Version {
 						t.Fatal("restart original receipt drift", payload.Data)
 					}
+					if bound {
+						current := payload.Data
+						request("PUT", writePath, writeBody, 200, &payload)
+						if payload.Data.ID != current.ID || payload.Data.Version != current.Version {
+							t.Fatal("bound replay reread deleted task", payload.Data)
+						}
+					}
 				}
 				wantContent := "replacement"
 				if fault == "prepared" {
@@ -193,13 +221,20 @@ func TestServerFileWriteHTTPOriginalReceiptDownloadAndRestart(t *testing.T) {
 					t.Fatal("write lost permissions", err)
 				}
 				stop()
-				if attempt == 0 && trigger != "" {
+				if attempt == 0 && (trigger != "" || bound) {
 					db, err := store.Open(t.Context(), root)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := db.DB.Exec("DROP TRIGGER synthetic_failure"); err != nil {
-						t.Fatal(err)
+					if trigger != "" {
+						if _, err := db.DB.Exec("DROP TRIGGER synthetic_failure"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if bound {
+						if _, err := db.DB.Exec("DELETE FROM tasks WHERE id='task-config'"); err != nil {
+							t.Fatal(err)
+						}
 					}
 					if err := db.Close(); err != nil {
 						t.Fatal(err)

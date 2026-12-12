@@ -16,6 +16,8 @@ import (
 type WriteRequest struct {
 	Principal, RequestID, Key, Confirmation string
 	Path, Content, ExpectedVersion          string
+	TaskID                                  string
+	TaskRevision                            int64
 }
 
 type WriteResult struct {
@@ -23,6 +25,8 @@ type WriteResult struct {
 	BeforeVersion string `json:"before_version"`
 	AfterVersion  string `json:"after_version,omitempty"`
 	Outcome       string `json:"outcome"`
+	TaskID        string `json:"task_id,omitempty"`
+	TaskRevision  int64  `json:"task_revision,omitempty"`
 }
 
 type Writer struct {
@@ -56,7 +60,7 @@ func (w *Writer) Write(ctx context.Context, request WriteRequest) (operations.Re
 	if w.closed || !w.ready {
 		return operations.Receipt{}, ErrClosed
 	}
-	if err := validateUpdateInput(request.Path, request.Content, request.ExpectedVersion); err != nil {
+	if err := validateWriteRequest(request); err != nil {
 		return operations.Receipt{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -66,7 +70,7 @@ func (w *Writer) Write(ctx context.Context, request WriteRequest) (operations.Re
 	if err != nil || !claim.Owner {
 		return claim.Receipt, err
 	}
-	u, prepareErr := w.files.PrepareReservedUpdate(ctx, request.Path, request.Content, request.ExpectedVersion, row.Temporary)
+	u, prepareErr := w.files.PrepareReservedUpdate(ctx, row.Path, request.Content, request.ExpectedVersion, row.Temporary)
 	// Once claimed, disconnects cannot erase the original request or its evidence.
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

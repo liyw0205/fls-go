@@ -16,15 +16,22 @@ type updateRow struct {
 	ExpectedVersion, ContentSHA256          string
 	Phase, Outcome                          string
 	Record                                  UpdateRecord
+	TaskID                                  string
+	TaskRevision                            int64
 }
 
 func (row updateRow) matches(receipt operations.Receipt) bool {
-	hash, err := operations.Digest(row.Principal, updateIntent(row.Path, row.ExpectedVersion, row.ContentSHA256))
-	return err == nil && receipt.ID == row.OperationID && receipt.Kind == "scripts.update" && receipt.ResourceType == "file" && receipt.ResourceID == nil && receipt.IntentHash == hash
+	if row.TaskID == "" && row.TaskRevision != 0 || row.TaskID != "" && (!validConfigTaskID(row.TaskID) || row.TaskRevision < 1) {
+		return false
+	}
+	intent := row.intent()
+	hash, err := operations.Digest(row.Principal, intent)
+	resource := receipt.ResourceID == nil && intent.ResourceID == "" || receipt.ResourceID != nil && *receipt.ResourceID == intent.ResourceID
+	return err == nil && receipt.ID == row.OperationID && receipt.Kind == intent.Kind && receipt.ResourceType == intent.ResourceType && resource && receipt.IntentHash == hash
 }
 
 func (row updateRow) result(outcome string) WriteResult {
-	return WriteResult{Path: row.Path, BeforeVersion: row.ExpectedVersion, AfterVersion: row.Record.AfterVersion, Outcome: outcome}
+	return WriteResult{Path: row.Path, BeforeVersion: row.ExpectedVersion, AfterVersion: row.Record.AfterVersion, Outcome: outcome, TaskID: row.TaskID, TaskRevision: row.TaskRevision}
 }
 
 func (row updateRow) matchesResult(receipt operations.Receipt) bool {
@@ -47,7 +54,10 @@ func (w *Writer) reserve(ctx context.Context, request WriteRequest) (operations.
 		return operations.Claim{}, row, err
 	}
 	defer tx.Rollback()
-	claim, err := w.ops.ClaimTx(ctx, tx, operations.Request{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Confirmation: request.Confirmation, Intent: updateIntent(row.Path, row.ExpectedVersion, row.ContentSHA256)})
+	if err := w.resolveConfigTx(ctx, tx, request, &row); err != nil {
+		return operations.Claim{}, row, err
+	}
+	claim, err := w.ops.ClaimTx(ctx, tx, operations.Request{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Confirmation: request.Confirmation, Intent: row.intent()})
 	if err != nil {
 		return operations.Claim{}, row, err
 	}
@@ -68,6 +78,11 @@ func (w *Writer) reserve(ctx context.Context, request WriteRequest) (operations.
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO file_updates(operation_id,principal,path,temporary,expected_version,content_sha256,phase) VALUES(?,?,?,?,?,?,'reserved')`, row.OperationID, row.Principal, row.Path, row.Temporary, row.ExpectedVersion, row.ContentSHA256); err != nil {
 		return operations.Claim{}, row, err
+	}
+	if row.TaskID != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO file_update_bindings(operation_id,principal,idempotency_key,task_id,task_revision,path,expected_version,content_sha256) VALUES(?,?,?,?,?,?,?,?)`, row.OperationID, row.Principal, request.Key, row.TaskID, row.TaskRevision, row.Path, row.ExpectedVersion, row.ContentSHA256); err != nil {
+			return operations.Claim{}, row, err
+		}
 	}
 	claim.Receipt, err = w.ops.AdvanceTx(ctx, tx, row.Principal, row.OperationID, claim.Receipt.Version, operations.Change{State: "running", Phase: "file_reserved"})
 	if err != nil {
@@ -154,8 +169,10 @@ type updateReader interface {
 }
 
 func readUpdates(ctx context.Context, db updateReader, filter string, args ...any) ([]updateRow, error) {
-	rows, err := db.QueryContext(ctx, `SELECT operation_id,principal,path,temporary,expected_version,content_sha256,phase,outcome,
-CASE WHEN length(CAST(record_json AS BLOB))<=8192 THEN record_json ELSE NULL END FROM file_updates `+filter+` ORDER BY operation_id LIMIT ?`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT f.operation_id,f.principal,f.path,f.temporary,f.expected_version,f.content_sha256,f.phase,f.outcome,
+CASE WHEN length(CAST(f.record_json AS BLOB))<=8192 THEN f.record_json ELSE NULL END,
+coalesce(b.task_id,''),coalesce(b.task_revision,0),coalesce(b.path,''),coalesce(b.expected_version,''),coalesce(b.content_sha256,'')
+FROM file_updates f LEFT JOIN file_update_bindings b ON b.operation_id=f.operation_id AND b.principal=f.principal `+filter+` ORDER BY f.operation_id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +181,12 @@ CASE WHEN length(CAST(record_json AS BLOB))<=8192 THEN record_json ELSE NULL END
 	for rows.Next() {
 		var row updateRow
 		var record sql.NullString
-		if err := rows.Scan(&row.OperationID, &row.Principal, &row.Path, &row.Temporary, &row.ExpectedVersion, &row.ContentSHA256, &row.Phase, &row.Outcome, &record); err != nil {
+		var bindingPath, bindingVersion, bindingHash string
+		if err := rows.Scan(&row.OperationID, &row.Principal, &row.Path, &row.Temporary, &row.ExpectedVersion, &row.ContentSHA256, &row.Phase, &row.Outcome, &record, &row.TaskID, &row.TaskRevision, &bindingPath, &bindingVersion, &bindingHash); err != nil {
 			return nil, err
+		}
+		if row.TaskID != "" && (bindingPath != row.Path || bindingVersion != row.ExpectedVersion || bindingHash != row.ContentSHA256) {
+			return nil, operations.ErrCorrupt
 		}
 		if !record.Valid || !validPath(row.Path, false) || !validTemporary(row.Temporary) || !validVersion(row.ExpectedVersion) || !validVersion(row.ContentSHA256) {
 			return nil, operations.ErrCorrupt

@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
 	"fls-go/internal/files"
 	"fls-go/internal/operations"
+	"fls-go/internal/tasks"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -17,6 +19,12 @@ func fileWriteError(w http.ResponseWriter, err error) {
 		apiError(w, 400, "invalid_request", "Invalid script path, text or version")
 	case errors.Is(err, files.ErrTooLarge):
 		apiError(w, 413, "write_too_large", "Script text exceeds the write limit")
+	case errors.Is(err, files.ErrTaskStale):
+		apiError(w, 409, "stale_revision", "Task configuration binding changed")
+	case errors.Is(err, files.ErrConfigUnset):
+		apiError(w, 404, "config_file_not_set", "Task has no configuration file")
+	case errors.Is(err, files.ErrUnsupported), errors.Is(err, tasks.ErrUnsupported):
+		apiError(w, 409, "unsupported_operation", "File write coordination is not available")
 	case errors.Is(err, files.ErrBusy):
 		w.Header().Set("Retry-After", "5")
 		apiError(w, 429, "write_capacity", "File update capacity or path is occupied")
@@ -41,7 +49,7 @@ func fileWriteResponse(w http.ResponseWriter, requestID string, receipt operatio
 	writeJSON(w, 202, map[string]any{"ok": false, "request_id": requestID, "data": receipt, "error": map[string]string{"code": "file_update_unknown", "message": "Query the original request before any further update"}})
 }
 
-func registerFileWrites(router chi.Router, writer *files.Writer) {
+func registerFileWrites(router chi.Router, writer *files.Writer, taskService *tasks.Service) {
 	if writer == nil {
 		return
 	}
@@ -73,6 +81,47 @@ func registerFileWrites(router chi.Router, writer *files.Writer) {
 			confirmation = *input["confirmation_token"]
 		}
 		receipt, err := writer.Write(r.Context(), files.WriteRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Path: *input["path"], Content: *input["content"], ExpectedVersion: *input["expected_version"], Confirmation: confirmation})
+		if err == nil && (receipt.State == "succeeded" || receipt.State == "failed") {
+			pending, statusErr := writer.CleanupPending(r.Context(), request.Principal, receipt.ID)
+			if pending || statusErr != nil {
+				err = errors.Join(files.ErrUpdateUnknown, statusErr)
+			}
+		}
+		fileWriteResponse(w, request.RequestID, receipt, err)
+	})
+	if taskService == nil {
+		return
+	}
+	router.Put("/api/v1/tasks/{id}/config-file", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		var fields map[string]json.RawMessage
+		if !decodeBusinessLimit(w, r, &fields, maxFileWriteJSON) {
+			return
+		}
+		for name, value := range fields {
+			if string(value) == "null" || name != "content" && name != "expected_version" && name != "task_revision" && name != "confirmation_token" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		encoded, _ := json.Marshal(fields)
+		var input struct {
+			Content      *string `json:"content"`
+			Version      *string `json:"expected_version"`
+			Revision     *int64  `json:"task_revision"`
+			Confirmation string  `json:"confirmation_token"`
+		}
+		if json.Unmarshal(encoded, &input) != nil || input.Content == nil || input.Version == nil || input.Revision == nil || *input.Revision < 1 {
+			apiError(w, 400, "invalid_request", "Content, version and task revision are required")
+			return
+		}
+		receipt, err := taskService.UpdateConfigFile(r.Context(), writer, request, chi.URLParam(r, "id"), *input.Revision, *input.Content, *input.Version, input.Confirmation)
 		if err == nil && (receipt.State == "succeeded" || receipt.State == "failed") {
 			pending, statusErr := writer.CleanupPending(r.Context(), request.Principal, receipt.ID)
 			if pending || statusErr != nil {

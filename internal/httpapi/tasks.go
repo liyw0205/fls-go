@@ -80,6 +80,8 @@ func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxB
 
 func businessError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, files.ErrTaskStale), errors.Is(err, files.ErrConfigUnset), errors.Is(err, files.ErrInvalid):
+		fileWriteError(w, err)
 	case errors.Is(err, runner.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid execution request")
 	case errors.Is(err, runner.ErrStale):

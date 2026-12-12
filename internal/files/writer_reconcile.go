@@ -50,13 +50,13 @@ func (w *Writer) Reconcile(ctx context.Context, request operations.Request, id, 
 	if err != nil {
 		return operations.Receipt{}, err
 	}
-	if original.Kind != "scripts.update" || original.ResourceType != "file" || original.ResourceID != nil {
+	if original.Kind != "scripts.update" && original.Kind != "tasks.config.update" || original.Kind == "scripts.update" && (original.ResourceType != "file" || original.ResourceID != nil) || original.Kind == "tasks.config.update" && (original.ResourceType != "task" || original.ResourceID == nil) {
 		return operations.Receipt{}, operations.ErrUnsupported
 	}
 	if original.Version != version {
 		return operations.Receipt{}, operations.ErrStale
 	}
-	rows, err := readUpdates(ctx, tx, "WHERE operation_id=? AND principal=?", id, request.Principal, 2)
+	rows, err := readUpdates(ctx, tx, "WHERE f.operation_id=? AND f.principal=?", id, request.Principal, 2)
 	if err != nil {
 		return operations.Receipt{}, err
 	}

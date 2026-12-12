@@ -9,6 +9,13 @@ import (
 )
 
 func (w *Writer) RegisterPreview() error {
+	if err := w.registerScriptPreview(); err != nil {
+		return err
+	}
+	return w.ops.RegisterPreview("tasks.config.update", w.configPreview)
+}
+
+func (w *Writer) registerScriptPreview() error {
 	return w.ops.RegisterPreview("scripts.update", func(_ context.Context, _ *sql.Tx, request operations.PreviewRequest) (operations.PreviewDetails, error) {
 		if len(request.Targets) != 0 || len(request.Revisions) != 0 || len(request.Versions) != 1 || !validVersion(request.Versions["file"]) || operations.ValidateObject(request.Options) != nil {
 			return operations.PreviewDetails{}, operations.ErrInvalid

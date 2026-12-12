@@ -23,6 +23,11 @@ import (
 )
 
 func fileWriteRouter(t *testing.T) (http.Handler, *files.Service, *store.Store, string) {
+	h, s, db, root, _ := configWriteRouter(t)
+	return h, s, db, root
+}
+
+func configWriteRouter(t *testing.T) (http.Handler, *files.Service, *store.Store, string, *tasks.Service) {
 	t.Helper()
 	root := t.TempDir()
 	db, err := store.Open(t.Context(), root)
@@ -54,7 +59,9 @@ func fileWriteRouter(t *testing.T) (http.Handler, *files.Service, *store.Store, 
 	if err := w.RegisterPreview(); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter("write-test", time.Now(), a, ops, Services{Files: s, Writer: w, Tasks: tasks.New(db, ops)}), s, db, root
+	taskService := tasks.New(db, ops)
+	taskService.SetRunCoordinator(&configWriteCoordinator{})
+	return NewRouter("write-test", time.Now(), a, ops, Services{Files: s, Writer: w, Tasks: taskService}), s, db, root, taskService
 }
 
 func fileWriteBody(t *testing.T, s *files.Service, root, content string) string {

@@ -65,7 +65,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 脚本文件 API
 
-以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。既有文本更新见下方 PUT。没有文件 Web 页面、任务配置写入协调或重命名/删除/导入/调试接口；Windows 写入尚未实现。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
+以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。既有文本更新和任务配置原绑定写入见下方 PUT。没有文件 Web 页面或重命名/删除/导入/调试接口；Windows 写入尚未实现。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -88,9 +88,15 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 需要显式核对时 POST `/api/v1/operations/{原ID}/reconcile`，输入最新原回执 `expected_version` 与 `action:verify`，另带新的请求ID/幂等键。返回独立审计回执，`data.result.operation` 是原回执快照，`data.result.cleanup_pending` 是原清理状态；审计失败 `file_update_unknown` 不代表原文件发布成功。审计同键重放返回其历史结果，不重新核对；再次显式核对需最新原版本和新审计键，不能改用新写入键绕过未知。
 
-生产 Writer 与 schema18 先持久预留原请求、随机临时名和路径占用，再准备/原子交换，保留原权限；文件 IO 不在 SQLite 事务中。启动在实例锁内、运行器/HTTP监听之前核对交换证据，或由显式核对只处理当前主体持久拥有的原请求；不重发或回滚。结果先持久提交，再清理，终态历史不改写；最多4个活动/未决占用阻止新键覆盖。没有完整 Record 的请求没有发布资格，终结为未发布但保留不能证明归属的暂存文件和占用，需维护，不按临时名删除任意文件。Windows 写入、任务配置原绑定协调仍待实现；旧发行包以其实际能力为准。
+生产 Writer 与 schema18 文件意图、schema19 任务原绑定先持久认领原请求、随机临时名和路径占用，再准备/原子交换，保留原权限；文件 IO 不在 SQLite 事务中。启动在实例锁内、运行器/HTTP监听之前核对交换证据，或由显式核对只处理当前主体持久拥有的原请求；不重发或回滚。结果先持久提交，再清理，终态历史不改写；最多4个活动/未决占用阻止新键覆盖。没有完整 Record 的请求没有发布资格，终结为未发布但保留不能证明归属的暂存文件和占用，需维护，不按临时名删除任意文件。Windows 写入和文件 UI 仍待实现；旧发行包以其实际能力为准。
 
 `references.config_tasks` 是全部任务中精确匹配 `config_path` 的引用总数，`reference_scope` 固定为 `config_path`；不解析任意 Shell 命令，不作为重命名安全证明。任务配置接口在文件读取前后核对任务 revision/config_path，观察到变化返回409 `stale_revision`；不持数据库事务等待文件 IO。文件、引用数和任务读取仍是不同快照，外部原地写入也不是跨进程原子事务。
+
+`PUT /api/v1/tasks/{id}/config-file` 必填 `content/expected_version/task_revision`，可选 `confirmation_token`，不接受 `path` 或查询参数。采用脚本 PUT 相同文本/JSON限制、请求身份和Cookie/CSRF/Bearer规则。首次在纯 SQL 事务核对存储的修订/配置路径，认领原请求和共享路径占用，并在 schema19 永久保存原绑定；之后在任务变更/进程启动的共享协调锁内执行 Writer，但文件 I/O 不持 SQL 事务。不递增任务修订、不取消 Run、不执行任务或重载调度。任务修订过期返回409 `stale_revision`，未设置路径404 `config_file_not_set`；文件版本过期仍形成200 failed原回执。
+
+配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用或Windows返回409 `unsupported_operation`。
+
+配置摘要预览使用 `kind:tasks.config.update`、`targets:[task_id]`、`revisions:{task_id:task_revision}`、`versions:{file:expected_version}`、`options:{content_sha256}`；不传路径/新文本。仅在SQL读取当前任务绑定，确认令牌同时绑定该原路径；仍返回 `items:[]/evidence_checked:false`，不是文件证据验证。预览后任务改绑必须用最新任务重新预览；丢失写入响应只能查原请求，不能按新绑定自动重写。
 
 ## 认证基础 API
 
@@ -209,7 +215,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前源码 schema 为 14，新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前源码 schema 为 19，新增不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 操作回执
 
@@ -228,7 +234,7 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 
 ### 操作预览
 
-`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前任务类注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；合集类见上方五种写入，未注册动作返回409，不会产生令牌。
+`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前任务类注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；文件类 `scripts.update/tasks.config.update` 见上方摘要预览，合集类见上方五种写入，未注册动作返回409，不会产生令牌。
 
 返回预览项、脱敏影响、精确意图摘要、一次性确认令牌和两分钟过期时间。批量输入按真实执行器规则合并重复目标，逐项提供 `can_apply` 和失败码；不可执行项不会产生对应业务变更，但会由有界作业留下分项失败记录，令牌仍绑定完整批量意图。令牌认证绑定认证主体和当前实例密钥，SQLite 仅保存意图摘要与消费映射，最多4096条；只清理未消费过期项，已消费证据不可变更或删除。
 

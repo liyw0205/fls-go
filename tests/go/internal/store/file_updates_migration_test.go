@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaEighteenPreservesDataAndConstrainsFileEvidence(t *testing.T) {
@@ -46,7 +48,7 @@ func TestSchemaEighteenPreservesDataAndConstrainsFileEvidence(t *testing.T) {
 		t.Fatal("missing upgrade checkpoint", err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 17 || checkpoint.ToSchema != 18 {
+	if err != nil || checkpoint.FromSchema != 17 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("checkpoint identity drift", checkpoint, err)
 	}
 	insert := `INSERT INTO file_updates(operation_id,principal,path,temporary,expected_version,content_sha256,phase,record_json,outcome) VALUES(?,?,?,?,?,?,?,?,?)`
