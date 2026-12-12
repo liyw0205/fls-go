@@ -77,6 +77,31 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   assert.ok(!JSON.stringify(ci).includes('publish-release.mjs'));
 });
 
+test('Native file validation is manual Windows-only, immutable and non-publishing',()=>{
+  const workflow=load('native-file-updates');
+  assert.deepEqual(Object.keys(workflow.on),['workflow_dispatch']);
+  assert.deepEqual(workflow.permissions,{contents:'read'});
+  assert.deepEqual(Object.keys(workflow.jobs),['windows-files']);
+  const job=workflow.jobs['windows-files'];expectCheckout(job);
+  assert.equal(job['runs-on'],'windows-2022');assert.equal(job['timeout-minutes'],20);
+  assert.ok(!job.strategy && !job['continue-on-error']);
+  assert.equal(workflow.concurrency['cancel-in-progress'],false);
+  for(const step of steps(job)) {
+    assert.ok(!step['continue-on-error'] && !step.env?.GITHUB_TOKEN);
+    if(step.uses) {
+      const [action,sha]=step.uses.split('@');assert.equal(sha,actions[action]?.sha);
+      if(action==='actions/setup-node')assert.equal(step.with['node-version'],toolchains.node);
+      if(action==='actions/setup-go')assert.deepEqual(step.with,{'go-version-file':'go.mod',cache:false});
+      if(action==='actions/upload-artifact') {
+        assert.equal(step.if,'always()');assert.equal(step.with.path,'coverage/native-files');
+        assert.equal(step.with['if-no-files-found'],'error');assert.equal(step.with['include-hidden-files'],false);
+      }
+    }
+  }
+  assert.equal(command(job),'node packaging/native-file-updates.mjs');
+  assert.ok(!JSON.stringify(workflow).includes('publish-release'));
+});
+
 test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
   const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
   const script=readFileSync(path,'utf8');

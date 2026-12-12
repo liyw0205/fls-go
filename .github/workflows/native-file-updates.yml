@@ -1,0 +1,45 @@
+name: Native File Updates
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: native-file-updates-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  GOMAXPROCS: "4"
+jobs:
+  windows-files:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Native Windows file protocol and original binding
+        run: node packaging/native-file-updates.mjs
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-windows-files
+          path: coverage/native-files
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 7

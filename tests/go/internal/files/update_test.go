@@ -33,7 +33,7 @@ func TestFileUpdateValidationAndPlatformBoundary(t *testing.T) {
 	if u, err := s.PrepareUpdate(t.Context(), "content", strings.Repeat("x", MaxContent+1), snapshot.Version); u != nil || !errors.Is(err, ErrTooLarge) {
 		t.Fatal("large update accepted", err)
 	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" && runtime.GOOS != "windows" {
 		if u, err := s.PrepareUpdate(t.Context(), "content", "replacement", snapshot.Version); u != nil || !errors.Is(err, ErrUnsupported) {
 			t.Fatal("unvalidated platform claimed atomic update", err)
 		}
@@ -58,21 +58,37 @@ func TestFileUpdateValidationAndPlatformBoundary(t *testing.T) {
 }
 
 func TestFileUpdatePrivateNamesAreHiddenWithBoundedDirectoryScans(t *testing.T) {
+	for _, name := range []string{".fls-write/private", ".FLS-WRITE", ".Fls-Write/private"} {
+		t.Run(name, func(t *testing.T) {
+			s, root := fileTest(t)
+			putFile(t, root, "visible", []byte("text"))
+			putFile(t, root, name, []byte("private"))
+			tree, err := s.List(t.Context(), "", "", 1, 20)
+			if err != nil || tree.Total != 1 || len(tree.Items) != 1 || tree.Items[0].Path != "visible" {
+				t.Fatal("private namespace visible", tree, err)
+			}
+		})
+	}
 	s, root := fileTest(t)
 	putFile(t, root, "visible", []byte("text"))
-	for _, name := range []string{".fls-write/private", ".FLS-WRITE", ".Fls-Write/private"} {
+	names, count := []string{".fls-write/private", ".FLS-WRITE", ".Fls-Write/private"}, MaxEntries-1
+	if runtime.GOOS == "windows" {
+		// Case variants are the same physical name on Windows filesystems.
+		names, count = names[:1], MaxEntries
+	}
+	for _, name := range names {
 		putFile(t, root, name, []byte("private"))
 	}
 	tree, err := s.List(t.Context(), "", "", 1, 20)
 	if err != nil || tree.Total != 1 || len(tree.Items) != 1 || tree.Items[0].Path != "visible" {
 		t.Fatal("private namespace visible", tree, err)
 	}
-	for i := 0; i < MaxEntries-1; i++ {
+	for i := 0; i < count; i++ {
 		if err := os.WriteFile(filepath.Join(root, "scripts", fmt.Sprintf("item-%05d", i)), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if tree, err := s.List(t.Context(), "", "", 1, 20); !errors.Is(err, ErrTooLarge) || len(tree.Items) != 0 {
-		t.Fatal("multiple reserved names bypassed scan limit", err)
+		t.Fatal("reserved names bypassed scan limit", err)
 	}
 }

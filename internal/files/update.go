@@ -12,8 +12,6 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
-
-	"fls-go/internal/platform"
 )
 
 const updateDirectory = ".fls-write"
@@ -35,6 +33,7 @@ type UpdateRecord struct {
 	BeforeIdentity string `json:"before_identity"`
 	AfterIdentity  string `json:"after_identity"`
 	ContentSHA256  string `json:"content_sha256"`
+	Protocol       string `json:"protocol,omitempty"`
 }
 
 type Update struct {
@@ -83,8 +82,11 @@ func textContent(content string) bool {
 }
 
 func privateUpdateRoot(parent *os.Root, create bool) (*os.Root, error) {
+	created := false
 	if create {
-		if err := parent.Mkdir(updateDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := parent.Mkdir(updateDirectory, 0700); err == nil {
+			created = true
+		} else if !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
 	}
@@ -92,7 +94,7 @@ func privateUpdateRoot(parent *os.Root, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 || before.Mode().Perm()&0077 != 0 {
+	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 		return nil, ErrUnsafe
 	}
 	root, err := parent.OpenRoot(updateDirectory)
@@ -101,9 +103,13 @@ func privateUpdateRoot(parent *os.Root, create bool) (*os.Root, error) {
 	}
 	actual, err := root.Stat(".")
 	current, pathErr := parent.Lstat(updateDirectory)
-	if err != nil || pathErr != nil || current.Mode()&os.ModeSymlink != 0 || actual.Mode().Perm()&0077 != 0 || current.Mode().Perm()&0077 != 0 || !os.SameFile(before, actual) || !os.SameFile(actual, current) {
+	if err != nil || pathErr != nil || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, actual) || !os.SameFile(actual, current) {
 		root.Close()
 		return nil, errors.Join(ErrUnsafe, err, pathErr)
+	}
+	if err := secureUpdateDirectory(root, created); err != nil {
+		root.Close()
+		return nil, err
 	}
 	return root, nil
 }
@@ -176,7 +182,7 @@ func validateUpdateInput(name, content, version string) error {
 	if !textContent(content) {
 		return ErrInvalid
 	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" && runtime.GOOS != "windows" {
 		return ErrUnsupported
 	}
 	return nil
@@ -269,17 +275,17 @@ func (s *Service) prepareUpdate(ctx context.Context, name, content, expectedVers
 		err = s.verify(before)
 	}
 	if err == nil {
-		err = errors.Join(platform.SyncDirectory(u.stage), platform.SyncDirectory(parent))
+		err = syncPreparedUpdate(parent, u.stage)
 	}
 	if err != nil {
 		return fail(errors.Join(err, removeOwn()))
 	}
-	u.record = UpdateRecord{Path: name, Temporary: temporary, BeforeVersion: original.Version, AfterVersion: next.Version, ParentIdentity: parentKey, StageIdentity: stageKey, BeforeIdentity: original.identity, AfterIdentity: next.identity, ContentSHA256: writeHash(content)}
+	u.record = UpdateRecord{Path: name, Temporary: temporary, BeforeVersion: original.Version, AfterVersion: next.Version, ParentIdentity: parentKey, StageIdentity: stageKey, BeforeIdentity: original.identity, AfterIdentity: next.identity, ContentSHA256: writeHash(content), Protocol: updateProtocol()}
 	return u, nil
 }
 
 func validUpdate(record UpdateRecord) bool {
-	return validPath(record.Path, false) && validTemporary(record.Temporary) && validVersion(record.BeforeVersion) && validVersion(record.AfterVersion) && validVersion(record.ParentIdentity) && validVersion(record.StageIdentity) && validVersion(record.BeforeIdentity) && validVersion(record.AfterIdentity) && validVersion(record.ContentSHA256) && record.BeforeIdentity != record.AfterIdentity
+	return validPath(record.Path, false) && validTemporary(record.Temporary) && validVersion(record.BeforeVersion) && validVersion(record.AfterVersion) && validVersion(record.ParentIdentity) && validVersion(record.StageIdentity) && validVersion(record.BeforeIdentity) && validVersion(record.AfterIdentity) && validVersion(record.ContentSHA256) && record.BeforeIdentity != record.AfterIdentity && (record.Protocol == "" || record.Protocol == replaceProtocol)
 }
 
 // ReservationEmpty never removes an unproven partial preparation or a collision.
@@ -321,9 +327,13 @@ func (s *Service) ReservationEmpty(ctx context.Context, name, temporary string) 
 	if !errors.Is(err, os.ErrNotExist) {
 		return errors.Join(ErrUpdateUnknown, err)
 	}
+	_, err = stage.Lstat(temporary + ".bak")
+	if !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
 	current, pathErr := parent.Lstat(updateDirectory)
 	pinned, statErr := stage.Stat(".")
-	if pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || current.Mode().Perm()&0077 != 0 {
+	if pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || secureUpdateDirectory(stage, false) != nil {
 		return errors.Join(ErrUpdateUnknown, pathErr, statErr)
 	}
 	if err := ctx.Err(); err != nil {
@@ -364,7 +374,7 @@ func (s *Service) SyncUpdate(ctx context.Context, record UpdateRecord, outcome s
 	if err != nil || key != record.StageIdentity {
 		return errors.Join(ErrUpdateUnknown, err)
 	}
-	if err := errors.Join(platform.SyncDirectory(stage), platform.SyncDirectory(parent)); err != nil {
+	if err := syncUpdateEvidence(ctx, parent, stage, record, outcome); err != nil {
 		return errors.Join(ErrUpdateUnknown, err)
 	}
 	state, _, err = s.inspectUpdate(ctx, record)
@@ -405,13 +415,28 @@ func (s *Service) inspectUpdate(ctx context.Context, record UpdateRecord) (strin
 		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
 	}
 	temporary, err := readPinned(ctx, stage, record.Temporary, record.Path)
+	var replacement, backup *Snapshot
+	if record.Protocol == replaceProtocol {
+		if err == nil {
+			replacement = &temporary
+		} else if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		if err == nil {
+			backup, err = optionalUpdateFile(ctx, stage, replaceBackup(record), record.Path)
+		}
+	}
 	if err == nil {
 		err = s.verify(before)
 	}
 	current, pathErr := parent.Lstat(updateDirectory)
 	pinned, statErr := stage.Stat(".")
-	if err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || current.Mode().Perm()&0077 != 0 {
+	if err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || secureUpdateDirectory(stage, false) != nil {
 		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err, pathErr, statErr)
+	}
+	if record.Protocol == replaceProtocol {
+		state, err := replaceState(record, target, replacement, backup)
+		return state, target, err
 	}
 	if target.identity == record.BeforeIdentity && target.Version == record.BeforeVersion && temporary.identity == record.AfterIdentity && temporary.Version == record.AfterVersion && writeHash(string(temporary.Data)) == record.ContentSHA256 {
 		return UpdateNotApplied, target, nil
@@ -461,11 +486,11 @@ func (u *Update) Publish(ctx context.Context) (Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
-	if err := platform.ExchangeDirectories(u.parent, path.Base(u.record.Path), path.Join(updateDirectory, u.record.Temporary)); err != nil {
+	if err := publishUpdate(ctx, u); err != nil {
 		return Snapshot{}, err
 	}
 	u.published = true
-	if err := errors.Join(platform.SyncDirectory(u.stage), platform.SyncDirectory(u.parent)); err != nil {
+	if err := syncUpdateEvidence(ctx, u.parent, u.stage, u.record, UpdateApplied); err != nil {
 		return Snapshot{}, errors.Join(ErrUpdateUnknown, err)
 	}
 	state, result, err := u.service.inspectUpdate(ctx, u.record)
@@ -529,8 +554,15 @@ func (s *Service) cleanupUpdate(ctx context.Context, record UpdateRecord, expect
 	}
 	current, pathErr := parent.Lstat(updateDirectory)
 	pinned, statErr := stage.Stat(".")
-	if err := s.verify(before); err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || current.Mode().Perm()&0077 != 0 {
+	if err := s.verify(before); err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || secureUpdateDirectory(stage, false) != nil {
 		return errors.Join(ErrUpdateUnknown, err, pathErr, statErr)
+	}
+	if record.Protocol == replaceProtocol {
+		var temporary *Snapshot
+		if candidateErr == nil {
+			temporary = &candidate
+		}
+		return cleanupReplace(ctx, parent, stage, record, target, temporary, expected)
 	}
 	key, version := record.BeforeIdentity, record.BeforeVersion
 	if expected == UpdateApplied {
@@ -545,7 +577,7 @@ func (s *Service) cleanupUpdate(ctx context.Context, record UpdateRecord, expect
 	// Only the caller's durable outcome permits a missing temporary file.
 	// Inspection still requires both sides; cleanup retries the directory sync.
 	if errors.Is(candidateErr, os.ErrNotExist) {
-		return platform.SyncDirectory(stage)
+		return syncUpdateCleanup(ctx, parent, stage, record, expected)
 	}
 	key, version = record.AfterIdentity, record.AfterVersion
 	if expected == UpdateApplied {
@@ -557,7 +589,7 @@ func (s *Service) cleanupUpdate(ctx context.Context, record UpdateRecord, expect
 	if err := stage.Remove(record.Temporary); err != nil {
 		return err
 	}
-	return platform.SyncDirectory(stage)
+	return syncUpdateCleanup(ctx, parent, stage, record, expected)
 }
 
 // CleanupUpdate requires the caller's durably committed outcome, not a guess.

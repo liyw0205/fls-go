@@ -65,7 +65,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 脚本文件 API
 
-以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。既有文本更新和任务配置原绑定写入见下方 PUT。没有文件 Web 页面或重命名/删除/导入/调试接口；Windows 写入尚未实现。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
+以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。既有文本更新和任务配置原绑定写入见下方 PUT。没有文件 Web 页面或重命名/删除/导入/调试接口。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -88,13 +88,15 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 需要显式核对时 POST `/api/v1/operations/{原ID}/reconcile`，输入最新原回执 `expected_version` 与 `action:verify`，另带新的请求ID/幂等键。返回独立审计回执，`data.result.operation` 是原回执快照，`data.result.cleanup_pending` 是原清理状态；审计失败 `file_update_unknown` 不代表原文件发布成功。审计同键重放返回其历史结果，不重新核对；再次显式核对需最新原版本和新审计键，不能改用新写入键绕过未知。
 
-生产 Writer 与 schema18 文件意图、schema19 任务原绑定先持久认领原请求、随机临时名和路径占用，再准备/原子交换，保留原权限；文件 IO 不在 SQLite 事务中。启动在实例锁内、运行器/HTTP监听之前核对交换证据，或由显式核对只处理当前主体持久拥有的原请求；不重发或回滚。结果先持久提交，再清理，终态历史不改写；最多4个活动/未决占用阻止新键覆盖。没有完整 Record 的请求没有发布资格，终结为未发布但保留不能证明归属的暂存文件和占用，需维护，不按临时名删除任意文件。Windows 写入和文件 UI 仍待实现；旧发行包以其实际能力为准。
+生产 Writer 与 schema18 文件意图、schema19 任务原绑定先持久认领原请求、随机临时名和路径占用，再准备/原子发布，保留原权限；文件 IO 不在 SQLite 事务中。启动在实例锁内、运行器/HTTP监听之前核对发布证据，或由显式核对只处理当前主体持久拥有的原请求；不重发或回滚。结果先持久提交，再清理，终态历史不改写；最多4个活动/未决占用阻止新键覆盖。没有完整 Record 的请求没有发布资格，终结为未发布但保留不能证明归属的暂存文件和占用，需维护，不按临时名删除任意文件。文件 UI 仍待实现；旧发行包以其实际能力为准。
+
+Linux/Android 保留原有文件交换协议。Windows 的 `windows-replace-v1` 使用本地卷上的 `ReplaceFileW`，保留目标 DACL 及旧文件 `temporary.bak`；暂存目录必须为当前用户所有、保护 DACL 且仅有该用户的完整权限 ACE。API 路径由固定目录句柄的卷 GUID 路径取得，持有不共享 DELETE 的祖先目录句柄，拒绝 reparse/UNC。恢复仅在“原目标+新暂存+无备份”或“新目标+无暂存+原备份”完整身份/版本证据下确定未发布/已发布，其余保持 unknown；终态持久后才能按已验证文件句柄清理。实际文件使用 FlushFileBuffers，不宣称目录 fsync、物理断电或完整 Windows 平台验收。
 
 `references.config_tasks` 是全部任务中精确匹配 `config_path` 的引用总数，`reference_scope` 固定为 `config_path`；不解析任意 Shell 命令，不作为重命名安全证明。任务配置接口在文件读取前后核对任务 revision/config_path，观察到变化返回409 `stale_revision`；不持数据库事务等待文件 IO。文件、引用数和任务读取仍是不同快照，外部原地写入也不是跨进程原子事务。
 
 `PUT /api/v1/tasks/{id}/config-file` 必填 `content/expected_version/task_revision`，可选 `confirmation_token`，不接受 `path` 或查询参数。采用脚本 PUT 相同文本/JSON限制、请求身份和Cookie/CSRF/Bearer规则。首次在纯 SQL 事务核对存储的修订/配置路径，认领原请求和共享路径占用，并在 schema19 永久保存原绑定；之后在任务变更/进程启动的共享协调锁内执行 Writer，但文件 I/O 不持 SQL 事务。不递增任务修订、不取消 Run、不执行任务或重载调度。任务修订过期返回409 `stale_revision`，未设置路径404 `config_file_not_set`；文件版本过期仍形成200 failed原回执。
 
-配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用或Windows返回409 `unsupported_operation`。
+配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用返回409 `unsupported_operation`；Windows 使用上述文件协议及限制。
 
 配置摘要预览使用 `kind:tasks.config.update`、`targets:[task_id]`、`revisions:{task_id:task_revision}`、`versions:{file:expected_version}`、`options:{content_sha256}`；不传路径/新文本。仅在SQL读取当前任务绑定，确认令牌同时绑定该原路径；仍返回 `items:[]/evidence_checked:false`，不是文件证据验证。预览后任务改绑必须用最新任务重新预览；丢失写入响应只能查原请求，不能按新绑定自动重写。
 
