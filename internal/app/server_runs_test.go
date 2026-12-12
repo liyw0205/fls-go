@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +16,35 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runner"
+	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
 
 func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
+	serverRunHTTPExecutionAndRestart(t, "echo production-fixture", "success", 1800)
+}
+
+func TestServerRunHTTPTimeoutAndRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX timeout command fixture")
+	}
+	serverRunHTTPExecutionAndRestart(t, "echo production-fixture; trap 'exit 0' TERM; while :; do sleep 0.01; done", "timeout", 1)
+}
+
+func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus string, timeout int64) {
+	t.Helper()
 	dir := t.TempDir()
+	if timeout != 1800 {
+		database, err := store.Open(context.Background(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = database.DB.Exec("UPDATE settings SET value_json=?", fmt.Sprintf(`{"task_timeout_seconds":%d}`, timeout))
+		database.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	var cancel context.CancelFunc
 	var done chan error
 	stop := func() {
@@ -105,7 +130,11 @@ func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
 	}
 	request("POST", "/api/v1/auth/setup", `{"username":"admin","password":"12345678"}`, 0, 201)
 	login()
-	data := request("POST", "/api/v1/tasks", `{"name":"Production run","command":"echo production-fixture"}`, 1, 201)
+	body, err := json.Marshal(map[string]string{"name": "Production run", "command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := request("POST", "/api/v1/tasks", string(body), 1, 201)
 	var created struct {
 		Data struct {
 			Result struct {
@@ -143,8 +172,11 @@ func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if run.Status != "success" || run.ReturnCode == nil || *run.ReturnCode != 0 || run.LogID == nil {
+	if run.Status != expectedStatus || run.ReturnCode == nil || *run.ReturnCode != 0 || run.LogID == nil || run.TimeoutSeconds == nil || *run.TimeoutSeconds != timeout {
 		t.Fatal("missing real terminal evidence", run)
+	}
+	if expectedStatus == "timeout" && (!run.StopRequested || run.StopReason != "task_timeout" || run.Message != "task_timeout") {
+		t.Fatal("production timeout evidence missing", run)
 	}
 	data = request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, 200)
 	if !strings.Contains(string(data), "production-fixture") {
@@ -154,7 +186,11 @@ func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
 	var receipt struct {
 		Data operations.Receipt `json:"data"`
 	}
-	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Data.State != "succeeded" {
+	expectedState := "succeeded"
+	if expectedStatus == "timeout" {
+		expectedState = "failed"
+	}
+	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Data.State != expectedState {
 		t.Fatal("run and receipt did not commit together", err, string(data))
 	}
 	stop()
@@ -169,7 +205,7 @@ func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
 	var replay struct {
 		Data runner.Submission `json:"data"`
 	}
-	if err := json.Unmarshal(data, &replay); err != nil || replay.Data.Run.ID != run.ID || replay.Data.Run.Status != "success" || replay.Data.Operation.ID != submitted.Data.Operation.ID {
+	if err := json.Unmarshal(data, &replay); err != nil || replay.Data.Run.ID != run.ID || replay.Data.Run.Status != expectedStatus || replay.Data.Operation.ID != submitted.Data.Operation.ID || replay.Data.Run.TimeoutSeconds == nil || *replay.Data.Run.TimeoutSeconds != timeout {
 		t.Fatal("restart replayed a completed execution", err, string(data))
 	}
 	request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, 200)

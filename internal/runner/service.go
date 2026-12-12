@@ -236,6 +236,10 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if queued && len(s.queue) >= s.maxQueued {
 		return Submission{}, ErrQueue
 	}
+	timeout, err := s.timeoutPolicy(ctx, tx)
+	if err != nil {
+		return Submission{}, err
+	}
 	env, err := s.environment(ctx, tx, taskID)
 	if err != nil {
 		return Submission{}, err
@@ -249,7 +253,7 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, err
 	}
 	now := time.Now().UTC()
-	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", LogID: &logID, CreatedAt: now}
+	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", TimeoutSeconds: &timeout, LogID: &logID, CreatedAt: now}
 	if queued {
 		run.Status = "queued"
 	}
@@ -257,7 +261,7 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if _, err = tx.ExecContext(ctx, "INSERT INTO logs(id,relative_path,source,resource_type,resource_id,created_at,updated_at) VALUES(?,?,'task','run',?,?,?)", logID, logPath, id, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?)", id, taskID, name, raw, run.Status, logID, now.Format(time.RFC3339Nano)); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,timeout_seconds,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?,?)", id, taskID, name, raw, run.Status, timeout, logID, now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
@@ -273,6 +277,8 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	snapshot := run
 	taskSnapshot, logSnapshot := taskID, logID
 	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
+	timeoutSnapshot := timeout
+	snapshot.TimeoutSeconds = &timeoutSnapshot
 	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued}
 	s.active[id] = active
 	s.wg.Add(1)
@@ -325,7 +331,7 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 			return StopSubmission{}, ErrStopUnavailable
 		}
 	}
-	update, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1 WHERE id=? AND slot_released=0", id)
+	update, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1,stop_reason=CASE WHEN stop_reason='' THEN 'stop_requested' ELSE stop_reason END WHERE id=? AND slot_released=0", id)
 	if err != nil {
 		return StopSubmission{}, err
 	}
@@ -333,6 +339,9 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		return StopSubmission{}, ErrStopUnavailable
 	}
 	current.StopRequested = true
+	if current.StopReason == "" {
+		current.StopReason = "stop_requested"
+	}
 	receipt, err := s.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "running", Phase: "request"})
 	if err != nil {
 		return StopSubmission{}, err
@@ -346,7 +355,9 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		return StopSubmission{}, err
 	}
 	active.stopRequested = true
-	active.stopReason = "stop_requested"
+	if active.stopReason == "" {
+		active.stopReason = current.StopReason
+	}
 	if active.queued {
 		s.removeQueued(active)
 		go s.cancelQueued(active)

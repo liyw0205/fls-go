@@ -67,19 +67,27 @@ func (s *Service) execute(active *activeRun) {
 	s.mu.Unlock()
 	if execution.PID() > 0 {
 		if err := s.markRunning(active); err != nil {
-			execution.Terminate()
-			result, _ := execution.Wait(context.Background())
-			s.mu.Lock()
-			active.released = result.TreeReleased
-			s.mu.Unlock()
-			s.persistFault(active, err)
+			s.failExecution(active, err)
 			return
 		}
 	}
-	result, _ := execution.Wait(context.Background())
+	result, err := s.waitExecution(active)
+	if err != nil {
+		s.failExecution(active, err)
+		return
+	}
 	if err := s.finish(active, result); err != nil {
 		s.persistFault(active, err)
 	}
+}
+
+func (s *Service) failExecution(active *activeRun, err error) {
+	s.persistFault(active, err)
+	active.execution.Terminate()
+	result, _ := active.execution.Wait(context.Background())
+	s.mu.Lock()
+	active.released = result.TreeReleased
+	s.mu.Unlock()
 }
 
 func (s *Service) beginExecution(active *activeRun, identity string) error {
@@ -173,6 +181,9 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	}
 	run.Status, run.StartedAt, run.EndedAt, run.DurationSeconds, run.ReturnCode, run.Message = result.Status, result.StartedAt, result.EndedAt, result.DurationSeconds, result.ReturnCode, result.Code
 	run.StopRequested = run.StopRequested || active.stopRequested
+	if run.StopReason == "" {
+		run.StopReason = active.stopReason
+	}
 	run.SlotReleased = result.TreeReleased && result.LogReleased
 	if !run.SlotReleased {
 		run.Status = "unknown"
@@ -194,6 +205,9 @@ func (s *Service) finish(active *activeRun, result Result) error {
 			reason = "service_shutdown"
 		}
 		run.Status, run.Message, state = "stopped", reason, "cancelled"
+		if reason == "task_timeout" {
+			run.Status, state = "timeout", "failed"
+		}
 	}
 	receipt, err := s.ops.GetTx(ctx, tx, active.principal, active.operationID)
 	if err != nil {
@@ -206,7 +220,7 @@ func (s *Service) finish(active *activeRun, result Result) error {
 			return err
 		}
 	}
-	updated, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,start_at=?,end_at=?,duration_seconds=?,return_code=?,message=?,stop_requested=?,slot_released=? WHERE id=? AND slot_released=0", run.Status, timeValue(run.StartedAt), timeValue(run.EndedAt), run.DurationSeconds, run.ReturnCode, run.Message, run.StopRequested, run.SlotReleased, run.ID)
+	updated, err := tx.ExecContext(ctx, "UPDATE runs SET status=?,start_at=?,end_at=?,duration_seconds=?,return_code=?,message=?,stop_requested=?,stop_reason=?,slot_released=? WHERE id=? AND slot_released=0", run.Status, timeValue(run.StartedAt), timeValue(run.EndedAt), run.DurationSeconds, run.ReturnCode, run.Message, run.StopRequested, run.StopReason, run.SlotReleased, run.ID)
 	if err != nil {
 		return err
 	}
@@ -303,7 +317,7 @@ func (s *Service) flagShutdown(ctx context.Context, ids []string) error {
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1 WHERE id=? AND slot_released=0", id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE runs SET stop_requested=1,stop_reason=CASE WHEN stop_reason='' THEN 'service_shutdown' ELSE stop_reason END WHERE id=? AND slot_released=0", id); err != nil {
 			return err
 		}
 	}

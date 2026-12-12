@@ -525,10 +525,11 @@ func TestRunServiceSubmissionDoesNotShareSnapshotPointers(t *testing.T) {
 		t.Fatal(err)
 	}
 	*first.Run.TaskID, *first.Run.LogID = "changed", "changed"
+	*first.Run.TimeoutSeconds = 0
 	release()
 	s.wg.Wait()
 	run, err := s.Get(context.Background(), "admin", first.Run.ID)
-	if err != nil || run.Status != "success" || !run.SlotReleased || run.TaskID == nil || *run.TaskID != task.ID || run.LogID == nil || *run.LogID == "changed" {
+	if err != nil || run.Status != "success" || !run.SlotReleased || run.TaskID == nil || *run.TaskID != task.ID || run.LogID == nil || *run.LogID == "changed" || run.TimeoutSeconds == nil || *run.TimeoutSeconds != defaultTimeoutSeconds {
 		t.Fatalf("caller changed worker snapshot: %#v / %v", run, err)
 	}
 	file, err := s.OpenLog(context.Background(), "admin", *run.LogID)

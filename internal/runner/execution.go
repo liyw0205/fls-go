@@ -27,6 +27,7 @@ type Result struct {
 type Execution struct {
 	mu        sync.Mutex
 	process   *platform.ManagedProcess
+	started   time.Time
 	startedAt *time.Time
 	output    *os.File
 	done      chan struct{}
@@ -56,6 +57,7 @@ func StartExecution(command Command, env []string, output *os.File) *Execution {
 		return execution
 	}
 	execution.process = process
+	execution.started = started
 	stamp := started.UTC()
 	execution.startedAt = &stamp
 	execution.output = output

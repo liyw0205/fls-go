@@ -69,7 +69,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
 	status := schemas["Run"].(map[string]any)["properties"].(map[string]any)["status"].(map[string]any)["enum"].([]any)
-	wantStatus := []string{"queued", "starting", "running", "success", "failed", "stopped", "start_failed", "unknown"}
+	wantStatus := []string{"queued", "starting", "running", "success", "failed", "timeout", "stopped", "start_failed", "unknown"}
 	if len(status) != len(wantStatus) {
 		t.Fatal("run status contract drift")
 	}
@@ -115,11 +115,16 @@ func TestRunOpenAPIContract(t *testing.T) {
 			}
 		}
 	}
+	historical := schemas["HistoricalRunResult"].(map[string]any)["properties"].(map[string]any)["run"].(map[string]any)
+	historicalFields := historical["properties"].(map[string]any)
+	if len(historicalFields) != 17 || len(historical["required"].([]any)) != 17 || historicalFields["timeout_seconds"] != nil || historicalFields["stop_reason"] != nil {
+		t.Fatal("historical run result must preserve its pre-timeout shape")
+	}
 	operationProperties := schemas["Operation"].(map[string]any)["properties"].(map[string]any)
 	resultSchema := operationProperties["result"].(map[string]any)
 	variants, ok := resultSchema["anyOf"].([]any)
-	if !ok || len(variants) != 3 {
-		t.Fatal("operation result must describe both run kinds and null")
+	if !ok || len(variants) != 4 {
+		t.Fatal("operation result must describe current/historical Runs, stop and empty results")
 	}
 	refs := map[string]bool{}
 	allowsEmpty := false
@@ -132,7 +137,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 			allowsEmpty = true
 		}
 	}
-	if !refs["#/components/schemas/RunResult"] || !refs["#/components/schemas/StopResult"] || !allowsEmpty {
+	if !refs["#/components/schemas/RunResult"] || !refs["#/components/schemas/HistoricalRunResult"] || !refs["#/components/schemas/StopResult"] || !allowsEmpty {
 		t.Fatal("operation result variants drifted")
 	}
 }

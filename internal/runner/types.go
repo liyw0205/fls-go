@@ -27,6 +27,7 @@ type Run struct {
 	Status          string     `json:"status"`
 	RetryAttempt    int        `json:"retry_attempt"`
 	MaxRetries      int        `json:"max_retries"`
+	TimeoutSeconds  *int64     `json:"timeout_seconds"`
 	StartedAt       *time.Time `json:"start_at"`
 	EndedAt         *time.Time `json:"end_at"`
 	DurationSeconds *float64   `json:"duration_seconds"`
@@ -34,6 +35,7 @@ type Run struct {
 	LogID           *string    `json:"log_id"`
 	Message         string     `json:"message"`
 	StopRequested   bool       `json:"stop_requested"`
+	StopReason      string     `json:"stop_reason"`
 	SlotReleased    bool       `json:"slot_released"`
 	CreatedAt       time.Time  `json:"created_at"`
 }
