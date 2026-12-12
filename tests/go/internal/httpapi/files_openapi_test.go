@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"fls-go/internal/files"
+	"fls-go/internal/operations"
 )
 
 func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
@@ -23,13 +24,22 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("OpenAPI version drift")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 4 || len(document["security"].([]any)) != 2 {
-		t.Fatal("read route or authentication drift")
+	if len(paths) != 8 || len(document["security"].([]any)) != 2 {
+		t.Fatal("file route or authentication drift")
 	}
 	for _, path := range []string{"/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
 		methods := paths[path].(map[string]any)
-		if len(methods) != 1 || methods["get"] == nil {
+		expected := 1
+		if path == "/scripts/file" {
+			expected = 2
+		}
+		if len(methods) != expected || methods["get"] == nil {
 			t.Fatal("unimplemented write advertised", path)
+		}
+	}
+	for path, method := range map[string]string{"/scripts/file": "put", "/operations/preview": "post", "/operations/{id}/reconcile": "post", "/operations/{id}": "get", "/operations/by-request/{request_id}": "get"} {
+		if paths[path].(map[string]any)[method] == nil {
+			t.Fatal("implemented method omitted", path, method)
 		}
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
@@ -37,7 +47,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
-	}{}} {
+	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -84,6 +94,20 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		}
 	}
 	visit(document)
+	update := schemas["FileUpdate"].(map[string]any)
+	if update["additionalProperties"] != false || len(update["required"].([]any)) != 3 || len(update["properties"].(map[string]any)) != 4 {
+		t.Fatal("strict update input shape drift")
+	}
+	write := paths["/scripts/file"].(map[string]any)["put"].(map[string]any)
+	if len(write["parameters"].([]any)) != 3 || write["responses"].(map[string]any)["202"] == nil {
+		t.Fatal("write identity or unknown contract omitted")
+	}
+	encoded, _ := json.Marshal(files.WriteResult{Path: "content", BeforeVersion: strings.Repeat("a", 64), AfterVersion: strings.Repeat("b", 64), Outcome: files.UpdateApplied})
+	var resultFields map[string]any
+	json.Unmarshal(encoded, &resultFields)
+	if len(resultFields) != len(schemas["WriteResult"].(map[string]any)["properties"].(map[string]any)) {
+		t.Fatal("write result fields drift")
+	}
 	parameters := paths["/scripts/file/download"].(map[string]any)["get"].(map[string]any)["parameters"].([]any)
 	if len(parameters) != 2 || parameters[1].(map[string]any)["required"] != true {
 		t.Fatal("versioned download became optional")

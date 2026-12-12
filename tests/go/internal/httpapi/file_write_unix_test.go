@@ -1,0 +1,365 @@
+//go:build linux || android
+
+package httpapi
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fls-go/internal/auth"
+	"fls-go/internal/files"
+	"fls-go/internal/operations"
+	"fls-go/internal/store"
+	"fls-go/internal/tasks"
+)
+
+func fileWriteRouter(t *testing.T) (http.Handler, *files.Service, *store.Store, string) {
+	t.Helper()
+	root := t.TempDir()
+	db, err := store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	a, err := auth.New(t.Context(), db, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetupAccount(t.Context(), "admin", apiCredential); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := files.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	ops := operations.New(db)
+	w := files.NewWriter(db, ops, s)
+	t.Cleanup(func() { w.Close() })
+	if err := w.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	return NewRouter("write-test", time.Now(), a, ops, Services{Files: s, Writer: w, Tasks: tasks.New(db, ops)}), s, db, root
+}
+
+func fileWriteBody(t *testing.T, s *files.Service, root, content string) string {
+	t.Helper()
+	fileFixture(t, root, "content", []byte("original"))
+	before, err := s.Inspect(t.Context(), "content", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]string{"path": "content", "content": content, "expected_version": before.Version})
+	return string(data)
+}
+
+func fileWritePayload(t *testing.T, r *httptest.ResponseRecorder) (operations.Receipt, bool) {
+	t.Helper()
+	var payload struct {
+		Data           operations.Receipt `json:"data"`
+		CleanupPending bool               `json:"cleanup_pending"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &payload); err != nil || payload.Data.ID == "" {
+		t.Fatal(r.Body.String(), err)
+	}
+	if r.Header().Get("Cache-Control") != "no-store" || r.Header().Get("X-Request-ID") == "" {
+		t.Fatal("write cache/identity headers drift")
+	}
+	return payload.Data, payload.CleanupPending
+}
+
+func TestFileWriteHTTPAuthenticationStrictJSONAndLimits(t *testing.T) {
+	h, s, db, root := fileWriteRouter(t)
+	body := fileWriteBody(t, s, root, "replacement")
+	base := "http://example.test/api/v1/scripts/file"
+	assertAuthCode(t, authRequest(t, h, "PUT", base, body, nil), 401, "unauthenticated")
+	cookie, _, csrf := apiLoginTest(t, h, "cookie")
+	cookieHeaders := map[string]string{"Cookie": cookie.String(), "X-Request-ID": strings.Repeat("a", 32), "Idempotency-Key": strings.Repeat("a", 32)}
+	assertAuthCode(t, authRequest(t, h, "PUT", base, body, cookieHeaders), 403, "csrf_failed")
+	cookieHeaders["Origin"] = "http://other.test"
+	cookieHeaders["X-CSRF-Token"] = csrf.CSRFToken
+	assertAuthCode(t, authRequest(t, h, "PUT", base, body, cookieHeaders), 403, "csrf_failed")
+	cookieHeaders["Origin"] = "http://example.test"
+	r := authRequest(t, h, "PUT", base, body, cookieHeaders)
+	assertAuthCode(t, r, 200, "")
+	receipt, pending := fileWritePayload(t, r)
+	if receipt.State != "succeeded" || pending {
+		t.Fatal(receipt, pending)
+	}
+	_, token, _ := apiLoginTest(t, h, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token, "X-Request-ID": strings.Repeat("b", 32), "Idempotency-Key": strings.Repeat("b", 32)}
+	for _, bad := range []string{
+		`{}`, `[]`, `null`, body + ` {}`, strings.TrimSuffix(body, "}") + `,"extra":"x"}`,
+		strings.TrimSuffix(body, "}") + `,"content":"again"}`, strings.Replace(body, `"path"`, `"PATH"`, 1),
+		strings.Replace(body, `"replacement"`, `null`, 1), strings.Replace(body, `"replacement"`, `1`, 1),
+		strings.Replace(body, `"content":"replacement",`, "", 1), strings.Replace(body, `"replacement"`, `"\u0000"`, 1),
+		strings.TrimSuffix(body, "}") + `,"confirmation_token":null}`, strings.Replace(body, "replacement", string([]byte{0xff}), 1),
+	} {
+		assertAuthCode(t, authRequest(t, h, "PUT", base, bad, headers), 400, "invalid_request")
+	}
+	for _, query := range []string{"?", "?path=content", "?x=%zz"} {
+		assertAuthCode(t, authRequest(t, h, "PUT", base+query, body, headers), 400, "invalid_request")
+	}
+	delete(headers, "Idempotency-Key")
+	assertAuthCode(t, authRequest(t, h, "PUT", base, body, headers), 400, "invalid_request_id")
+	headers["Idempotency-Key"] = strings.Repeat("b", 32)
+	for _, name := range []string{"X-Request-ID", "Idempotency-Key", "Content-Type"} {
+		request := httptest.NewRequest("PUT", base, strings.NewReader(body))
+		for key, value := range headers {
+			request.Header.Set(key, value)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Add(name, request.Header.Get(name))
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		code := "invalid_request_id"
+		if name == "Content-Type" {
+			code = "invalid_request"
+		}
+		assertAuthCode(t, response, 400, code)
+	}
+	headers["Content-Type"] = "text/plain"
+	assertAuthCode(t, authRequest(t, h, "PUT", base, body, headers), 400, "invalid_request")
+	delete(headers, "Content-Type")
+	large := fileWriteBody(t, s, root, strings.Repeat("x", files.MaxContent+1))
+	assertAuthCode(t, authRequest(t, h, "PUT", base, large, headers), 413, "write_too_large")
+	assertAuthCode(t, authRequest(t, h, "PUT", base, strings.Repeat(" ", 6*files.MaxContent+8193), headers), 413, "body_too_large")
+	// Worst-case legal JSON escaping must not inherit the generic 1 MiB limit.
+	body = fileWriteBody(t, s, root, strings.Repeat("\n", files.MaxContent))
+	body = strings.ReplaceAll(body, `\n`, `\u000a`)
+	r = authRequest(t, h, "PUT", base, body, headers)
+	assertAuthCode(t, r, 200, "")
+	receipt, _ = fileWritePayload(t, r)
+	if receipt.State != "succeeded" {
+		t.Fatal(receipt)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 2 {
+		t.Fatal("invalid inputs claimed work", count, err)
+	}
+}
+
+func TestFileWriteHTTPPreviewDigestReplayAndVersionFailure(t *testing.T) {
+	h, s, db, root := fileWriteRouter(t)
+	_, token, _ := apiLoginTest(t, h, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token, "X-Request-ID": strings.Repeat("c", 32), "Idempotency-Key": strings.Repeat("c", 32)}
+	body := fileWriteBody(t, s, root, "private replacement")
+	var input map[string]string
+	json.Unmarshal([]byte(body), &input)
+	hash := sha256.Sum256([]byte(input["content"]))
+	previewBody, _ := json.Marshal(operations.PreviewRequest{Kind: "scripts.update", Versions: map[string]string{"file": input["expected_version"]}, Options: json.RawMessage(fmt.Sprintf(`{"path":"content","content_sha256":"%s"}`, hex.EncodeToString(hash[:])))})
+	r := authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", string(previewBody), headers)
+	assertAuthCode(t, r, 200, "")
+	var preview struct {
+		Data operations.Preview `json:"data"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &preview); err != nil || preview.Data.ConfirmationToken == "" || strings.Contains(r.Body.String(), input["content"]) {
+		t.Fatal(r.Body.String(), err)
+	}
+	input["confirmation_token"] = preview.Data.ConfirmationToken
+	input["content"] = "other content"
+	changed, _ := json.Marshal(input)
+	assertAuthCode(t, authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(changed), headers), 409, "confirmation_required")
+	input["content"] = "private replacement"
+	bodyBytes, _ := json.Marshal(input)
+	r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(bodyBytes), headers)
+	assertAuthCode(t, r, 200, "")
+	original, _ := fileWritePayload(t, r)
+	if original.State != "succeeded" || original.IntentHash != preview.Data.IntentHash {
+		t.Fatal(original)
+	}
+	if err := os.Remove(filepath.Join(root, "scripts/content")); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Request-ID"] = strings.Repeat("d", 32)
+	r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(bodyBytes), headers)
+	assertAuthCode(t, r, 200, "")
+	replay, _ := fileWritePayload(t, r)
+	if replay.ID != original.ID || replay.Version != original.Version {
+		t.Fatal("alias re-executed", replay)
+	}
+	r = authRequest(t, h, "GET", "http://example.test/api/v1/operations/by-request/"+headers["X-Request-ID"], "", headers)
+	assertAuthCode(t, r, 200, "")
+	input["content"] = "different"
+	delete(input, "confirmation_token")
+	changed, _ = json.Marshal(input)
+	assertAuthCode(t, authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(changed), headers), 409, "idempotency_conflict")
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("e", 32), strings.Repeat("e", 32)
+	fileFixture(t, root, "content", []byte("current"))
+	r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", body, headers)
+	assertAuthCode(t, r, 200, "")
+	failed, _ := fileWritePayload(t, r)
+	if failed.State != "failed" || failed.Code != "stale_file" {
+		t.Fatal(failed)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestFileWriteHTTPUnknownCleanupAndScopedReconciliation(t *testing.T) {
+	for _, fault := range []string{"prepared", "terminal", "cleanup"} {
+		t.Run(fault, func(t *testing.T) {
+			h, s, db, root := fileWriteRouter(t)
+			_, token, _ := apiLoginTest(t, h, "bearer")
+			headers := map[string]string{"Authorization": "Bearer " + token, "X-Request-ID": strings.Repeat("f", 32), "Idempotency-Key": strings.Repeat("f", 32)}
+			body := fileWriteBody(t, s, root, "replacement")
+			trigger := "CREATE TRIGGER synthetic_failure BEFORE UPDATE ON file_updates WHEN NEW.phase='prepared' BEGIN SELECT RAISE(ABORT,'synthetic prepared failure'); END"
+			if fault == "terminal" {
+				trigger = "CREATE TRIGGER synthetic_failure BEFORE INSERT ON operation_events WHEN NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic terminal failure'); END"
+			}
+			if fault == "cleanup" {
+				trigger = "CREATE TRIGGER synthetic_failure BEFORE DELETE ON file_updates BEGIN SELECT RAISE(ABORT,'synthetic cleanup failure'); END"
+			}
+			if _, err := db.DB.Exec(trigger); err != nil {
+				t.Fatal(err)
+			}
+			r := authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", body, headers)
+			wantStatus := 202
+			if fault == "cleanup" {
+				wantStatus = 200
+			}
+			if r.Code != wantStatus {
+				t.Fatal(r.Code, r.Body.String())
+			}
+			original, pending := fileWritePayload(t, r)
+			if fault == "cleanup" && (original.State != "succeeded" || !pending) || fault != "cleanup" && original.State != "unknown" {
+				t.Fatal(original, pending)
+			}
+			if _, err := db.DB.Exec("DROP TRIGGER synthetic_failure"); err != nil {
+				t.Fatal(err)
+			}
+			// Reads and same-key replay cannot finish, clean up, or republish.
+			r = authRequest(t, h, "GET", "http://example.test/api/v1/operations/by-request/"+original.RequestID, "", headers)
+			assertAuthCode(t, r, 200, "")
+			replay, _ := fileWritePayload(t, r)
+			if replay.Version != original.Version {
+				t.Fatal("GET reconciled original")
+			}
+			r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", body, headers)
+			if r.Code != wantStatus {
+				t.Fatal("replay state/cleanup drift", r.Code, r.Body.String())
+			}
+			_, pending = fileWritePayload(t, r)
+			if fault == "cleanup" && !pending {
+				t.Fatal("replay hid pending cleanup")
+			}
+			headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("1", 32), strings.Repeat("1", 32)
+			assertAuthCode(t, authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", body, headers), 429, "write_capacity")
+			verify := fmt.Sprintf(`{"expected_version":"%s","action":"verify"}`, original.Version)
+			r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/"+original.ID+"/reconcile", verify, headers)
+			assertAuthCode(t, r, 200, "")
+			audit, _ := fileWritePayload(t, r)
+			var result files.ReconcileResult
+			if err := json.Unmarshal(audit.Result, &result); err != nil || result.Operation.ID != original.ID {
+				t.Fatal(audit, err)
+			}
+			want := "succeeded"
+			if fault == "prepared" {
+				want = "failed"
+			}
+			if result.Operation.State != want || fault == "prepared" && !result.CleanupPending {
+				t.Fatal(result)
+			}
+			if fault == "cleanup" && result.Operation.Version != original.Version {
+				t.Fatal("cleanup rewrote original success")
+			}
+			r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/"+original.ID+"/reconcile", verify, headers)
+			assertAuthCode(t, r, 200, "")
+			repeated, _ := fileWritePayload(t, r)
+			if repeated.ID != audit.ID || repeated.Version != audit.Version {
+				t.Fatal("audit replay changed")
+			}
+		})
+	}
+}
+
+func TestFileWriteHTTPLongPathPreviewAndExistingTextBoundary(t *testing.T) {
+	h, s, _, root := fileWriteRouter(t)
+	_, token, _ := apiLoginTest(t, h, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	name := "nested/" + strings.Repeat("x", 220)
+	fileFixture(t, root, name, []byte("original"))
+	if err := os.Chmod(filepath.Join(root, "scripts", name), 0640); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Inspect(t.Context(), name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte(""))
+	preview := operations.PreviewRequest{Kind: "scripts.update", Versions: map[string]string{"file": before.Version}}
+	preview.Options, _ = json.Marshal(map[string]string{"path": name, "content_sha256": hex.EncodeToString(hash[:])})
+	for _, bad := range []operations.PreviewRequest{
+		{Kind: preview.Kind, Targets: []string{name}, Versions: preview.Versions, Options: preview.Options},
+		{Kind: preview.Kind, Versions: map[string]string{name: before.Version}, Options: preview.Options},
+		{Kind: preview.Kind, Versions: preview.Versions, Options: json.RawMessage(`{"path":"content","content":"secret"}`)},
+		{Kind: preview.Kind, Versions: preview.Versions, Options: json.RawMessage(`{"path":"content","content_sha256":null}`)},
+	} {
+		body, _ := json.Marshal(bad)
+		assertAuthCode(t, authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", string(body), headers), 400, "invalid_request")
+	}
+	body, _ := json.Marshal(preview)
+	r := authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", string(body), headers)
+	assertAuthCode(t, r, 200, "")
+	var payload struct {
+		Data operations.Preview `json:"data"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("a", 32), strings.Repeat("a", 32)
+	body, _ = json.Marshal(map[string]string{"path": name, "content": "", "expected_version": before.Version, "confirmation_token": payload.Data.ConfirmationToken})
+	r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(body), headers)
+	assertAuthCode(t, r, 200, "")
+	receipt, _ := fileWritePayload(t, r)
+	if receipt.State != "succeeded" || receipt.IntentHash != payload.Data.IntentHash || receipt.ResourceID != nil {
+		t.Fatal(receipt)
+	}
+	if info, err := os.Stat(filepath.Join(root, "scripts", name)); err != nil || info.Size() != 0 || info.Mode().Perm() != 0640 {
+		t.Fatal("long path/empty content/mode drift", err)
+	}
+	for index, test := range []struct {
+		name string
+		data []byte
+		code string
+	}{
+		{"binary", []byte{0, 0xff}, "unsafe_path"},
+		{"large", []byte(strings.Repeat("x", files.MaxContent+1)), "write_too_large"},
+		{"missing", nil, "file_update_failed"},
+	} {
+		version := strings.Repeat("a", 64)
+		if test.data != nil {
+			fileFixture(t, root, test.name, test.data)
+			current, err := s.Inspect(t.Context(), test.name, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			version = current.Version
+		}
+		headers["X-Request-ID"], headers["Idempotency-Key"] = fmt.Sprintf("%032x", index+1), fmt.Sprintf("%032x", index+1)
+		body, _ = json.Marshal(map[string]string{"path": test.name, "content": "replacement", "expected_version": version})
+		r = authRequest(t, h, "PUT", "http://example.test/api/v1/scripts/file", string(body), headers)
+		assertAuthCode(t, r, 200, "")
+		receipt, _ = fileWritePayload(t, r)
+		if receipt.State != "failed" || receipt.Code != test.code {
+			t.Fatal("non-editable file updated", receipt)
+		}
+	}
+}

@@ -24,6 +24,7 @@ import (
 
 type Services struct {
 	Files      *files.Service
+	Writer     *files.Writer
 	Tasks      *tasks.Service
 	Runner     *runner.Service
 	Jobs       *jobs.Service
@@ -48,19 +49,23 @@ func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request
 }
 
 func decodeBusiness(w http.ResponseWriter, r *http.Request, value any) bool {
+	return decodeBusinessLimit(w, r, value, operations.MaxJSON)
+}
+
+func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxBytes int) bool {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
 		apiError(w, 400, "invalid_request", "JSON content type required")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, operations.MaxJSON)
+	r.Body = http.MaxBytesReader(w, r.Body, int64(maxBytes))
 	data, err := io.ReadAll(r.Body)
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		apiError(w, 413, "body_too_large", "Request body exceeds limit")
 		return false
 	}
-	if err != nil || operations.ValidateObject(data) != nil {
+	if err != nil || operations.ValidateObjectLimit(data, maxBytes) != nil {
 		apiError(w, 400, "invalid_request", "Invalid JSON object")
 		return false
 	}

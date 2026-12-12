@@ -1,0 +1,84 @@
+package httpapi
+
+import (
+	"errors"
+	"net/http"
+
+	"fls-go/internal/files"
+	"fls-go/internal/operations"
+	"github.com/go-chi/chi/v5"
+)
+
+const maxFileWriteJSON = 6*files.MaxContent + 8192
+
+func fileWriteError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, files.ErrInvalid):
+		apiError(w, 400, "invalid_request", "Invalid script path, text or version")
+	case errors.Is(err, files.ErrTooLarge):
+		apiError(w, 413, "write_too_large", "Script text exceeds the write limit")
+	case errors.Is(err, files.ErrBusy):
+		w.Header().Set("Retry-After", "5")
+		apiError(w, 429, "write_capacity", "File update capacity or path is occupied")
+	case errors.Is(err, files.ErrClosed):
+		w.Header().Set("Retry-After", "5")
+		apiError(w, 503, "service_stopping", "File writer is not accepting work")
+	default:
+		operationError(w, err)
+	}
+}
+
+func fileWriteResponse(w http.ResponseWriter, requestID string, receipt operations.Receipt, err error) {
+	if receipt.ID == "" {
+		fileWriteError(w, err)
+		return
+	}
+	w.Header().Set("X-Request-ID", requestID)
+	if receipt.State == "succeeded" || receipt.State == "failed" {
+		writeJSON(w, 200, map[string]any{"ok": true, "request_id": requestID, "data": receipt, "cleanup_pending": err != nil})
+		return
+	}
+	writeJSON(w, 202, map[string]any{"ok": false, "request_id": requestID, "data": receipt, "error": map[string]string{"code": "file_update_unknown", "message": "Query the original request before any further update"}})
+}
+
+func registerFileWrites(router chi.Router, writer *files.Writer) {
+	if writer == nil {
+		return
+	}
+	router.Put("/api/v1/scripts/file", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		// Exact names and nullable pointers reject casing aliases and null strings.
+		var input map[string]*string
+		if !decodeBusinessLimit(w, r, &input, maxFileWriteJSON) {
+			return
+		}
+		for name, value := range input {
+			if value == nil || name != "path" && name != "content" && name != "expected_version" && name != "confirmation_token" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		if input["path"] == nil || input["content"] == nil || input["expected_version"] == nil {
+			apiError(w, 400, "invalid_request", "Path, content and expected version are required")
+			return
+		}
+		confirmation := ""
+		if input["confirmation_token"] != nil {
+			confirmation = *input["confirmation_token"]
+		}
+		receipt, err := writer.Write(r.Context(), files.WriteRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Path: *input["path"], Content: *input["content"], ExpectedVersion: *input["expected_version"], Confirmation: confirmation})
+		if err == nil && (receipt.State == "succeeded" || receipt.State == "failed") {
+			pending, statusErr := writer.CleanupPending(r.Context(), request.Principal, receipt.ID)
+			if pending || statusErr != nil {
+				err = errors.Join(files.ErrUpdateUnknown, statusErr)
+			}
+		}
+		fileWriteResponse(w, request.RequestID, receipt, err)
+	})
+}

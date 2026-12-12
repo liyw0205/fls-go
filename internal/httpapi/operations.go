@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"github.com/go-chi/chi/v5"
@@ -36,7 +37,7 @@ func operationError(w http.ResponseWriter, err error) {
 	apiError(w, status, code, message)
 }
 
-func registerOperations(router chi.Router, service *operations.Service, jobService *jobs.Service) {
+func registerOperations(router chi.Router, service *operations.Service, jobService *jobs.Service, fileWriter *files.Writer) {
 	router.Post("/api/v1/operations/preview", func(w http.ResponseWriter, r *http.Request) {
 		if service == nil {
 			operationError(w, errors.New("operation service unavailable"))
@@ -58,10 +59,13 @@ func registerOperations(router chi.Router, service *operations.Service, jobServi
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": preview})
 	})
-	if jobService != nil {
+	if jobService != nil || fileWriter != nil {
 		router.Post("/api/v1/operations/{id}/reconcile", func(w http.ResponseWriter, r *http.Request) {
 			request, ok := businessRequest(w, r)
 			if !ok {
+				return
+			}
+			if _, ok := fileQuery(w, r); !ok {
 				return
 			}
 			var input struct {
@@ -71,7 +75,25 @@ func registerOperations(router chi.Router, service *operations.Service, jobServi
 			if !decodeBusiness(w, r, &input) {
 				return
 			}
-			receipt, err := jobService.Reconcile(r.Context(), request, chi.URLParam(r, "id"), input.ExpectedVersion, input.Action)
+			if service == nil {
+				operationError(w, operations.ErrUnsupported)
+				return
+			}
+			original, err := service.Get(r.Context(), request.Principal, chi.URLParam(r, "id"))
+			if err != nil {
+				operationError(w, err)
+				return
+			}
+			if original.Kind == "scripts.update" && fileWriter != nil {
+				receipt, err := fileWriter.Reconcile(r.Context(), request, original.ID, input.ExpectedVersion, input.Action)
+				fileWriteResponse(w, request.RequestID, receipt, err)
+				return
+			}
+			if jobService == nil {
+				operationError(w, operations.ErrUnsupported)
+				return
+			}
+			receipt, err := jobService.Reconcile(r.Context(), request, original.ID, input.ExpectedVersion, input.Action)
 			if err != nil {
 				businessError(w, err)
 				return

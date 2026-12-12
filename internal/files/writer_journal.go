@@ -146,8 +146,16 @@ func (w *Writer) finish(ctx context.Context, row updateRow, receipt operations.R
 }
 
 func (w *Writer) pending(ctx context.Context) ([]updateRow, error) {
-	rows, err := w.database.DB.QueryContext(ctx, `SELECT operation_id,principal,path,temporary,expected_version,content_sha256,phase,outcome,
-CASE WHEN length(CAST(record_json AS BLOB))<=8192 THEN record_json ELSE NULL END FROM file_updates ORDER BY operation_id LIMIT ?`, MaxUpdates+1)
+	return readUpdates(ctx, w.database.DB, "", MaxUpdates+1)
+}
+
+type updateReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readUpdates(ctx context.Context, db updateReader, filter string, args ...any) ([]updateRow, error) {
+	rows, err := db.QueryContext(ctx, `SELECT operation_id,principal,path,temporary,expected_version,content_sha256,phase,outcome,
+CASE WHEN length(CAST(record_json AS BLOB))<=8192 THEN record_json ELSE NULL END FROM file_updates `+filter+` ORDER BY operation_id LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

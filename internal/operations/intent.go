@@ -49,7 +49,11 @@ type canonicalValue struct {
 }
 
 func canonicalJSON(data []byte) (canonicalValue, error) {
-	if len(data) == 0 || len(data) > MaxJSON || !utf8.Valid(data) {
+	return canonicalJSONLimit(data, MaxJSON)
+}
+
+func canonicalJSONLimit(data []byte, maxBytes int) (canonicalValue, error) {
+	if len(data) == 0 || len(data) > maxBytes || !utf8.Valid(data) {
 		return canonicalValue{}, ErrInvalid
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -181,7 +185,12 @@ func Digest(principal string, intent Intent) (string, error) {
 }
 
 func ValidateObject(data []byte) error {
-	value, err := canonicalJSON(data)
+	return ValidateObjectLimit(data, MaxJSON)
+}
+
+// ValidateObjectLimit retains strict parsing without raising other actions' limits.
+func ValidateObjectLimit(data []byte, maxBytes int) error {
+	value, err := canonicalJSONLimit(data, maxBytes)
 	if err != nil || value.Type != "object" {
 		return ErrInvalid
 	}

@@ -114,6 +114,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := fileWriter.Recover(ctx); err != nil {
 		return err
 	}
+	if err := fileWriter.RegisterPreview(); err != nil {
+		return err
+	}
 	if err := runnerService.Start(ctx); err != nil {
 		return err
 	}
@@ -174,7 +177,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		jobService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts)}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

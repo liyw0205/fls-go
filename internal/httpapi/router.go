@@ -10,6 +10,7 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/buildinfo"
+	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/web"
@@ -35,18 +36,21 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	router.Use(authentication(authenticationService))
 	registerAuth(router, authenticationService)
 	var jobService *jobs.Service
+	var fileWriter *files.Writer
 	if len(services) > 0 {
 		jobService = services[0].Jobs
+		fileWriter = services[0].Writer
 		registerOnboarding(router, services[0].Onboarding)
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
 		registerCollections(router, services[0].Tasks)
 		registerFiles(router, services[0].Files, services[0].Tasks)
+		registerFileWrites(router, fileWriter)
 		registerRuns(router, services[0].Runner)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)
 		registerVideo(router, services[0].Video)
 	}
-	registerOperations(router, operationService, jobService)
+	registerOperations(router, operationService, jobService, fileWriter)
 	if len(services) > 0 {
 		registerScheduler(router, services[0].Scheduler, services[0].Jobs)
 	}
