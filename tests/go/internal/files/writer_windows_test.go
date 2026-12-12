@@ -25,8 +25,10 @@ func TestWindowsWriterOriginalBindingRecoversFromPublicationBoundaries(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer db.Close()
 			ops := operations.New(db)
 			w := NewWriter(db, ops, s)
+			defer w.Close()
 			if err := w.Recover(t.Context()); err != nil {
 				t.Fatal(err)
 			}

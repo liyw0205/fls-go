@@ -29,6 +29,31 @@ func windowsPreparedUpdate(t *testing.T) (*Service, string, *Update) {
 	return s, root, u
 }
 
+func TestWindowsDirectoryReopenUsesThePinnedObject(t *testing.T) {
+	s, root := fileTest(t)
+	source, err := s.scripts.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	file, err := reopenUpdateDirectory(source, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	before, err := source.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := file.Stat()
+	if err != nil || !after.IsDir() || !os.SameFile(before, after) {
+		t.Fatal("reopened directory changed identity", err)
+	}
+	if err := os.Rename(filepath.Join(root, "scripts"), filepath.Join(root, "moved")); err == nil {
+		t.Fatal("directory reopen shared DELETE")
+	}
+}
+
 func TestWindowsFileReplacementPreservesOriginalBackupAndKnownCleanup(t *testing.T) {
 	s, root, u := windowsPreparedUpdate(t)
 	if _, err := u.Publish(t.Context()); err != nil {

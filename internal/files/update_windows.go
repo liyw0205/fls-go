@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,31 @@ func reopenUpdateFile(file *os.File, access, share uint32) (*os.File, error) {
 	return os.NewFile(h, file.Name()), nil
 }
 
+func reopenUpdateDirectory(source *os.File, access, share uint32) (*os.File, error) {
+	// Empty ObjectName reopens the directory object itself, without a path walk.
+	// ReOpenFile cannot provide the required directory access on native Windows.
+	name, err := windows.NewNTUnicodeString("")
+	if err != nil {
+		return nil, err
+	}
+	attributes := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: windows.Handle(source.Fd()), ObjectName: name,
+		Attributes: windows.OBJ_DONT_REPARSE,
+	}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	var handle windows.Handle
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &attributes, &windows.IO_STATUS_BLOCK{}, nil, 0, share, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_OPEN_FOR_BACKUP_INTENT|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	runtime.KeepAlive(source)
+	runtime.KeepAlive(name)
+	if err != nil {
+		if status, ok := err.(windows.NTStatus); ok {
+			err = status.Errno()
+		}
+		return nil, fmt.Errorf("open update directory handle: %w", err)
+	}
+	return os.NewFile(uintptr(handle), source.Name()), nil
+}
+
 func secureUpdateDirectory(root *os.Root, created bool) error {
 	source, err := root.Open(".")
 	if err != nil {
@@ -44,7 +70,7 @@ func secureUpdateDirectory(root *os.Root, created bool) error {
 	if created {
 		access |= windows.WRITE_DAC | windows.WRITE_OWNER
 	}
-	file, err := reopenUpdateFile(source, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	file, err := reopenUpdateDirectory(source, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
 	if err != nil {
 		return err
 	}
@@ -155,7 +181,7 @@ func (locks *updatePathLocks) pin(root *os.Root, expected string) (string, error
 		return "", err
 	}
 	defer source.Close()
-	file, err := reopenUpdateFile(source, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+	file, err := reopenUpdateDirectory(source, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 	if err != nil {
 		return "", err
 	}

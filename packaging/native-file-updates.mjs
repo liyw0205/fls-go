@@ -7,6 +7,7 @@ import { ROOT, sha256 } from './release-common.mjs';
 import { assertNativeHost, collectNativeHost, inspectHostExecutable } from './native-host.mjs';
 
 export const requiredNativeFileTests = [
+  'TestWindowsDirectoryReopenUsesThePinnedObject',
   'TestWindowsFileReplacementPreservesOriginalBackupAndKnownCleanup',
   'TestWindowsReplacementRejectsBackupCollisionAndSharedTarget',
   'TestWindowsReplacementLocksAncestorNamesAndPrivateDACL',
