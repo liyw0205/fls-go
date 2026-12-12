@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, ClipboardList, Film, History, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, ClipboardList, Film, History, LayoutDashboard, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -63,6 +63,7 @@ async function logout() {
     <aside id="panel-navigation" ref="drawer" class="sidebar" :class="{ open: mobileOpen }" :role="mobile && mobileOpen ? 'dialog' : undefined" :aria-modal="mobile && mobileOpen ? true : undefined" aria-label="主导航" :aria-hidden="mobile && !mobileOpen ? true : undefined" :inert="mobile && !mobileOpen ? true : undefined">
       <div class="sidebar-brand"><Server :size="22" aria-hidden="true" /><span class="title-2">FLS Go</span><button class="icon-button mobile-only" type="button" aria-label="关闭导航" title="关闭导航" @click="closeDrawer"><X :size="20" aria-hidden="true" /></button></div>
       <nav class="main-navigation">
+        <RouterLink to="/"><LayoutDashboard :size="20" aria-hidden="true" /><span>仪表盘</span></RouterLink>
         <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
         <RouterLink to="/tasks"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
         <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>

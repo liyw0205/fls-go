@@ -3,7 +3,7 @@
   "info": {
     "title": "fls-go Dashboard Read API",
     "version": "1.0.0",
-    "description": "Implemented authenticated read-only dashboard API. No dashboard Web view or general maintenance-status service yet. Task counts are shared like GET /tasks; Run counts and recent records include only the authenticated subject's immutable run_submissions bindings. Old unbound Runs are excluded, not assigned inferred owners. No business writes, operation claims, automatic executions or scheduler reloads. Published packages have the capabilities of their specific version."
+    "description": "Implemented authenticated read-only dashboard API and home-page Web view. No general maintenance-status service yet. Task counts are shared like GET /tasks; Run counts and recent records include only the authenticated subject's immutable run_submissions bindings. Old unbound Runs are excluded, not assigned inferred owners. Navigation, foreground restoration and manual refresh re-read without business writes, operation claims, automatic executions or scheduler reloads. Read failures distinguish stale statistics from independently readable scheduling data; session or subject changes clear old data. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],

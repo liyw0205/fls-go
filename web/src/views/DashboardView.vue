@@ -1,0 +1,712 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RefreshCw } from '@lucide/vue'
+import { RouterLink, useRoute } from 'vue-router'
+import { ApiError } from '../api'
+import {
+  fetchDashboard,
+  fetchSchedulerSnapshot,
+  type Dashboard,
+  type DispatchCode,
+  type DispatchState,
+  type SchedulerSnapshot,
+  type SchedulerState,
+} from '../dashboard'
+import { runStatuses, type RunSource, type RunStatus } from '../runs'
+import { useSessionStore } from '../session'
+
+const route = useRoute()
+const session = useSessionStore()
+const dashboard = ref<Dashboard | null>(null)
+const dashboardAt = ref('')
+const schedulerOverride = ref<SchedulerSnapshot | null>(null)
+const schedulerAt = ref('')
+const loading = ref(false)
+const schedulerLoading = ref(false)
+const dashboardError = ref('')
+const schedulerError = ref('')
+let controller: AbortController | null = null
+let generation = 0
+
+const statusLabels: Record<RunStatus, string> = {
+  queued: '排队中',
+  retry_wait: '等待重试',
+  delaying: '延迟中',
+  starting: '启动中',
+  running: '运行中',
+  success: '成功',
+  failed: '失败',
+  timeout: '超时',
+  stopped: '已停止',
+  start_failed: '启动失败',
+  unknown: '未知',
+}
+const schedulerStateLabels: Record<SchedulerState, string> = {
+  pending: '待计算',
+  ready: '已就绪',
+  degraded: '已降级',
+}
+const dispatchStateLabels: Record<DispatchState, string> = {
+  accepted: '已受理',
+  skipped: '已跳过',
+  failed: '失败',
+}
+const dispatchCodeLabels: Record<DispatchCode, string> = {
+  '': '无代码',
+  misfire: '错过触发窗口',
+  dispatch_error: '派发错误',
+  execution_unavailable: '执行不可用',
+  resource_busy: '资源忙碌',
+  queue_full: '队列已满',
+  task_changed: '任务已变更',
+  unsupported_operation: '不支持的操作',
+  service_closing: '服务关闭中',
+  maintenance_required: '需要维护',
+}
+const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试' }
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+  hour12: false,
+})
+
+const scheduler = computed(() => schedulerOverride.value ?? dashboard.value?.scheduler ?? null)
+const snapshotStale = computed(() => Boolean(dashboard.value && dashboardError.value))
+const refreshing = computed(() => loading.value || schedulerLoading.value)
+const hasContent = computed(() => Boolean(dashboard.value || scheduler.value))
+const visibleEntries = computed(() => scheduler.value?.entries.slice(0, 20) ?? [])
+const visibleDispatches = computed(() => scheduler.value?.dispatches.slice(0, 10) ?? [])
+const visibleFailures = computed(() => scheduler.value?.failures.slice(0, 10) ?? [])
+
+function captureScope() {
+  const value = session.session
+  return session.instanceId && value
+    ? { instanceId: session.instanceId, subject: value.subject, session: value }
+    : null
+}
+
+type DashboardScope = NonNullable<ReturnType<typeof captureScope>>
+
+function isScopeCurrent(scope: DashboardScope, epoch: number, signal: AbortSignal): boolean {
+  if (epoch !== generation || signal.aborted) return false
+  const current = captureScope()
+  return Boolean(current && session.authenticated && current.instanceId === scope.instanceId
+    && current.subject === scope.subject && current.session === scope.session)
+}
+
+function stop() {
+  generation++
+  controller?.abort()
+  controller = null
+  loading.value = false
+  schedulerLoading.value = false
+}
+
+function clearData() {
+  stop()
+  dashboard.value = null
+  dashboardAt.value = ''
+  schedulerOverride.value = null
+  schedulerAt.value = ''
+  dashboardError.value = ''
+  schedulerError.value = ''
+}
+
+function errorMessage(cause: unknown, fallback: string): string {
+  return cause instanceof ApiError && cause.message ? cause.message : fallback
+}
+
+function isCancelled(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.kind === 'cancelled'
+}
+
+function nowISO() {
+  return new Date().toISOString()
+}
+
+function formatDate(value: string | null | undefined): string {
+  if (!value) return '未记录'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date)
+}
+
+function formatSchedulerOffset(value: number): string {
+  return `${value >= 0 ? '+' : ''}${value} 秒`
+}
+
+function itemText(value: unknown): string {
+  return typeof value === 'string' && value ? value : ''
+}
+
+function isTaskId(value: unknown): value is string {
+  return typeof value === 'string' && /^task_[a-f0-9]{32}$/.test(value)
+}
+
+function isRunId(value: unknown): value is string {
+  return typeof value === 'string' && /^run_[a-f0-9]{32}$/.test(value)
+}
+
+function isOperationId(value: unknown): value is string {
+  return typeof value === 'string' && /^op_[a-f0-9]{32}$/.test(value)
+}
+
+function taskPath(value: unknown): string | null {
+  return isTaskId(value) ? `/tasks/${value}/edit` : null
+}
+
+function runPath(value: unknown): string | null {
+  return isRunId(value) ? `/runs/${value}` : null
+}
+
+function operationPath(value: unknown): string | null {
+  return isOperationId(value) ? `/operations/${value}` : null
+}
+
+function taskLabel(value: unknown, name?: unknown): string {
+  return itemText(name) || itemText(value) || '任务未记录'
+}
+
+function schedulerNote(state: SchedulerState): string {
+  if (state === 'pending') return '下一轮计划仍在计算，当前计划不代表任务一定会执行。'
+  if (state === 'degraded') return '调度计算已降级，当前可能保留上一有效计划，不能保证任务触发执行。'
+  return '计划已就绪；实际触发结果以下方诊断采样为准。'
+}
+
+async function refresh() {
+  stop()
+  const scope = captureScope()
+  if (!scope) return
+  const epoch = generation
+  const currentController = new AbortController()
+  controller = currentController
+  const signal = currentController.signal
+  loading.value = true
+  try {
+    const value = await fetchDashboard(signal)
+    if (!isScopeCurrent(scope, epoch, signal)) return
+    dashboard.value = value
+    dashboardAt.value = nowISO()
+    schedulerOverride.value = null
+    schedulerAt.value = dashboardAt.value
+    dashboardError.value = ''
+    schedulerError.value = ''
+    loading.value = false
+  } catch (cause) {
+    if (!isScopeCurrent(scope, epoch, signal) || isCancelled(cause)) return
+    dashboardError.value = errorMessage(cause, '无法读取仪表盘，以下仅显示仍可读取的调度信息。')
+    loading.value = false
+    schedulerLoading.value = true
+    try {
+      const snapshot = await fetchSchedulerSnapshot(signal)
+      if (!isScopeCurrent(scope, epoch, signal)) return
+      schedulerOverride.value = snapshot
+      schedulerAt.value = nowISO()
+      schedulerError.value = ''
+    } catch (schedulerCause) {
+      if (!isScopeCurrent(scope, epoch, signal) || isCancelled(schedulerCause)) return
+      schedulerError.value = errorMessage(schedulerCause, '调度采样读取失败。')
+    } finally {
+      if (isScopeCurrent(scope, epoch, signal)) schedulerLoading.value = false
+    }
+  }
+}
+
+watch(() => route.fullPath, () => {
+  if (route.name === 'dashboard') void refresh()
+}, { immediate: true })
+
+watch([() => session.instanceId, () => session.session], () => {
+  clearData()
+  if (session.authenticated && route.name === 'dashboard') void refresh()
+}, { flush: 'sync' })
+
+function visibilityChange() {
+  if (document.visibilityState === 'visible') void refresh()
+}
+
+function pageShow() {
+  void refresh()
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', visibilityChange)
+  window.addEventListener('pageshow', pageShow)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', visibilityChange)
+  window.removeEventListener('pageshow', pageShow)
+  clearData()
+})
+
+defineExpose({ refresh })
+</script>
+
+<template>
+  <div class="dashboard-page">
+    <header class="dashboard-toolbar">
+      <div class="dashboard-heading">
+        <h1 class="heading-6">仪表盘</h1>
+        <p class="caption-2 dashboard-summary">
+          任务、运行、下一计划与触发诊断
+          <span v-if="dashboardAt"> · 上次读取 {{ formatDate(dashboardAt) }}</span>
+          <span v-if="snapshotStale"> · 已过期</span>
+        </p>
+      </div>
+      <button
+        class="icon-button dashboard-refresh"
+        type="button"
+        aria-label="重新读取仪表盘"
+        title="重新读取仪表盘"
+        :disabled="refreshing"
+        @click="refresh"
+      >
+        <RefreshCw :size="20" aria-hidden="true" />
+      </button>
+    </header>
+
+    <div class="dashboard-state" aria-live="polite">
+      <p v-if="refreshing && hasContent" class="caption-2">正在重新读取，以下为上次读取的快照。</p>
+      <p v-if="dashboardError" class="error body-6" role="alert">
+        {{ dashboardError }}
+        <template v-if="dashboard"> 任务与运行统计仍为 {{ formatDate(dashboardAt) }} 的过期快照。</template>
+      </p>
+      <p v-if="schedulerError && scheduler" class="error body-6" role="alert">
+        调度采样读取失败：{{ schedulerError }} 以下调度信息仍为 {{ formatDate(schedulerAt) }} 的快照。
+      </p>
+      <p v-else-if="schedulerError" class="error body-6" role="alert">
+        调度采样读取失败：{{ schedulerError }}
+      </p>
+    </div>
+
+    <div v-if="refreshing && !hasContent" class="skeleton" aria-label="正在读取仪表盘">
+      <span></span><span></span><span></span>
+    </div>
+
+    <template v-if="dashboard">
+      <section class="dashboard-section" aria-labelledby="dashboard-tasks-title">
+        <div class="section-heading">
+          <h2 id="dashboard-tasks-title" class="title-3">任务</h2>
+          <span class="caption-2">共 {{ dashboard.tasks.total }} 项</span>
+        </div>
+        <dl class="metric-grid task-metrics">
+          <div><dt>全部任务</dt><dd>{{ dashboard.tasks.total }}</dd></div>
+          <div><dt>已启用</dt><dd>{{ dashboard.tasks.enabled }}</dd></div>
+          <div><dt>已停用</dt><dd>{{ dashboard.tasks.disabled }}</dd></div>
+        </dl>
+      </section>
+
+      <section class="dashboard-section" aria-labelledby="dashboard-runs-title">
+        <div class="section-heading">
+          <h2 id="dashboard-runs-title" class="title-3">运行</h2>
+          <span class="caption-2">共 {{ dashboard.runs.total }} 条 · 未释放占位 {{ dashboard.runs.occupied }}</span>
+        </div>
+        <p class="caption-2 dashboard-note">
+          未释放占位 {{ dashboard.runs.occupied }} 个。未知与占用状态不表示任务成功，也不证明进程仍在运行。
+        </p>
+        <dl class="status-grid">
+          <div v-for="status in runStatuses" :key="status">
+            <dt>{{ statusLabels[status] }}</dt>
+            <dd>{{ dashboard.runs.by_status[status] }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="dashboard-section" aria-labelledby="dashboard-recent-title">
+        <div class="section-heading">
+          <h2 id="dashboard-recent-title" class="title-3">最近运行</h2>
+          <span class="caption-2">最近 {{ dashboard.recent_runs.length }} 条</span>
+        </div>
+        <p v-if="dashboard.recent_runs.length === 0" class="caption-2 dashboard-empty">暂无运行记录。</p>
+        <ul v-else class="dashboard-list run-list">
+          <li v-for="run in dashboard.recent_runs" :key="run.id">
+            <div class="run-line">
+              <RouterLink v-if="runPath(run.id)" :to="runPath(run.id)!" class="mono run-link">{{ run.id }}</RouterLink>
+              <span v-else class="mono">{{ run.id }}</span>
+              <span class="run-status">{{ statusLabels[run.status] }}</span>
+              <span v-if="!run.slot_released" class="run-flag">占位未释放</span>
+            </div>
+            <dl class="run-facts">
+              <div v-if="run.task_name || run.task_id">
+                <dt>任务</dt>
+                <dd>
+                  <RouterLink v-if="taskPath(run.task_id)" :to="taskPath(run.task_id)!" class="mono">{{ taskLabel(run.task_id, run.task_name) }}</RouterLink>
+                  <span v-else class="mono">{{ taskLabel(run.task_id, run.task_name) }}</span>
+                </dd>
+              </div>
+              <div><dt>来源</dt><dd>{{ sourceLabels[run.source] }}</dd></div>
+              <div><dt>开始</dt><dd>{{ formatDate(run.start_at) }}</dd></div>
+            </dl>
+          </li>
+        </ul>
+      </section>
+    </template>
+
+    <template v-if="scheduler">
+      <section class="dashboard-section" aria-labelledby="dashboard-schedule-title">
+        <div class="section-heading">
+          <h2 id="dashboard-schedule-title" class="title-3">下一计划</h2>
+          <span class="caption-2">{{ scheduler.scheduled_count }} 项已排程</span>
+        </div>
+        <div class="scheduler-meta caption-2">
+          <span>状态 {{ schedulerStateLabels[scheduler.state] }}</span>
+          <span>时区 {{ scheduler.timezone }}</span>
+          <span>面板时间偏移 {{ formatSchedulerOffset(scheduler.panel_offset_seconds) }}</span>
+          <span>修订 {{ scheduler.revision }}</span>
+          <span>上次重载 {{ formatDate(scheduler.last_reload_at) }}</span>
+          <span v-if="schedulerOverride">独立读取 {{ formatDate(schedulerAt) }}</span>
+        </div>
+        <p class="caption-2 dashboard-note">{{ schedulerNote(scheduler.state) }}</p>
+        <p v-if="scheduler.scheduled_count === 0 && scheduler.state !== 'ready'" class="caption-2 dashboard-empty">
+          当前采样没有列出计划，不能据此判断没有任务。
+        </p>
+        <p v-else-if="scheduler.scheduled_count === 0" class="caption-2 dashboard-empty">当前没有已排程任务。</p>
+        <ul v-else class="dashboard-list schedule-list">
+          <li v-for="entry in visibleEntries" :key="`${entry.task_id}:${entry.task_revision}:${entry.next_real}`">
+            <div class="entry-title">
+              <RouterLink v-if="taskPath(entry.task_id)" :to="taskPath(entry.task_id)!" class="entry-name">{{ entry.task_name || '未命名任务' }}</RouterLink>
+              <span v-else class="entry-name">{{ entry.task_name || '未命名任务' }}</span>
+              <span class="mono entry-id">{{ entry.task_id || '任务 ID 未记录' }}</span>
+            </div>
+            <dl class="entry-facts">
+              <div><dt>计划</dt><dd class="mono">{{ entry.cron }}</dd></div>
+              <div><dt>虚拟时间</dt><dd>{{ formatDate(entry.next_virtual) }}</dd></div>
+              <div><dt>实际时间</dt><dd>{{ formatDate(entry.next_real) }}</dd></div>
+            </dl>
+          </li>
+        </ul>
+        <p v-if="scheduler.scheduled_count > visibleEntries.length" class="caption-2 dashboard-count-note">
+          显示 {{ visibleEntries.length }} / {{ scheduler.scheduled_count }} 条，真实总数仍为 {{ scheduler.scheduled_count }}。
+        </p>
+      </section>
+
+      <section class="dashboard-section" aria-labelledby="dashboard-dispatch-title">
+        <div class="section-heading">
+          <h2 id="dashboard-dispatch-title" class="title-3">触发诊断</h2>
+          <span class="caption-2">{{ scheduler.dispatch_enabled ? '派发已启用' : '派发已停用' }} · {{ scheduler.dispatches.length }} 条采样</span>
+        </div>
+        <p class="caption-2 dashboard-note">
+          触发诊断来自内存采样，只展示前 10 条；实际采样数为 {{ scheduler.dispatches.length }}。
+        </p>
+        <p v-if="scheduler.dispatches.length === 0" class="caption-2 dashboard-empty">暂无触发诊断采样。</p>
+        <ul v-else class="dashboard-list dispatch-list">
+          <li v-for="(dispatch, index) in visibleDispatches" :key="`${dispatch.scheduled_at}:${dispatch.task_id}:${index}`">
+            <div class="run-line">
+              <span class="diagnostic-state">{{ dispatchStateLabels[dispatch.state] }}</span>
+              <span class="diagnostic-code">{{ dispatchCodeLabels[dispatch.code] }}</span>
+              <span class="caption-2">{{ formatDate(dispatch.attempted_at) }}</span>
+            </div>
+            <dl class="entry-facts">
+              <div>
+                <dt>任务</dt>
+                <dd>
+                  <RouterLink v-if="taskPath(dispatch.task_id)" :to="taskPath(dispatch.task_id)!" class="mono">{{ dispatch.task_id }}</RouterLink>
+                  <span v-else-if="dispatch.task_id" class="mono">{{ dispatch.task_id }}</span>
+                  <span v-else>任务未记录</span>
+                </dd>
+              </div>
+              <div>
+                <dt>计划 / 虚拟</dt>
+                <dd>{{ formatDate(dispatch.scheduled_at) }} / {{ formatDate(dispatch.scheduled_virtual_at) }}</dd>
+              </div>
+              <div v-if="dispatch.run_id || dispatch.operation_id">
+                <dt>结果</dt>
+                <dd class="diagnostic-links">
+                  <RouterLink v-if="runPath(dispatch.run_id)" :to="runPath(dispatch.run_id)!" class="mono">{{ dispatch.run_id }}</RouterLink>
+                  <span v-else-if="dispatch.run_id" class="mono">{{ dispatch.run_id }}</span>
+                  <RouterLink v-if="operationPath(dispatch.operation_id)" :to="operationPath(dispatch.operation_id)!" class="mono">{{ dispatch.operation_id }}</RouterLink>
+                  <span v-else-if="dispatch.operation_id" class="mono">{{ dispatch.operation_id }}</span>
+                </dd>
+              </div>
+            </dl>
+          </li>
+        </ul>
+        <p v-if="scheduler.dispatches.length > visibleDispatches.length" class="caption-2 dashboard-count-note">
+          显示 {{ visibleDispatches.length }} / {{ scheduler.dispatches.length }} 条触发诊断。
+        </p>
+      </section>
+
+      <section v-if="scheduler.failures.length" class="dashboard-section" aria-labelledby="dashboard-failure-title">
+        <div class="section-heading">
+          <h2 id="dashboard-failure-title" class="title-3">调度失败</h2>
+          <span class="caption-2">{{ scheduler.failures.length }} 条采样</span>
+        </div>
+        <p class="caption-2 dashboard-note">调度失败来自内存采样，只展示前 10 条；实际采样数为 {{ scheduler.failures.length }}。</p>
+        <ul class="dashboard-list failure-list">
+          <li v-for="(failure, index) in visibleFailures" :key="`${failure.task_id ?? ''}:${failure.code}:${index}`">
+            <div class="run-line">
+              <span class="diagnostic-code">{{ failure.code || '无代码' }}</span>
+              <span class="failure-name">{{ taskLabel(failure.task_id, failure.task_name) }}</span>
+            </div>
+            <dl class="entry-facts">
+              <div v-if="failure.task_id">
+                <dt>任务</dt>
+                <dd>
+                  <RouterLink v-if="taskPath(failure.task_id)" :to="taskPath(failure.task_id)!" class="mono">{{ failure.task_id }}</RouterLink>
+                  <span v-else class="mono">{{ failure.task_id }}</span>
+                </dd>
+              </div>
+              <div><dt>错误</dt><dd class="mono">{{ failure.error || '未记录' }}</dd></div>
+            </dl>
+          </li>
+        </ul>
+        <p v-if="scheduler.failures.length > visibleFailures.length" class="caption-2 dashboard-count-note">
+          显示 {{ visibleFailures.length }} / {{ scheduler.failures.length }} 条调度失败。
+        </p>
+      </section>
+    </template>
+
+    <section v-if="!hasContent && !refreshing" class="dashboard-section" aria-labelledby="dashboard-unavailable-title">
+      <h2 id="dashboard-unavailable-title" class="title-3">仪表盘暂不可用</h2>
+      <p class="caption-2">没有可显示的已读快照。请重新读取。</p>
+      <div><button class="primary-button" type="button" aria-label="重新读取仪表盘" title="重新读取仪表盘" @click="refresh">重新读取</button></div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.dashboard-page {
+  display: grid;
+  gap: 28px;
+  min-width: 0;
+}
+.dashboard-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+.dashboard-heading {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.dashboard-heading h1,
+.dashboard-summary {
+  margin: 0;
+}
+.dashboard-summary {
+  color: #60646c;
+  overflow-wrap: anywhere;
+}
+.dashboard-refresh {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+}
+.dashboard-state {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.dashboard-state p {
+  margin: 0;
+}
+.dashboard-state .error {
+  margin-bottom: 0;
+}
+.dashboard-section {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding-top: 20px;
+  border-top: 1px solid #dfe2e7;
+}
+.dashboard-section .section-heading {
+  margin-bottom: 0;
+}
+.dashboard-note,
+.dashboard-empty,
+.dashboard-count-note {
+  margin: 0;
+  color: #60646c;
+  overflow-wrap: anywhere;
+}
+.dashboard-count-note {
+  padding-top: 4px;
+}
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.metric-grid > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+}
+.metric-grid dd {
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 600;
+}
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 12px 16px;
+}
+.status-grid > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+}
+.status-grid dd {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+.scheduler-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: #60646c;
+  overflow-wrap: anywhere;
+}
+.dashboard-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dashboard-list > li {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 0;
+  border-top: 1px solid #eef0f3;
+}
+.dashboard-list > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.run-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.run-link,
+.run-link:visited {
+  color: #056451;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+.run-status,
+.run-flag,
+.diagnostic-state {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.run-status {
+  color: #51545b;
+}
+.run-flag {
+  color: #a0263b;
+}
+.run-facts,
+.entry-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  color: #60646c;
+}
+.run-facts > div,
+.entry-facts > div {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+}
+.run-facts dt,
+.entry-facts dt {
+  flex: 0 0 auto;
+}
+.run-facts dd,
+.entry-facts dd {
+  color: #202124;
+}
+.entry-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.entry-name {
+  min-width: 0;
+  color: #202124;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+a.entry-name {
+  color: #056451;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.entry-id {
+  color: #60646c;
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.diagnostic-state {
+  color: #056451;
+}
+.diagnostic-code {
+  color: #202124;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.diagnostic-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.failure-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dashboard-section .primary-button {
+  min-width: 128px;
+}
+@media (max-width: 760px) {
+  .dashboard-page {
+    gap: 24px;
+  }
+  .dashboard-toolbar {
+    align-items: center;
+  }
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metric-grid > div:first-child {
+    grid-column: 1 / -1;
+  }
+  .status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 420px) {
+  .dashboard-heading h1 {
+    font-size: 18px;
+    line-height: 28px;
+  }
+  .run-facts,
+  .entry-facts {
+    display: grid;
+    gap: 4px;
+  }
+}
+</style>

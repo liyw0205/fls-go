@@ -7,6 +7,7 @@ import OnboardingView from './views/OnboardingView.vue'
 import LoginView from './views/LoginView.vue'
 import VerifyView from './views/VerifyView.vue'
 import ServiceView from './views/ServiceView.vue'
+import DashboardView from './views/DashboardView.vue'
 import TasksView from './views/TasksView.vue'
 import { parseRunHistorySearch } from './run-history'
 
@@ -52,6 +53,7 @@ export function safeReturnPath(value: unknown): string {
   let url: URL
   try { url = new URL(value, 'http://panel.invalid') } catch { return '/service' }
   if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}`) return '/service'
+  if (value === '/') return '/'
   const runsPath = runsReturnPath(url)
   if (runsPath) return runsPath
   const runDetailPath = runDetailReturnPath(url)
@@ -77,7 +79,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
   const router = createRouter({
     history,
     routes: [
-      { path: '/', redirect: '/service' },
+      { path: '/', name: 'dashboard', component: DashboardView, meta: { title: '仪表盘', requiresAuth: true } },
       { path: '/setup', name: 'setup', component: SetupView, meta: { title: '初始化' } },
       { path: '/login', name: 'login', component: LoginView, meta: { title: '登录' } },
       { path: '/verify', name: 'verify', component: VerifyView, meta: { title: '身份验证' } },
