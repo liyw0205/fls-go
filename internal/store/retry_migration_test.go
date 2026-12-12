@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaFifteenPreservesEvidenceAndConstrainsRetryLinks(t *testing.T) {
@@ -58,7 +60,7 @@ func TestSchemaFifteenPreservesEvidenceAndConstrainsRetryLinks(t *testing.T) {
 		t.Fatal("retry migration lost checkpoint", entries, err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 14 || checkpoint.ToSchema != 15 {
+	if err != nil || checkpoint.FromSchema != 14 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("retry migration checkpoint failed verification", checkpoint, err)
 	}
 }

@@ -16,12 +16,17 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runner"
+	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
 
 func TestServerRunHTTPExecutionAndRestart(t *testing.T) {
 	serverRunHTTPExecutionAndRestart(t, "echo production-fixture", "success", 1800)
+}
+
+func TestServerRunHTTPCronDisableAndRestart(t *testing.T) {
+	serverRunHTTPCronPoliciesAndRestart(t, "echo production-fixture", "success", 1800, 0, "", 0, true)
 }
 
 func TestServerRunHTTPTimeoutAndRestart(t *testing.T) {
@@ -67,6 +72,11 @@ func serverRunHTTPRetryAndRestart(t *testing.T, action string) {
 }
 
 func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus string, timeout int64, delay int, action string, attempts int) {
+	t.Helper()
+	serverRunHTTPCronPoliciesAndRestart(t, command, expectedStatus, timeout, delay, action, attempts, false)
+}
+
+func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus string, timeout int64, delay int, action string, attempts int, cron bool) {
 	t.Helper()
 	dir := t.TempDir()
 	if timeout != 1800 {
@@ -165,7 +175,11 @@ func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus 
 	}
 	request("POST", "/api/v1/auth/setup", `{"username":"admin","password":"12345678"}`, 0, 201)
 	login()
-	body, err := json.Marshal(map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}, "retry": tasks.Retry{Attempts: attempts, IntervalSeconds: 3600}})
+	input := map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}, "retry": tasks.Retry{Attempts: attempts, IntervalSeconds: 3600}}
+	if cron {
+		input["cron"] = "*/2 * * * * *"
+	}
+	body, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,12 +195,46 @@ func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus 
 		t.Fatal("missing task", err)
 	}
 	path := "/api/v1/tasks/" + created.Data.Result.Task.ID + "/runs"
-	data = request("POST", path, `{"revision":1}`, 2, 202)
 	var submitted struct {
 		Data runner.Submission `json:"data"`
 	}
-	if err := json.Unmarshal(data, &submitted); err != nil || submitted.Data.Operation.State != "accepted" || submitted.Data.Run.ID == "" {
-		t.Fatal("missing execution claim", err)
+	readScheduler := func() scheduler.Snapshot {
+		t.Helper()
+		var payload struct {
+			Data scheduler.Snapshot `json:"data"`
+		}
+		data := request("GET", "/api/v1/scheduler", "", 0, 200)
+		if err := json.Unmarshal(data, &payload); err != nil || !payload.Data.DispatchEnabled {
+			t.Fatal("missing live scheduler", err, string(data))
+		}
+		return payload.Data
+	}
+	if cron {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			snapshot := readScheduler()
+			for _, dispatch := range snapshot.Dispatches {
+				if dispatch.TaskID != created.Data.Result.Task.ID {
+					continue
+				}
+				if dispatch.State != "accepted" || dispatch.RunID == "" || dispatch.OperationID == "" || dispatch.ScheduledAt.IsZero() || dispatch.ScheduledVirtualAt.IsZero() {
+					t.Fatal("missing real Cron claim", dispatch)
+				}
+				submitted.Data.Run.ID, submitted.Data.Operation.ID = dispatch.RunID, dispatch.OperationID
+			}
+			if submitted.Data.Run.ID != "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("Cron never reached runner", snapshot)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	} else {
+		data = request("POST", path, `{"revision":1}`, 2, 202)
+		if err := json.Unmarshal(data, &submitted); err != nil || submitted.Data.Operation.State != "accepted" || submitted.Data.Run.ID == "" {
+			t.Fatal("missing execution claim", err)
+		}
 	}
 	if delay > 0 && action != "" {
 		if submitted.Data.Run.Status != "delaying" || submitted.Data.Run.DelaySeconds == nil || *submitted.Data.Run.DelaySeconds < 1 || submitted.Data.Run.StartedAt != nil || submitted.Data.Run.ReturnCode != nil {
@@ -221,6 +269,16 @@ func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus 
 	if run.Status != expectedStatus || run.LogID == nil || run.TimeoutSeconds == nil || *run.TimeoutSeconds != timeout || run.DelaySeconds == nil {
 		t.Fatal("missing real terminal evidence", run)
 	}
+	if cron {
+		request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)
+		deadline := time.Now().Add(5 * time.Second)
+		for snapshot := readScheduler(); snapshot.ScheduledCount != 0; snapshot = readScheduler() {
+			if time.Now().After(deadline) {
+				t.Fatal("disable did not remove Cron plan", snapshot)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	if expectedStatus == "stopped" {
 		if run.ReturnCode != nil || run.StartedAt != nil || !run.StopRequested || run.StopReason != "stop_requested" {
 			t.Fatal("delayed stop invented execution evidence", run)
@@ -252,6 +310,9 @@ func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus 
 	}
 	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Data.State != expectedState {
 		t.Fatal("run and receipt did not commit together", err, string(data))
+	}
+	if cron && (run.Source != "cron" || run.ScheduledAt == nil || run.ScheduledVirtualAt == nil || receipt.Data.Kind != "tasks.cron") {
+		t.Fatal("Cron lost immutable schedule or original receipt", run, receipt.Data)
 	}
 	if attempts > 0 {
 		if run.RetryRunID == nil || run.RetryIntervalSeconds == nil || *run.RetryIntervalSeconds != 3600 {
@@ -288,13 +349,49 @@ func serverRunHTTPRetryPoliciesAndRestart(t *testing.T, command, expectedStatus 
 			t.Fatal("production retry cancellation invented process evidence", next.Data)
 		}
 	}
+	var missed time.Time
+	if cron {
+		request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":2,"enabled":true}`, 4, 200)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			snapshot := readScheduler()
+			if len(snapshot.Entries) == 1 && snapshot.Entries[0].TaskRevision == 3 {
+				missed = snapshot.Entries[0].NextReal
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("reenable did not reload Cron plan", snapshot)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	stop()
 	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
 	if err != nil {
 		t.Fatal("shutdown retained instance lock", err)
 	}
 	lock.Close()
+	if cron {
+		time.Sleep(max(0, time.Until(missed.Add(100*time.Millisecond))))
+	}
 	origin = start()
+	if cron {
+		// The persisted bearer session remains usable before a slow new login.
+		snapshot := readScheduler()
+		if len(snapshot.Dispatches) != 0 || len(snapshot.Entries) != 1 || !snapshot.Entries[0].NextReal.After(missed) {
+			t.Fatal("restart backfilled missed Cron deadline", snapshot)
+		}
+		request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":3,"enabled":false}`, 5, 200)
+		data = request("GET", "/api/v1/runs/"+run.ID, "", 0, 200)
+		var persisted struct {
+			Data runner.Run `json:"data"`
+		}
+		if err := json.Unmarshal(data, &persisted); err != nil || persisted.Data.ID != run.ID || persisted.Data.Status != expectedStatus || persisted.Data.ScheduledAt == nil || !persisted.Data.ScheduledAt.Equal(*run.ScheduledAt) || persisted.Data.ScheduledVirtualAt == nil || !persisted.Data.ScheduledVirtualAt.Equal(*run.ScheduledVirtualAt) {
+			t.Fatal("restart lost original Cron evidence", err, string(data))
+		}
+		request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, logStatus)
+		return
+	}
 	login()
 	data = request("POST", path, `{"revision":1}`, 2, 202)
 	var replay struct {

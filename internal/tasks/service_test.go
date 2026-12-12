@@ -153,10 +153,10 @@ func TestSchedulerTasksReturnsStableSchedulingSnapshot(t *testing.T) {
 		t.Fatalf("scheduler snapshot must include both rows in stable order: %#v", items)
 	}
 	got := map[string]scheduler.Task{items[0].ID: items[0], items[1].ID: items[1]}
-	if got[enabled.ID] != (scheduler.Task{ID: enabled.ID, Name: enabled.Name, Cron: enabled.Cron, Enabled: true}) {
+	if got[enabled.ID] != (scheduler.Task{ID: enabled.ID, Name: enabled.Name, Cron: enabled.Cron, Enabled: true, Revision: 1}) {
 		t.Fatalf("enabled scheduling fields were not preserved: %#v", got[enabled.ID])
 	}
-	if got[disabled.ID] != (scheduler.Task{ID: disabled.ID, Name: disabled.Name, Cron: disabled.Cron, Enabled: false}) {
+	if got[disabled.ID] != (scheduler.Task{ID: disabled.ID, Name: disabled.Name, Cron: disabled.Cron, Enabled: false, Revision: 2}) {
 		t.Fatalf("disabled scheduling fields were not preserved: %#v", got[disabled.ID])
 	}
 }

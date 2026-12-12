@@ -19,9 +19,10 @@ import (
 )
 
 type Service struct {
-	database *store.Store
-	ops      *operations.Service
-	runner   RunCoordinator
+	database  *store.Store
+	ops       *operations.Service
+	runner    RunCoordinator
+	scheduler interface{ RequestReload() }
 }
 
 // The coordinator serializes task writes with process admission. Cancellation
@@ -30,7 +31,8 @@ type RunCoordinator interface {
 	WithTaskChange(func(func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error)) (operations.Receipt, error)
 }
 
-func (s *Service) SetRunCoordinator(coordinator RunCoordinator) { s.runner = coordinator }
+func (s *Service) SetRunCoordinator(coordinator RunCoordinator)      { s.runner = coordinator }
+func (s *Service) SetScheduler(runtime interface{ RequestReload() }) { s.scheduler = runtime }
 
 func New(database *store.Store, receipts *operations.Service) *Service {
 	return &Service{database: database, ops: receipts}
@@ -250,14 +252,14 @@ func (s *Service) SchedulerTasks(ctx context.Context) ([]scheduler.Task, error) 
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT id,name,cron,enabled FROM tasks ORDER BY id LIMIT 100001")
+	rows, err := tx.QueryContext(ctx, "SELECT id,name,cron,enabled,revision FROM tasks ORDER BY id LIMIT 100001")
 	if err != nil {
 		return nil, err
 	}
 	items := make([]scheduler.Task, 0)
 	for rows.Next() {
 		var task scheduler.Task
-		if err = rows.Scan(&task.ID, &task.Name, &task.Cron, &task.Enabled); err != nil {
+		if err = rows.Scan(&task.ID, &task.Name, &task.Cron, &task.Enabled, &task.Revision); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -302,8 +304,12 @@ func newID() (string, error) {
 	_, err := rand.Read(value[:])
 	return "task_" + hex.EncodeToString(value[:]), err
 }
-func snapshot(task Task) operations.Change {
-	result, _ := json.Marshal(map[string]any{"task": task, "saved": true, "scheduler_apply": map[string]string{"state": "not_available", "code": "scheduler_pending"}})
+func (s *Service) snapshot(task Task) operations.Change {
+	state := "not_available"
+	if s.scheduler != nil {
+		state = "pending"
+	}
+	result, _ := json.Marshal(map[string]any{"task": task, "saved": true, "scheduler_apply": map[string]string{"state": state, "code": "scheduler_pending"}})
 	return operations.Change{ResourceID: &task.ID, Result: result}
 }
 
@@ -317,7 +323,8 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 		return operations.Receipt{}, ErrInvalid
 	}
 	request.Intent = intent
-	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+	changed := false
+	receipt, err := s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 		if err := s.refs(ctx, tx, input); err != nil {
 			return operations.Change{}, err
 		}
@@ -342,8 +349,13 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 			return operations.Change{}, err
 		}
 		task, err := s.load(ctx, tx, id)
-		return snapshot(task), err
+		changed = err == nil
+		return s.snapshot(task), err
 	})
+	if err == nil && changed && s.scheduler != nil {
+		s.scheduler.RequestReload()
+	}
+	return receipt, err
 }
 
 func (s *Service) existing(ctx context.Context, request operations.Request, kind, id string, revision int64, options any, cancelReason string, apply func(context.Context, *sql.Tx, Task) (operations.Change, error)) (operations.Receipt, error) {
@@ -355,6 +367,7 @@ func (s *Service) existing(ctx context.Context, request operations.Request, kind
 		return operations.Receipt{}, ErrInvalid
 	}
 	request.Intent = intent
+	changed := false
 	execute := func(cancel func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error) {
 		return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 			task, err := s.loadVersion(ctx, tx, id, revision)
@@ -366,13 +379,21 @@ func (s *Service) existing(ctx context.Context, request operations.Request, kind
 					return operations.Change{}, err
 				}
 			}
-			return apply(ctx, tx, task)
+			change, err := apply(ctx, tx, task)
+			changed = err == nil
+			return change, err
 		})
 	}
+	var receipt operations.Receipt
 	if s.runner != nil {
-		return s.runner.WithTaskChange(execute)
+		receipt, err = s.runner.WithTaskChange(execute)
+	} else {
+		receipt, err = execute(nil)
 	}
-	return execute(nil)
+	if err == nil && changed && s.scheduler != nil {
+		s.scheduler.RequestReload()
+	}
+	return receipt, err
 }
 
 func (s *Service) Update(ctx context.Context, request operations.Request, id string, revision int64, input Input) (operations.Receipt, error) {
@@ -385,7 +406,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 		reason = "task_disabled_before_start"
 	}
 	return s.existing(ctx, request, "tasks.update", id, revision, input, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
-		if current.Cron != "" && !current.Enabled && input.Enabled != nil && *input.Enabled {
+		if s.scheduler == nil && current.Cron != "" && !current.Enabled && input.Enabled != nil && *input.Enabled {
 			return operations.Change{}, ErrUnsupported
 		}
 		if err := s.refs(ctx, tx, input); err != nil {
@@ -407,7 +428,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 			return operations.Change{}, err
 		}
 		task, err := s.load(ctx, tx, id)
-		return snapshot(task), err
+		return s.snapshot(task), err
 	})
 }
 
@@ -470,7 +491,7 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 			return operations.Change{}, err
 		}
 		task, err := s.load(ctx, tx, next)
-		return snapshot(task), err
+		return s.snapshot(task), err
 	})
 }
 
@@ -483,7 +504,7 @@ func (s *Service) Flag(ctx context.Context, request operations.Request, id strin
 		reason = "task_disabled_before_start"
 	}
 	return s.existing(ctx, request, "tasks."+kind, id, revision, map[string]bool{kind: value}, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
-		if kind == "enabled" && value && !current.Enabled && current.Cron != "" {
+		if s.scheduler == nil && kind == "enabled" && value && !current.Enabled && current.Cron != "" {
 			return operations.Change{}, ErrUnsupported
 		}
 		_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+kind+"=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", value, time.Now().UTC().Format(time.RFC3339Nano), id, revision)
@@ -491,6 +512,6 @@ func (s *Service) Flag(ctx context.Context, request operations.Request, id strin
 			return operations.Change{}, err
 		}
 		task, err := s.load(ctx, tx, id)
-		return snapshot(task), err
+		return s.snapshot(task), err
 	})
 }

@@ -32,6 +32,8 @@ type Run struct {
 	RetryIntervalSeconds *int       `json:"retry_interval_seconds"`
 	RetryOf              *string    `json:"retry_of"`
 	RetryRunID           *string    `json:"retry_run_id"`
+	ScheduledAt          *time.Time `json:"scheduled_at"`
+	ScheduledVirtualAt   *time.Time `json:"scheduled_virtual_at"`
 	StartedAt            *time.Time `json:"start_at"`
 	EndedAt              *time.Time `json:"end_at"`
 	DurationSeconds      *float64   `json:"duration_seconds"`

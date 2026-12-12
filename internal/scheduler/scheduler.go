@@ -1,6 +1,5 @@
-// Package scheduler contains the pure scheduling calculations used by the
-// task scheduler. It deliberately has no database or goroutine ownership so
-// a candidate plan can be validated before an active plan is replaced.
+// Package scheduler combines pure scheduling calculations with an optional
+// runtime. Storage and execution are supplied through explicit callbacks.
 package scheduler
 
 import (
@@ -13,18 +12,20 @@ import (
 )
 
 type Task struct {
-	ID      string
-	Name    string
-	Cron    string
-	Enabled bool
+	ID       string
+	Name     string
+	Cron     string
+	Enabled  bool
+	Revision int64
 }
 
 type Entry struct {
-	TaskID      string    `json:"task_id"`
-	TaskName    string    `json:"task_name"`
-	Cron        string    `json:"cron"`
-	NextVirtual time.Time `json:"next_virtual"`
-	NextReal    time.Time `json:"next_real"`
+	TaskID       string    `json:"task_id"`
+	TaskRevision int64     `json:"task_revision"`
+	TaskName     string    `json:"task_name"`
+	Cron         string    `json:"cron"`
+	NextVirtual  time.Time `json:"next_virtual"`
+	NextReal     time.Time `json:"next_real"`
 }
 
 type Plan struct {
@@ -117,7 +118,7 @@ func BuildPlan(tasks []Task, realNow time.Time, loc *time.Location, panelOffset 
 			continue
 		}
 		plan.Entries = append(plan.Entries, Entry{
-			TaskID: task.ID, TaskName: task.Name, Cron: strings.TrimSpace(task.Cron),
+			TaskID: task.ID, TaskRevision: task.Revision, TaskName: task.Name, Cron: strings.TrimSpace(task.Cron),
 			NextVirtual: next, NextReal: next.Add(-panelOffset),
 		})
 	}

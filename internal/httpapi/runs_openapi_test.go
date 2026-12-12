@@ -117,8 +117,12 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	historical := schemas["HistoricalRunResult"].(map[string]any)["properties"].(map[string]any)["run"].(map[string]any)
 	historicalFields := historical["properties"].(map[string]any)
-	if len(historicalFields) != 20 || len(historical["required"].([]any)) != 17 || historicalFields["timeout_seconds"] == nil || historicalFields["stop_reason"] == nil || historicalFields["delay_seconds"] == nil || historicalFields["retry_of"] != nil {
-		t.Fatal("historical run result must preserve pre-timeout/pre-delay/pre-retry shapes")
+	if len(historicalFields) != 23 || len(historical["required"].([]any)) != 17 || historicalFields["timeout_seconds"] == nil || historicalFields["stop_reason"] == nil || historicalFields["delay_seconds"] == nil || historicalFields["retry_of"] == nil || historicalFields["retry_run_id"] == nil || historicalFields["retry_interval_seconds"] == nil || historicalFields["scheduled_at"] != nil {
+		t.Fatal("historical run result must preserve pre-timeout/pre-delay/pre-retry/pre-Cron shapes")
+	}
+	runProperties := schemas["Run"].(map[string]any)["properties"].(map[string]any)
+	if !strings.Contains(string(data), `"tasks.cron"`) || !strings.Contains(string(data), `"cron"`) || runProperties["scheduled_at"] == nil || runProperties["scheduled_virtual_at"] == nil {
+		t.Fatal("Cron Run identity and timing are not documented")
 	}
 	operationProperties := schemas["Operation"].(map[string]any)["properties"].(map[string]any)
 	resultSchema := operationProperties["result"].(map[string]any)

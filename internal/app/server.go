@@ -76,6 +76,10 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if err := schedulerRuntime.SetClockSource(taskService.SchedulerClock); err != nil {
+		return err
+	}
+	taskService.SetScheduler(schedulerRuntime)
 	if err = jobService.Register("scheduler.reload", httpapi.SchedulerReloadHandler(schedulerRuntime)); err != nil {
 		return err
 	}
@@ -100,6 +104,30 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	taskService.SetRunCoordinator(runnerService)
+	if err := schedulerRuntime.SetDispatcher(func(ctx context.Context, entry scheduler.Entry) (scheduler.DispatchResult, error) {
+		submission, err := runnerService.SubmitCron(ctx, entry.TaskID, entry.TaskRevision, runner.Scheduled{Cron: entry.Cron, At: entry.NextReal, Virtual: entry.NextVirtual})
+		if err == nil {
+			return scheduler.DispatchResult{State: "accepted", RunID: submission.Run.ID, OperationID: submission.Operation.ID}, nil
+		}
+		code, state := "execution_unavailable", "failed"
+		switch {
+		case errors.Is(err, runner.ErrBusy):
+			code, state = "resource_busy", "skipped"
+		case errors.Is(err, runner.ErrQueue):
+			code, state = "queue_full", "skipped"
+		case errors.Is(err, runner.ErrStale), errors.Is(err, runner.ErrScheduleChanged), errors.Is(err, operations.ErrNotFound):
+			code, state = "task_changed", "skipped"
+		case errors.Is(err, runner.ErrUnsupported):
+			code, state = "unsupported_operation", "skipped"
+		case errors.Is(err, runner.ErrClosed):
+			code, state = "service_closing", "skipped"
+		case errors.Is(err, operations.ErrCorrupt):
+			code = "maintenance_required"
+		}
+		return scheduler.DispatchResult{State: state, Code: code}, nil
+	}); err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

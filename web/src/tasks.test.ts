@@ -95,6 +95,17 @@ it('POSTs the real Input body with request identity and validates the bare recei
   expect(result.task.id).toBe(taskId)
 })
 
+it('accepts pending scheduler application without mistaking a saved task for a completed reload', () => {
+  const ref = reference()
+  const receipt = receiptFixture(ref, taskFixture({ cron: '*/2 * * * * *' }))
+  const result = receipt.result as Record<string, unknown>
+  const pending = { ...receipt, result: { ...result, scheduler_apply: { state: 'pending', code: 'scheduler_pending' } } }
+  expect(taskWriteFromReceipt(pending, 201, ref, 'create')).toMatchObject({ scheduler_pending: true })
+  for (const state of ['ready', 'failed', 'accepted']) {
+    expect(taskWriteFromReceipt({ ...pending, result: { ...pending.result, scheduler_apply: { state, code: 'scheduler_pending' } } }, 201, ref, 'create')).toBeNull()
+  }
+})
+
 it('PUTs the revision with preserved advanced fields and rejects a wrapped success body as unknown', async () => {
   const ref = reference()
   const task = taskFixture({ revision: 4, collection_id: 'collection-1', proxy_id: 'proxy-1', env_set: { API_KEY: true }, notify: { mode: 'default', ids: [] }, random_delay: { mode: 'custom', seconds: 5 }, retry: { attempts: 2, interval_seconds: 30 } })

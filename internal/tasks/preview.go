@@ -229,7 +229,7 @@ func (s *Service) preview(ctx context.Context, tx *sql.Tx, request operations.Pr
 		item.Name = task.Name
 		switch request.Kind {
 		case "tasks.update":
-			if task.Cron != "" && !task.Enabled && input.Enabled != nil && *input.Enabled {
+			if s.scheduler == nil && task.Cron != "" && !task.Enabled && input.Enabled != nil && *input.Enabled {
 				return operations.PreviewDetails{}, ErrUnsupported
 			}
 			effects["task"] = previewInputEffects(input, &task, false)
@@ -244,7 +244,7 @@ func (s *Service) preview(ctx context.Context, tx *sql.Tx, request operations.Pr
 			effects["source"] = task
 			effects["environment"] = map[string]any{"mode": "copied_and_reencrypted", "keys": sortedEnvKeys(task.EnvSet), "count": len(task.EnvSet)}
 		case "tasks.enabled":
-			if task.Cron != "" {
+			if s.scheduler == nil && task.Cron != "" {
 				var flags struct {
 					Enabled *bool `json:"enabled"`
 				}

@@ -1,0 +1,81 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Scheduler API",
+    "version": "1.0.0",
+    "description": "Actual internal Cron dispatch, schema16. Supports five/six fields, Monday=0..Sunday=6 and day/weekday intersection. Saved timezone_offset_hours (default 8) and panel_time_offset_seconds (default 0) determine virtual deadlines; no settings-write or scheduler-preview API yet. Task commits request an asynchronous reload and return pending/scheduler_pending, not proof that the plan applied. Failed candidates preserve the last valid plan; each dispatch rechecks task revision, enabled flag and expression. Each deadline is consumed once, delays over one second are skipped, and missed executions are never backfilled after restart. Busy/full/unsupported triggers are skipped without retrying the trigger; accepted Runs may follow their own failure-retry policy. Recent dispatch diagnostics are in memory, bounded to 100 and reset after restart. Task/deadline Run identities are durable. Published packages have the capabilities of their specific version."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/scheduler": {
+      "get": {
+        "operationId": "readScheduler",
+        "description": "Authenticated current plan and bounded diagnostics. ready refers to the last successful reload, not successful execution of every task. Entries advance after deadlines are consumed without changing the configuration revision. No request_id in this read response.",
+        "responses": {
+          "200": {"description": "Current runtime snapshot.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/Snapshot"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/scheduler/reload": {
+      "post": {
+        "operationId": "submitSchedulerReload",
+        "description": "Submits a bounded scheduler.reload job, not synchronous plan application. expected_config_revision is the observed runtime revision (not a task revision and not durable across restart). Unchanged configuration preserves the revision. A stale revision is reported by the failed job/Operation as stale_revision; invalid candidates report scheduler_reload_failed and preserve the old plan. Original-key replays never enqueue again, including after restart. Query the original Operation after transport uncertainty. This does not rewrite tasks or backfill past deadlines. JSON content type, one known object and body <=1 MiB are required; duplicate/unknown keys are rejected. Cookie writes require exact Origin and CSRF; Bearer requests must not mix session transports.",
+        "parameters": [
+          {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+          {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "format": "uri"}},
+          {"name": "X-CSRF-Token", "in": "header", "required": false, "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReloadInput"}}}},
+        "responses": {
+          "202": {"description": "Accepted job or original submission replay; inspect the job/Operation for completion.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/Submission"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "responses": {"Error": {"description": "JSON error. Stable codes include invalid_request/invalid_request_id (400), unauthenticated/session_expired (401), csrf_failed (403), idempotency_conflict (409), body_too_large (413), queue_full (429), storage_busy/maintenance_required/service_stopping (503). Message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}},
+    "schemas": {
+      "ReloadInput": {"type": "object", "additionalProperties": false, "required": ["expected_config_revision"], "properties": {"expected_config_revision": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}},
+      "Snapshot": {
+        "type": "object", "additionalProperties": false,
+        "required": ["state", "revision", "last_reload_at", "task_count", "scheduled_count", "entries", "failures", "timezone", "panel_offset_seconds", "dispatch_enabled", "dispatches"],
+        "properties": {
+          "state": {"enum": ["pending", "ready", "degraded"]},
+          "revision": {"type": "integer", "minimum": 0},
+          "last_reload_at": {"type": "string", "format": "date-time"},
+          "task_count": {"type": "integer", "minimum": 0, "maximum": 100000},
+          "scheduled_count": {"type": "integer", "minimum": 0, "maximum": 100000},
+          "entries": {"type": "array", "maxItems": 100000, "items": {"$ref": "#/components/schemas/Entry"}},
+          "failures": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Failure"}},
+          "timezone": {"type": "string"},
+          "panel_offset_seconds": {"type": "integer", "minimum": -9223372036, "maximum": 9223372036},
+          "dispatch_enabled": {"type": "boolean", "description": "Whether the internal execution dispatcher is installed."},
+          "dispatches": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Dispatch"}}
+        }
+      },
+      "Entry": {"type": "object", "additionalProperties": false, "required": ["task_id", "task_revision", "task_name", "cron", "next_virtual", "next_real"], "properties": {"task_id": {"type": "string"}, "task_revision": {"type": "integer", "minimum": 1}, "task_name": {"type": "string"}, "cron": {"type": "string"}, "next_virtual": {"type": "string", "format": "date-time"}, "next_real": {"type": "string", "format": "date-time"}}},
+      "Failure": {"type": "object", "additionalProperties": false, "required": ["code", "error"], "properties": {"task_id": {"type": "string", "maxLength": 200}, "task_name": {"type": "string", "maxLength": 200}, "code": {"type": "string", "maxLength": 64}, "error": {"type": "string", "maxLength": 1024}}},
+      "Dispatch": {"type": "object", "additionalProperties": false, "required": ["task_id", "scheduled_at", "scheduled_virtual_at", "attempted_at", "state", "code", "run_id", "operation_id"], "properties": {"task_id": {"type": "string"}, "scheduled_at": {"type": "string", "format": "date-time"}, "scheduled_virtual_at": {"type": "string", "format": "date-time"}, "attempted_at": {"type": "string", "format": "date-time"}, "state": {"enum": ["accepted", "skipped", "failed"]}, "code": {"enum": ["", "misfire", "dispatch_error", "execution_unavailable", "resource_busy", "queue_full", "task_changed", "unsupported_operation", "service_closing", "maintenance_required"]}, "run_id": {"type": "string", "description": "Original Run ID on accepted admission; otherwise empty."}, "operation_id": {"type": "string", "description": "Original tasks.cron Operation ID on accepted admission; otherwise empty."}}},
+      "Submission": {"type": "object", "additionalProperties": false, "required": ["operation", "job"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "job": {"$ref": "#/components/schemas/Job"}}},
+      "Job": {"type": "object", "additionalProperties": false, "required": ["id", "kind", "operation_id", "status", "resource_type", "resource_id", "progress", "result", "code", "message", "cancel_requested", "version", "created_at", "updated_at"], "properties": {"id": {"type": "string", "pattern": "^job_[a-f0-9]{32}$"}, "kind": {"const": "scheduler.reload"}, "operation_id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"}, "status": {"enum": ["queued", "running", "succeeded", "failed", "partial", "cancelled", "unknown"]}, "resource_type": {"const": "scheduler"}, "resource_id": {"type": ["string", "null"]}, "progress": {"type": ["object", "null"]}, "result": {"$ref": "#/components/schemas/JobResult"}, "code": {"type": "string"}, "message": {"type": "string"}, "cancel_requested": {"type": "boolean"}, "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}}},
+      "JobResult": {"anyOf": [{"$ref": "#/components/schemas/Snapshot"}, {"$ref": "#/components/schemas/HistoricalSnapshot"}, {"type": "object", "additionalProperties": false, "maxProperties": 0}]},
+      "HistoricalSnapshot": {
+        "description": "Immutable pre-schema16 reload results; missing clock/dispatch/task_revision fields are not invented or rewritten.",
+        "type": "object", "additionalProperties": false,
+        "required": ["state", "revision", "last_reload_at", "task_count", "scheduled_count", "entries", "failures"],
+        "properties": {
+          "state": {"enum": ["pending", "ready", "degraded"]}, "revision": {"type": "integer", "minimum": 0}, "last_reload_at": {"type": "string", "format": "date-time"}, "task_count": {"type": "integer", "minimum": 0}, "scheduled_count": {"type": "integer", "minimum": 0},
+          "entries": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["task_id", "task_name", "cron", "next_virtual", "next_real"], "properties": {"task_id": {"type": "string"}, "task_name": {"type": "string"}, "cron": {"type": "string"}, "next_virtual": {"type": "string", "format": "date-time"}, "next_real": {"type": "string", "format": "date-time"}}}},
+          "failures": {"type": "array", "items": {"$ref": "#/components/schemas/Failure"}}
+        }
+      },
+      "JobOperationResult": {"type": "object", "additionalProperties": false, "required": ["job_id"], "properties": {"job_id": {"type": "string", "pattern": "^job_[a-f0-9]{32}$"}, "status": {"enum": ["queued", "running", "succeeded", "failed", "partial", "cancelled", "unknown"]}, "result": {"$ref": "#/components/schemas/JobResult"}}},
+      "Operation": {"type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "kind": {"const": "scheduler.reload"}, "resource_type": {"const": "scheduler"}, "resource_id": {"type": "string", "pattern": "^job_[a-f0-9]{32}$"}, "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "state": {"enum": ["accepted", "running", "succeeded", "failed", "partial", "cancelled", "unknown", "rejected"]}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"$ref": "#/components/schemas/JobOperationResult"}, "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}}}}
+    }
+  }
+}

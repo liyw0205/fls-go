@@ -173,11 +173,19 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) Submit(ctx context.Context, request operations.Request, taskID string, revision int64) (Submission, error) {
+	return s.submit(ctx, request, taskID, revision, nil)
+}
+
+func (s *Service) submit(ctx context.Context, request operations.Request, taskID string, revision int64, fire *Scheduled) (Submission, error) {
 	if !validResource(taskID) || revision < 1 {
 		return Submission{}, ErrInvalid
 	}
 	options, _ := json.Marshal(map[string]string{"task_id": taskID})
 	request.Intent = operations.Intent{Kind: "tasks.run", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+	if fire != nil {
+		options, _ = json.Marshal(fire)
+		request.Intent = operations.Intent{Kind: "tasks.cron", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.started || s.closing {
@@ -188,6 +196,15 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, err
 	}
 	defer tx.Rollback()
+	if fire != nil {
+		prior, exists, err := s.scheduledReplay(ctx, tx, request.Principal, taskID, fire.At)
+		if err != nil {
+			return Submission{}, err
+		}
+		if exists {
+			return prior, tx.Commit()
+		}
+	}
 	claim, err := s.ops.ClaimTx(ctx, tx, request)
 	if err != nil {
 		return Submission{}, err
@@ -206,10 +223,11 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if s.fault != nil {
 		return Submission{}, operations.ErrCorrupt
 	}
-	var name, raw, notify, delay, retry string
+	var name, raw, notify, delay, retry, cron string
+	var enabled bool
 	var current int64
 	var proxy sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT name,command,revision,proxy_id,notify_json,delay_json,retry_json FROM tasks WHERE id=?", taskID).Scan(&name, &raw, &current, &proxy, &notify, &delay, &retry)
+	err = tx.QueryRowContext(ctx, "SELECT name,command,revision,proxy_id,notify_json,delay_json,retry_json,cron,enabled FROM tasks WHERE id=?", taskID).Scan(&name, &raw, &current, &proxy, &notify, &delay, &retry, &cron, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Submission{}, operations.ErrNotFound
 	}
@@ -218,6 +236,9 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	}
 	if current != revision {
 		return Submission{}, ErrStale
+	}
+	if fire != nil && (!enabled || strings.TrimSpace(cron) != fire.Cron) {
+		return Submission{}, ErrScheduleChanged
 	}
 	var policies struct {
 		notify struct{ Mode string }
@@ -237,7 +258,7 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	var cancelled []func()
 	queuedCount := len(s.queue)
 	for _, previous := range s.active {
-		if previous.run.TaskID == nil || *previous.run.TaskID != taskID || previous.run.Source != "retry" || previous.preparing || previous.execution != nil || previous.stopRequested {
+		if fire != nil || previous.run.TaskID == nil || *previous.run.TaskID != taskID || previous.run.Source != "retry" || previous.preparing || previous.execution != nil || previous.stopRequested {
 			continue
 		}
 		finish, err := s.cancelPendingTx(ctx, tx, previous, "task_superseded_before_start")
@@ -295,6 +316,11 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	}
 	now := time.Now().UTC()
 	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", MaxRetries: maxRetries, RetryIntervalSeconds: &interval, TimeoutSeconds: &timeout, DelaySeconds: &delaySeconds, LogID: &logID, CreatedAt: now}
+	if fire != nil {
+		run.Source = "cron"
+		at, virtual := fire.At.UTC(), fire.Virtual
+		run.ScheduledAt, run.ScheduledVirtualAt = &at, &virtual
+	}
 	if delaySeconds > 0 {
 		run.Status = "delaying"
 	}
@@ -305,11 +331,20 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if _, err = tx.ExecContext(ctx, "INSERT INTO logs(id,relative_path,source,resource_type,resource_id,created_at,updated_at) VALUES(?,?,'task','run',?,?,?)", logID, logPath, id, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,max_retries,retry_interval_seconds,timeout_seconds,delay_seconds,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?,?,?,?,?)", id, taskID, name, raw, run.Status, maxRetries, interval, timeout, delaySeconds, logID, now.Format(time.RFC3339Nano)); err != nil {
+	var virtualValue any
+	if run.ScheduledVirtualAt != nil {
+		virtualValue = run.ScheduledVirtualAt.Format(time.RFC3339Nano)
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,max_retries,retry_interval_seconds,timeout_seconds,delay_seconds,scheduled_at,scheduled_virtual_at,log_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", id, taskID, name, raw, run.Source, run.Status, maxRetries, interval, timeout, delaySeconds, timeValue(run.ScheduledAt), virtualValue, logID, now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
 		return Submission{}, err
+	}
+	if fire != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO run_schedules VALUES(?,?,?)", taskID, fire.At.UTC().Format(time.RFC3339Nano), id); err != nil {
+			return Submission{}, err
+		}
 	}
 	receipt, err := s.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "accepted", Phase: "admission", ResourceID: &id, Result: runResult(run)})
 	if err != nil {
@@ -330,6 +365,10 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	snapshot.DelaySeconds = &delaySnapshot
 	intervalSnapshot := interval
 	snapshot.RetryIntervalSeconds = &intervalSnapshot
+	if run.ScheduledAt != nil {
+		at, virtual := *run.ScheduledAt, *run.ScheduledVirtualAt
+		snapshot.ScheduledAt, snapshot.ScheduledVirtualAt = &at, &virtual
+	}
 	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: delayLimit}
 	s.active[id] = active
 	s.wg.Add(1)

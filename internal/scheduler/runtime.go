@@ -15,28 +15,39 @@ import (
 type Source func(context.Context) ([]Task, error)
 
 type Runtime struct {
-	source       Source
-	loc          *time.Location
-	panelOffset  time.Duration
-	reloadMu     sync.Mutex
-	mu           sync.RWMutex
-	state        string
-	plan         Plan
-	failures     []Failure
-	revision     uint64
-	fingerprint  [32]byte
-	lastReloadAt time.Time
-	done         chan struct{}
+	source         Source
+	loc            *time.Location
+	panelOffset    time.Duration
+	reloadMu       sync.Mutex
+	mu             sync.RWMutex
+	state          string
+	plan           Plan
+	failures       []Failure
+	revision       uint64
+	fingerprint    [32]byte
+	lastReloadAt   time.Time
+	done           chan struct{}
+	now            func() time.Time
+	clockSource    ClockSource
+	dispatcher     Dispatcher
+	dispatches     []Dispatch
+	lastReal       map[string]time.Time
+	reloadRequests chan struct{}
+	wake           chan struct{}
 }
 
 type Snapshot struct {
-	State          string    `json:"state"`
-	Revision       uint64    `json:"revision"`
-	LastReloadAt   time.Time `json:"last_reload_at"`
-	TaskCount      int       `json:"task_count"`
-	ScheduledCount int       `json:"scheduled_count"`
-	Entries        []Entry   `json:"entries"`
-	Failures       []Failure `json:"failures"`
+	State              string     `json:"state"`
+	Revision           uint64     `json:"revision"`
+	LastReloadAt       time.Time  `json:"last_reload_at"`
+	TaskCount          int        `json:"task_count"`
+	ScheduledCount     int        `json:"scheduled_count"`
+	Entries            []Entry    `json:"entries"`
+	Failures           []Failure  `json:"failures"`
+	Timezone           string     `json:"timezone"`
+	PanelOffsetSeconds int64      `json:"panel_offset_seconds"`
+	DispatchEnabled    bool       `json:"dispatch_enabled"`
+	Dispatches         []Dispatch `json:"dispatches"`
 }
 
 var ErrStaleRevision = errors.New("scheduler plan revision changed")
@@ -46,7 +57,7 @@ func NewRuntime(source Source, loc *time.Location, panelOffset time.Duration) (*
 	if source == nil || loc == nil {
 		return nil, errors.New("scheduler runtime requires a source and location")
 	}
-	return &Runtime{source: source, loc: loc, panelOffset: panelOffset, state: "pending", plan: Plan{Entries: []Entry{}}, failures: []Failure{}}, nil
+	return &Runtime{source: source, loc: loc, panelOffset: panelOffset, state: "pending", plan: Plan{Entries: []Entry{}}, failures: []Failure{}, now: time.Now, lastReal: make(map[string]time.Time), reloadRequests: make(chan struct{}, 1), wake: make(chan struct{}, 1)}, nil
 }
 
 // Reload builds a candidate off-lock and atomically replaces the active plan
@@ -73,7 +84,18 @@ func (r *Runtime) reload(ctx context.Context, expected *uint64) error {
 			return ErrStaleRevision
 		}
 	}
-	tasks, err := r.source(ctx)
+	clock := Clock{Location: r.loc, Offset: r.panelOffset}
+	var err error
+	if r.clockSource != nil {
+		clock, err = r.clockSource(ctx)
+		if err == nil && clock.Location == nil {
+			err = errors.New("scheduler clock location is nil")
+		}
+	}
+	var tasks []Task
+	if err == nil {
+		tasks, err = r.source(ctx)
+	}
 	if err != nil {
 		r.mu.Lock()
 		if expected != nil && r.revision != *expected {
@@ -82,41 +104,74 @@ func (r *Runtime) reload(ctx context.Context, expected *uint64) error {
 		}
 		r.state = "degraded"
 		r.failures = failuresOf(err)
-		r.lastReloadAt = time.Now().UTC()
+		r.lastReloadAt = r.now().UTC()
 		r.mu.Unlock()
 		return err
 	}
-	candidate, err := BuildPlan(tasks, time.Now(), r.loc, r.panelOffset)
-	fingerprint, fingerprintErr := taskFingerprint(tasks)
+	now := r.now()
+	candidate, err := BuildPlan(tasks, now.Add(time.Nanosecond), clock.Location, clock.Offset)
+	fingerprint, fingerprintErr := taskFingerprint(tasks, clock)
 	if err == nil && fingerprintErr != nil {
 		err = fingerprintErr
 	}
-	now := time.Now().UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if expected != nil && r.revision != *expected {
 		return ErrStaleRevision
 	}
-	r.lastReloadAt = now
+	r.lastReloadAt = now.UTC()
 	if err != nil {
 		r.state = "degraded"
 		r.failures = failuresOf(err)
 		return err
 	}
+	previous := make(map[string]Entry, len(r.plan.Entries))
+	for _, entry := range r.plan.Entries {
+		previous[entry.TaskID] = entry
+	}
+	for i := range candidate.Entries {
+		entry := &candidate.Entries[i]
+		if old, exists := previous[entry.TaskID]; exists && old.Cron == entry.Cron && r.loc.String() == clock.Location.String() && r.panelOffset == clock.Offset {
+			entry.NextReal, entry.NextVirtual = old.NextReal, old.NextVirtual
+		} else if last := r.lastReal[entry.TaskID]; !last.IsZero() && !entry.NextReal.After(last) {
+			next, nextErr := Next(entry.Cron, last.Add(time.Nanosecond).In(clock.Location).Add(clock.Offset), clock.Location)
+			if nextErr != nil {
+				r.state, r.failures = "degraded", failuresOf(nextErr)
+				return nextErr
+			}
+			entry.NextVirtual, entry.NextReal = next, next.Add(-clock.Offset)
+		}
+	}
+	present := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		present[task.ID] = true
+	}
+	for id := range r.lastReal {
+		if !present[id] {
+			delete(r.lastReal, id)
+		}
+	}
+	r.loc, r.panelOffset = clock.Location, clock.Offset
 	r.plan = clonePlan(candidate)
+	sortEntries(r.plan.Entries)
 	r.failures = []Failure{}
 	if r.revision == 0 || r.fingerprint != fingerprint {
 		r.revision++
 		r.fingerprint = fingerprint
 	}
 	r.state = "ready"
+	signal(r.wake)
 	return nil
 }
 
-func taskFingerprint(tasks []Task) ([32]byte, error) {
+func taskFingerprint(tasks []Task, clock Clock) ([32]byte, error) {
 	ordered := append([]Task(nil), tasks...)
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
-	data, err := json.Marshal(ordered)
+	data, err := json.Marshal(struct {
+		Tasks    []Task
+		Timezone string
+		Offset   time.Duration
+	}{ordered, clock.Location.String(), clock.Offset})
 	if err != nil {
 		return [32]byte{}, err
 	}
@@ -166,7 +221,8 @@ func (r *Runtime) Snapshot() Snapshot {
 	return Snapshot{
 		State: r.state, Revision: r.revision, LastReloadAt: r.lastReloadAt,
 		TaskCount: r.plan.TaskCount, ScheduledCount: r.plan.ScheduledCount,
-		Entries: append([]Entry(nil), r.plan.Entries...), Failures: append([]Failure(nil), r.failures...),
+		Entries: append([]Entry{}, r.plan.Entries...), Failures: append([]Failure{}, r.failures...),
+		Timezone: r.loc.String(), PanelOffsetSeconds: int64(r.panelOffset / time.Second), DispatchEnabled: r.dispatcher != nil, Dispatches: append([]Dispatch{}, r.dispatches...),
 	}
 }
 
@@ -191,12 +247,20 @@ func (r *Runtime) Start(ctx context.Context, interval time.Duration) error {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
+			timer := time.NewTimer(r.nextDelay(interval))
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
 			case <-ticker.C:
 				_ = r.Reload(ctx)
+			case <-r.reloadRequests:
+				_ = r.Reload(ctx)
+			case <-r.wake:
+			case <-timer.C:
+				r.dispatchDue(ctx)
 			}
+			timer.Stop()
 		}
 	}()
 	return nil

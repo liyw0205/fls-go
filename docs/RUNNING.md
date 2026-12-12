@@ -1,6 +1,6 @@
 # 运行基础工程
 
-当前源码提供服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑和基础离线管理。手动任务执行/停止、执行查询与认证日志下载 API 已接入；实际 Cron 触发和执行/停止/完整批量管理界面尚未提供。Cron 候选计划与调度状态/重载诊断只报告计划。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。公开预发布见 Releases，能力以对应版本为准；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
+当前源码提供服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑和基础离线管理。手动与 Cron 任务执行、停止、执行查询与认证日志下载 API 已接入；执行/停止/完整批量管理界面尚未提供。Cron 调度状态提供实际计划和有界触发诊断。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。公开预发布见 Releases，能力以对应版本为准；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
 
 ## 从源码构建
 
@@ -195,13 +195,17 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | POST `/api/v1/tasks/{id}/copy` | revision、可选 name/confirmation_token；新任务与重新加密环境 |
 | POST `/api/v1/tasks/{id}/enabled`、`/pinned` | revision、显式 enabled/pinned 布尔值、可选 confirmation_token |
 | POST `/api/v1/tasks/bulk` | action、items[{id,revision}]（最多100）、可选 confirmation_token；202，操作与作业 |
-| GET `/api/v1/scheduler` | 当前候选计划、修订、下次虚拟/真实时间及重载诊断 |
+| GET `/api/v1/scheduler` | 当前有效计划、修订、下次虚拟/真实时间及重载/触发诊断 |
 | POST `/api/v1/scheduler/reload` | expected_config_revision；202，提交有界重载作业 |
 | GET `/api/v1/jobs`、`/api/v1/jobs/{id}` | 分页可筛 kind/status；只返回当前主体作业 |
 | POST `/api/v1/jobs/{id}/cancel` | expected_version；202，独立取消回执 |
 | POST `/api/v1/operations/{id}/reconcile` | expected_version、action (`verify`/`confirm_applied`/`confirm_not_applied`)；200，独立幂等核对回执；需要未知状态的作业和回执 |
 
-创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、cron、enabled、pinned；引用必须存在。Cron 保存与计划应用分离，回执中的 `scheduler_apply` 为 `not_available/scheduler_pending`。运行时启动时及每分钟从任务表构建候选计划；失败时保留上一有效计划并报告诊断。手动重载需提交当前计划修订号，配置未变化时不会增加修订号。调度层目前只计算并报告计划，不会触发 Cron 或执行脚本。
+创建/更新支持 remark、config_path（相对路径）、collection_id、proxy_id、env、notify、random_delay、retry、cron、enabled、pinned；引用必须存在。Cron 保存与计划应用分离，当前服务回执中的 `scheduler_apply` 为 `pending/scheduler_pending`；历史 `not_available` 回执保持不变，不能当成当前计划状态。任务提交后异步请求重载，失败和原请求重放不重载；运行时启动时及每分钟还会构建候选计划。无效候选保留上一有效计划并报告诊断；每次触发前核对当前任务 revision、enabled 和 Cron，旧配置不能启动新任务。手动重载需提交当前计划修订号，配置未变化时不会增加修订号；修订是本次运行时状态，不跨重启持久化。
+
+Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条件取交集。读取已存 `timezone_offset_hours`（默认8，范围-23..23）和 `panel_time_offset_seconds`（默认0）换算面板虚拟时间；设置写入与调度预览 API 尚未提供。相同表达式重载保留下次触发时间、刷新任务修订，不因频繁刷新推迟执行。每个到期时间只消费一次；迟到超过1秒跳过并推进下次时间，不补跑积压或停机期间的任务。忙碌、队列满或不支持的代理/通知策略会跳过该次触发，不重试触发本身。已认领的 Cron Run 可按自身策略失败重试，不取消已有待重试任务。
+
+`dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
 
 ### 手动执行 API
 
@@ -213,6 +217,8 @@ SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录�
 | GET `/api/v1/runs/{id}` | 原执行快照、状态、真实退出码、时间、日志 ID 和占位释放标志 |
 | POST `/api/v1/runs/{id}/stop` | `{}`；202，持久化停止意图和当前 Run 快照 |
 | GET `/api/v1/logs/{id}/download` | 认证主体所属执行的纯文本附件，支持 HTTP Range；不接收文件路径 |
+
+Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时间的执行入口。原执行 `source=cron`、Operation 为 `tasks.cron`；不可变的 `scheduled_at` 保存 UTC 计划时间，`scheduled_virtual_at` 保存原面板时区/偏移下的时间。schema16 将 `(task_id, scheduled_at)` 永久绑定原 Run；同一触发在修改、删除、重启后仍只读取原记录，不产生第二次执行。绑定、Run、日志记录与原 Operation 同事务提交，失败整体回滚；手动/重试及历史 Run 的两项时间为 null。Cron 的重试只通过 `retry_of` 关联原执行，不复制计划身份。当前 Run 为25字段，原 Operation 的17/19/20/23字段历史结果保持不变；机器可读契约见 [执行 OpenAPI 3.1](runs-openapi.json)。
 
 同键同意图只返回原 Run，不启动第二次进程或重抽延迟；不同 revision 冲突。任务修改或删除不改写执行名称/命令快照。单任务未释放占位（含等待中的 Run）返回409 `resource_busy`，下述新手动请求取消旧待执行重试除外。默认全局最多4个执行占位，包含 `starting/delaying/running/unknown`，不含 `queued/retry_wait`；满额时进入先进先出的等待队列，默认最多100条，队列满返回429 `queue_full` 和 `Retry-After: 5`，不留下已接受的操作或 Run。202 的 `data.run.status` 可为 `starting`、`delaying` 或 `queued`，均只表示认领已提交。排队期间不启动执行 worker、不创建日志文件或进程，保留认领时的命令和环境快照；前一 Run 资源释放且终态与原 Operation 共同提交后才出队。终态、延迟转入准备、重试认领或出队事务失败会停止派发和新认领。
 

@@ -17,11 +17,11 @@ import (
 
 func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string) (Run, error) {
 	var run Run
-	var task, log, start, end, retryOf, retryRun sql.NullString
+	var task, log, start, end, retryOf, retryRun, scheduled, virtual sql.NullString
 	var duration sql.NullFloat64
 	var code, timeout, delay, interval sql.NullInt64
 	var created string
-	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,timeout_seconds,delay_seconds,retry_interval_seconds,retry_of,retry_run_id,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,stop_reason,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
+	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,timeout_seconds,delay_seconds,retry_interval_seconds,retry_of,retry_run_id,scheduled_at,scheduled_virtual_at,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,stop_reason,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &scheduled, &virtual, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, operations.ErrNotFound
 	}
@@ -57,6 +57,18 @@ func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string)
 	}
 	if retryRun.Valid {
 		run.RetryRunID = &retryRun.String
+	}
+	for _, item := range []struct {
+		raw sql.NullString
+		dst **time.Time
+	}{{scheduled, &run.ScheduledAt}, {virtual, &run.ScheduledVirtualAt}} {
+		if item.raw.Valid {
+			value, err := time.Parse(time.RFC3339Nano, item.raw.String)
+			if err != nil {
+				return Run{}, operations.ErrCorrupt
+			}
+			*item.dst = &value
+		}
 	}
 	if start.Valid {
 		value, err := time.Parse(time.RFC3339Nano, start.String)

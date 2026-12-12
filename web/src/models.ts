@@ -281,7 +281,7 @@ export function taskWriteFromReceipt(value: unknown, status: number, reference: 
   if (value.request_id !== reference.request_id || value.kind !== kind || value.resource_type !== 'task' || value.state !== 'succeeded') return null
   if (!isObject(value.result) || !allowedKeys(value.result, ['task', 'saved', 'scheduler_apply']) || value.result.saved !== true || !isTask(value.result.task)) return null
   const apply = value.result.scheduler_apply
-  if (!isObject(apply) || !allowedKeys(apply, ['state', 'code']) || apply.state !== 'not_available' || apply.code !== 'scheduler_pending') return null
+  if (!isObject(apply) || !allowedKeys(apply, ['state', 'code']) || !['not_available', 'pending'].includes(apply.state as string) || apply.code !== 'scheduler_pending') return null
   if (value.resource_id !== value.result.task.id) return null
   return { request_id: value.request_id, receipt: value, task: value.result.task, scheduler_pending: true }
 }
