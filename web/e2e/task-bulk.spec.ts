@@ -81,6 +81,32 @@ test('previews, confirms and reads every result from a real bulk task job', asyn
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`task-bulk-results-${width}.png`), fullPage: true })
   }
+  await page.getByRole('button', { name: '刷新任务列表', exact: true }).click()
+  await page.getByRole('button', { name: `更多任务操作 ${names[0]}`, exact: true }).click()
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.screenshot({ path: test.info().outputPath('task-single-menu-360.png'), fullPage: true })
+  await page.getByRole('button', { name: '启用', exact: true }).click()
+  const singleControls = page.getByRole('region', { name: '批量任务管理' })
+  await expect(singleControls.getByRole('combobox', { name: '批量操作' })).toHaveValue('enable')
+  await expect(singleControls.getByText('启用预览', { exact: true })).toBeVisible()
+  await expect(singleControls.getByText('提交 1 项，可应用 1 项，不可应用 0 项', { exact: true })).toBeVisible()
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath(`task-single-preview-${width}.png`), fullPage: true })
+  }
+  await page.setViewportSize({ width: 360, height: 900 })
+  let singleWrites = 0
+  page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks/bulk') singleWrites++ })
+  await singleControls.getByRole('button', { name: '确认启用 1 项', exact: true }).click()
+  const singleSubmission = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/tasks/bulk')
+  await page.getByRole('alertdialog').getByRole('button', { name: '确认启用', exact: true }).click()
+  expect((await singleSubmission).status()).toBe(202)
+  await expect(singleControls.getByText('逐项结果', { exact: true })).toBeVisible({ timeout: 30000 })
+  expect(singleWrites).toBe(1)
+  const stored = await page.request.get(`/api/v1/tasks/${ids[0]}`)
+  expect(stored.status()).toBe(200)
+  expect((await stored.json()).data.enabled).toBe(true)
 })
 
 test('preserves stale-revision failures alongside the successful item receipt', async ({ page }) => {

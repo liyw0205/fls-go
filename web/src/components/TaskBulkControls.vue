@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { RefreshCw, Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -10,10 +10,10 @@ import { useSessionStore } from '../session'
 import { isTaskBulkAction, previewTaskBulk, submitTaskBulk, taskBulkActions, type TaskBulkAction, type TaskBulkPreview, type TaskBulkSubmission } from '../task-bulk'
 
 const props = defineProps<{ tasks: Task[] }>()
+const action = defineModel<TaskBulkAction>('action', { required: true })
 const emit = defineEmits<{ completed: [] }>()
 const session = useSessionStore()
 const router = useRouter()
-const action = ref<TaskBulkAction>('disable')
 const preview = ref<TaskBulkPreview | null>(null)
 const previewAction = ref<TaskBulkAction | null>(null)
 const now = ref(Date.now())
@@ -148,6 +148,11 @@ async function makePreview() {
   }
 }
 
+async function previewSelected() {
+  await nextTick()
+  await makePreview()
+}
+
 async function confirmBulk() {
   const value = preview.value
   const requestedAction = previewAction.value
@@ -205,6 +210,7 @@ watch(() => props.tasks.map(task => `${task.id}:${task.revision}`).join(','), ()
   closeConfirmation()
   error.value = ''
 })
+watch(action, changeAction, { flush: 'sync' })
 watch([() => session.instanceId, () => session.session], () => {
   stop()
   writeGeneration++
@@ -238,12 +244,14 @@ onBeforeUnmount(() => {
   if (expiryTimer !== null) clearInterval(expiryTimer)
   closeConfirmation()
 })
+
+defineExpose({ previewSelected })
 </script>
 
 <template>
   <section class="task-bulk" aria-label="批量任务管理">
     <div class="task-bulk-toolbar">
-      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="blocked || writing" @change="changeAction"><option v-for="item in taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
+      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="blocked || writing"><option v-for="item in taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
       <button type="button" class="button-sm" :disabled="blocked || loading || writing" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? '正在预览' : '预览' }}</button>
       <span class="body-6">已选 {{ tasks.length }} 项</span>
     </div>

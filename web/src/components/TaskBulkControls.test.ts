@@ -24,7 +24,7 @@ function preview(expiresAt = '2099-01-01T00:00:00Z') {
   }
 }
 
-async function mount() {
+async function mount(action: 'disable' | 'enable' = 'disable') {
   const pinia = createPinia()
   const session = useSessionStore(pinia)
   session.initialized = true
@@ -41,7 +41,7 @@ async function mount() {
   const root = document.createElement('div')
   root.id = 'app'
   document.body.append(root)
-  const app = createApp(TaskBulkControls, { tasks: [task] })
+  const app = createApp(TaskBulkControls, { tasks: [task], action })
   app.use(pinia).use(router).mount(root)
   apps.push(app)
   return { app, root, session }
@@ -60,6 +60,22 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('uses the row-selected action and invalidates its preview when the action changes', async () => {
+  const fetcher = vi.fn().mockResolvedValue(ok(preview()))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount('enable')
+  clickText(view.root, '预览')
+  await vi.waitFor(() => expect(view.root.textContent).toContain('启用预览'))
+  expect(JSON.parse((previewCalls(fetcher)[0]![1] as RequestInit).body as string).options.action).toBe('enable')
+  const select = view.root.querySelector('select')!
+  select.value = 'delete'
+  select.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  expect(view.root.textContent).not.toContain('启用预览')
+  expect(view.root.querySelector('.task-bulk-preview')).toBeNull()
+  expect(bulkCalls(fetcher)).toHaveLength(0)
 })
 
 it('does not send a business write when its recovery reference cannot be saved', async () => {

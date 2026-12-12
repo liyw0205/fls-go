@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Pin, Plus, RefreshCw } from '@lucide/vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ChevronLeft, ChevronRight, MoreHorizontal, Pencil, Pin, Plus, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
 import { ApiError } from '../api'
 import { listTasks, type Operation, type TaskPage, type TaskQuery } from '../models'
+import type { TaskBulkAction } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import {
   isTaskRunReference, listOccupiedRuns, parseTaskRunTarget, readRunChain, reconcileReference, taskRunTarget,
@@ -56,6 +57,9 @@ function queryFromRoute(): TaskQuery {
 }
 const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
 const selectedTaskIDs = ref(new Set<string>())
+const bulkAction = ref<TaskBulkAction>('disable')
+const bulkControls = ref<InstanceType<typeof TaskBulkControls> | null>(null)
+const openTaskMenu = ref<string | null>(null)
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
 const selectedTasks = computed(() => (result.value?.items ?? []).filter(task => selectedTaskIDs.value.has(task.id)))
 const empty = computed(() => !loading.value && !error.value && result.value !== null && result.value.items.length === 0)
@@ -499,13 +503,25 @@ function toggleTask(task: TaskPage['items'][number], checked: boolean) {
   selectedTaskIDs.value = next
 }
 
+async function prepareSingleAction(task: TaskPage['items'][number], selectedAction: TaskBulkAction, event: Event) {
+  event.stopPropagation()
+  openTaskMenu.value = null
+  selectedTaskIDs.value = new Set([task.id])
+  bulkAction.value = selectedAction
+  await nextTick()
+  bulkControls.value?.$el.scrollIntoView({ block: 'nearest' })
+  await bulkControls.value?.previewSelected()
+}
+
 watch(() => route.fullPath, () => {
+  openTaskMenu.value = null
   selectedTaskIDs.value = new Set()
   query.value = queryFromRoute()
   void refresh()
 }, { immediate: true })
 watch([() => session.instanceId, () => session.session], () => {
   stop()
+  openTaskMenu.value = null
   selectedTaskIDs.value = new Set()
   result.value = null
   request.value = null
@@ -549,7 +565,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
-    <TaskBulkControls v-if="selectedTasks.length" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
+    <TaskBulkControls v-if="selectedTasks.length" ref="bulkControls" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
     <p v-if="loading" class="loading-state body-6" role="status">正在读取任务</p>
     <div v-else-if="error" class="read-error" role="alert">
       <p class="error body-6">{{ error }}</p>
@@ -606,6 +622,17 @@ defineExpose({ refresh })
               @pending="runPending"
             />
             <RouterLink :to="`/tasks/${task.id}/edit`" class="edit-link button-sm" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="18" aria-hidden="true" />编辑</RouterLink>
+            <div class="task-menu" @keydown.esc.stop.prevent="openTaskMenu = null">
+              <button class="icon-button" type="button" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多任务操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="20" aria-hidden="true" /></button>
+              <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items" role="group" :aria-label="`${task.name}操作`">
+                <button v-if="task.enabled" type="button" @click="prepareSingleAction(task, 'disable', $event)">停用</button>
+                <button v-else type="button" @click="prepareSingleAction(task, 'enable', $event)">启用</button>
+                <button v-if="task.pinned" type="button" @click="prepareSingleAction(task, 'unpin', $event)">取消置顶</button>
+                <button v-else type="button" @click="prepareSingleAction(task, 'pin', $event)">置顶</button>
+                <button type="button" @click="prepareSingleAction(task, 'copy', $event)">复制</button>
+                <button class="danger" type="button" @click="prepareSingleAction(task, 'delete', $event)">删除</button>
+              </div>
+            </div>
           </div>
         </li>
       </ul>
@@ -637,6 +664,11 @@ defineExpose({ refresh })
 .task-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 20px 0; border-bottom: 1px solid #dfe2e7; }
 .task-main { min-width: 0; display: grid; gap: 8px; }
 .task-actions { display: grid; justify-items: end; gap: 12px; min-width: 0; }
+.task-menu > button { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
+.task-menu-items { display: grid; width: 144px; margin-top: 4px; padding: 4px; border: 1px solid #cfd2d8; border-radius: 4px; background: #fff; }
+.task-menu-items button { min-height: 40px; border: 0; padding: 8px 10px; background: transparent; color: #202124; text-align: left; cursor: pointer; }
+.task-menu-items button:hover { background: #ecedf0; }
+.task-menu-items button.danger { color: #a0263b; }
 .run-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid #e6c3c9; border-radius: 4px; background: #fff7f8; color: #9d2938; overflow-wrap: anywhere; }
 .run-notice a { color: #9d2938; }
 .task-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }

@@ -10,7 +10,7 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 - Username/password setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
 - Optional first-login notification and bot steps can be skipped; ordinary notification channels and bot configuration are not available yet.
 - Task search, filtering, pagination, creation and editing, with non-sensitive drafts and explicit revision-conflict recovery.
-- Current-page task selection and bulk enable/disable, pin/unpin, copy and delete, with preview confirmation and per-item receipts.
+- Task-row action menus and current-page selection for enable/disable, pin/unpin, copy and delete, with preview confirmation and per-item receipts.
 - Task execution and stop controls, Run status and exit codes, log downloads, and original-request recovery after refresh.
 - Run-history search, status/source filters, pagination, per-Run details, and complete same-filter CSV downloads.
 - Original operation receipts, linked job progress, cancellation, and unknown bulk-job reconciliation.
