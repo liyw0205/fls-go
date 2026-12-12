@@ -69,7 +69,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
 	status := schemas["Run"].(map[string]any)["properties"].(map[string]any)["status"].(map[string]any)["enum"].([]any)
-	wantStatus := []string{"queued", "starting", "running", "success", "failed", "timeout", "stopped", "start_failed", "unknown"}
+	wantStatus := []string{"queued", "delaying", "starting", "running", "success", "failed", "timeout", "stopped", "start_failed", "unknown"}
 	if len(status) != len(wantStatus) {
 		t.Fatal("run status contract drift")
 	}
@@ -117,8 +117,8 @@ func TestRunOpenAPIContract(t *testing.T) {
 	}
 	historical := schemas["HistoricalRunResult"].(map[string]any)["properties"].(map[string]any)["run"].(map[string]any)
 	historicalFields := historical["properties"].(map[string]any)
-	if len(historicalFields) != 17 || len(historical["required"].([]any)) != 17 || historicalFields["timeout_seconds"] != nil || historicalFields["stop_reason"] != nil {
-		t.Fatal("historical run result must preserve its pre-timeout shape")
+	if len(historicalFields) != 19 || len(historical["required"].([]any)) != 17 || historicalFields["timeout_seconds"] == nil || historicalFields["stop_reason"] == nil || historicalFields["delay_seconds"] != nil {
+		t.Fatal("historical run result must preserve pre-timeout/pre-delay shapes")
 	}
 	operationProperties := schemas["Operation"].(map[string]any)["properties"].(map[string]any)
 	resultSchema := operationProperties["result"].(map[string]any)

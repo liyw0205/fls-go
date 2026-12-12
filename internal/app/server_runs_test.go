@@ -33,6 +33,19 @@ func TestServerRunHTTPTimeoutAndRestart(t *testing.T) {
 
 func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus string, timeout int64) {
 	t.Helper()
+	serverRunHTTPPoliciesAndRestart(t, command, expectedStatus, timeout, 0, "")
+}
+
+func TestServerRunHTTPDelayDisableAndRestart(t *testing.T) {
+	serverRunHTTPPoliciesAndRestart(t, "echo production-fixture", "stopped", 1800, 120, "disable")
+}
+
+func TestServerRunHTTPDelayStopAndRestart(t *testing.T) {
+	serverRunHTTPPoliciesAndRestart(t, "echo production-fixture", "stopped", 1800, 120, "stop")
+}
+
+func serverRunHTTPPoliciesAndRestart(t *testing.T, command, expectedStatus string, timeout int64, delay int, action string) {
+	t.Helper()
 	dir := t.TempDir()
 	if timeout != 1800 {
 		database, err := store.Open(context.Background(), dir)
@@ -130,7 +143,7 @@ func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus stri
 	}
 	request("POST", "/api/v1/auth/setup", `{"username":"admin","password":"12345678"}`, 0, 201)
 	login()
-	body, err := json.Marshal(map[string]string{"name": "Production run", "command": command})
+	body, err := json.Marshal(map[string]any{"name": "Production run", "command": command, "random_delay": tasks.Delay{Mode: "custom", Seconds: delay}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +166,17 @@ func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus stri
 	if err := json.Unmarshal(data, &submitted); err != nil || submitted.Data.Operation.State != "accepted" || submitted.Data.Run.ID == "" {
 		t.Fatal("missing execution claim", err)
 	}
+	if action != "" {
+		if submitted.Data.Run.Status != "delaying" || submitted.Data.Run.DelaySeconds == nil || *submitted.Data.Run.DelaySeconds < 1 || submitted.Data.Run.StartedAt != nil || submitted.Data.Run.ReturnCode != nil {
+			t.Fatal("missing real pending delay snapshot", submitted.Data)
+		}
+		request("GET", "/api/v1/logs/"+*submitted.Data.Run.LogID+"/download", "", 0, 409)
+		if action == "disable" {
+			request("POST", "/api/v1/tasks/"+created.Data.Result.Task.ID+"/enabled", `{"revision":1,"enabled":false}`, 3, 200)
+		} else {
+			request("POST", "/api/v1/runs/"+submitted.Data.Run.ID+"/stop", `{}`, 3, 202)
+		}
+	}
 	var run runner.Run
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -172,14 +196,25 @@ func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus stri
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if run.Status != expectedStatus || run.ReturnCode == nil || *run.ReturnCode != 0 || run.LogID == nil || run.TimeoutSeconds == nil || *run.TimeoutSeconds != timeout {
+	if run.Status != expectedStatus || run.LogID == nil || run.TimeoutSeconds == nil || *run.TimeoutSeconds != timeout || run.DelaySeconds == nil {
 		t.Fatal("missing real terminal evidence", run)
+	}
+	if expectedStatus == "stopped" {
+		if run.ReturnCode != nil || run.StartedAt != nil || !run.StopRequested || run.StopReason != "stop_requested" {
+			t.Fatal("delayed stop invented execution evidence", run)
+		}
+	} else if run.ReturnCode == nil || *run.ReturnCode != 0 {
+		t.Fatal("missing real process exit code", run)
 	}
 	if expectedStatus == "timeout" && (!run.StopRequested || run.StopReason != "task_timeout" || run.Message != "task_timeout") {
 		t.Fatal("production timeout evidence missing", run)
 	}
-	data = request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, 200)
-	if !strings.Contains(string(data), "production-fixture") {
+	logStatus := 200
+	if expectedStatus == "stopped" {
+		logStatus = 409
+	}
+	data = request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, logStatus)
+	if logStatus == 200 && !strings.Contains(string(data), "production-fixture") {
 		t.Fatal("production log did not contain stdout", string(data))
 	}
 	data = request("GET", "/api/v1/operations/"+submitted.Data.Operation.ID, "", 0, 200)
@@ -189,6 +224,9 @@ func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus stri
 	expectedState := "succeeded"
 	if expectedStatus == "timeout" {
 		expectedState = "failed"
+	}
+	if expectedStatus == "stopped" {
+		expectedState = "cancelled"
 	}
 	if err := json.Unmarshal(data, &receipt); err != nil || receipt.Data.State != expectedState {
 		t.Fatal("run and receipt did not commit together", err, string(data))
@@ -208,5 +246,5 @@ func serverRunHTTPExecutionAndRestart(t *testing.T, command, expectedStatus stri
 	if err := json.Unmarshal(data, &replay); err != nil || replay.Data.Run.ID != run.ID || replay.Data.Run.Status != expectedStatus || replay.Data.Operation.ID != submitted.Data.Operation.ID || replay.Data.Run.TimeoutSeconds == nil || *replay.Data.Run.TimeoutSeconds != timeout {
 		t.Fatal("restart replayed a completed execution", err, string(data))
 	}
-	request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, 200)
+	request("GET", "/api/v1/logs/"+*run.LogID+"/download", "", 0, logStatus)
 }

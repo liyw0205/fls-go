@@ -15,6 +15,17 @@ import (
 func (s *Service) execute(active *activeRun) {
 	defer s.wg.Done()
 	defer close(active.workerDone)
+	proceed, err := s.waitDelay(active)
+	if err != nil {
+		s.mu.Lock()
+		active.released = true
+		s.mu.Unlock()
+		s.persistFault(active, err)
+		return
+	}
+	if !proceed {
+		return
+	}
 	file, err := s.logs.OpenFile(active.logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		s.failBeforeStart(active, nil, "log_create_failed")
@@ -57,6 +68,9 @@ func (s *Service) execute(active *activeRun) {
 		code := "cancelled_before_start"
 		if active.stopRequested {
 			code = "stop_requested_before_start"
+		}
+		if active.cancelCode != "" {
+			code = active.cancelCode
 		}
 		s.mu.Unlock()
 		s.failBeforeStart(active, file, code)
@@ -278,6 +292,7 @@ func (s *Service) Close(ctx context.Context) error {
 	var stopErr error
 	for _, active := range s.active {
 		active.stopRequested = true
+		s.cancelDelay(active)
 		if active.stopReason == "" {
 			active.stopReason = "service_shutdown"
 		}

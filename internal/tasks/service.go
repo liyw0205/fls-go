@@ -21,7 +21,16 @@ import (
 type Service struct {
 	database *store.Store
 	ops      *operations.Service
+	runner   RunCoordinator
 }
+
+// The coordinator serializes task writes with process admission. Cancellation
+// participates in the task transaction; in-memory changes follow its commit.
+type RunCoordinator interface {
+	WithTaskChange(func(func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error)) (operations.Receipt, error)
+}
+
+func (s *Service) SetRunCoordinator(coordinator RunCoordinator) { s.runner = coordinator }
 
 func New(database *store.Store, receipts *operations.Service) *Service {
 	return &Service{database: database, ops: receipts}
@@ -337,7 +346,7 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	})
 }
 
-func (s *Service) existing(ctx context.Context, request operations.Request, kind, id string, revision int64, options any, apply func(context.Context, *sql.Tx, Task) (operations.Change, error)) (operations.Receipt, error) {
+func (s *Service) existing(ctx context.Context, request operations.Request, kind, id string, revision int64, options any, cancelReason string, apply func(context.Context, *sql.Tx, Task) (operations.Change, error)) (operations.Receipt, error) {
 	if !validID(id) || revision < 1 {
 		return operations.Receipt{}, ErrInvalid
 	}
@@ -346,13 +355,24 @@ func (s *Service) existing(ctx context.Context, request operations.Request, kind
 		return operations.Receipt{}, ErrInvalid
 	}
 	request.Intent = intent
-	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
-		task, err := s.loadVersion(ctx, tx, id, revision)
-		if err != nil {
-			return operations.Change{}, err
-		}
-		return apply(ctx, tx, task)
-	})
+	execute := func(cancel func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error) {
+		return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+			task, err := s.loadVersion(ctx, tx, id, revision)
+			if err != nil {
+				return operations.Change{}, err
+			}
+			if cancel != nil && cancelReason != "" {
+				if err := cancel(ctx, tx, id, cancelReason); err != nil {
+					return operations.Change{}, err
+				}
+			}
+			return apply(ctx, tx, task)
+		})
+	}
+	if s.runner != nil {
+		return s.runner.WithTaskChange(execute)
+	}
+	return execute(nil)
 }
 
 func (s *Service) Update(ctx context.Context, request operations.Request, id string, revision int64, input Input) (operations.Receipt, error) {
@@ -360,7 +380,11 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 	if err != nil {
 		return operations.Receipt{}, err
 	}
-	return s.existing(ctx, request, "tasks.update", id, revision, input, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
+	reason := ""
+	if input.Enabled != nil && !*input.Enabled {
+		reason = "task_disabled_before_start"
+	}
+	return s.existing(ctx, request, "tasks.update", id, revision, input, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
 		if current.Cron != "" && !current.Enabled && input.Enabled != nil && *input.Enabled {
 			return operations.Change{}, ErrUnsupported
 		}
@@ -388,7 +412,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 }
 
 func (s *Service) Delete(ctx context.Context, request operations.Request, id string, revision int64) (operations.Receipt, error) {
-	return s.existing(ctx, request, "tasks.delete", id, revision, map[string]any{}, func(ctx context.Context, tx *sql.Tx, task Task) (operations.Change, error) {
+	return s.existing(ctx, request, "tasks.delete", id, revision, map[string]any{}, "task_deleted_before_start", func(ctx context.Context, tx *sql.Tx, task Task) (operations.Change, error) {
 		if err := s.deletable(ctx, tx, id); err != nil {
 			return operations.Change{}, err
 		}
@@ -404,7 +428,7 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 	if !text(name, 200, true) {
 		return operations.Receipt{}, ErrInvalid
 	}
-	return s.existing(ctx, request, "tasks.copy", id, revision, map[string]string{"source_id": id, "name": name}, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
+	return s.existing(ctx, request, "tasks.copy", id, revision, map[string]string{"source_id": id, "name": name}, "", func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
 		next, err := newID()
 		if err != nil {
 			return operations.Change{}, err
@@ -454,7 +478,11 @@ func (s *Service) Flag(ctx context.Context, request operations.Request, id strin
 	if kind != "enabled" && kind != "pinned" {
 		return operations.Receipt{}, ErrUnsupported
 	}
-	return s.existing(ctx, request, "tasks."+kind, id, revision, map[string]bool{kind: value}, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
+	reason := ""
+	if kind == "enabled" && !value {
+		reason = "task_disabled_before_start"
+	}
+	return s.existing(ctx, request, "tasks."+kind, id, revision, map[string]bool{kind: value}, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
 		if kind == "enabled" && value && !current.Enabled && current.Cron != "" {
 			return operations.Change{}, ErrUnsupported
 		}

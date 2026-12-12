@@ -55,7 +55,9 @@ func serviceFixtureLimits(t *testing.T, max, queued int) (*Service, *store.Store
 		}
 		s.Wait()
 	})
-	return s, db, tasks.New(db, ops), root
+	taskService := tasks.New(db, ops)
+	taskService.SetRunCoordinator(s)
+	return s, db, taskService, root
 }
 
 func runRequest(n int) operations.Request {

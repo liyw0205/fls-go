@@ -28,6 +28,7 @@ type Run struct {
 	RetryAttempt    int        `json:"retry_attempt"`
 	MaxRetries      int        `json:"max_retries"`
 	TimeoutSeconds  *int64     `json:"timeout_seconds"`
+	DelaySeconds    *int       `json:"delay_seconds"`
 	StartedAt       *time.Time `json:"start_at"`
 	EndedAt         *time.Time `json:"end_at"`
 	DurationSeconds *float64   `json:"duration_seconds"`

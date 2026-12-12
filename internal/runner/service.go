@@ -34,6 +34,7 @@ type Service struct {
 	fault            error
 	persistentFault  error
 	releaseFaults    map[string]bool
+	pickDelay        func(int) (int, error)
 	wg               sync.WaitGroup
 	done             chan struct{}
 }
@@ -50,6 +51,9 @@ type activeRun struct {
 	queued                          bool
 	workerDone                      chan struct{}
 	recovering                      bool
+	cancel                          chan struct{}
+	cancelCode                      string
+	preparing, externallyCompleted  bool
 }
 
 func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
@@ -96,7 +100,7 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		logs.Close()
 		return nil, err
 	}
-	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), done: make(chan struct{})}, nil
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, done: make(chan struct{})}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -214,15 +218,14 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	}
 	var policies struct {
 		notify struct{ Mode string }
-		delay  struct{ Mode string }
 		retry  struct{ Attempts int }
 	}
-	if json.Unmarshal([]byte(notify), &policies.notify) != nil || json.Unmarshal([]byte(delay), &policies.delay) != nil || json.Unmarshal([]byte(retry), &policies.retry) != nil {
+	if json.Unmarshal([]byte(notify), &policies.notify) != nil || json.Unmarshal([]byte(retry), &policies.retry) != nil {
 		return Submission{}, operations.ErrCorrupt
 	}
 	// Until their own migration stages are implemented, do not silently run
-	// with a different proxy, notification, delay or retry policy.
-	if proxy.Valid || policies.notify.Mode != "none" || policies.delay.Mode != "none" || policies.retry.Attempts != 0 {
+	// with a different proxy, notification or retry policy.
+	if proxy.Valid || policies.notify.Mode != "none" || policies.retry.Attempts != 0 {
 		return Submission{}, ErrUnsupported
 	}
 	var busy bool
@@ -244,6 +247,10 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if err != nil {
 		return Submission{}, err
 	}
+	delaySeconds, err := s.delayPolicy(ctx, tx, delay)
+	if err != nil {
+		return Submission{}, err
+	}
 	env, err := s.environment(ctx, tx, taskID)
 	if err != nil {
 		return Submission{}, err
@@ -257,7 +264,10 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, err
 	}
 	now := time.Now().UTC()
-	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", TimeoutSeconds: &timeout, LogID: &logID, CreatedAt: now}
+	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", TimeoutSeconds: &timeout, DelaySeconds: &delaySeconds, LogID: &logID, CreatedAt: now}
+	if delaySeconds > 0 {
+		run.Status = "delaying"
+	}
 	if queued {
 		run.Status = "queued"
 	}
@@ -265,7 +275,7 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	if _, err = tx.ExecContext(ctx, "INSERT INTO logs(id,relative_path,source,resource_type,resource_id,created_at,updated_at) VALUES(?,?,'task','run',?,?,?)", logID, logPath, id, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,timeout_seconds,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?,?)", id, taskID, name, raw, run.Status, timeout, logID, now.Format(time.RFC3339Nano)); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,timeout_seconds,delay_seconds,log_id,created_at) VALUES(?,?,?,?,'manual',?,?,?,?,?)", id, taskID, name, raw, run.Status, timeout, delaySeconds, logID, now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
@@ -283,7 +293,9 @@ func (s *Service) Submit(ctx context.Context, request operations.Request, taskID
 	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
 	timeoutSnapshot := timeout
 	snapshot.TimeoutSeconds = &timeoutSnapshot
-	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{})}
+	delaySnapshot := delaySeconds
+	snapshot.DelaySeconds = &delaySnapshot
+	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{}), cancel: make(chan struct{})}
 	s.active[id] = active
 	s.wg.Add(1)
 	if queued {
@@ -363,6 +375,7 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		return StopSubmission{}, err
 	}
 	active.stopRequested = true
+	s.cancelDelay(active)
 	if active.stopReason == "" {
 		active.stopReason = current.StopReason
 	}

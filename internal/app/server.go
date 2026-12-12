@@ -99,6 +99,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := runnerService.Start(ctx); err != nil {
 		return err
 	}
+	taskService.SetRunCoordinator(runnerService)
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

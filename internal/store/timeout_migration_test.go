@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fls-go/internal/schema"
 )
 
 func TestSchemaThirteenPreservesEvidenceWithoutInventingTimeoutSnapshots(t *testing.T) {
@@ -70,7 +72,7 @@ func TestSchemaThirteenPreservesEvidenceWithoutInventingTimeoutSnapshots(t *test
 		t.Fatal("timeout migration did not retain a checkpoint", entries, err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 12 || checkpoint.ToSchema != 13 {
+	if err != nil || checkpoint.FromSchema != 12 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("timeout migration checkpoint was not verified", checkpoint, err)
 	}
 }

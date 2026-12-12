@@ -51,7 +51,8 @@ func (s *Service) dispatchQueued() error {
 		return nil
 	}
 	for _, active := range s.queue[:count] {
-		updated, err := tx.ExecContext(ctx, "UPDATE runs SET status='starting' WHERE id=? AND status='queued' AND stop_requested=0 AND slot_released=0", active.run.ID)
+		status := initialStatus(active.run.DelaySeconds)
+		updated, err := tx.ExecContext(ctx, "UPDATE runs SET status=? WHERE id=? AND status='queued' AND stop_requested=0 AND slot_released=0", status, active.run.ID)
 		if err != nil {
 			return err
 		}
@@ -59,7 +60,7 @@ func (s *Service) dispatchQueued() error {
 			return operations.ErrCorrupt
 		}
 		run := active.run
-		run.Status = "starting"
+		run.Status = status
 		receipt, err := s.ops.GetTx(ctx, tx, active.principal, active.operationID)
 		if err != nil {
 			return err
@@ -74,7 +75,7 @@ func (s *Service) dispatchQueued() error {
 	for i := 0; i < count; i++ {
 		active := s.queue[0]
 		s.removeQueued(active)
-		active.run.Status = "starting"
+		active.run.Status = initialStatus(active.run.DelaySeconds)
 		go s.execute(active)
 	}
 	return nil

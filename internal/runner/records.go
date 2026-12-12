@@ -19,9 +19,9 @@ func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string)
 	var run Run
 	var task, log, start, end sql.NullString
 	var duration sql.NullFloat64
-	var code, timeout sql.NullInt64
+	var code, timeout, delay sql.NullInt64
 	var created string
-	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,timeout_seconds,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,stop_reason,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
+	err := tx.QueryRowContext(ctx, `SELECT r.id,task_id,task_name,command,source,status,retry_attempt,max_retries,timeout_seconds,delay_seconds,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,stop_reason,slot_released,created_at FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?`, principal, id).Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, operations.ErrNotFound
 	}
@@ -43,6 +43,10 @@ func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string)
 	}
 	if timeout.Valid {
 		run.TimeoutSeconds = &timeout.Int64
+	}
+	if delay.Valid {
+		value := int(delay.Int64)
+		run.DelaySeconds = &value
 	}
 	if start.Valid {
 		value, err := time.Parse(time.RFC3339Nano, start.String)

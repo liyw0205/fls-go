@@ -76,6 +76,21 @@ func (s *Service) deletable(ctx context.Context, tx *sql.Tx, id string) error {
 	return nil
 }
 
+func (s *Service) previewDeletable(ctx context.Context, tx *sql.Tx, id string) error {
+	if s.runner == nil {
+		return s.deletable(ctx, tx, id)
+	}
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE task_id=? AND slot_released=0 AND
+        (status NOT IN ('queued','delaying') OR NOT EXISTS(SELECT 1 FROM run_submissions WHERE run_id=runs.id)))`, id).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return ErrBusy
+	}
+	return nil
+}
+
 func previewInputEffects(input Input, current *Task, creating bool) map[string]any {
 	enabled, pinned := true, false
 	mode := "set"
@@ -222,7 +237,7 @@ func (s *Service) preview(ctx context.Context, tx *sql.Tx, request operations.Pr
 				return operations.PreviewDetails{}, err
 			}
 		case "tasks.delete":
-			if err := s.deletable(ctx, tx, id); err != nil {
+			if err := s.previewDeletable(ctx, tx, id); err != nil {
 				return operations.PreviewDetails{}, err
 			}
 		case "tasks.copy":
