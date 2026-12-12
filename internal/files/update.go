@@ -1,0 +1,458 @@
+package files
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path"
+	"runtime"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"fls-go/internal/platform"
+)
+
+const updateDirectory = ".fls-write"
+
+const (
+	UpdateApplied    = "applied"
+	UpdateNotApplied = "not_applied"
+)
+
+// The caller persists this record with its original operation before Publish,
+// blocks unresolved paths, and commits the outcome before removing evidence.
+type UpdateRecord struct {
+	Path           string `json:"path"`
+	Temporary      string `json:"temporary"`
+	BeforeVersion  string `json:"before_version"`
+	AfterVersion   string `json:"after_version"`
+	ParentIdentity string `json:"parent_identity"`
+	StageIdentity  string `json:"stage_identity"`
+	BeforeIdentity string `json:"before_identity"`
+	AfterIdentity  string `json:"after_identity"`
+}
+
+type Update struct {
+	mu                         sync.Mutex
+	service                    *Service
+	parent, stage              *os.Root
+	record                     UpdateRecord
+	before                     []identity
+	end                        func()
+	published, cleaned, closed bool
+	closeErr                   error
+}
+
+func (u *Update) Record() UpdateRecord { return u.record }
+
+func (s *Service) beginUpdate(ctx context.Context, name string) (func(), error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return nil, ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.RUnlock()
+		return nil, err
+	}
+	s.updateMu.Lock()
+	if s.updates[name] || len(s.updates) >= MaxUpdates {
+		s.updateMu.Unlock()
+		s.mu.RUnlock()
+		return nil, ErrBusy
+	}
+	s.updates[name] = true
+	s.updateMu.Unlock()
+	return func() {
+		s.updateMu.Lock()
+		delete(s.updates, name)
+		s.updateMu.Unlock()
+		s.mu.RUnlock()
+	}, nil
+}
+
+func textContent(content string) bool {
+	return utf8.ValidString(content) && !strings.ContainsFunc(content, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
+	})
+}
+
+func privateUpdateRoot(parent *os.Root, create bool) (*os.Root, error) {
+	if create {
+		if err := parent.Mkdir(updateDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+	}
+	before, err := parent.Lstat(updateDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 || before.Mode().Perm()&0077 != 0 {
+		return nil, ErrUnsafe
+	}
+	root, err := parent.OpenRoot(updateDirectory)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := root.Stat(".")
+	current, pathErr := parent.Lstat(updateDirectory)
+	if err != nil || pathErr != nil || current.Mode()&os.ModeSymlink != 0 || actual.Mode().Perm()&0077 != 0 || current.Mode().Perm()&0077 != 0 || !os.SameFile(before, actual) || !os.SameFile(actual, current) {
+		root.Close()
+		return nil, errors.Join(ErrUnsafe, err, pathErr)
+	}
+	return root, nil
+}
+
+func rootIdentity(root *os.Root) (string, error) {
+	file, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	return fileIdentity(file, info)
+}
+
+func readPinned(ctx context.Context, root *os.Root, name, logical string) (Snapshot, error) {
+	before, err := root.Lstat(name)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if !before.Mode().IsRegular() {
+		return Snapshot{}, ErrUnsafe
+	}
+	file, err := openRead(root, name)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer file.Close()
+	actual, err := file.Stat()
+	if err != nil || !sameMetadata(before, actual) {
+		return Snapshot{}, errors.Join(ErrStale, err)
+	}
+	result, err := readHandle(ctx, file, actual, logical, MaxContent, nil)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	current, err := root.Lstat(name)
+	if err != nil || !sameMetadata(actual, current) {
+		return Snapshot{}, errors.Join(ErrStale, err)
+	}
+	return result, nil
+}
+
+// PrepareUpdate only writes a hidden private staging file; the original is intact.
+func (s *Service) PrepareUpdate(ctx context.Context, name, content, expectedVersion string) (*Update, error) {
+	if !validPath(name, false) || !validVersion(expectedVersion) || !textContent(content) {
+		return nil, ErrInvalid
+	}
+	if len(content) > MaxContent {
+		return nil, ErrTooLarge
+	}
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		return nil, ErrUnsupported
+	}
+	end, err := s.beginUpdate(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	original, before, err := s.readFile(ctx, name, expectedVersion, MaxContent, nil)
+	if err != nil {
+		end()
+		return nil, err
+	}
+	if !original.Editable || original.mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		end()
+		return nil, ErrUnsafe
+	}
+	parent, err := s.scripts.OpenRoot(path.Dir(name))
+	if err != nil {
+		end()
+		return nil, err
+	}
+	u := &Update{service: s, parent: parent, before: before, end: end}
+	fail := func(err error) (*Update, error) { return nil, errors.Join(err, u.Close()) }
+	parentKey, err := rootIdentity(parent)
+	if err != nil {
+		return fail(err)
+	}
+	actual, err := parent.Stat(".")
+	if err != nil || !os.SameFile(before[len(before)-2].info, actual) {
+		return fail(errors.Join(ErrStale, err))
+	}
+	u.stage, err = privateUpdateRoot(parent, true)
+	if err != nil {
+		return fail(err)
+	}
+	stageKey, err := rootIdentity(u.stage)
+	if err != nil {
+		return fail(err)
+	}
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return fail(err)
+	}
+	temporary := hex.EncodeToString(random[:]) + ".tmp"
+	file, err := u.stage.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return fail(err)
+	}
+	created, err := file.Stat()
+	removeOwn := func() error {
+		current, pathErr := u.stage.Lstat(temporary)
+		if pathErr != nil || created == nil || !current.Mode().IsRegular() || !os.SameFile(created, current) {
+			return errors.Join(ErrUpdateUnknown, pathErr)
+		}
+		return u.stage.Remove(temporary)
+	}
+	if err == nil {
+		_, err = file.WriteString(content)
+	}
+	if err == nil {
+		err = file.Chmod(original.mode.Perm())
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	err = errors.Join(err, file.Close(), ctx.Err())
+	if err != nil {
+		return fail(errors.Join(err, removeOwn()))
+	}
+	next, err := readPinned(ctx, u.stage, temporary, name)
+	if err == nil {
+		err = s.verify(before)
+	}
+	if err == nil {
+		err = errors.Join(platform.SyncDirectory(u.stage), platform.SyncDirectory(parent))
+	}
+	if err != nil {
+		return fail(errors.Join(err, removeOwn()))
+	}
+	u.record = UpdateRecord{Path: name, Temporary: temporary, BeforeVersion: original.Version, AfterVersion: next.Version, ParentIdentity: parentKey, StageIdentity: stageKey, BeforeIdentity: original.identity, AfterIdentity: next.identity}
+	return u, nil
+}
+
+func validUpdate(record UpdateRecord) bool {
+	return validPath(record.Path, false) && strings.HasSuffix(record.Temporary, ".tmp") && validVersion(strings.TrimSuffix(record.Temporary, ".tmp")) && validVersion(record.BeforeVersion) && validVersion(record.AfterVersion) && validVersion(record.ParentIdentity) && validVersion(record.StageIdentity) && validVersion(record.BeforeIdentity) && validVersion(record.AfterIdentity) && record.BeforeIdentity != record.AfterIdentity
+}
+
+func (s *Service) inspectUpdate(ctx context.Context, record UpdateRecord) (string, Snapshot, error) {
+	if !validUpdate(record) {
+		return "", Snapshot{}, ErrInvalid
+	}
+	before, err := s.inspect(record.Path, false)
+	if err != nil {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	parent, err := s.scripts.OpenRoot(path.Dir(record.Path))
+	if err != nil {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	defer parent.Close()
+	parentKey, err := rootIdentity(parent)
+	if err != nil || parentKey != record.ParentIdentity {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	stage, err := privateUpdateRoot(parent, false)
+	if err != nil {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	defer stage.Close()
+	stageKey, err := rootIdentity(stage)
+	if err != nil || stageKey != record.StageIdentity {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	target, err := readPinned(ctx, parent, path.Base(record.Path), record.Path)
+	if err != nil {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	temporary, err := readPinned(ctx, stage, record.Temporary, record.Path)
+	if err == nil {
+		err = s.verify(before)
+	}
+	current, pathErr := parent.Lstat(updateDirectory)
+	pinned, statErr := stage.Stat(".")
+	if err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || current.Mode().Perm()&0077 != 0 {
+		return "", Snapshot{}, errors.Join(ErrUpdateUnknown, err, pathErr, statErr)
+	}
+	if target.identity == record.BeforeIdentity && target.Version == record.BeforeVersion && temporary.identity == record.AfterIdentity && temporary.Version == record.AfterVersion {
+		return UpdateNotApplied, target, nil
+	}
+	if target.identity == record.AfterIdentity && target.Version == record.AfterVersion && temporary.identity == record.BeforeIdentity && temporary.Version == record.BeforeVersion {
+		return UpdateApplied, target, nil
+	}
+	return "", Snapshot{}, ErrUpdateUnknown
+}
+
+// InspectUpdate proves both sides of the recorded exchange, never content alone.
+// It does not publish, roll back, or remove any files during restart inspection.
+func (s *Service) InspectUpdate(ctx context.Context, record UpdateRecord) (string, Snapshot, error) {
+	end, err := s.begin(ctx)
+	if err != nil {
+		return "", Snapshot{}, err
+	}
+	defer end()
+	return s.inspectUpdate(ctx, record)
+}
+
+func (u *Update) Publish(ctx context.Context) (Snapshot, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return Snapshot{}, ErrClosed
+	}
+	if u.published || u.cleaned {
+		return Snapshot{}, ErrInvalid
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if err := u.service.verify(u.before); err != nil {
+		return Snapshot{}, err
+	}
+	if _, err := u.service.readInto(ctx, u.record.Path, u.record.BeforeVersion, MaxContent, nil); err != nil {
+		return Snapshot{}, err
+	}
+	state, _, err := u.service.inspectUpdate(ctx, u.record)
+	if err != nil || state != UpdateNotApplied {
+		return Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	if err := u.service.verify(u.before); err != nil {
+		return Snapshot{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if err := platform.ExchangeDirectories(u.parent, path.Base(u.record.Path), path.Join(updateDirectory, u.record.Temporary)); err != nil {
+		return Snapshot{}, err
+	}
+	u.published = true
+	if err := errors.Join(platform.SyncDirectory(u.stage), platform.SyncDirectory(u.parent)); err != nil {
+		return Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	state, result, err := u.service.inspectUpdate(ctx, u.record)
+	if err != nil || state != UpdateApplied {
+		return Snapshot{}, errors.Join(ErrUpdateUnknown, err)
+	}
+	return result, nil
+}
+
+// Cleanup follows the caller's durable outcome commit; Close alone preserves evidence.
+func (u *Update) Cleanup(ctx context.Context) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return ErrClosed
+	}
+	if u.cleaned {
+		return nil
+	}
+	state := UpdateNotApplied
+	if u.published {
+		state = UpdateApplied
+	}
+	if err := u.service.cleanupUpdate(ctx, u.record, state); err != nil {
+		return err
+	}
+	u.cleaned = true
+	return nil
+}
+
+func (s *Service) cleanupUpdate(ctx context.Context, record UpdateRecord, expected string) error {
+	before, err := s.inspect(record.Path, false)
+	if err != nil {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	parent, err := s.scripts.OpenRoot(path.Dir(record.Path))
+	if err != nil {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	defer parent.Close()
+	key, err := rootIdentity(parent)
+	if err != nil || key != record.ParentIdentity {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	stage, err := privateUpdateRoot(parent, false)
+	if err != nil {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	defer stage.Close()
+	stageKey, err := rootIdentity(stage)
+	if err != nil || stageKey != record.StageIdentity {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	target, err := readPinned(ctx, parent, path.Base(record.Path), record.Path)
+	if err != nil {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	candidate, candidateErr := readPinned(ctx, stage, record.Temporary, record.Path)
+	if candidateErr != nil && !errors.Is(candidateErr, os.ErrNotExist) {
+		return errors.Join(ErrUpdateUnknown, candidateErr)
+	}
+	current, pathErr := parent.Lstat(updateDirectory)
+	pinned, statErr := stage.Stat(".")
+	if err := s.verify(before); err != nil || pathErr != nil || statErr != nil || !os.SameFile(current, pinned) || current.Mode().Perm()&0077 != 0 {
+		return errors.Join(ErrUpdateUnknown, err, pathErr, statErr)
+	}
+	key, version := record.BeforeIdentity, record.BeforeVersion
+	if expected == UpdateApplied {
+		key, version = record.AfterIdentity, record.AfterVersion
+	}
+	if target.identity != key || target.Version != version {
+		return ErrUpdateUnknown
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Only the caller's durable outcome permits a missing temporary file.
+	// Inspection still requires both sides; cleanup retries the directory sync.
+	if errors.Is(candidateErr, os.ErrNotExist) {
+		return platform.SyncDirectory(stage)
+	}
+	key, version = record.AfterIdentity, record.AfterVersion
+	if expected == UpdateApplied {
+		key, version = record.BeforeIdentity, record.BeforeVersion
+	}
+	if candidate.identity != key || candidate.Version != version {
+		return ErrUpdateUnknown
+	}
+	if err := stage.Remove(record.Temporary); err != nil {
+		return err
+	}
+	return platform.SyncDirectory(stage)
+}
+
+// CleanupUpdate requires the caller's durably committed outcome, not a guess.
+func (s *Service) CleanupUpdate(ctx context.Context, record UpdateRecord, outcome string) error {
+	if !validUpdate(record) || outcome != UpdateApplied && outcome != UpdateNotApplied {
+		return ErrInvalid
+	}
+	end, err := s.beginUpdate(ctx, record.Path)
+	if err != nil {
+		return err
+	}
+	defer end()
+	return s.cleanupUpdate(ctx, record, outcome)
+}
+
+func (u *Update) Close() error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return u.closeErr
+	}
+	u.closed = true
+	if u.stage != nil {
+		u.closeErr = u.stage.Close()
+	}
+	u.closeErr = errors.Join(u.closeErr, u.parent.Close())
+	u.end()
+	return u.closeErr
+}

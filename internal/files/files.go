@@ -23,15 +23,18 @@ const (
 	MaxEntries  = 10000
 	MaxSnapshot = 512 << 20
 	MaxReads    = 4
+	MaxUpdates  = 4
 )
 
 var (
-	ErrInvalid  = errors.New("invalid script path or query")
-	ErrUnsafe   = errors.New("script path is not a real directory or single-link regular file")
-	ErrStale    = errors.New("script snapshot changed")
-	ErrTooLarge = errors.New("script snapshot exceeds the read limit")
-	ErrClosed   = errors.New("script root is closed")
-	ErrBusy     = errors.New("script read capacity reached")
+	ErrInvalid       = errors.New("invalid script path or query")
+	ErrUnsafe        = errors.New("script path is not a real directory or single-link regular file")
+	ErrStale         = errors.New("script snapshot changed")
+	ErrTooLarge      = errors.New("script snapshot exceeds the read limit")
+	ErrClosed        = errors.New("script root is closed")
+	ErrBusy          = errors.New("script read capacity reached")
+	ErrUnsupported   = errors.New("atomic file exchange is unavailable on this platform")
+	ErrUpdateUnknown = errors.New("file update evidence cannot prove a known outcome")
 )
 
 type Entry struct {
@@ -62,6 +65,8 @@ type Snapshot struct {
 	Version  string
 	Editable bool
 	Data     []byte
+	identity string
+	mode     os.FileMode
 }
 
 type Service struct {
@@ -69,6 +74,8 @@ type Service struct {
 	runtime, scripts *os.Root
 	closed           bool
 	reads            chan struct{}
+	updateMu         sync.Mutex
+	updates          map[string]bool
 }
 
 // Open pins an existing scripts directory; it does not create or modify it.
@@ -87,7 +94,7 @@ func Open(runtimeRoot string) (*Service, error) {
 		runtime.Close()
 		return nil, err
 	}
-	s := &Service{runtime: runtime, scripts: scripts, reads: make(chan struct{}, MaxReads)}
+	s := &Service{runtime: runtime, scripts: scripts, reads: make(chan struct{}, MaxReads), updates: make(map[string]bool)}
 	actual, err := scripts.Stat(".")
 	if err != nil || !os.SameFile(before, actual) {
 		s.Close()
@@ -142,6 +149,9 @@ func validPath(value string, root bool) bool {
 		}
 	}
 	for _, part := range strings.Split(value, "/") {
+		if strings.EqualFold(part, updateDirectory) {
+			return false
+		}
 		if part == "." || part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
 			return false
 		}
@@ -312,12 +322,34 @@ func (s *Service) inspectFile(ctx context.Context, name, expectedVersion string,
 }
 
 func (s *Service) readInto(ctx context.Context, name, expectedVersion string, maximum int64, output io.Writer) (Snapshot, error) {
+	result, _, err := s.readFile(ctx, name, expectedVersion, maximum, output)
+	return result, err
+}
+
+func (s *Service) readFile(ctx context.Context, name, expectedVersion string, maximum int64, output io.Writer) (Snapshot, []identity, error) {
 	file, before, err := s.open(name, false)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, nil, err
 	}
 	defer file.Close()
 	info := before[len(before)-1].info
+	result, err := readHandle(ctx, file, info, name, maximum, output)
+	if err != nil {
+		return Snapshot{}, nil, err
+	}
+	if err := s.verify(before); err != nil {
+		return Snapshot{}, nil, err
+	}
+	if expectedVersion != "" && result.Version != expectedVersion {
+		return Snapshot{}, nil, ErrStale
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, nil, err
+	}
+	return result, before, nil
+}
+
+func readHandle(ctx context.Context, file *os.File, info os.FileInfo, name string, maximum int64, output io.Writer) (Snapshot, error) {
 	if info.Size() > maximum {
 		return Snapshot{}, ErrTooLarge
 	}
@@ -344,9 +376,6 @@ func (s *Service) readInto(ctx context.Context, name, expectedVersion string, ma
 	if err := singleLink(file, actual); err != nil {
 		return Snapshot{}, err
 	}
-	if err := s.verify(before); err != nil {
-		return Snapshot{}, err
-	}
 	if err := ctx.Err(); err != nil {
 		return Snapshot{}, err
 	}
@@ -359,14 +388,15 @@ func (s *Service) readInto(ctx context.Context, name, expectedVersion string, ma
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if expectedVersion != "" && version != expectedVersion {
-		return Snapshot{}, ErrStale
+	key, err := fileIdentity(file, actual)
+	if err != nil {
+		return Snapshot{}, err
 	}
 	data := contents.Bytes()
 	editable := n <= MaxContent && utf8.Valid(data) && !bytes.ContainsFunc(data, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
 	})
-	return Snapshot{Entry: item, Version: version, Editable: editable, Data: data}, nil
+	return Snapshot{Entry: item, Version: version, Editable: editable, Data: data, identity: key, mode: actual.Mode()}, nil
 }
 
 func (s *Service) List(ctx context.Context, name, query string, page, pageSize int) (Tree, error) {
@@ -383,10 +413,20 @@ func (s *Service) List(ctx context.Context, name, query string, page, pageSize i
 		return Tree{}, err
 	}
 	defer file.Close()
-	children, err := file.ReadDir(MaxEntries + 1)
+	children, err := file.ReadDir(MaxEntries + 2)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Tree{}, err
 	}
+	if len(children) > MaxEntries+1 {
+		return Tree{}, ErrTooLarge
+	}
+	visible := children[:0]
+	for _, child := range children {
+		if !strings.EqualFold(child.Name(), updateDirectory) {
+			visible = append(visible, child)
+		}
+	}
+	children = visible
 	if len(children) > MaxEntries {
 		return Tree{}, ErrTooLarge
 	}

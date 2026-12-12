@@ -10,7 +10,7 @@
   "paths": {
     "/scripts/tree": {"get": {
       "operationId": "readScriptTree",
-      "description": "Defaults to the scripts root, page 1 and 20 items. Maximum 100 items per page and 10000 entries per directory; oversized directories are rejected, not silently truncated. Directory-first, case-sensitive name ordering; q is a literal case-insensitive filename substring, up to 200 UTF-8 bytes. The version covers all observed entry metadata independently of q and page. Symlink/special entries are listed without following them. Paths are portable relative paths; empty path denotes the root. Duplicate/unknown/malformed query keys and a bare query delimiter are rejected. Four file-read slots are shared with metadata reads and active downloads.",
+      "description": "Defaults to the scripts root, page 1 and 20 items. Maximum 100 items per page and 10000 visible entries per directory; oversized directories are rejected, not silently truncated. Reserved .fls-write directories are hidden case-insensitively and cannot be read or listed through this API; scans are bounded even with multiple reserved names. Directory-first, case-sensitive name ordering; q is a literal case-insensitive filename substring, up to 200 UTF-8 bytes. The version covers all visible observed entry metadata independently of q and page. Symlink/special entries are listed without following them. Paths are portable relative paths; empty path denotes the root. Duplicate/unknown/malformed query keys and a bare query delimiter are rejected. Four file-read slots are shared with metadata reads and active downloads.",
       "parameters": [
         {"name": "path", "in": "query", "schema": {"type": "string", "maxLength": 1000, "default": ""}},
         {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 200, "default": ""}},
@@ -58,7 +58,7 @@
       "Unavailable": {"description": "read_capacity, service_stopping, file_unavailable, storage_busy or maintenance_required. No partial data or automatic retry.", "headers": {"Retry-After": {"schema": {"const": "5"}}, "Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
     },
     "schemas": {
-      "Path": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "At most 1000 UTF-8 bytes; portable relative path. Reject absolute/parent/dot paths, control characters, backslashes, drive/alternate-stream separators, reserved names and trailing spaces/dots."},
+      "Path": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "At most 1000 UTF-8 bytes; portable relative path. Reject absolute/parent/dot paths, control characters, backslashes, drive/alternate-stream separators, reserved names and trailing spaces/dots. Any .fls-write component is reserved case-insensitively and cannot be read or listed."},
       "Version": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
       "Entry": {"type": "object", "additionalProperties": false, "required": ["path", "name", "kind", "size", "modified_at"], "properties": {
         "path": {"$ref": "#/components/schemas/Path"}, "name": {"type": "string"}, "kind": {"enum": ["file", "directory", "symlink", "other"]}, "size": {"type": "integer", "minimum": 0}, "modified_at": {"type": "string", "format": "date-time"}
