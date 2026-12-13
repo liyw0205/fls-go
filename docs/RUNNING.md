@@ -122,7 +122,26 @@ Web `/proxies` 提供分页搜索、创建/编辑/删除和原请求回查，任
 
 绑定代理的任务在认领事务中捕获配置；普通代理覆盖 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/http_proxy/https_proxy/all_proxy` 并清空 `NO_PROXY/no_proxy`，凭据按标准 URL 编码，排队及重试使用原环境快照。停用代理返回409 `proxy_disabled`，不回退直连。外部脚本需支持相应环境变量和协议，面板不拦截忽略变量的网络程序；脚本主动输出环境时仍可能将秘密写进自身日志。
 
-GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https://github.com/` 环境配置，保留原 `GIT_CONFIG_COUNT/KEY/VALUE`，原数量须为0至100；不修改任意 Shell 文本，不代理普通 curl/Python HTTP 请求。更具体的既有规则仍遵循 Git 自身的优先级。连接/质量诊断、诊断结果及显式重试入口尚未提供，任务普通通知策略仍返回 `unsupported_operation`。
+GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https://github.com/` 环境配置，保留原 `GIT_CONFIG_COUNT/KEY/VALUE`，原数量须为0至100；不修改任意 Shell 文本，不代理普通 curl/Python HTTP 请求。更具体的既有规则仍遵循 Git 自身的优先级。任务普通通知策略仍返回 `unsupported_operation`。
+
+### 代理诊断
+
+| 接口 | 行为 |
+| --- | --- |
+| POST `/api/v1/proxies/{id}/checks` | 正整数 `revision`、`mode` 与 `targets`；保存配置诊断，返回202及 `operation/job` |
+| POST `/api/v1/proxy-checks` | `configuration` 使用代理配置字段；`mode/targets/base_proxy_id/revision` 指定草稿检测和可选原密码来源，返回202 |
+| GET `/api/v1/proxy-checks` | `page/page_size` 分页，仅当前主体；返回作业和非秘密配置快照 |
+| GET `/api/v1/proxy-checks/{id}` | 按 Job ID 读取原诊断；结果与进度来自同一作业，不返回私有输入或密文 |
+| POST `/api/v1/proxy-checks/{id}/retry` | 原作业 `expected_version` 和保存代理当前 `proxy_revision`；草稿 revision 为0，新建诊断且保留原证据 |
+| POST `/api/v1/jobs/{id}/cancel` | 复用已有取消及版本确认，不把取消请求当成进程已退出 |
+
+`mode` 为 `test`（默认）或 `quality`，每目标分别1或3次。最多3个不同的 HTTP(S) URL，不接受凭据、查询串、片段、非法端口或控制字符；空 targets 使用内置目标。GitHub 前缀仅接受 GitHub/raw/objects 主机，`.git` 目标必须为无显式端口的 `https://github.com/...`，以保证 Git rewrite 不绕过前缀。Git 诊断关闭继承的配置、认证 helper 和交互，不克隆仓库；普通 HTTP 诊断不跟随重定向，返回3xx不算成功。
+
+HTTP/HTTPS/SOCKS4/5/5h 与 GitHub 资源检测需要 PATH 中的 curl 8.4+（包括无 Content-Length 时的采样限制），GitHub `.git` 检测另需 Git；客户端缺失或版本不足返回 `client_unavailable`，不回退直连。每次10秒超时，HTTP 最多64 KiB采样；质量模式是多次有界采样，不是完整测速或无限下载，`sample_limit` 不算完整成功。HTTP/HTTPS 使用仅发往代理的 Basic 认证头；SOCKS4 协议本身不校验密码，SOCKS5 使用用户名/密码，curl 不支持的含冒号 SOCKS 用户名返回 `credentials_unsupported`。HTTPS 代理验证证书，可用运行环境 `CURL_CA_BUNDLE` 或 `SSL_CERT_FILE` 指定可信 CA，不关闭校验。密码仅通过 stdin 配置传给客户端，不在 argv、响应或日志中出现。
+
+保存代理在作业提交事务捕获非秘密快照，执行前核对原修订和快照后才读取密码；变化、删除或停用不检测其他版本。草稿 `base_proxy_id` 留空时 revision 必须为0；指定原代理时必须匹配正整数 revision，`keep` 才继承其密码。草稿密码以实例密钥绑定 `proxy_checks/Job ID/password` 加密，重试解密后重新绑定新 Job ID。唯一诊断状态来自 `jobs`，不另更新已有 `proxy_checks` 表。重启未完成诊断标记 unknown，不重跑、不接管旧 PID；显式重试绑定原作业版本，并在保存代理重试前明确确认当前修订。
+
+Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情、原回执取消和显式重试。浏览器只持久化请求标识，不缓存密码；写入未知时跨重挂载保持诊断提交锁定，先查询原请求，不自动换键。已有明确 Job ID 的 unknown 可通过版本绑定的显式重试新建诊断，不改写原结果。真实浏览器窄屏及平台原生验收仍待完成。
 
 ## 认证基础 API
 
@@ -413,7 +432,7 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 `retry_wait` 保留单任务占位，但不占全局执行容量，不创建日志文件或进程，不增加运行次数，也不计执行超时。间隔结束后进入现有 FIFO 队列或开始延迟；队列满时保持 `retry_wait`，等有容量后再入队，不挤占已有队列。重试链保留初次认领的命令、环境、超时、随机延迟上限和重试策略快照，每个新 Run 单独抽取一次延迟；已认领后修改任务/设置不改变它，脚本文件内容仍在执行时读取。新手动请求可同事务取消尚未准备/启动的旧重试（含队列/延迟），消息 `task_superseded_before_start`；版本、容量或写入失败整体回滚，同键重放不取消新重试。已准备、运行或 unknown 的重试仍返回409，不被新请求替换。停止、禁用/删除和关闭唤醒旧计时器，取消为 `stopped/cancelled`；禁用后重新启用不复活旧重试。重试身份仅在当前实例内有效，不是账户会话令牌，不按旧身份接管执行。
 
-代理和普通通知策略尚未接入；配置了这些策略的任务返回409 `unsupported_operation`，不会静默忽略策略后执行。全局和任务环境秘密仅解密传入子进程，不放入回执；脚本自行输出的内容会进入受认证保护的日志。
+任务代理已接入，行为见代理章节；普通通知策略尚未接入，配置了普通通知的任务返回409 `unsupported_operation`，不会静默忽略策略后执行。全局和任务环境秘密仅解密传入子进程，不放入回执；脚本自行输出的内容会进入受认证保护的日志。
 
 首次手动认领从已保存设置读取 `task_timeout_seconds`，缺省1800秒，0禁用，整数范围0..9223372036；非法值或重复键拒绝认领并回滚，不静默改成默认值。值作为不可变的 `timeout_seconds` 保存在 Run 中，认领后改设置不改变该次执行及重试链，同键重放不重读当前策略。超时从实际进程开始按单调时钟计算，不包含排队、重试等待或命令构造时间，也不使用面板虚拟时间。到期先共同提交 Run 的 `stop_requested/stop_reason=task_timeout` 与原 Operation 的 timeout 事件，再向原句柄请求优雅停止及5秒后强制升级。释放前仍是 `running`；只有信号接受且进程树、日志释放后才记 `timeout/task_timeout`，原 Operation 为 `failed`，保留真实退出码（优雅处理TERM返回0仍是超时）。先到的用户停止或服务关闭原因不会被超时覆盖，超时原因也不会被后续关闭覆盖。信号未接受或资源未释放不伪称超时已完成，仅已确认的失败/超时按重试策略继续。超时意图或终态提交故障保留原占位，阻止新认领/派发；已有受管句柄只用于资源清理，不把清理当作已提交的终态。
 

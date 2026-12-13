@@ -99,6 +99,11 @@ func stamp(job *Job) {
 	job.Version = hex.EncodeToString(digest[:])
 }
 
+// GetTx reads the job and its original receipt in the caller's transaction.
+func (s *Service) GetTx(ctx context.Context, tx *sql.Tx, principal, id string) (Job, error) {
+	return s.load(ctx, tx, principal, id)
+}
+
 func (s *Service) load(ctx context.Context, tx *sql.Tx, principal, id string) (Job, error) {
 	var job Job
 	var operation, resource, progress, result, input sql.NullString
@@ -238,6 +243,11 @@ func (s *Service) List(ctx context.Context, principal, kind, status string, page
 }
 
 func (s *Service) Submit(ctx context.Context, request operations.Request) (Submission, error) {
+	return s.SubmitWithAdmission(ctx, request, nil)
+}
+
+// Admission binds domain input in the job transaction; original replays skip it.
+func (s *Service) SubmitWithAdmission(ctx context.Context, request operations.Request, admit Admission) (Submission, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.started || s.closing {
@@ -288,6 +298,24 @@ func (s *Service) Submit(ctx context.Context, request operations.Request) (Submi
 		return Submission{}, err
 	}
 	input := request.Intent.Options
+	id := "job_" + hex.EncodeToString(random[:])
+	var resourceID *string
+	if admit != nil {
+		input, resourceID, err = admit(ctx, tx, id)
+		if err != nil {
+			return Submission{}, err
+		}
+		if resourceID != nil {
+			if *resourceID == "" {
+				return Submission{}, operations.ErrInvalid
+			}
+			if _, err := operations.Digest(request.Principal, operations.Intent{Kind: request.Intent.Kind, ResourceType: request.Intent.ResourceType, ResourceID: *resourceID}); err != nil {
+				return Submission{}, err
+			}
+			value := *resourceID
+			resourceID = &value
+		}
+	}
 	if len(input) == 0 {
 		input = json.RawMessage(`{}`)
 	}
@@ -295,9 +323,9 @@ func (s *Service) Submit(ctx context.Context, request operations.Request) (Submi
 		return Submission{}, operations.ErrInvalid
 	}
 	now := time.Now().UTC()
-	job := Job{ID: "job_" + hex.EncodeToString(random[:]), Kind: request.Intent.Kind, OperationID: claim.Receipt.ID, Principal: request.Principal, Status: "queued", ResourceType: request.Intent.ResourceType, Input: append(json.RawMessage(nil), input...), Result: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}
+	job := Job{ID: id, Kind: request.Intent.Kind, OperationID: claim.Receipt.ID, Principal: request.Principal, Status: "queued", ResourceType: request.Intent.ResourceType, ResourceID: resourceID, Input: append(json.RawMessage(nil), input...), Result: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}
 	stamp(&job)
-	_, err = tx.ExecContext(ctx, `INSERT INTO jobs(id,kind,operation_id,resource_type,status,result_json,version,created_at,updated_at,principal,input_json) VALUES(?,?,?,?,'queued','{}',?,?,?,?,?)`, job.ID, job.Kind, job.OperationID, job.ResourceType, job.Version, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), job.Principal, string(job.Input))
+	_, err = tx.ExecContext(ctx, `INSERT INTO jobs(id,kind,operation_id,resource_type,resource_id,status,result_json,version,created_at,updated_at,principal,input_json) VALUES(?,?,?,?,?,'queued','{}',?,?,?,?,?)`, job.ID, job.Kind, job.OperationID, job.ResourceType, job.ResourceID, job.Version, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), job.Principal, string(job.Input))
 	if err != nil {
 		return Submission{}, err
 	}

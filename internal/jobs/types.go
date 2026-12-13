@@ -51,5 +51,6 @@ type Page struct {
 
 type Progress func(json.RawMessage) error
 type Handler func(context.Context, Job, Progress) (operations.Change, error)
+type Admission func(context.Context, *sql.Tx, string) (json.RawMessage, *string, error)
 type Reconciler func(context.Context, *sql.Tx, Job, string) (operations.Change, error)
 type Options struct{ Workers, Queue int }

@@ -20,17 +20,25 @@ func startProcess(spec ProcessSpec) (*processImpl, error) {
 	if _, err := os.ReadDir("/proc"); err != nil {
 		return nil, err
 	}
-	stdin, err := os.Open(os.DevNull)
-	if err != nil {
-		return nil, err
+	stdin := spec.Input
+	if stdin == nil {
+		var err error
+		stdin, err = os.Open(os.DevNull)
+		if err != nil {
+			return nil, err
+		}
+		defer stdin.Close()
 	}
-	defer stdin.Close()
+	stderr := spec.ErrorOutput
+	if stderr == nil {
+		stderr = spec.Output
+	}
 	env := spec.Env
 	if env == nil {
 		env = os.Environ()
 	}
 	process, err := os.StartProcess(spec.Args[0], spec.Args, &os.ProcAttr{
-		Dir: spec.WorkingDir, Env: env, Files: []*os.File{stdin, spec.Output, spec.Output},
+		Dir: spec.WorkingDir, Env: env, Files: []*os.File{stdin, spec.Output, stderr},
 		Sys: &syscall.SysProcAttr{Setpgid: true},
 	})
 	if err != nil {

@@ -32,18 +32,7 @@ func Inject(ctx context.Context, tx *sql.Tx, database *store.Store, id string, v
 	}
 	set := func(name, value string) { values[key(name)] = value }
 	if proxy.Type == "github" {
-		count := 0
-		if value := values[key("GIT_CONFIG_COUNT")]; value != "" {
-			count, err = strconv.Atoi(value)
-			if err != nil || count < 0 || count > 100 {
-				return ErrInvalid
-			}
-		}
-		// Git's own URL rewrite handles commands without parsing or rewriting shell text.
-		set("GIT_CONFIG_KEY_"+strconv.Itoa(count), "url."+strings.TrimRight(proxy.URL, "/")+"/https://github.com/.insteadOf")
-		set("GIT_CONFIG_VALUE_"+strconv.Itoa(count), "https://github.com/")
-		set("GIT_CONFIG_COUNT", strconv.Itoa(count+1))
-		return nil
+		return injectGitPrefix(proxy.URL, values, key)
 	}
 	u := &url.URL{Scheme: proxy.Type, Host: net.JoinHostPort(strings.Trim(proxy.Host, "[]"), strconv.Itoa(*proxy.Port))}
 	if proxy.Username != "" || len(cipher) > 0 {
@@ -63,5 +52,20 @@ func Inject(ctx context.Context, tx *sql.Tx, database *store.Store, id string, v
 	// An inherited bypass list must not silently defeat an explicitly bound proxy.
 	set("NO_PROXY", "")
 	set("no_proxy", "")
+	return nil
+}
+
+func injectGitPrefix(prefix string, values map[string]string, key func(string) string) error {
+	count := 0
+	if value := values[key("GIT_CONFIG_COUNT")]; value != "" {
+		var err error
+		count, err = strconv.Atoi(value)
+		if err != nil || count < 0 || count > 100 {
+			return ErrInvalid
+		}
+	}
+	values[key("GIT_CONFIG_KEY_"+strconv.Itoa(count))] = "url." + strings.TrimRight(prefix, "/") + "/https://github.com/.insteadOf"
+	values[key("GIT_CONFIG_VALUE_"+strconv.Itoa(count))] = "https://github.com/"
+	values[key("GIT_CONFIG_COUNT")] = strconv.Itoa(count + 1)
 	return nil
 }

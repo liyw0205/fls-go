@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Trash2, X, Activity } from '@lucide/vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listProxies, proxyTypes, writeProxy, type ProxyConfig, type ProxyInput, type ProxyPage } from '../proxies'
@@ -8,6 +8,7 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
+import ProxyChecks from '../components/ProxyChecks.vue'
 
 const session = useSessionStore()
 const router = useRouter()
@@ -23,6 +24,8 @@ const mode = ref<'create' | 'update' | null>(null)
 const editing = ref<ProxyConfig | null>(null)
 const deleting = ref<ProxyConfig | null>(null)
 const pending = ref<StoredReference | null>(null)
+const checks = ref<InstanceType<typeof ProxyChecks> | null>(null)
+const diagnosticsBlocked = ref(true)
 const emptyInput = (): ProxyInput => ({ name: '', type: 'http', host: '', port: 8080, username: '', url: '', enabled: true, password_mode: 'keep' })
 const form = reactive<ProxyInput>(emptyInput())
 const password = ref('')
@@ -71,6 +74,14 @@ async function load(next = page.value) {
   finally { if (epoch === generation && same(value)) loading.value = false }
 }
 function cancel() { if (writing.value) return; mode.value = null; editing.value = null; password.value = ''; form.password_mode = 'keep' }
+function checkDraft() {
+  if (blocked.value || diagnosticsBlocked.value || !mode.value) return
+  const input: ProxyInput = { ...form }
+  if (input.type === 'github') { input.host = ''; input.port = null; input.username = ''; input.password_mode = 'clear' }
+  else if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
+  void checks.value?.check(null, input, editing.value)
+  password.value = ''
+}
 function begin(proxy: ProxyConfig | null) {
   syncReference()
   if (blocked.value) return
@@ -161,15 +172,17 @@ defineExpose({ refresh })
         <div v-else class="field"><label for="proxy-url">GitHub 转发前缀</label><input id="proxy-url" v-model="form.url" type="url" required autocomplete="off" /></div>
         <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
         <button type="submit" class="button-sm"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button>
+        <button type="button" class="button-sm" :disabled="diagnosticsBlocked" @click="checkDraft"><Activity aria-hidden="true" />检测草稿</button>
       </fieldset>
     </form>
     <p v-if="loading" class="body-6" role="status">正在读取代理</p>
     <ul v-if="result" class="proxy-list">
-      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务 · 修订 {{ proxy.revision }}</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
+      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务 · 修订 {{ proxy.revision }}</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked || diagnosticsBlocked" @click="checks?.check(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
     </ul>
     <p v-if="result && !result.total" class="body-6">{{ q ? '没有符合条件的代理' : '暂无代理' }}</p>
     <div v-if="result" class="proxy-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     <ConfirmDialog v-if="deleting" title="删除代理" :target="deleting.name" target-label="代理" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
+    <ProxyChecks ref="checks" @lock-change="diagnosticsBlocked = $event" />
   </section>
 </template>
 

@@ -42,7 +42,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		fileWriter = services[0].Writer
 		registerOnboarding(router, services[0].Onboarding)
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
-		registerProxies(router, services[0].Proxies)
+		registerProxies(router, services[0].Proxies, services[0].Jobs)
 		registerCollections(router, services[0].Tasks)
 		registerFiles(router, services[0].Files, services[0].Tasks)
 		registerFileWrites(router, fileWriter, services[0].Tasks)

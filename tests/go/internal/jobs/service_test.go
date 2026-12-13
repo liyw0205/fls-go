@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -246,6 +247,58 @@ func TestRetentionAndAtomicSubmissionFailure(t *testing.T) {
 		if err := otherDB.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
 			t.Fatal("partial submission", table, count, err)
 		}
+	}
+}
+
+func TestAdmissionBindsPrivateInputRollsBackAndSkipsReplays(t *testing.T) {
+	s, db := fixture(t, Options{}, func(context.Context, Job, Progress) (operations.Change, error) {
+		return operations.Change{State: "succeeded"}, nil
+	})
+	ctx := context.Background()
+	if _, err := db.DB.Exec("CREATE TABLE admission_effect(id TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	admit := func(ctx context.Context, tx *sql.Tx, id string) (json.RawMessage, *string, error) {
+		calls++
+		if _, err := tx.ExecContext(ctx, "INSERT INTO admission_effect VALUES(?)", id); err != nil {
+			return nil, nil, err
+		}
+		resource := "proxy-bound"
+		return json.RawMessage(`{"private":"ciphertext"}`), &resource, nil
+	}
+	if _, err := db.DB.Exec("CREATE TRIGGER fail_admission BEFORE INSERT ON job_submissions BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitWithAdmission(ctx, request(1), admit); err == nil {
+		t.Fatal("submission failure ignored")
+	}
+	for _, table := range []string{"admission_effect", "jobs", "operations", "operation_requests"} {
+		var count int
+		if err := db.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("partial admission", table, count, err)
+		}
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER fail_admission"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.SubmitWithAdmission(ctx, request(1), admit)
+	if err != nil || created.Job.ResourceID == nil || *created.Job.ResourceID != "proxy-bound" || string(created.Job.Input) != `{"private":"ciphertext"}` {
+		t.Fatal(created, err)
+	}
+	await(t, s, created.Job.ID, "succeeded")
+	if replay, err := s.SubmitWithAdmission(ctx, request(1), admit); err != nil || replay.Job.ID != created.Job.ID || calls != 2 {
+		t.Fatal("admission ran on replay", calls, err)
+	}
+	invalid := func(context.Context, *sql.Tx, string) (json.RawMessage, *string, error) {
+		resource := "bad\nresource"
+		return json.RawMessage(`{}`), &resource, nil
+	}
+	if _, err := s.SubmitWithAdmission(ctx, request(2), invalid); !errors.Is(err, operations.ErrInvalid) {
+		t.Fatal("invalid resource persisted", err)
+	}
+	if _, err := operations.New(db).ByRequest(ctx, "admin", request(2).RequestID); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal("invalid admission receipt", err)
 	}
 }
 

@@ -45,14 +45,21 @@ func startProcess(spec ProcessSpec) (_ *processImpl, startErr error) {
 	if err = attributes.Update(jobListAttribute, unsafe.Pointer(&job), unsafe.Sizeof(job)); err != nil {
 		return nil, err
 	}
-	stdin, err := os.Open(os.DevNull)
-	if err != nil {
-		return nil, err
+	stdin := spec.Input
+	if stdin == nil {
+		stdin, err = os.Open(os.DevNull)
+		if err != nil {
+			return nil, err
+		}
+		defer stdin.Close()
 	}
-	defer stdin.Close()
-	handles := make([]windows.Handle, 2)
+	stderr := spec.ErrorOutput
+	if stderr == nil {
+		stderr = spec.Output
+	}
+	handles := make([]windows.Handle, 3)
 	parent := windows.CurrentProcess()
-	for i, file := range []*os.File{stdin, spec.Output} {
+	for i, file := range []*os.File{stdin, spec.Output, stderr} {
 		if err = windows.DuplicateHandle(parent, windows.Handle(file.Fd()), parent, &handles[i], 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
 			return nil, err
 		}
@@ -64,7 +71,7 @@ func startProcess(spec ProcessSpec) (_ *processImpl, startErr error) {
 	startup := windows.StartupInfoEx{ProcThreadAttributeList: attributes.List()}
 	startup.Cb = uint32(unsafe.Sizeof(startup))
 	startup.Flags = windows.STARTF_USESTDHANDLES
-	startup.StdInput, startup.StdOutput, startup.StdErr = handles[0], handles[1], handles[1]
+	startup.StdInput, startup.StdOutput, startup.StdErr = handles[0], handles[1], handles[2]
 	application, err := windows.UTF16PtrFromString(spec.Args[0])
 	if err != nil {
 		return nil, err

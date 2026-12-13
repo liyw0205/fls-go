@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,10 @@ func TestManagedProcessHelper(t *testing.T) {
 		return
 	}
 	switch mode {
+	case "input":
+		io.Copy(os.Stderr, os.Stdin)
+		fmt.Print("separate stdout")
+		os.Exit(0)
 	case "output":
 		fmt.Println("fixture stdout")
 		fmt.Fprintln(os.Stderr, "fixture stderr")
@@ -65,6 +70,53 @@ func TestManagedProcessHelper(t *testing.T) {
 		}
 	default:
 		os.Exit(98)
+	}
+}
+
+func TestManagedProcessPrivateInputAndSeparateErrorOutput(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	defer writer.Close()
+	reader, stderr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer stderr.Close()
+	stdout, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	process, err := StartManagedProcess(ProcessSpec{Args: []string{executable, "-test.run=^TestManagedProcessHelper$"}, WorkingDir: t.TempDir(), Env: fixtureEnvironment("input"), Input: stdin, Output: stdout, ErrorOutput: stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin.Close()
+	stderr.Close()
+	io.WriteString(writer, "private input")
+	writer.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil || string(data) != "private input" {
+		t.Fatal("stdin/stderr", string(data), err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, err := process.Wait(ctx)
+	if err != nil || !result.TreeReleased || result.ReturnCode == nil || *result.ReturnCode != 0 {
+		t.Fatal(result, err)
+	}
+	stdout.Seek(0, 0)
+	data, err = io.ReadAll(stdout)
+	if err != nil || string(data) != "separate stdout" {
+		t.Fatal("merged output", string(data), err)
 	}
 }
 

@@ -19,6 +19,8 @@ type ProcessSpec struct {
 	WorkingDir         string
 	Env                []string
 	Output             *os.File
+	Input              *os.File
+	ErrorOutput        *os.File
 }
 
 type ProcessExit struct {

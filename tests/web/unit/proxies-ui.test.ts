@@ -7,10 +7,73 @@ import { createPanelRouter } from '../../../web/src/router'
 import { listReferences } from '../../../web/src/references'
 import { useSessionStore } from '../../../web/src/session'
 import type { ProxyConfig } from '../../../web/src/proxies'
-import { operationFixture } from '../fixtures/operation-fixture'
+import { operationFixture, jobFixture } from '../fixtures/operation-fixture'
+import { isProxyCheck, type ProxyCheck } from '../../../web/src/proxy-checks'
 import PanelApp from '../../../web/src/App.vue'
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); api.invalidateSession(); api.onUnauthorized = null })
+
+it('detects an unsaved draft without caching its secret, binds retries, and locks unknown diagnostic writes across remounts', async () => {
+  localStorage.clear()
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  const instance = 'q'.repeat(32)
+  session.initialized = true
+  session.instanceId = instance
+  session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }
+  session.status = 'ready'; api.csrf = session.session.csrf_token
+  const proxy: ProxyConfig = { id: `proxy_${'a'.repeat(32)}`, name: 'Saved', type: 'http', host: '127.0.0.1', port: 8080, username: 'user', password_set: true, url: '', enabled: true, revision: 2, task_count: 0, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
+  const snapshot = { origin: 'draft' as const, proxy_id: '', revision: 0, name: 'Draft', type: 'http' as const, host: '127.0.0.1', port: 8080, url: '', enabled: true, password_set: true }
+  const sample = { snapshot, mode: 'test', retry_of: '', items: [{ target: 'http://target.invalid/sample', attempt: 1, mode: 'test', http_status: 200, duration_ms: 12, bytes: 6, reachable: true, complete: true, code: '' }] }
+  const check: ProxyCheck = { snapshot, mode: 'test', targets: ['http://target.invalid/sample'], retry_of: '', job: jobFixture({ kind: 'proxies.check', resource_type: 'proxy_check', result: sample }) }
+  expect(isProxyCheck(check)).toBe(true)
+  expect(isProxyCheck({ ...check, job: { ...check.job, input: { password: 'leak' } } })).toBe(false)
+  expect(isProxyCheck({ ...check, snapshot: { ...snapshot, revision: 1 } })).toBe(false)
+  let created = false
+  let writes = 0
+  const bodies: Record<string, unknown>[] = []
+  const ok = (data: unknown, status = 200, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/onboarding') return ok({ revision: 1, notification: { status: 'not_required', configuration_available: false }, bots: { status: 'not_required', configuration_available: false }, next_step: '', complete: true })
+    if (options.method === 'POST') {
+      writes++; bodies.push(JSON.parse(options.body as string))
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      expect(listReferences(instance, 'admin').find(ref => ref.request_id === id)).toBeDefined()
+      if (writes >= 3) throw new Error('lost diagnostic response')
+      if (writes === 1) expect(bodies[0]).toMatchObject({ configuration: { password_mode: 'replace', password: 'draft-secret' }, revision: 0 })
+      if (writes === 2) expect(bodies[1]).toEqual({ expected_version: check.job.version, proxy_revision: 0 })
+      created = true
+      return ok({ operation: operationFixture({ request_id: id, kind: 'proxies.check', resource_type: 'proxy_check', resource_id: check.job.id, state: 'accepted', result: { job_id: check.job.id } }), job: { ...check.job, status: 'queued', result: {} } }, 202, id)
+    }
+    if (url.startsWith('/api/v1/proxy-checks?')) return ok({ items: created ? [check] : [], page: 1, page_size: 20, total: created ? 1 : 0 })
+    if (url.startsWith('/api/v1/proxy-checks/')) return ok(check)
+    if (url.startsWith('/api/v1/operations/')) return Response.json({ ok: false, error: { code: 'not_found' } }, { status: 404 })
+    return ok({ items: [proxy], page: 1, page_size: 20, total: 1 })
+  }))
+  const router = createPanelRouter(pinia, createMemoryHistory())
+  const root = document.createElement('div'); document.body.append(root)
+  const app = createApp(PanelApp).use(pinia).use(router); app.mount(root)
+  const button = (text: string, container: ParentNode = root) => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(value => value.textContent?.includes(text))!
+  const input = (selector: string, value: string, event = 'input') => { const element = root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
+  try {
+    await router.push('/proxies'); await vi.waitFor(() => expect(root.textContent).toContain('暂无诊断记录'))
+    button('新建代理').click(); await nextTick()
+    input('#proxy-name', 'Draft'); input('#proxy-host', '127.0.0.1'); input('#proxy-user', 'user'); input('#proxy-password-mode', 'replace', 'change'); await nextTick(); input('#proxy-password', 'draft-secret')
+    button('检测草稿').click(); button('检测草稿').click()
+    await vi.waitFor(() => expect(root.textContent).toContain('HTTP 200'))
+    expect(writes).toBe(1)
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('draft-secret')
+    expect(root.querySelector<HTMLInputElement>('#proxy-password')!.value).toBe('')
+    button('显式重试').click(); await vi.waitFor(() => expect(document.body.textContent).toContain('沿用原诊断草稿'))
+    button('确认新建诊断', document.body).click(); await vi.waitFor(() => expect(writes).toBe(2)); await vi.waitFor(() => expect(button('显式重试').disabled).toBe(false))
+    root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.click(); await vi.waitFor(() => expect(writes).toBe(3))
+    await vi.waitFor(() => expect(root.textContent).toContain('原诊断请求结果待核对'))
+    await router.push('/service'); await router.push('/proxies')
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.disabled).toBe(true))
+    root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.click(); expect(writes).toBe(3)
+  } finally { app.unmount(); root.remove(); session.clear() }
+})
 
 it('keeps proxy passwords out of browser storage and preserves unknown writes across remounts', async () => {
   localStorage.clear()
