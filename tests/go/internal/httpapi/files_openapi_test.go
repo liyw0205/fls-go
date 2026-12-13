@@ -23,6 +23,10 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	if document["openapi"] != "3.1.0" {
 		t.Fatal("OpenAPI version drift")
 	}
+	description := document["info"].(map[string]any)["description"].(string)
+	if !strings.Contains(description, "browser page") || strings.Contains(description, "No script Web page") {
+		t.Fatal("script browser capability description is stale")
+	}
 	paths := document["paths"].(map[string]any)
 	if len(paths) != 8 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")

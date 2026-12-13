@@ -605,7 +605,7 @@ defineExpose({ refresh })
             <p v-if="task.remark" class="task-remark body-6">{{ task.remark }}</p>
             <p class="task-command mono body-6" :title="task.command">{{ task.command }}</p>
             <dl class="task-meta">
-              <div><dt>配置</dt><dd class="mono">{{ task.config_path ?? '未设置' }}</dd></div>
+              <div><dt>配置</dt><dd class="mono"><RouterLink v-if="task.config_path" :to="`/tasks/${task.id}/config`">{{ task.config_path }}</RouterLink><span v-else>未设置</span></dd></div>
               <div><dt>合集</dt><dd><RouterLink v-if="isCollectionID(task.collection_id)" :to="`/collections/${task.collection_id}`">{{ task.collection_id }}</RouterLink><span v-else>{{ task.collection_id ?? '未归属' }}</span></dd></div>
               <div><dt>修订</dt><dd>{{ task.revision }}</dd></div>
               <div><dt>运行次数</dt><dd>{{ task.run_count }}</dd></div>

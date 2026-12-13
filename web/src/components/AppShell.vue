@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, ClipboardList, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, RefreshCw, Server, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -65,7 +65,8 @@ async function logout() {
       <nav class="main-navigation">
         <RouterLink to="/"><LayoutDashboard :size="20" aria-hidden="true" /><span>仪表盘</span></RouterLink>
         <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
-        <RouterLink to="/tasks"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
+        <RouterLink to="/tasks" :class="{ 'router-link-active': route.name === 'task-config' }" :aria-current="route.name === 'task-config' ? 'page' : undefined"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
+        <RouterLink to="/scripts"><FileCode :size="20" aria-hidden="true" /><span>脚本文件</span></RouterLink>
         <RouterLink to="/collections" :class="{ 'router-link-active': route.name === 'collection' }" :aria-current="route.name === 'collection' ? 'page' : undefined"><Folder :size="20" aria-hidden="true" /><span>合集</span></RouterLink>
         <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>
         <RouterLink to="/videos"><Film :size="20" aria-hidden="true" /><span>视频源</span></RouterLink>

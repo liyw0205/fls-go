@@ -93,6 +93,40 @@ func TestTaskSPAPathsDoNotChangeAPIAuthenticationOrJSONErrors(t *testing.T) {
 	}
 }
 
+func TestScriptsAndTaskConfigSPAPaths(t *testing.T) {
+	handler := NewRouter("spa", time.Now(), nil, nil)
+	id := "task_" + strings.Repeat("a", 32)
+	for _, path := range []string{"/scripts?path=example&file=example%2Fconfig.json", "/tasks/" + id + "/config"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut} {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+			if method == http.MethodPut {
+				if response.Code != http.StatusMethodNotAllowed || strings.Contains(response.Body.String(), `id="app"`) {
+					t.Fatalf("file UI write became a shell: %s %d", path, response.Code)
+				}
+				continue
+			}
+			if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || method == http.MethodHead && response.Body.Len() != 0 {
+				t.Fatalf("file UI shell: %s %s %d", method, path, response.Code)
+			}
+		}
+	}
+	for _, path := range []string{"/scripts/", "/scripts/file", "/%73cripts", "/tasks/invalid/config", "/tasks/" + id + "/config/extra", "/tasks/task_" + strings.Repeat("A", 32) + "/config", "/tasks/%74ask_" + strings.Repeat("a", 32) + "/config", "/tasks/" + id + "%2fconfig"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatalf("invalid file UI path became a shell: %s %d", path, response.Code)
+		}
+	}
+	for _, path := range []string{"/api/v1/scripts/tree", "/api/v1/scripts/file", "/api/v1/tasks/" + id + "/config-file"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), `id="app"`) {
+			t.Fatalf("file API auth boundary: %s %d", path, response.Code)
+		}
+	}
+}
+
 func TestCollectionSPAPathAndAPIBoundaries(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
 	id := "collection_" + strings.Repeat("a", 32)

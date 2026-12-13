@@ -48,14 +48,17 @@ export function newRequestRef(): RequestRef {
 
 const maxResponseBytes = 2 * 1024 * 1024
 const maxRequestBytes = 1024 * 1024
+const maxFileJSONBytes = 6 * 2 * 1024 * 1024 + 8192
+export interface FileResponse<T> { data: T; cleanupPending: boolean | null; pending: boolean }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isRef = (value: RequestRef): boolean => /^[0-9a-f]{32}$/.test(value.request_id) && /^[0-9a-f]{32}$/.test(value.idempotency_key)
 
-function apiPath(path: string, query?: RequestOptions['query']): string {
+function apiPath(path: string, query?: RequestOptions['query'], file = false): string {
   if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) throw new ApiError('invalid_request')
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query ?? {})) {
-    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || String(value).length > 256 || typeof value === 'number' && !Number.isFinite(value)) throw new ApiError('invalid_request')
+    const longPath = file && (path === 'scripts/tree' || path === 'scripts/file') && key === 'path'
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || (longPath ? new TextEncoder().encode(String(value)).byteLength > 1000 : String(value).length > 256) || typeof value === 'number' && !Number.isFinite(value)) throw new ApiError('invalid_request')
     params.set(key, String(value))
   }
   return `/api/v1/${path}${params.size ? `?${params}` : ''}`
@@ -72,9 +75,9 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   finally { signal.removeEventListener('abort', abort) }
 }
 
-async function readJSON(response: Response, signal: AbortSignal): Promise<unknown> {
+async function readJSON(response: Response, signal: AbortSignal, maximum = maxResponseBytes): Promise<unknown> {
   const length = response.headers.get('Content-Length')
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxResponseBytes)) throw new Error('invalid response size')
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maximum)) throw new Error('invalid response size')
   if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '') || !response.body) throw new Error('invalid response type')
   const reader = response.body.getReader()
   const cancel = () => { void reader.cancel().catch(() => undefined) }
@@ -87,7 +90,7 @@ async function readJSON(response: Response, signal: AbortSignal): Promise<unknow
       const part = await abortable(reader.read(), signal)
       if (part.done) break
       bytes += part.value.byteLength
-      if (bytes > maxResponseBytes) throw new Error('invalid response size')
+      if (bytes > maximum) throw new Error('invalid response size')
       text += decoder.decode(part.value, { stream: true })
     }
     text += decoder.decode()
@@ -119,7 +122,19 @@ export class ApiClient {
   }
 
   async request<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<T> {
-    const url = apiPath(path, options.query)
+    return (await this.transport(path, validate, options)).data
+  }
+
+  async fileRequest<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<FileResponse<T>> {
+    const method = options.method ?? 'GET'
+    if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || /^tasks\/task_[0-9a-f]{32}\/config-file$/.test(path))
+      || method === 'PUT' && (path === 'scripts/file' || /^tasks\/task_[0-9a-f]{32}\/config-file$/.test(path))
+      || method === 'POST' && /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path))) throw new ApiError('invalid_request')
+    return this.transport(path, validate, options, true)
+  }
+
+  private async transport<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions, file = false): Promise<FileResponse<T>> {
+    const url = apiPath(path, options.query, file)
     const method = options.method ?? 'GET'
     const write = method !== 'GET'
     const business = write && !path.startsWith('auth/') && path !== 'operations/preview'
@@ -132,7 +147,7 @@ export class ApiClient {
     let body: string | undefined
     if (options.body !== undefined) {
       try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }
-      if (body === undefined || new TextEncoder().encode(body).byteLength > maxRequestBytes) throw new ApiError('invalid_request')
+      if (body === undefined || new TextEncoder().encode(body).byteLength > (file && method === 'PUT' ? maxFileJSONBytes : maxRequestBytes)) throw new ApiError('invalid_request')
       headers.set('Content-Type', 'application/json')
     }
     if (write && (options.csrf ?? this.csrf)) headers.set('X-CSRF-Token', options.csrf ?? this.csrf!)
@@ -153,7 +168,8 @@ export class ApiClient {
         if (generation === this.generation) this.onUnauthorized?.()
         throw new ApiError('unauthenticated', status, options.reference)
       }
-      const payload = await readJSON(response, signal)
+      const largeFileRead = file && method === 'GET' && path !== 'scripts/tree' && status === 200
+      const payload = await readJSON(response, signal, largeFileRead ? maxFileJSONBytes : maxResponseBytes)
       if (!isObject(payload)) throw new Error('invalid envelope')
       if (!response.ok) {
         if (payload.ok !== false || !isObject(payload.error) || typeof payload.error.code !== 'string' || typeof payload.error.message !== 'string') throw new Error('invalid error envelope')
@@ -161,9 +177,14 @@ export class ApiClient {
         const code = /^[a-z][a-z0-9_]{0,63}$/.test(payload.error.code) ? payload.error.code : undefined
         throw new ApiError(kind, status, options.reference, retryAfter(response), code)
       }
-      if (payload.ok !== true || !Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success envelope')
+      const pending = file && write && status === 202
+      if (pending ? payload.ok !== false || !isObject(payload.error) || payload.error.code !== 'file_update_unknown' || typeof payload.error.message !== 'string'
+        : payload.ok !== true) throw new Error('invalid success envelope')
+      if (!Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success data')
+      if (file && write && (status !== 200 && !pending || payload.request_id !== options.reference?.request_id
+        || !pending && typeof payload.cleanup_pending !== 'boolean')) throw new Error('invalid file receipt')
       if (business && payload.request_id !== undefined && payload.request_id !== options.reference!.request_id) throw new Error('invalid receipt identity')
-      return payload.data
+      return { data: payload.data, pending, cleanupPending: file && write && !pending ? payload.cleanup_pending as boolean : null }
     } catch (error) {
       if (error instanceof ApiError) throw error
       if (business) throw new ApiError('unknown', status, options.reference)

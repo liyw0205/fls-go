@@ -82,7 +82,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/videos"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/videos"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -101,11 +101,14 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/collections", "/runs", "/videos":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/collections", "/runs", "/videos":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {
 		return isSPAResourceID(strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/edit"), "task_")
+	}
+	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/config") {
+		return isSPAResourceID(strings.TrimSuffix(strings.TrimPrefix(path, "/tasks/"), "/config"), "task_")
 	}
 	if strings.HasPrefix(path, "/runs/") {
 		return isSPAResourceID(strings.TrimPrefix(path, "/runs/"), "run_")

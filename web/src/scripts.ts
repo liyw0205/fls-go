@@ -1,0 +1,148 @@
+import { api, ApiError, type FileResponse, type RequestRef } from './api'
+import { isObject, isOperation, isTaskID, type Operation } from './models'
+
+export const maxFileContent = 2 * 1024 * 1024
+const bytes = (value: string) => new TextEncoder().encode(value).byteLength
+const scalar = (value: string) => !/[\uD800-\uDFFF]/u.test(value)
+const controls = /[\u0000-\u001f\u007f-\u009f]/u
+const version = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const integer = (value: unknown, min = 0): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min
+const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
+
+export function validScriptPath(value: unknown, root = false): value is string {
+  return typeof value === 'string' && (value === '' ? root : bytes(value) <= 1000 && scalar(value) && !controls.test(value)
+    && !/[:\\<>"|?*]/.test(value) && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'
+      && !/[. ]$/.test(part) && part.toLowerCase() !== '.fls-write'
+      && !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)))
+}
+export function validFileContent(value: unknown): value is string {
+  return typeof value === 'string' && bytes(value) <= maxFileContent && scalar(value)
+    && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(value)
+}
+export interface ScriptEntry { path: string; name: string; kind: 'directory' | 'file' | 'symlink' | 'other'; size: number; modified_at: string }
+export interface ScriptTree { path: string; breadcrumbs: Array<{ path: string; name: string }>; version: string; items: ScriptEntry[]; page: number; page_size: number; total: number }
+export interface ScriptFile extends ScriptEntry { kind: 'file'; version: string; editable: boolean; content: string | null; references: { config_tasks: number }; reference_scope: 'config_path'; task_id?: string; task_revision?: number }
+export interface ScriptQuery { path: string; q: string; page: number; pageSize: number }
+export function scriptBreadcrumbs(path: string) {
+  return [{ path: '', name: 'scripts' }, ...path.split('/').filter(Boolean).map((name, index, parts) => ({ path: parts.slice(0, index + 1).join('/'), name }))]
+}
+export function isScriptEntry(value: unknown): value is ScriptEntry {
+  return isObject(value) && validScriptPath(value.path) && value.name === value.path.split('/').at(-1)
+    && ['directory', 'file', 'symlink', 'other'].includes(String(value.kind)) && integer(value.size) && date(value.modified_at)
+}
+export function isScriptTree(value: unknown, query: ScriptQuery): value is ScriptTree {
+  if (!isObject(value) || value.path !== query.path || !version(value.version) || value.page !== query.page || value.page_size !== query.pageSize
+    || !integer(value.total) || value.total > 10000 || !Array.isArray(value.items) || value.items.length !== Math.min(query.pageSize, Math.max(0, value.total - (query.page - 1) * query.pageSize))
+    || !value.items.every(isScriptEntry) || new Set(value.items.map(item => item.path)).size !== value.items.length) return false
+  if (!value.items.every(item => item.path.split('/').slice(0, -1).join('/') === query.path && item.name.toLowerCase().includes(query.q.toLowerCase()))) return false
+  const crumbs = scriptBreadcrumbs(query.path)
+  return Array.isArray(value.breadcrumbs) && value.breadcrumbs.length === crumbs.length
+    && value.breadcrumbs.every((item, index) => isObject(item) && item.path === crumbs[index]!.path && item.name === crumbs[index]!.name)
+}
+export function isScriptFile(value: unknown): value is ScriptFile {
+  return isScriptEntry(value) && isObject(value) && value.kind === 'file' && version(value.version) && typeof value.editable === 'boolean'
+    && (value.editable ? validFileContent(value.content) && bytes(value.content) === value.size : value.content === null)
+    && value.size <= 512 * 1024 * 1024 && isObject(value.references) && integer(value.references.config_tasks) && value.reference_scope === 'config_path'
+}
+export async function listScriptTree(query: ScriptQuery, signal?: AbortSignal): Promise<ScriptTree> {
+  if (!validScriptPath(query.path, true) || bytes(query.q) > 200 || !scalar(query.q) || controls.test(query.q)
+    || !integer(query.page, 1) || query.page > 1000000 || !integer(query.pageSize, 1) || query.pageSize > 100) throw new ApiError('invalid_request')
+  return (await api.fileRequest('scripts/tree', (value, status): value is ScriptTree => status === 200 && isScriptTree(value, query), {
+    query: { path: query.path, q: query.q, page: query.page, page_size: query.pageSize }, signal,
+  })).data
+}
+export async function readScriptFile(path: string, taskId?: string, signal?: AbortSignal): Promise<ScriptFile> {
+  if (taskId ? !isTaskID(taskId) : !validScriptPath(path)) throw new ApiError('invalid_request')
+  return (await api.fileRequest(taskId ? `tasks/${taskId}/config-file` : 'scripts/file', (value, status): value is ScriptFile => status === 200 && isScriptFile(value)
+    && (taskId ? value.task_id === taskId && integer(value.task_revision, 1) : value.path === path && value.task_id === undefined && value.task_revision === undefined), {
+    ...(taskId ? {} : { query: { path } }), signal,
+  })).data
+}
+export function scriptDownloadURL(file: ScriptFile): string {
+  if (!isScriptFile(file)) throw new ApiError('invalid_request')
+  return `/api/v1/scripts/file/download?${new URLSearchParams({ path: file.path, expected_version: file.version })}`
+}
+export interface FileChange { file: ScriptFile; content: string }
+export interface FilePreview { kind: 'scripts.update' | 'tasks.config.update'; items: []; effects: { path: string; expected_version: string; content_sha256: string; evidence_checked: false; task_id?: string; task_revision?: number }; intent_hash: string; confirmation_token: string; expires_at: string }
+const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}\.[0-9a-f]{32,480}$/.test(value)
+const kind = (file: ScriptFile) => file.task_id ? 'tasks.config.update' : 'scripts.update'
+function validChange(change: FileChange): boolean {
+  return isScriptFile(change.file) && change.file.editable && validFileContent(change.content)
+    && (change.file.task_id === undefined ? change.file.task_revision === undefined : isTaskID(change.file.task_id) && integer(change.file.task_revision, 1))
+}
+export async function fileContentSHA256(content: string): Promise<string> {
+  if (!validFileContent(content)) throw new ApiError('invalid_request')
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+export function isFilePreview(value: unknown, change: FileChange, hash: string): value is FilePreview {
+  if (!validChange(change) || !version(hash) || !isObject(value) || value.kind !== kind(change.file) || !Array.isArray(value.items) || value.items.length
+    || !isObject(value.effects) || !version(value.intent_hash) || !token(value.confirmation_token) || !date(value.expires_at)) return false
+  const effects = value.effects
+  return effects.path === change.file.path && effects.expected_version === change.file.version && effects.content_sha256 === hash && effects.evidence_checked === false
+    && (change.file.task_id ? effects.task_id === change.file.task_id && effects.task_revision === change.file.task_revision : effects.task_id === undefined && effects.task_revision === undefined)
+}
+export async function previewFileChange(change: FileChange, signal?: AbortSignal): Promise<FilePreview> {
+  if (!validChange(change)) throw new ApiError('invalid_request')
+  const hash = await fileContentSHA256(change.content)
+  const file = change.file
+  return api.request('operations/preview', (value, status): value is FilePreview => status === 200 && isFilePreview(value, change, hash), { method: 'POST', signal,
+    body: { kind: kind(file), versions: { file: file.version }, ...(file.task_id ? { targets: [file.task_id], revisions: { [file.task_id]: file.task_revision } } : {}),
+      options: { content_sha256: hash, ...(file.task_id ? {} : { path: file.path }) } },
+  })
+}
+export function isFileOperation(value: unknown): value is Operation {
+  if (!(isOperation(value) && (value.kind === 'scripts.update' && value.resource_type === 'file' && value.resource_id === null
+    || value.kind === 'tasks.config.update' && value.resource_type === 'task' && isTaskID(value.resource_id))
+    && ['running', 'unknown', 'succeeded', 'failed'].includes(value.state))) return false
+  if (value.state === 'running' || value.state === 'unknown') return true
+  return isObject(value.result) && validScriptPath(value.result.path) && version(value.result.before_version)
+    && (value.state === 'succeeded' ? value.result.outcome === 'applied' && version(value.result.after_version) : value.result.outcome === 'not_applied')
+    && (value.kind === 'tasks.config.update' ? value.result.task_id === value.resource_id && integer(value.result.task_revision, 1) : value.result.task_id === undefined && value.result.task_revision === undefined)
+}
+export async function writeFileChange(change: FileChange, confirmation: FilePreview, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!validChange(change) || !isFilePreview(confirmation, change, await fileContentSHA256(change.content)) || Date.parse(confirmation.expires_at) <= Date.now()) throw new ApiError('invalid_request')
+  const file = change.file
+  return api.fileRequest(file.task_id ? `tasks/${file.task_id}/config-file` : 'scripts/file', (value, status): value is Operation => isFileOperation(value)
+    && value.request_id === reference.request_id && value.kind === kind(file) && (file.task_id ? value.resource_id === file.task_id : value.resource_id === null)
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && ['succeeded', 'failed'].includes(value.state)
+      && isObject(value.result) && value.result.path === file.path && value.result.before_version === file.version
+      && (value.state === 'succeeded' ? value.result.outcome === 'applied' && version(value.result.after_version) : value.result.outcome === 'not_applied')
+      && (file.task_id ? value.result.task_id === file.task_id && value.result.task_revision === file.task_revision : value.result.task_id === undefined)), {
+    method: 'PUT', reference, signal, body: { content: change.content, expected_version: file.version, confirmation_token: confirmation.confirmation_token,
+      ...(file.task_id ? { task_revision: file.task_revision } : { path: file.path }) },
+  })
+}
+export function isFileAudit(value: unknown): value is Operation & { result: { operation: Operation; cleanup_pending: boolean } } {
+  return isOperation(value) && value.kind === 'operations.reconcile' && value.resource_type === 'operation'
+    && isObject(value.result) && isFileOperation(value.result.operation) && value.resource_id === value.result.operation.id && typeof value.result.cleanup_pending === 'boolean'
+    && (value.state === 'succeeded' ? ['succeeded', 'failed'].includes(value.result.operation.state) : value.state === 'failed' && value.code === 'file_update_unknown' && ['running', 'unknown'].includes(value.result.operation.state))
+}
+export async function readFileRequest(ref: RequestRef & { operation_id?: string }, signal?: AbortSignal): Promise<Operation> {
+  if (!/^[0-9a-f]{32}$/.test(ref.request_id) || ref.operation_id !== undefined && !/^op_[0-9a-f]{32}$/.test(ref.operation_id)) throw new ApiError('invalid_request')
+  return api.request(ref.operation_id ? `operations/${ref.operation_id}` : `operations/by-request/${ref.request_id}`,
+    (value, status): value is Operation => status === 200 && (isFileOperation(value) || isFileAudit(value)) && (!ref.operation_id || value.id === ref.operation_id), { signal })
+}
+export async function verifyFileOperation(original: Operation, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isFileOperation(original)) throw new ApiError('invalid_request')
+  return api.fileRequest(`operations/${original.id}/reconcile`, (value, status): value is Operation => isOperation(value) && value.kind === 'operations.reconcile'
+    && value.request_id === reference.request_id && value.resource_type === 'operation' && value.resource_id === original.id
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && isFileAudit(value)), {
+    method: 'POST', reference, signal, body: { expected_version: original.version, action: 'verify' },
+  })
+}
+
+export function parseScriptsSearch(search: string): { path: string; file: string; q: string; page: number } {
+  if (search === '?') throw new ApiError('invalid_request')
+  try { decodeURIComponent(search) } catch { throw new ApiError('invalid_request') }
+  const params = new URLSearchParams(search)
+  const entries = [...params.entries()]
+  const path = params.get('path') ?? ''
+  const file = params.get('file') ?? ''
+  const q = params.get('q') ?? ''
+  const page = params.get('page') ?? '1'
+  if (new Set(entries.map(([key]) => key)).size !== entries.length || entries.some(([key]) => !['path', 'file', 'q', 'page'].includes(key))
+    || !validScriptPath(path, true) || !validScriptPath(file, true) || file && file.split('/').slice(0, -1).join('/') !== path
+    || bytes(q) > 200 || !scalar(q) || controls.test(q) || !/^[1-9]\d{0,6}$/.test(page) || Number(page) > 1000000) throw new ApiError('invalid_request')
+  return { path, file, q, page: Number(page) }
+}

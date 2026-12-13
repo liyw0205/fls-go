@@ -11,11 +11,13 @@ import DashboardView from './views/DashboardView.vue'
 import TasksView from './views/TasksView.vue'
 import { parseRunHistorySearch } from './run-history'
 import { isCollectionID } from './collections'
+import { parseScriptsSearch } from './scripts'
 
 function taskReturnPath(value: unknown): string | null {
   if (typeof value !== 'string') return null
   if (value === '/tasks' || value === '/tasks/new') return value
   if (/^\/tasks\/task_[a-f0-9]{32}\/edit$/.test(value)) return value
+  if (/^\/tasks\/task_[a-f0-9]{32}\/config$/.test(value)) return value
   if (/^\/tasks\?/.test(value)) return value
   return null
 }
@@ -55,6 +57,10 @@ export function safeReturnPath(value: unknown): string {
   try { url = new URL(value, 'http://panel.invalid') } catch { return '/service' }
   if (url.origin !== 'http://panel.invalid' || value !== `${url.pathname}${url.search}`) return '/service'
   if (value === '/') return '/'
+  if (url.pathname === '/scripts') {
+    try { parseScriptsSearch(url.search); return value } catch { return '/scripts' }
+  }
+  if (/^\/tasks\/task_[a-f0-9]{32}\/config$/.test(url.pathname)) return url.pathname
   if (url.pathname === '/collections' || /^\/collections\/collection_[a-f0-9]{32}$/.test(url.pathname)) {
     const entries = [...url.searchParams.entries()]
     if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
@@ -103,6 +109,8 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/runs/:id(run_[a-f0-9]{32})', name: 'run', component: () => import('./views/RunDetailView.vue'), meta: { title: '运行详情', requiresAuth: true } },
       { path: '/tasks/new', name: 'task-new', component: () => import('./views/TaskFormView.vue'), meta: { title: '新建任务', requiresAuth: true } },
       { path: '/tasks/:id(task_[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
+      { path: '/tasks/:id(task_[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
+      { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
     ],
   })

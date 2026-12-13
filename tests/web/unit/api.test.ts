@@ -131,3 +131,41 @@ it('encodes query parameters without allowing query syntax inside the API path',
   expect(fetcher.mock.calls[0]![0]).toBe('/api/v1/jobs?kind=tasks.bulk&page=1')
   await expect(new ApiClient().request('jobs?kind=private', object)).rejects.toMatchObject({ kind: 'invalid_request' })
 })
+
+it('keeps large JSON and long path allowances confined to file contracts', async () => {
+  const fetcher = vi.fn().mockImplementation(async () => Response.json({ ok: true, data: {}, request_id: reference.request_id, cleanup_pending: false }))
+  const reference = newRequestRef()
+  vi.stubGlobal('fetch', fetcher)
+  const client = new ApiClient()
+  await expect(client.request('tasks', object, { method: 'POST', reference, body: { content: 'x'.repeat(1024 * 1024) } })).rejects.toMatchObject({ kind: 'invalid_request' })
+  await client.fileRequest('scripts/file', object, { method: 'PUT', reference, body: { content: '\t'.repeat(2 * 1024 * 1024) } })
+  await expect(client.request('health', object, { query: { path: 'x'.repeat(257) } })).rejects.toMatchObject({ kind: 'invalid_request' })
+  await expect(client.fileRequest('tasks', object, { method: 'POST', reference })).rejects.toMatchObject({ kind: 'invalid_request' })
+  await expect(client.fileRequest('scripts/file', object, { query: { path: '中'.repeat(334) } })).rejects.toMatchObject({ kind: 'invalid_request' })
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it('reads large escaped file JSON but retains the normal response limit elsewhere', async () => {
+  const data = { content: '\t'.repeat(2 * 1024 * 1024) }
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => Response.json({ ok: true, data })))
+  const client = new ApiClient()
+  expect((await client.fileRequest('scripts/file', object)).data).toEqual(data)
+  await expect(client.request('health', object)).rejects.toMatchObject({ kind: 'read_error' })
+  await expect(client.fileRequest('scripts/tree', object)).rejects.toMatchObject({ kind: 'read_error' })
+})
+
+it.each([{ ok: false, error: { code: 'other', message: 'private' } }, { ok: true }, { ok: false, error: { code: 'file_update_unknown' } }])('rejects unrelated 202 envelopes even on a file write', async fields => {
+  const reference = newRequestRef()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...fields, data: {}, request_id: reference.request_id }, { status: 202 })))
+  await expect(new ApiClient().fileRequest('scripts/file', object, { method: 'PUT', reference })).rejects.toMatchObject({ kind: 'unknown', reference })
+})
+
+it('requires file write cleanup metadata and exact envelope identity', async () => {
+  const reference = newRequestRef()
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, data: {}, request_id: reference.request_id }))
+    .mockResolvedValueOnce(Response.json({ ok: true, data: {}, request_id: '0'.repeat(32), cleanup_pending: false }))
+  vi.stubGlobal('fetch', fetcher)
+  const client = new ApiClient()
+  await expect(client.fileRequest('scripts/file', object, { method: 'PUT', reference })).rejects.toMatchObject({ kind: 'unknown' })
+  await expect(client.fileRequest('scripts/file', object, { method: 'PUT', reference })).rejects.toMatchObject({ kind: 'unknown' })
+})

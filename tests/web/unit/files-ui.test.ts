@@ -1,0 +1,333 @@
+import { webcrypto } from 'node:crypto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createApp, nextTick, type App } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import FileEditor from '../../../web/src/components/FileEditor.vue'
+import ScriptsView from '../../../web/src/views/ScriptsView.vue'
+import { api } from '../../../web/src/api'
+import { listReferences, saveReference } from '../../../web/src/references'
+import { useSessionStore } from '../../../web/src/session'
+import { fileContentSHA256 } from '../../../web/src/scripts'
+import { fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
+import { operationFixture, operationId, requestId } from '../fixtures/operation-fixture'
+
+const apps: App[] = []
+const button = (label: string, root: ParentNode = document) => Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent?.trim() === label)!
+const ok = (data: unknown) => Response.json({ ok: true, data })
+const original = { request_id: requestId, idempotency_key: '7'.repeat(32), target: 'scripts.update', status: 'unknown' as const }
+async function mount(props: { path?: string; taskId?: string } = { path: fileFixture().path }, scripts = false) {
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  session.instanceId = 'files-instance'
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: '2099-01-01T00:00:00Z' }
+  api.csrf = session.session.csrf_token
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/scripts', component: ScriptsView }, { path: '/operations', name: 'operations', component: { template: '<div />' } }] })
+  await router.push('/scripts?path=example')
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = scripts ? createApp(ScriptsView) : createApp(FileEditor, props)
+  app.use(pinia).use(router).mount(root)
+  apps.push(app)
+  return { root, session, router, app }
+}
+function edit(root: ParentNode, content = 'new\n') {
+  const textarea = root.querySelector('textarea')!
+  textarea.value = content
+  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+}
+async function prepare(root: ParentNode) {
+  edit(root)
+  await nextTick()
+  button('预览文件变更', root).click()
+  await vi.waitFor(() => expect(button('确认文件变更', root)?.disabled).toBe(false))
+  button('确认文件变更', root).click()
+  await nextTick()
+}
+function fetcherForWrite(state: 'succeeded' | 'failed' | 'unknown', cleanup = false) {
+  return vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (options.method === 'PUT') {
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      expect(listReferences('files-instance', 'admin').some(ref => ref.request_id === id && ref.status === 'unknown')).toBe(true)
+      return Response.json({ ok: state !== 'unknown', data: fileOperation(state, { request_id: id }), request_id: id,
+        ...(state === 'unknown' ? { error: { code: 'file_update_unknown', message: 'private' } } : { cleanup_pending: cleanup }) }, { status: state === 'unknown' ? 202 : 200 })
+    }
+    if (path.endsWith('/preview')) return ok(await previewFixture({ file: fileFixture(), content: 'new\n' }))
+    return ok(fileFixture())
+  })
+}
+beforeEach(() => { localStorage.clear(); vi.stubGlobal('crypto', webcrypto); api.csrf = null })
+afterEach(() => { apps.splice(0).forEach(app => app.unmount()); document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('reads editable text and precise version download without submitting a write', async () => {
+  const fetcher = vi.fn().mockResolvedValue(ok(fileFixture()))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')?.value).toBe('{}\n'))
+  expect(view.root.querySelector('a[download]')?.getAttribute('href')).toContain(fileFixture().version)
+  expect(view.root.textContent).toContain('1 项任务')
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(button('预览文件变更', view.root).disabled).toBe(true)
+})
+it('shows binary or oversized content as read-only without a textarea', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok(fileFixture({ editable: false, content: null, size: 3000000 }))))
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('只读文件'))
+  expect(view.root.querySelector('textarea')).toBeNull()
+  expect(button('预览文件变更', view.root)).toBeUndefined()
+})
+it.each(['succeeded', 'failed', 'unknown'] as const)('requires confirmation and preserves %s without reissuing', async state => {
+  const fetcher = fetcherForWrite(state)
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  expect(fetcher.mock.calls.some(call => call[1].method === 'PUT')).toBe(false)
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(await fileContentSHA256('new\n'))
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(view.root.querySelector('[data-state]')?.getAttribute('data-state')).toBe(state))
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(1)
+  const refs = listReferences('files-instance', 'admin')
+  expect(refs).toHaveLength(1)
+  expect(refs[0]!.status).toBe(state)
+  expect(localStorage.getItem('fls-go.references.v1:files-instance:admin')).not.toContain('new')
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+  expect(view.root.textContent).not.toContain('private')
+})
+it('retains cleanup-pending success as a locked original reference through remount', async () => {
+  const fetcher = fetcherForWrite('succeeded', true)
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('清理未决'))
+  expect(listReferences('files-instance', 'admin')[0]!.status).toBe('unknown')
+  view.app.unmount()
+  apps.splice(apps.indexOf(view.app), 1)
+  const reloaded = await mount()
+  await vi.waitFor(() => expect(reloaded.root.querySelector('textarea')?.disabled).toBe(true))
+  expect(reloaded.root.textContent).toContain('原文件操作结果待核对')
+})
+it('retains a lost response and queries the original before specified verify, never another write', async () => {
+  saveReference('files-instance', 'admin', original)
+  const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (options.method === 'POST') {
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      expect(path).toBe(`/api/v1/operations/${operationId}/reconcile`)
+      expect(JSON.parse(options.body as string)).toEqual({ expected_version: 'e'.repeat(64), action: 'verify' })
+      expect(listReferences('files-instance', 'admin')).toHaveLength(2)
+      return Response.json({ ok: true, request_id: id, cleanup_pending: false, data: operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: id,
+        kind: 'operations.reconcile', resource_type: 'operation', resource_id: operationId, result: { operation: fileOperation(), cleanup_pending: false } }) })
+    }
+    return ok(path.includes('/operations/') ? fileOperation() : fileFixture())
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')?.disabled).toBe(true))
+  view.root.querySelector<HTMLButtonElement>('[title="查询原文件请求"]')!.click()
+  await vi.waitFor(() => expect(button('核对原文件证据', view.root)?.disabled).toBe(false))
+  expect(listReferences('files-instance', 'admin')[0]!.status).toBe('unknown')
+  button('核对原文件证据', view.root).click()
+  await vi.waitFor(() => expect(listReferences('files-instance', 'admin')[0]!.status).toBe('succeeded'))
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(0)
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'POST')).toHaveLength(1)
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+  view.root.querySelector<HTMLButtonElement>('[aria-label="重新读取文件"]')!.click()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')?.disabled).toBe(false))
+})
+it('does not unlock the original when a verified audit is failed or cleanup remains pending', async () => {
+  saveReference('files-instance', 'admin', original)
+  saveReference('files-instance', 'admin', { request_id: '6'.repeat(32), idempotency_key: '5'.repeat(32), target: 'scripts.verify', status: 'unknown' })
+  const audit = operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: '6'.repeat(32), kind: 'operations.reconcile', resource_type: 'operation', resource_id: operationId,
+    result: { operation: fileOperation(), cleanup_pending: true } })
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (path: string) => ok(path.includes('/operations/') ? audit : fileFixture())))
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  view.root.querySelector<HTMLButtonElement>('[aria-label="查询原文件请求 66666666666666666666666666666666"]')!.click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('清理未决'))
+  expect(listReferences('files-instance', 'admin').find(ref => ref.request_id === requestId)!.status).toBe('unknown')
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+  expect(button('核对原文件证据', view.root).disabled).toBe(false)
+})
+it('blocks dispatch when saving a reference fails', async () => {
+  const fetcher = fetcherForWrite('succeeded')
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('private') })
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('无法保存原请求'))
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(0)
+})
+
+it('ignores repeated confirmation clicks after the first saved request', async () => {
+  const fetcher = fetcherForWrite('succeeded')
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  const confirm = button('确认保存文件')
+  confirm.click()
+  confirm.click()
+  await vi.waitFor(() => expect(view.root.querySelector('[data-state]')).not.toBeNull())
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(1)
+  expect(listReferences('files-instance', 'admin')).toHaveLength(1)
+})
+
+it('locks a lost write response and leaves the memory draft intact', async () => {
+  const fetcher = fetcherForWrite('succeeded')
+  const behavior = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (path: string, options: RequestInit) => {
+    if (options.method === 'PUT') throw new Error('private lost response')
+    return behavior(path, options)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('写入结果不确定'))
+  expect(view.root.querySelector('textarea')?.value).toBe('new\n')
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+  expect(listReferences('files-instance', 'admin')[0]!.status).toBe('unknown')
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(1)
+})
+
+it('expires confirmation without dispatch or losing the draft', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  const fetcher = fetcherForWrite('succeeded')
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  vi.advanceTimersByTime(121000)
+  await nextTick()
+  expect(button('确认保存文件').disabled).toBe(true)
+  expect(view.root.querySelector('textarea')?.value).toBe('new\n')
+  expect(localStorage.length).toBe(0)
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(0)
+})
+
+it('preserves original unknown after a failed verification audit', async () => {
+  saveReference('files-instance', 'admin', original)
+  const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (options.method === 'POST') {
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      return Response.json({ ok: true, request_id: id, cleanup_pending: false, data: operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: id, state: 'failed', code: 'file_update_unknown',
+        kind: 'operations.reconcile', resource_type: 'operation', resource_id: operationId, result: { operation: fileOperation('unknown'), cleanup_pending: false } }) })
+    }
+    return ok(path.includes('/operations/') ? fileOperation('unknown') : fileFixture())
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  view.root.querySelector<HTMLButtonElement>('[title="查询原文件请求"]')!.click()
+  await vi.waitFor(() => expect(button('核对原文件证据', view.root)?.disabled).toBe(false))
+  button('核对原文件证据', view.root).click()
+  await vi.waitFor(() => expect(view.root.querySelector('[data-state]')?.getAttribute('data-state')).toBe('failed'))
+  expect(listReferences('files-instance', 'admin')[0]!.status).toBe('unknown')
+  expect(listReferences('files-instance', 'admin')[1]!.status).toBe('failed')
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+})
+
+it('marks a structured pre-claim task revision rejection but requires explicit rereading', async () => {
+  const fetcher = fetcherForWrite('succeeded')
+  const behavior = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (path: string, options: RequestInit) => options.method === 'PUT'
+    ? Response.json({ ok: false, error: { code: 'stale_revision', message: 'private' } }, { status: 409 }) : behavior(path, options))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(listReferences('files-instance', 'admin')[0]!.status).toBe('rejected'))
+  expect(view.root.querySelector('textarea')?.value).toBe('new\n')
+  expect(view.root.querySelector('textarea')?.disabled).toBe(true)
+})
+it('invalidates preview on edit and keeps the draft through stale rereads and task rebinding', async () => {
+  const first = fileFixture({ task_id: fileTaskId, task_revision: 7 })
+  const second = fileFixture({ task_id: fileTaskId, task_revision: 8, path: 'other.json', name: 'other.json' })
+  let reads = 0
+  const fetcher = vi.fn().mockImplementation(async (path: string) => path.endsWith('/preview') ? ok(await previewFixture({ file: first, content: 'new\n' })) : ++reads === 1 ? ok(first)
+    : reads === 2 ? Response.json({ ok: false, error: { code: 'stale_revision', message: 'private' } }, { status: 409 }) : ok(second))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount({ taskId: fileTaskId })
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  button('返回').click()
+  edit(view.root, 'draft retained')
+  await nextTick()
+  expect(button('确认文件变更', view.root)).toBeUndefined()
+  view.root.querySelector<HTMLButtonElement>('[aria-label="重新读取文件"]')!.click()
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')).not.toBeNull())
+  expect(view.root.querySelector('textarea')).toBeNull()
+  view.root.querySelector<HTMLButtonElement>('[aria-label="重新读取文件"]')!.click()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')?.value).toBe('draft retained'))
+  expect(view.root.textContent).toContain('other.json')
+  expect(fetcher.mock.calls.every(call => call[0] === `/api/v1/tasks/${fileTaskId}/config-file` || call[0] === '/api/v1/operations/preview')).toBe(true)
+})
+it.each(['session', 'instance'] as const)('clears sensitive draft and refuses stale preview after a %s change', async change => {
+  let finish!: (value: Response) => void
+  const fetcher = vi.fn().mockImplementation((path: string) => path.endsWith('/preview') ? new Promise<Response>(resolve => { finish = resolve }) : Promise.resolve(ok(fileFixture())))
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  edit(view.root, 'new\n')
+  await nextTick()
+  button('预览文件变更', view.root).click()
+  await vi.waitFor(() => expect(finish).toBeDefined())
+  if (change === 'session') view.session.session = null
+  else view.session.instanceId = 'other-instance'
+  finish(ok(await previewFixture({ file: fileFixture(), content: 'new\n' })))
+  await nextTick()
+  await vi.waitFor(() => expect(view.root.textContent).not.toContain('文件变更预览'))
+  expect(view.root.querySelector('textarea')?.value).not.toBe('new\n')
+  expect(localStorage.length).toBe(0)
+})
+
+it('does not attach a late write response to the replacement session or rewrite its saved original', async () => {
+  let finish!: (value: Response) => void
+  let writtenId = ''
+  const fetcher = fetcherForWrite('succeeded')
+  const behavior = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (path: string, options: RequestInit) => {
+    if (options.method === 'PUT') {
+      writtenId = (options.headers as Headers).get('X-Request-ID')!
+      return new Promise<Response>(resolve => { finish = resolve })
+    }
+    return behavior(path, options)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount()
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')).not.toBeNull())
+  await prepare(view.root)
+  button('确认保存文件').click()
+  await vi.waitFor(() => expect(finish).toBeDefined())
+  view.session.instanceId = 'replacement-instance'
+  finish(Response.json({ ok: true, cleanup_pending: false, request_id: writtenId, data: fileOperation('succeeded', { request_id: writtenId }) }))
+  await vi.waitFor(() => expect(view.root.querySelector('textarea')?.value).toBe('{}\n'))
+  expect(view.root.querySelector('[data-state]')).toBeNull()
+  expect(listReferences('files-instance', 'admin')[0]!.status).toBe('unknown')
+  expect(listReferences('replacement-instance', 'admin')).toHaveLength(0)
+  expect(fetcher.mock.calls.filter(call => call[1].method === 'PUT')).toHaveLength(1)
+})
+it('renders real tree pages and rejects invalid paths before requesting them', async () => {
+  const fetcher = vi.fn().mockImplementation(async (path: string) => {
+    const url = new URL(path, 'http://test')
+    const page = Number(url.searchParams.get('page'))
+    const items = page === 2 ? [fileFixture()] : Array.from({ length: 20 }, (_, i) => fileFixture({ path: `example/${i}.txt`, name: `${i}.txt` }))
+    return ok(treeFixture({ items, page, total: 21 }))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount({}, true)
+  await vi.waitFor(() => expect(view.root.querySelectorAll('.script-list li')).toHaveLength(20))
+  view.root.querySelector<HTMLButtonElement>('[aria-label="下一页"]')!.click()
+  await vi.waitFor(() => expect(view.root.querySelectorAll('.script-list li')).toHaveLength(1))
+  expect(view.root.textContent).toContain('config.json')
+  const calls = fetcher.mock.calls.length
+  await view.router.replace('/scripts?path=../unsafe')
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')).not.toBeNull())
+  expect(fetcher).toHaveBeenCalledTimes(calls)
+})
