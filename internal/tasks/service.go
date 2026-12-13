@@ -324,34 +324,43 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	}
 	request.Intent = intent
 	changed := false
-	receipt, err := s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
-		if err := s.refs(ctx, tx, input); err != nil {
-			return operations.Change{}, err
-		}
-		id, err := newID()
-		if err != nil {
-			return operations.Change{}, err
-		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		notify, delay, retry := policy(input)
-		enabled, pinned := true, false
-		if input.Enabled != nil {
-			enabled = *input.Enabled
-		}
-		if input.Pinned != nil {
-			pinned = *input.Pinned
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tasks(id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Remark, input.Command, input.Cron, input.ConfigPath, input.CollectionID, input.ProxyID, enabled, pinned, notify, delay, retry, now, now)
-		if err != nil {
-			return operations.Change{}, err
-		}
-		if err = s.env(ctx, tx, id, input.Env); err != nil {
-			return operations.Change{}, err
-		}
-		task, err := s.load(ctx, tx, id)
-		changed = err == nil
-		return s.snapshot(task), err
-	})
+	execute := func(_ func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error) {
+		return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+			if err := s.refs(ctx, tx, input); err != nil {
+				return operations.Change{}, err
+			}
+			id, err := newID()
+			if err != nil {
+				return operations.Change{}, err
+			}
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			notify, delay, retry := policy(input)
+			enabled, pinned := true, false
+			if input.Enabled != nil {
+				enabled = *input.Enabled
+			}
+			if input.Pinned != nil {
+				pinned = *input.Pinned
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO tasks(id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Remark, input.Command, input.Cron, input.ConfigPath, input.CollectionID, input.ProxyID, enabled, pinned, notify, delay, retry, now, now)
+			if err != nil {
+				return operations.Change{}, err
+			}
+			if err = s.env(ctx, tx, id, input.Env); err != nil {
+				return operations.Change{}, err
+			}
+			task, err := s.load(ctx, tx, id)
+			changed = err == nil
+			return s.snapshot(task), err
+		})
+	}
+	var receipt operations.Receipt
+	// Keep new config-path references ordered with writes, rebinds, and process admission.
+	if s.runner != nil {
+		receipt, err = s.runner.WithTaskChange(execute)
+	} else {
+		receipt, err = execute(nil)
+	}
 	if err == nil && changed && s.scheduler != nil {
 		s.scheduler.RequestReload()
 	}

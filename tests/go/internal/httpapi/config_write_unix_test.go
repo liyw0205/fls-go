@@ -125,7 +125,7 @@ func TestConfigFileWriteHTTPStrictPreviewBindingAndDeletedTaskReplay(t *testing.
 }
 
 func TestConfigFileWriteSharesTaskMutationCoordinator(t *testing.T) {
-	for _, mutation := range []string{"update", "delete"} {
+	for _, mutation := range []string{"create", "update", "delete"} {
 		t.Run(mutation, func(t *testing.T) { testConfigFileWriteSharesTaskMutationCoordinator(t, mutation) })
 	}
 }
@@ -157,6 +157,12 @@ func testConfigFileWriteSharesTaskMutationCoordinator(t *testing.T, mutation str
 	}
 	changeDone := make(chan error, 1)
 	go func() {
+		if mutation == "create" {
+			path := "content"
+			_, err := taskService.Create(t.Context(), operations.Request{Principal: "admin", RequestID: strings.Repeat("d", 32), Key: strings.Repeat("d", 32)}, tasks.Input{Name: "Created", Command: "private command", ConfigPath: &path})
+			changeDone <- err
+			return
+		}
 		if mutation == "delete" {
 			_, err := taskService.Delete(t.Context(), operations.Request{Principal: "admin", RequestID: strings.Repeat("b", 32), Key: strings.Repeat("b", 32)}, "task-config", 1)
 			changeDone <- err
@@ -192,5 +198,11 @@ func testConfigFileWriteSharesTaskMutationCoordinator(t *testing.T, mutation str
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "scripts/content")); err != nil || string(data) != "replacement" {
 		t.Fatal("original configuration was not updated", err)
+	}
+	if mutation == "create" {
+		var count int
+		if err := db.DB.QueryRow("SELECT count(*) FROM tasks WHERE config_path='content'").Scan(&count); err != nil || count != 2 {
+			t.Fatal("task creation bypassed the shared coordinator", count, err)
+		}
 	}
 }

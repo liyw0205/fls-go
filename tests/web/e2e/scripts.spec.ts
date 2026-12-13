@@ -100,7 +100,17 @@ test('recovers a lost task config write after rebinding without rewriting the ne
   const created = await page.request.post('/api/v1/tasks', { headers: await headers(page), data: input })
   expect(created.status()).toBe(201)
   const task = (await created.json()).data.result.task
-  await page.goto(`/tasks/${task.id}/config`)
+  await page.goto('/tasks')
+  await page.getByRole('searchbox', { name: '搜索任务' }).fill(input.name)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('link', { name: data.path, exact: true }).click()
+  await expect.poll(() => new URL(page.url()).pathname).toBe(`/tasks/${task.id}/config`)
+  await page.goto('/tasks')
+  await page.getByRole('searchbox', { name: '搜索任务' }).fill(input.name)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('link', { name: `编辑任务 ${input.name}`, exact: true }).click()
+  await page.getByRole('link', { name: '配置文件', exact: true }).click()
+  await expect.poll(() => new URL(page.url()).pathname).toBe(`/tasks/${task.id}/config`)
   await edit(page, '{"original":true}\n', true)
   let writes = 0
   let requestID = ''
