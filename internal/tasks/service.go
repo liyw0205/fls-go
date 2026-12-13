@@ -7,12 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"path"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"fls-go/internal/files"
 	"fls-go/internal/operations"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
@@ -60,7 +60,7 @@ func normalize(input Input) (Input, error) {
 	if input.Cron != "" && scheduler.Validate(input.Cron, time.UTC) != nil {
 		return Input{}, ErrInvalid
 	}
-	if input.ConfigPath != nil && (!text(*input.ConfigPath, 1000, false) || path.IsAbs(*input.ConfigPath) || path.Clean(*input.ConfigPath) != *input.ConfigPath || strings.HasPrefix(*input.ConfigPath, "../") || *input.ConfigPath == ".." || strings.ContainsAny(*input.ConfigPath, ":\\")) {
+	if input.ConfigPath != nil && !files.ValidPath(*input.ConfigPath) {
 		return Input{}, ErrInvalid
 	}
 	for _, id := range []*string{input.CollectionID, input.ProxyID} {

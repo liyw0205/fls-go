@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 
+	"fls-go/internal/files"
 	"fls-go/internal/operations"
 )
 
@@ -12,7 +13,7 @@ type FileReferences struct {
 
 // Configuration references are exact stored paths, not inferred Shell arguments.
 func (s *Service) FileReferences(ctx context.Context, name string) (FileReferences, error) {
-	if !text(name, 1000, false) {
+	if !files.ValidPath(name) {
 		return FileReferences{}, ErrInvalid
 	}
 	var result FileReferences

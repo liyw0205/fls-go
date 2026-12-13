@@ -248,6 +248,28 @@ func TestCronTaskPersistsCopiesAndCanBeDisabledButNotEnabledWithoutApply(t *test
 	}
 }
 
+func TestConfigPathUsesScriptFilePathRules(t *testing.T) {
+	service, _ := fixture(t)
+	invalid := "folder/.fls-write/config.json"
+	candidate := input()
+	candidate.ConfigPath = &invalid
+	if _, err := normalize(candidate); !errors.Is(err, ErrInvalid) {
+		t.Errorf("normalize(%q) error = %v, want ErrInvalid", invalid, err)
+	}
+	if _, err := service.FileReferences(context.Background(), invalid); !errors.Is(err, ErrInvalid) {
+		t.Errorf("FileReferences(%q) error = %v, want ErrInvalid", invalid, err)
+	}
+
+	validPath := "folder/config.json"
+	candidate.ConfigPath = &validPath
+	if _, err := normalize(candidate); err != nil {
+		t.Fatalf("normalize(%q) error = %v", validPath, err)
+	}
+	if _, err := service.FileReferences(context.Background(), validPath); err != nil {
+		t.Fatalf("FileReferences(%q) error = %v", validPath, err)
+	}
+}
+
 func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {
 	s, db := fixture(t)
 	in := input()

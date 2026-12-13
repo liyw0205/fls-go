@@ -163,6 +163,9 @@ func validPath(value string, root bool) bool {
 	return true
 }
 
+// ValidPath reports whether name is a supported path relative to the scripts root.
+func ValidPath(name string) bool { return validPath(name, false) }
+
 func validVersion(value string) bool {
 	if len(value) != 64 {
 		return false

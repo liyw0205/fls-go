@@ -178,18 +178,12 @@ func (w *Writer) Recover(ctx context.Context) error {
 		if receipt.State != "running" && receipt.State != "unknown" {
 			return operations.ErrCorrupt
 		}
-		outcome := UpdateNotApplied
-		if row.Phase == "prepared" {
-			outcome, _, err = w.files.InspectUpdate(ctx, row.Record)
-			if err == nil {
-				err = w.files.SyncUpdate(ctx, row.Record, outcome)
+		outcome, err := w.verifiedOutcome(ctx, row)
+		if err != nil {
+			if _, err := w.unknown(ctx, row, err); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
 			}
-			if err != nil {
-				if _, err := w.unknown(ctx, row, err); errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return err
-				}
-				continue
-			}
+			continue
 		}
 		// A reserved record was never eligible for publication in this protocol.
 		if _, err := w.finish(ctx, row, receipt, outcome, "interrupted_update"); err != nil {
@@ -201,6 +195,25 @@ func (w *Writer) Recover(ctx context.Context) error {
 	}
 	w.ready = true
 	return nil
+}
+
+// verifiedOutcome is the only path that turns filesystem evidence into a
+// recoverable result. Reserved updates were never eligible for publication.
+func (w *Writer) verifiedOutcome(ctx context.Context, row updateRow) (string, error) {
+	if row.Phase == "reserved" {
+		return UpdateNotApplied, nil
+	}
+	if row.Phase != "prepared" || !validRecord(row) {
+		return "", operations.ErrCorrupt
+	}
+	outcome, _, err := w.files.InspectUpdate(ctx, row.Record)
+	if err != nil {
+		return "", err
+	}
+	if err := w.files.SyncUpdate(ctx, row.Record, outcome); err != nil {
+		return "", err
+	}
+	return outcome, nil
 }
 
 func (w *Writer) Close() error {

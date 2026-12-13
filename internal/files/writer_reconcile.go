@@ -99,16 +99,9 @@ func (w *Writer) verifyRow(ctx context.Context, row updateRow, original operatio
 	if original.State != "running" && original.State != "unknown" {
 		return original, operations.ErrCorrupt
 	}
-	outcome := UpdateNotApplied
-	if row.Phase == "prepared" {
-		var err error
-		outcome, _, err = w.files.InspectUpdate(ctx, row.Record)
-		if err == nil {
-			err = w.files.SyncUpdate(ctx, row.Record, outcome)
-		}
-		if err != nil {
-			return w.unknown(ctx, row, err)
-		}
+	outcome, err := w.verifiedOutcome(ctx, row)
+	if err != nil {
+		return w.unknown(ctx, row, err)
 	}
 	receipt, err := w.finish(ctx, row, original, outcome, "interrupted_update")
 	if err != nil {
