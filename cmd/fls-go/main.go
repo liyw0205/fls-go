@@ -24,7 +24,7 @@ func main() {
 
 func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(out, "fls-go serve [--listen HOST:PORT] [--data-dir PATH]\nfls-go version [--json]\nfls-go auth migrate [--data-dir PATH] [--input-stdin]")
+		fmt.Fprintln(out, "fls-go serve [--listen HOST:PORT] [--data-dir PATH]\nfls-go version [--json]\nfls-go auth migrate [--data-dir PATH] [--input-stdin]\nfls-go import-legacy --source-dir PATH --data-dir PATH [--apply]")
 		return 0
 	}
 	if args[0] == "version" {
@@ -43,6 +43,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	}
 	if args[0] == "auth" {
 		return runAuth(ctx, args[1:], os.Stdin, out, stderr)
+	}
+	if args[0] == "import-legacy" {
+		return runLegacyImport(ctx, args[1:], out, stderr)
 	}
 	if args[0] != "serve" {
 		fmt.Fprintln(stderr, "unknown command")
