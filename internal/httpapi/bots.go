@@ -38,19 +38,50 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": state})
 	})
-	supported := func(w http.ResponseWriter, r *http.Request) bool {
-		if chi.URLParam(r, "kind") != "telegram" {
+	supported := func(w http.ResponseWriter, r *http.Request) *bots.Service {
+		adapter := service.ForKind(chi.URLParam(r, "kind"))
+		if adapter == nil {
 			apiError(w, 404, "bot_unavailable", "Bot adapter is not available")
-			return false
+			return nil
 		}
-		return true
+		return adapter
 	}
 	router.Put("/api/v1/bots/{kind}", func(w http.ResponseWriter, r *http.Request) {
-		if !supported(w, r) {
+		adapter := supported(w, r)
+		if adapter == nil {
 			return
 		}
 		request, ok := businessRequest(w, r)
 		if !ok {
+			return
+		}
+		if chi.URLParam(r, "kind") == "qq" {
+			var input struct {
+				Revision int64        `json:"revision"`
+				Enabled  *bool        `json:"enabled"`
+				AppID    *string      `json:"app_id"`
+				Sandbox  *bool        `json:"sandbox"`
+				Users    []string     `json:"allowed_users"`
+				Chats    []string     `json:"allowed_chats"`
+				Secret   notify.Patch `json:"client_secret"`
+			}
+			if r.URL.RawQuery != "" {
+				botError(w, bots.ErrInvalid)
+				return
+			}
+			if !decodeBusiness(w, r, &input) {
+				return
+			}
+			if input.Enabled == nil || input.AppID == nil || input.Sandbox == nil {
+				botError(w, bots.ErrInvalid)
+				return
+			}
+			receipt, err := adapter.Write(r.Context(), request, bots.Input{Revision: input.Revision, Enabled: *input.Enabled, Configuration: bots.Configuration{AppID: *input.AppID, Sandbox: input.Sandbox, Users: input.Users, Chats: input.Chats}, Token: input.Secret})
+			if err != nil {
+				botError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
 			return
 		}
 		var input struct {
@@ -71,7 +102,7 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 			botError(w, bots.ErrInvalid)
 			return
 		}
-		receipt, err := service.Write(r.Context(), request, bots.Input{Revision: input.Revision, Enabled: *input.Enabled, Configuration: bots.Configuration{APIBase: *input.APIBase, Users: input.Users, Chats: input.Chats}, Token: input.Token})
+		receipt, err := adapter.Write(r.Context(), request, bots.Input{Revision: input.Revision, Enabled: *input.Enabled, Configuration: bots.Configuration{APIBase: *input.APIBase, Users: input.Users, Chats: input.Chats}, Token: input.Token})
 		if err != nil {
 			botError(w, err)
 			return
@@ -79,7 +110,8 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 		writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
 	})
 	router.Post("/api/v1/bots/{kind}/test", func(w http.ResponseWriter, r *http.Request) {
-		if !supported(w, r) {
+		adapter := supported(w, r)
+		if adapter == nil {
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -99,7 +131,7 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 			apiError(w, 503, "jobs_unavailable", "Job service unavailable")
 			return
 		}
-		submission, err := service.Test(r.Context(), request, queue, input.Revision)
+		submission, err := adapter.Test(r.Context(), request, queue, input.Revision)
 		if err != nil {
 			botError(w, err)
 			return
@@ -107,7 +139,8 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 		writeJSON(w, 202, map[string]any{"ok": true, "request_id": request.RequestID, "data": submission})
 	})
 	router.Post("/api/v1/bots/{kind}/bindings", func(w http.ResponseWriter, r *http.Request) {
-		if !supported(w, r) {
+		adapter := supported(w, r)
+		if adapter == nil {
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -125,7 +158,7 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 			}
 			return
 		}
-		result, err := service.CreateBinding(r.Context(), request, input.Revision, input.User, input.Chat)
+		result, err := adapter.CreateBinding(r.Context(), request, input.Revision, input.User, input.Chat)
 		if err != nil {
 			botError(w, err)
 			return
@@ -133,7 +166,8 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 		writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": result})
 	})
 	router.Delete("/api/v1/bots/{kind}/bindings/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if !supported(w, r) {
+		adapter := supported(w, r)
+		if adapter == nil {
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -149,7 +183,7 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 			}
 			return
 		}
-		receipt, err := service.DeleteBinding(r.Context(), request, input.Revision, chi.URLParam(r, "id"))
+		receipt, err := adapter.DeleteBinding(r.Context(), request, input.Revision, chi.URLParam(r, "id"))
 		if err != nil {
 			botError(w, err)
 			return

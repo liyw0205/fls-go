@@ -42,6 +42,14 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	if err = queue.Register(bots.TestKind, service.TestHandler); err != nil {
 		t.Fatal(err)
 	}
+	if err = queue.Register(bots.QQTestKind, func(_ context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
+		if job.ResourceID == nil || *job.ResourceID != "qq" {
+			t.Error("QQ test job misrouted")
+		}
+		return operations.Change{State: "succeeded", Phase: "test", Result: json.RawMessage(`{"kind":"qq","revision":2,"self_id":"qq-self","tested":true}`)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err = queue.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +104,7 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	}
 	assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/bots/telegram", body, headers), 200, "")
 	assertAuthCode(t, request("PUT", "bots/telegram", body, 2021), 409, "stale_version")
-	assertAuthCode(t, request("PUT", "bots/qq", body, 2022), 404, "bot_unavailable")
+	assertAuthCode(t, request("PUT", "bots/qq", body, 2022), 400, "invalid_request")
 	assertAuthCode(t, request("POST", "bots/onebot-v11/test", `{"revision":2}`, 2023), 404, "bot_unavailable")
 	assertAuthCode(t, request("GET", "bots?unexpected=1", "", 2024), 400, "invalid_request")
 	response = request("GET", "bots", "", 2025)
@@ -104,7 +112,7 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	var list struct {
 		Data []bots.State `json:"data"`
 	}
-	if err = json.Unmarshal(response.Body.Bytes(), &list); err != nil || len(list.Data) != 3 || !list.Data[0].Configured || list.Data[1].Available || list.Data[2].Available {
+	if err = json.Unmarshal(response.Body.Bytes(), &list); err != nil || len(list.Data) != 3 || !list.Data[0].Configured || !list.Data[1].Available || list.Data[1].Configured || list.Data[2].Available {
 		t.Fatal("capability list", err)
 	}
 	response = request("POST", "bots/telegram/test", `{"revision":2}`, 2030)
@@ -154,5 +162,44 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	response = authRequest(t, handler, "GET", "http://example.test/bots", "", nil)
 	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || !strings.Contains(response.Body.String(), `id="app"`) {
 		t.Fatal("Bot SPA entry does not follow the existing document contract")
+	}
+	qqBody := `{"revision":1,"enabled":true,"app_id":"123456","sandbox":false,"allowed_users":["c2c:alice"],"allowed_chats":["c2c:alice"],"client_secret":{"mode":"replace","value":"qq-private-secret"}}`
+	for i, bad := range []string{strings.Replace(qqBody, `"sandbox":false,`, "", 1), strings.Replace(qqBody, `"app_id":"123456"`, `"app_id":123456`, 1), strings.Replace(qqBody, `"c2c:alice"`, `"alice"`, 1), strings.Replace(qqBody, `"client_secret":`, `"bot_token":`, 1), strings.Replace(qqBody, `"sandbox":false`, `"sandbox":false,"api_base":"https://foreign.test"`, 1)} {
+		assertAuthCode(t, request("PUT", "bots/qq", bad, 2100+i), 400, "invalid_request")
+	}
+	response = request("PUT", "bots/qq", qqBody, 2110)
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "qq-private-secret") || !strings.Contains(response.Body.String(), `"app_id":"123456"`) || !strings.Contains(response.Body.String(), `"sandbox":false`) {
+		t.Fatal("QQ public state or secret", response.Body.String())
+	}
+	assertAuthCode(t, request("PUT", "bots/qq", qqBody, 2110), 200, "")
+	assertAuthCode(t, request("PUT", "bots/qq", qqBody, 2111), 409, "stale_version")
+	assertAuthCode(t, request("POST", "bots/qq/bindings", `{"revision":2,"user_id":"c2c:alice","chat_id":"group:alice"}`, 2112), 400, "invalid_request")
+	assertAuthCode(t, request("POST", "bots/qq/bindings", `{"revision":2,"user_id":"c2c:other","chat_id":"c2c:other"}`, 2113), 409, "bot_identity_not_allowed")
+	response = request("POST", "bots/qq/bindings", `{"revision":2,"user_id":"c2c:alice","chat_id":"c2c:alice"}`, 2114)
+	assertAuthCode(t, response, 200, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &challenge); err != nil || len(challenge.Data.Code) != 32 || challenge.Data.Operation.ResourceID == nil || *challenge.Data.Operation.ResourceID != "qq" {
+		t.Fatal("QQ binding route", err)
+	}
+	replay = request("POST", "bots/qq/bindings", `{"revision":2,"user_id":"c2c:alice","chat_id":"c2c:alice"}`, 2114)
+	assertAuthCode(t, replay, 200, "")
+	if strings.Contains(replay.Body.String(), challenge.Data.Code) {
+		t.Fatal("QQ replay leaked code")
+	}
+	response = request("POST", "bots/qq/test", `{"revision":2}`, 2115)
+	assertAuthCode(t, response, 202, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil || submitted.Data.Job.Kind != bots.QQTestKind {
+		t.Fatal("QQ test routing", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		job, err = queue.Get(ctx, "admin", submitted.Data.Job.ID)
+		if err == nil && job.Status == "succeeded" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if job.Status != "succeeded" {
+		t.Fatal("QQ test job", job, err)
 	}
 }

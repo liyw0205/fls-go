@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
-import { createBotBinding, deleteBotBinding, listBots, recoverBot, testTelegram, validBotIdentity, writeTelegram, type BotBinding, type BotInput, type BotState } from '../bots'
+import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validQQIdentity, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import type { Job, Operation } from '../models'
@@ -14,11 +14,15 @@ const props = defineProps<{ onboarding?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ busyChange: [busy: boolean] }>()
 const session = useSessionStore()
 const bots = ref<BotState[]>([]), pending = ref<StoredReference | null>(null)
-const current = computed(() => bots.value.find(b => b.kind === 'telegram'))
+const selected = ref<AvailableBot>('telegram'), switching = ref<AvailableBot | null>(null)
+const current = computed(() => bots.value.find(b => b.kind === selected.value))
+const names = { telegram: 'Telegram', qq: 'QQ 官方 Bot', 'onebot-v11': 'OneBot v11' }
 const loading = ref(false), writing = ref(false), error = ref(''), storageError = ref(''), dirty = ref(false)
-const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', users: '', chats: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
+const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, users: '', chats: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
 const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
+const bindingChats = computed(() => current.value?.allowed_chats.filter(c => selected.value !== 'qq' || (user.value.startsWith('group:') ? c.startsWith('group:') : c === user.value)) ?? [])
+watch(user, () => { if (!bindingChats.value.includes(chat.value)) chat.value = bindingChats.value[0] ?? '' })
 const blocked = computed(() => props.disabled || !session.authenticated || loading.value || writing.value || !current.value || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
 const runtime: Record<string, string> = { disabled: '停用', stopped: '未运行', connecting: '连接中', running: '运行中', reconnecting: '重连中', failed: '失败', unavailable: '待开发' }
 const jobLabels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '身份已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
@@ -39,8 +43,16 @@ function sync() {
 }
 function fill() {
   if (!current.value) return
-  Object.assign(form, { enabled: current.value.enabled, api_base: current.value.api_base, users: current.value.allowed_users.join('\n'), chats: current.value.allowed_chats.join('\n'), mode: 'keep', token: '' })
-  user.value = current.value.allowed_users[0] ?? ''; chat.value = current.value.allowed_chats[0] ?? ''; dirty.value = false
+  Object.assign(form, { enabled: current.value.enabled, api_base: current.value.api_base, app_id: current.value.app_id ?? '', sandbox: current.value.sandbox ?? false, users: current.value.allowed_users.join('\n'), chats: current.value.allowed_chats.join('\n'), mode: 'keep', token: '' })
+  user.value = current.value.allowed_users[0] ?? ''; chat.value = bindingChats.value[0] ?? ''; dirty.value = false
+}
+function selectBot(kind: AvailableBot) {
+  if (loading.value || writing.value || storageError.value || pending.value && uncertain.has(pending.value.status ?? 'unknown') || selected.value === kind) return
+  if (dirty.value) { switching.value = kind; return }
+  changeBot(kind)
+}
+function changeBot(kind: AvailableBot) {
+  generation++; controller?.abort(); selected.value = kind; switching.value = null; bindingCode.value = ''; expiry.value = ''; testJob.value = null; deleting.value = null; form.token = ''; fill()
 }
 async function load(reset = false, preserveError = false) {
   if (writing.value) return
@@ -77,7 +89,7 @@ async function execute(target: string, send: (reference: StoredReference, signal
     updateReference(s.instance, s.session.subject, reference.request_id, { status: result.operation.state, operation_id: result.operation.id })
     pending.value = { ...reference, status: result.operation.state, operation_id: result.operation.id }; testJob.value = result.job ?? null
     bindingCode.value = result.code ?? ''; if (bindingCode.value && typeof result.operation.result === 'object' && result.operation.result !== null && 'expires_at' in result.operation.result) expiry.value = String(result.operation.result.expires_at)
-    if (target === 'bots.telegram.configure') dirty.value = false
+    if (target.endsWith('.configure')) dirty.value = false
   } catch (cause) {
     if (!same(s, epoch)) return
     error.value = message(cause)
@@ -89,26 +101,34 @@ async function execute(target: string, send: (reference: StoredReference, signal
 }
 function parseIDs(value: string, users: boolean) {
   const result = value.trim() ? value.trim().split(/[\s,]+/) : []
-  if (result.length > 100 || !result.every(id => validBotIdentity(id, users)) || new Set(result).size !== result.length) throw new ApiError('invalid_request')
+  if (result.length > 100 || !result.every(id => selected.value === 'qq' ? validQQIdentity(id) : validBotIdentity(id, users)) || new Set(result).size !== result.length) throw new ApiError('invalid_request')
   return result
 }
 async function save() {
   if (!current.value || blocked.value) return
   try {
-    const input: BotInput = { revision: current.value.revision, enabled: form.enabled, api_base: form.api_base, allowed_users: parseIDs(form.users, true), allowed_chats: parseIDs(form.chats, false), bot_token: { mode: form.mode, ...(form.mode === 'replace' ? { value: form.token } : {}) } }
-    await execute('bots.telegram.configure', async (reference, signal) => ({ operation: await writeTelegram(input, reference, signal) }))
+    const secret = { mode: form.mode, ...(form.mode === 'replace' ? { value: form.token } : {}) }
+    const common = { revision: current.value.revision, enabled: form.enabled, allowed_users: parseIDs(form.users, true), allowed_chats: parseIDs(form.chats, false) }
+    if (selected.value === 'qq') {
+      const input = { ...common, app_id: form.app_id, sandbox: form.sandbox, client_secret: secret }
+      await execute('bots.qq.configure', async (reference, signal) => ({ operation: await writeQQ(input, reference, signal) }))
+    } else {
+      const input: BotInput = { ...common, api_base: form.api_base, bot_token: secret }
+      await execute('bots.telegram.configure', async (reference, signal) => ({ operation: await writeTelegram(input, reference, signal) }))
+    }
   } catch (cause) { error.value = message(cause) }
 }
-async function test() { if (current.value && !dirty.value) await execute('bots.telegram.test', (reference, signal) => testTelegram(current.value!.revision, reference, signal)) }
-async function bind() { if (current.value && !dirty.value) await execute('bots.telegram.binding_create', (reference, signal) => createBotBinding(current.value!.revision, user.value, chat.value, reference, signal)) }
+async function test() { if (current.value && !dirty.value) await execute(`bots.${selected.value}.test`, (reference, signal) => testBot(selected.value, current.value!.revision, reference, signal)) }
+async function bind() { if (current.value && !dirty.value) await execute(`bots.${selected.value}.binding_create`, (reference, signal) => createBotBinding(current.value!.revision, user.value, chat.value, reference, signal, selected.value)) }
 async function revoke() {
   const binding = deleting.value; deleting.value = null
-  if (current.value && binding) await execute(`bots.telegram.binding_delete.${binding.id}`, async (reference, signal) => ({ operation: await deleteBotBinding(current.value!.revision, binding.id, reference, signal) }))
+  if (current.value && binding) await execute(`bots.${selected.value}.binding_delete.${binding.id}`, async (reference, signal) => ({ operation: await deleteBotBinding(current.value!.revision, binding.id, reference, signal, selected.value) }))
 }
 async function copy() { try { await navigator.clipboard.writeText(`/bind ${bindingCode.value}`) } catch { error.value = '无法写入剪贴板。' } }
 watch(() => [session.instanceId, session.session] as const, () => {
-  controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null
-  sync(); void (async () => { await load(true); if (pending.value) await recover() })()
+  controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null; switching.value = null
+  sync(); const originalKind = pending.value?.target?.split('.')[1]; if (originalKind === 'telegram' || originalKind === 'qq') selected.value = originalKind
+  void (async () => { await load(true); if (pending.value) await recover() })()
 }, { immediate: true })
 onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form.token = ''; bindingCode.value = '' })
 </script>
@@ -116,27 +136,29 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
 <template>
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
     <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="bots-title" class="heading-6">机器人</component><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div>
-    <ul class="platforms"><li v-for="bot in bots" :key="bot.kind"><Bot aria-hidden="true" /><span>{{ bot.kind === 'telegram' ? 'Telegram' : bot.kind === 'qq' ? 'QQ 官方 Bot' : 'OneBot v11' }}</span><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
+    <ul class="platforms" role="tablist" aria-label="机器人类型"><li v-for="bot in bots" :key="bot.kind" role="presentation"><button type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="bot.kind !== 'onebot-v11' && selectBot(bot.kind)"><Bot aria-hidden="true" />{{ names[bot.kind] }}</button><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
     <p v-if="loading" class="body-6" role="status">正在读取机器人</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">重读原请求记录</button>
     <div v-if="pending" class="original body-6"><p>{{ uncertain.has(pending.status ?? 'unknown') ? '原机器人操作待核对，请勿重复提交' : '原机器人操作已认领' }}</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />核对原请求</button><RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查询原请求</RouterLink><details><summary>原操作回执</summary><OperationPanel :request-id="pending.request_id" :record-reference="false" @reference-change="recover" /></details></div>
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">
-        <h2 class="title-3">Telegram</h2><p class="body-6">{{ runtime[current.runtime_state] }} · 修订 {{ current.revision }}<span v-if="current.code"> · {{ codes[current.code] ?? '接入异常' }}</span></p>
+        <h2 class="title-3">{{ names[selected] }}</h2><p class="body-6">{{ runtime[current.runtime_state] }} · 修订 {{ current.revision }}<span v-if="current.code"> · {{ codes[current.code] ?? '接入异常' }}</span></p>
         <label class="checkbox-field body-6"><input id="bot-enabled" v-model="form.enabled" type="checkbox" /><span>启用</span></label>
-        <div class="fields"><div class="field"><label for="bot-token-mode">Bot Token{{ current.token_set ? '（已设置）' : '（未设置）' }}</label><select id="bot-token-mode" v-model="form.mode" @change="form.token = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select><input v-if="form.mode === 'replace'" id="bot-token" v-model="form.token" aria-label="Bot Token" type="password" required autocomplete="off" spellcheck="false" /></div><div class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div></div>
-        <div class="fields"><div class="field"><label for="bot-users">允许的用户 ID</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">允许的聊天 ID</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
+        <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>沙箱环境</span></label>
+        <div class="fields"><div class="field"><label for="bot-token-mode">{{ selected === 'qq' ? 'Client Secret' : 'Bot Token' }}{{ current.token_set ? '（已设置）' : '（未设置）' }}</label><select id="bot-token-mode" v-model="form.mode" @change="form.token = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select><input v-if="form.mode === 'replace'" id="bot-token" v-model="form.token" :aria-label="selected === 'qq' ? 'Client Secret' : 'Bot Token'" type="password" required autocomplete="off" spellcheck="false" /></div><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
+        <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的发送者（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的会话（c2c:/group:）' : '允许的聊天 ID' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
         <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
       </fieldset>
     </form>
     <section v-if="current" class="bindings" aria-labelledby="bot-bindings-title"><h2 id="bot-bindings-title" class="heading-6">身份绑定</h2>
-      <form @submit.prevent="bind"><fieldset :disabled="blocked || dirty || !current.enabled"><div class="fields"><div class="field"><label for="bot-bind-user">用户 ID</label><select id="bot-bind-user" v-model="user" required><option v-for="id in current.allowed_users" :key="id" :value="id">{{ id }}</option></select></div><div class="field"><label for="bot-bind-chat">聊天 ID</label><select id="bot-bind-chat" v-model="chat" required><option v-for="id in current.allowed_chats" :key="id" :value="id">{{ id }}</option></select></div></div><button type="submit" class="button-sm"><KeyRound aria-hidden="true" />生成绑定码</button></fieldset></form>
+      <form @submit.prevent="bind"><fieldset :disabled="blocked || dirty || !current.enabled"><div class="fields"><div class="field"><label for="bot-bind-user">{{ selected === 'qq' ? '发送者' : '用户 ID' }}</label><select id="bot-bind-user" v-model="user" required><option v-for="id in current.allowed_users" :key="id" :value="id">{{ id }}</option></select></div><div class="field"><label for="bot-bind-chat">{{ selected === 'qq' ? '会话' : '聊天 ID' }}</label><select id="bot-bind-chat" v-model="chat" required><option v-for="id in bindingChats" :key="id" :value="id">{{ id }}</option></select></div></div><button type="submit" class="button-sm"><KeyRound aria-hidden="true" />生成绑定码</button></fieldset></form>
       <div v-if="bindingCode" class="binding-code body-6"><code>/bind {{ bindingCode }}</code><button type="button" class="icon-button" title="复制绑定命令" aria-label="复制绑定命令" @click="copy"><Copy aria-hidden="true" /></button><p>有效期至 {{ expiry }}</p></div>
       <ul class="binding-list"><li v-for="binding in current.bindings" :key="binding.id"><span class="body-6">{{ binding.user_id }} · {{ binding.chat_id }}</span><button type="button" class="icon-button" :title="`撤销绑定 ${binding.user_id}`" :aria-label="`撤销绑定 ${binding.user_id}`" :disabled="blocked || dirty" @click="deleting = binding"><Trash2 aria-hidden="true" /></button></li></ul><p v-if="!current.bindings.length" class="body-6">暂无身份绑定</p>
     </section>
     <section v-if="testJob" class="test-result body-6" aria-labelledby="bot-test-title"><h2 id="bot-test-title" class="heading-6">身份检测</h2><p>{{ jobLabels[testJob.status] ?? testJob.status }}<span v-if="testJob.code"> · {{ codes[testJob.code] ?? '检测异常' }}</span></p><p class="mono">{{ testJob.id }}</p><button type="button" class="icon-button" title="刷新检测" aria-label="刷新检测" :disabled="loading || writing" @click="recover"><RefreshCw aria-hidden="true" /></button></section>
     <ConfirmDialog v-if="deleting && current" title="撤销机器人身份" :target="`${deleting.user_id} · ${deleting.chat_id}`" :version="String(current.revision)" confirm-label="确认撤销" :disabled="blocked" @cancel="deleting = null" @confirm="revoke" />
+    <ConfirmDialog v-if="switching" title="放弃未保存配置" :target="names[switching]" :version="String(current?.revision ?? '')" confirm-label="放弃修改并切换" @cancel="switching = null" @confirm="changeBot(switching!)" />
   </section>
 </template>
 
@@ -145,7 +167,10 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
 fieldset { border: 0; padding: 0; margin: 0; }
 .platforms, .binding-list { list-style: none; margin: 0 0 24px; padding: 0; }
 .platforms li, .binding-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #dfe2e7; }
-.platforms li > span:first-of-type, .binding-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.platforms button { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; text-align: left; border: 0; border-radius: 4px; background: transparent; padding: 8px; color: inherit; font: inherit; cursor: pointer; }
+.platforms button[aria-selected="true"] { background: #e8f3ed; }
+.platforms button:disabled { cursor: default; }
+.binding-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .platforms svg { width: 20px; height: 20px; flex-shrink: 0; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }

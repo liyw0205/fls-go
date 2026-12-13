@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -18,10 +19,13 @@ import (
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
+	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
 )
 
 const TestKind = "bots.telegram.test"
 const CommandKind = "bots.telegram.command"
+const QQTestKind = "bots.qq.test"
+const QQCommandKind = "bots.qq.command"
 
 var ErrInvalid = errors.New("invalid bot configuration")
 var ErrDisabled = errors.New("bot is disabled")
@@ -33,6 +37,8 @@ type Configuration struct {
 	APIBase string   `json:"api_base"`
 	Users   []string `json:"allowed_users"`
 	Chats   []string `json:"allowed_chats"`
+	AppID   string   `json:"app_id,omitempty"`
+	Sandbox *bool    `json:"sandbox,omitempty"`
 }
 type Input struct {
 	Revision int64 `json:"revision"`
@@ -64,7 +70,24 @@ type Challenge struct {
 	Operation operations.Receipt `json:"operation"`
 	Code      string             `json:"code,omitempty"`
 }
+
+func (s State) MarshalJSON() ([]byte, error) {
+	type state State
+	if s.Kind != "qq" {
+		return json.Marshal(state(s))
+	}
+	return json.Marshal(struct {
+		state
+		AppID   string `json:"app_id"`
+		Sandbox bool   `json:"sandbox"`
+	}{state(s), s.AppID, s.Sandbox != nil && *s.Sandbox})
+}
+
 type Service struct {
+	kind                 string
+	qq                   *Service
+	qqHTTP               http.RoundTripper
+	qqClient             *qqapi.Client
 	db                   *store.Store
 	ops                  *operations.Service
 	sender               notify.Sender
@@ -79,7 +102,30 @@ type Service struct {
 }
 
 func New(database *store.Store, receipts *operations.Service) *Service {
-	return &Service{db: database, ops: receipts, sender: notify.NewTelegramSender(), wake: make(chan struct{}, 1), now: time.Now}
+	s := &Service{kind: "telegram", db: database, ops: receipts, sender: notify.NewTelegramSender(), wake: make(chan struct{}, 1), now: time.Now}
+	s.qq = &Service{kind: "qq", db: database, ops: receipts, wake: make(chan struct{}, 1), now: time.Now}
+	return s
+}
+func (s *Service) ForKind(kind string) *Service {
+	if kind == s.kind {
+		return s
+	}
+	if kind == "qq" {
+		return s.qq
+	}
+	return nil
+}
+func (s *Service) testKind() string {
+	if s.kind == "qq" {
+		return QQTestKind
+	}
+	return TestKind
+}
+func (s *Service) commandKind() string {
+	if s.kind == "qq" {
+		return QQCommandKind
+	}
+	return CommandKind
 }
 func id() (string, error) {
 	var value [16]byte
@@ -132,13 +178,13 @@ func contains(values []string, value string) bool {
 	return false
 }
 func allowed(config Configuration, user, chat string) bool {
-	return contains(config.Users, user) && contains(config.Chats, chat)
+	return contains(config.Users, user) && contains(config.Chats, chat) && (config.Sandbox == nil || sameQQScene(user, chat))
 }
 func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
-	state := State{Kind: "telegram", Available: true, Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}}
+	state := State{Kind: s.kind, Available: true, Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}}
 	var config string
 	var cipher []byte
-	if err := tx.QueryRowContext(ctx, "SELECT enabled,revision,epoch,config_json,token_cipher,cursor FROM bots WHERE kind='telegram'").Scan(&state.Enabled, &state.Revision, &state.Epoch, &config, &cipher, &state.Cursor); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT enabled,revision,epoch,config_json,token_cipher,cursor FROM bots WHERE kind=?", s.kind).Scan(&state.Enabled, &state.Revision, &state.Epoch, &config, &cipher, &state.Cursor); err != nil {
 		return state, "", err
 	}
 	if json.Unmarshal([]byte(config), &state.Configuration) != nil {
@@ -150,25 +196,25 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
 	if state.Chats == nil {
 		state.Chats = []string{}
 	}
-	normalized, err := normalize(state.Configuration)
+	normalized, err := normalizeFor(s.kind, state.Configuration)
 	if err != nil {
 		return state, "", operations.ErrCorrupt
 	}
 	state.Configuration = normalized
 	token := ""
 	if len(cipher) > 0 {
-		plain, err := s.db.OpenSecret("bots", "telegram", "token", cipher)
+		plain, err := s.db.OpenSecret("bots", s.kind, "token", cipher)
 		if err != nil {
 			return state, "", operations.ErrCorrupt
 		}
 		token = string(plain)
 	}
 	state.TokenSet = token != ""
-	state.Configured = state.TokenSet && len(state.Users) > 0 && len(state.Chats) > 0
-	if state.TokenSet && (notify.Telegram{APIBase: state.APIBase, ChatID: "1", BotToken: token}).Validate() != nil || state.Enabled && !state.Configured {
+	state.Configured = state.TokenSet && len(state.Users) > 0 && len(state.Chats) > 0 && (s.kind != "qq" || state.AppID != "")
+	if state.TokenSet && !validSecret(s.kind, state.Configuration, token) || state.Enabled && !state.Configured {
 		return state, "", operations.ErrCorrupt
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,user_id,chat_id,created_at FROM bot_bindings WHERE kind='telegram' AND epoch=? ORDER BY created_at,id LIMIT 101", state.Epoch)
+	rows, err := tx.QueryContext(ctx, "SELECT id,user_id,chat_id,created_at FROM bot_bindings WHERE kind=? AND epoch=? ORDER BY created_at,id LIMIT 101", s.kind, state.Epoch)
 	if err != nil {
 		return state, "", err
 	}
@@ -216,7 +262,11 @@ func (s *Service) List(ctx context.Context) ([]State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []State{state, {Kind: "qq", Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}, RuntimeState: "unavailable"}, {Kind: "onebot-v11", Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}, RuntimeState: "unavailable"}}, nil
+	qq, err := s.qq.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []State{state, qq, {Kind: "onebot-v11", Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}, RuntimeState: "unavailable"}}, nil
 }
 func (s *Service) changed() {
 	s.mu.Lock()
@@ -235,17 +285,17 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 	if input.Revision < 1 {
 		return operations.Receipt{}, ErrInvalid
 	}
-	config, err := normalize(input.Configuration)
+	config, err := normalizeFor(s.kind, input.Configuration)
 	if err != nil {
 		return operations.Receipt{}, err
 	}
 	input.Configuration = config
 	p := input.Token
-	if p.Mode != "keep" && p.Mode != "clear" && p.Mode != "replace" || p.Mode == "replace" && (p.Value == nil || (notify.Telegram{APIBase: config.APIBase, ChatID: "1", BotToken: *p.Value}).Validate() != nil) || p.Mode != "replace" && p.Value != nil {
+	if p.Mode != "keep" && p.Mode != "clear" && p.Mode != "replace" || p.Mode == "replace" && (p.Value == nil || !validSecret(s.kind, config, *p.Value)) || p.Mode != "replace" && p.Value != nil {
 		return operations.Receipt{}, ErrInvalid
 	}
 	options, _ := json.Marshal(input)
-	request.Intent = operations.Intent{Kind: "bots.configure", ResourceType: "bot", ResourceID: "telegram", Revisions: map[string]int64{"bot": input.Revision}, Options: options}
+	request.Intent = operations.Intent{Kind: "bots.configure", ResourceType: "bot", ResourceID: s.kind, Revisions: map[string]int64{"bot": input.Revision}, Options: options}
 	modified := false
 	receipt, err := s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 		state, token, err := s.load(ctx, tx)
@@ -262,29 +312,29 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		if p.Mode == "replace" {
 			token = *p.Value
 		}
-		if input.Enabled && (token == "" || len(config.Users) == 0 || len(config.Chats) == 0) {
+		if token != "" && !validSecret(s.kind, config, token) || input.Enabled && (token == "" || len(config.Users) == 0 || len(config.Chats) == 0) {
 			return operations.Change{}, ErrInvalid
 		}
 		var cipher []byte
 		if token != "" {
-			cipher, err = s.db.SealSecret("bots", "telegram", "token", []byte(token))
+			cipher, err = s.db.SealSecret("bots", s.kind, "token", []byte(token))
 			if err != nil {
 				return operations.Change{}, err
 			}
 		}
 		data, _ := json.Marshal(config)
 		epoch, cursor := state.Epoch, state.Cursor
-		if previous != token {
+		if previous != token || s.kind == "qq" && (state.AppID != config.AppID || *state.Sandbox != *config.Sandbox) {
 			epoch++
 			cursor = 0
-			if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind='telegram'"); err != nil {
+			if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind=?", s.kind); err != nil {
 				return operations.Change{}, err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE kind='telegram'"); err != nil {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE kind=?", s.kind); err != nil {
 			return operations.Change{}, err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE bots SET enabled=?,revision=revision+1,epoch=?,config_json=?,token_cipher=?,cursor=?,updated_at=? WHERE kind='telegram'", input.Enabled, epoch, string(data), cipher, cursor, s.now().UTC().Format(time.RFC3339Nano))
+		_, err = tx.ExecContext(ctx, "UPDATE bots SET enabled=?,revision=revision+1,epoch=?,config_json=?,token_cipher=?,cursor=?,updated_at=? WHERE kind=?", input.Enabled, epoch, string(data), cipher, cursor, s.now().UTC().Format(time.RFC3339Nano), s.kind)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -302,7 +352,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 	return receipt, err
 }
 func (s *Service) CreateBinding(ctx context.Context, request operations.Request, revision int64, user, chat string) (Challenge, error) {
-	if revision < 1 || !validID(user, true) || !validID(chat, false) {
+	if revision < 1 || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || s.kind == "qq" && !sameQQScene(user, chat) {
 		return Challenge{}, ErrInvalid
 	}
 	code, err := id()
@@ -315,7 +365,7 @@ func (s *Service) CreateBinding(ctx context.Context, request operations.Request,
 	}
 	challengeID = "binding_" + challengeID
 	options, _ := json.Marshal(map[string]any{"revision": revision, "user_id": user, "chat_id": chat})
-	request.Intent = operations.Intent{Kind: "bots.binding.create", ResourceType: "bot", ResourceID: "telegram", Options: options}
+	request.Intent = operations.Intent{Kind: "bots.binding.create", ResourceType: "bot", ResourceID: s.kind, Options: options}
 	created := false
 	receipt, err := s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 		state, _, err := s.load(ctx, tx)
@@ -343,7 +393,7 @@ func (s *Service) CreateBinding(ctx context.Context, request operations.Request,
 		}
 		hash := sha256.Sum256([]byte(code))
 		expires := s.now().Add(5 * time.Minute).Unix()
-		_, err = tx.ExecContext(ctx, "INSERT INTO bot_binding_challenges VALUES(?,?,?,?,?,?,?,?,?)", challengeID, "telegram", revision, state.Epoch, request.Principal, user, chat, hash[:], expires)
+		_, err = tx.ExecContext(ctx, "INSERT INTO bot_binding_challenges VALUES(?,?,?,?,?,?,?,?,?)", challengeID, s.kind, revision, state.Epoch, request.Principal, user, chat, hash[:], expires)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -375,7 +425,7 @@ func (s *Service) DeleteBinding(ctx context.Context, request operations.Request,
 		if state.Revision != revision {
 			return operations.Change{}, operations.ErrStale
 		}
-		result, err := tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE id=? AND kind='telegram' AND principal=?", binding, request.Principal)
+		result, err := tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE id=? AND kind=? AND principal=?", binding, s.kind, request.Principal)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -399,7 +449,7 @@ func (s *Service) Test(ctx context.Context, request operations.Request, queue *j
 		return jobs.Submission{}, ErrInvalid
 	}
 	data, _ := json.Marshal(map[string]int64{"revision": revision})
-	request.Intent = operations.Intent{Kind: TestKind, ResourceType: "bot_test", Options: data}
+	request.Intent = operations.Intent{Kind: s.testKind(), ResourceType: "bot_test", Options: data}
 	return queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, _ string) (json.RawMessage, *string, error) {
 		state, _, err := s.load(ctx, tx)
 		if err != nil {
@@ -411,7 +461,7 @@ func (s *Service) Test(ctx context.Context, request operations.Request, queue *j
 		if !state.TokenSet {
 			return nil, nil, ErrInvalid
 		}
-		kind := "telegram"
+		kind := s.kind
 		return data, &kind, nil
 	})
 }

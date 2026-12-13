@@ -148,6 +148,16 @@ func identity(ctx context.Context, client *telegram.Bot, token string) (int64, s
 	return me.ID, me.Username, nil
 }
 func (s *Service) Run(ctx context.Context, queue *jobs.Service) {
+	if s.qq == nil {
+		s.run(ctx, queue)
+		return
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); s.qq.run(ctx, queue) }()
+	s.run(ctx, queue)
+	<-done
+}
+func (s *Service) run(ctx context.Context, queue *jobs.Service) {
 	for ctx.Err() == nil {
 		s.control.Lock()
 		select {
@@ -167,7 +177,11 @@ func (s *Service) Run(ctx context.Context, queue *jobs.Service) {
 			s.active, s.cancel, s.activeRevision, s.runtime, s.runtimeCode = run, cancel, config.Revision, "connecting", ""
 			s.mu.Unlock()
 			s.control.Unlock()
-			s.serve(run, cancel, queue, config, token)
+			if s.kind == "qq" {
+				s.serveQQ(run, cancel, queue, config, token)
+			} else {
+				s.serve(run, cancel, queue, config, token)
+			}
 			cancel()
 		} else if err != nil {
 			s.mu.Lock()
@@ -223,13 +237,14 @@ func (s *Service) serve(ctx context.Context, cancel context.CancelFunc, queue *j
 }
 
 type command struct {
-	Revision int64  `json:"revision"`
-	Epoch    int64  `json:"epoch"`
-	UpdateID int64  `json:"update_id"`
-	UserID   string `json:"user_id"`
-	ChatID   string `json:"chat_id"`
-	Name     string `json:"command"`
-	Page     int    `json:"page"`
+	Revision  int64  `json:"revision"`
+	Epoch     int64  `json:"epoch"`
+	UpdateID  int64  `json:"update_id"`
+	UserID    string `json:"user_id"`
+	ChatID    string `json:"chat_id"`
+	Name      string `json:"command"`
+	Page      int    `json:"page"`
+	MessageID string `json:"message_id,omitempty"`
 }
 
 func parse(text, username string) (string, int, string) {
@@ -297,7 +312,7 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 	if name == "" || !allowed(config.Configuration, user, chat) {
 		return s.advance(ctx, config, update.ID)
 	}
-	spec := command{config.Revision, config.Epoch, update.ID, user, chat, name, page}
+	spec := command{Revision: config.Revision, Epoch: config.Epoch, UpdateID: update.ID, UserID: user, ChatID: chat, Name: name, Page: page}
 	data, _ := json.Marshal(spec)
 	// Update identity, not message text, determines the original request across restart.
 	digest := sha256.Sum256([]byte(fmt.Sprintf("telegram:%d:%d", config.Epoch, update.ID)))
@@ -317,32 +332,7 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 		if !allowed(current.Configuration, user, chat) {
 			return nil, nil, ErrBinding
 		}
-		if name == "bind" {
-			if err := s.consumeBinding(ctx, tx, current, user, chat, code); err != nil {
-				return nil, nil, err
-			}
-		}
-		var principal string
-		var start int64
-		var count int
-		if err = tx.QueryRowContext(ctx, "SELECT principal,window_start,window_count FROM bot_bindings WHERE kind='telegram' AND epoch=? AND user_id=? AND chat_id=?", current.Epoch, user, chat).Scan(&principal, &start, &count); errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, ErrBinding
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		if principal != "admin" {
-			return nil, nil, ErrBinding
-		}
-		now := s.now().Unix()
-		if now-start >= 60 {
-			start = now
-			count = 0
-		}
-		if count >= 10 {
-			return nil, nil, ErrBinding
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE bot_bindings SET window_start=?,window_count=? WHERE kind='telegram' AND epoch=? AND user_id=? AND chat_id=?", start, count+1, current.Epoch, user, chat); err != nil {
+		if err := s.claimIdentity(ctx, tx, current, user, chat, name, code); err != nil {
 			return nil, nil, err
 		}
 		if _, err = tx.ExecContext(ctx, "UPDATE bots SET cursor=? WHERE kind='telegram'", update.ID+1); err != nil {
@@ -359,7 +349,7 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 func (s *Service) consumeBinding(ctx context.Context, tx *sql.Tx, state State, user, chat, code string) error {
 	hash := sha256.Sum256([]byte(code))
 	var challenge, principal string
-	err := tx.QueryRowContext(ctx, "SELECT id,principal FROM bot_binding_challenges WHERE kind='telegram' AND revision=? AND epoch=? AND user_id=? AND chat_id=? AND code_hash=? AND expires_at>?", state.Revision, state.Epoch, user, chat, hash[:], s.now().Unix()).Scan(&challenge, &principal)
+	err := tx.QueryRowContext(ctx, "SELECT id,principal FROM bot_binding_challenges WHERE kind=? AND revision=? AND epoch=? AND user_id=? AND chat_id=? AND code_hash=? AND expires_at>?", s.kind, state.Revision, state.Epoch, user, chat, hash[:], s.now().Unix()).Scan(&challenge, &principal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrBinding
 	}
@@ -379,13 +369,48 @@ func (s *Service) consumeBinding(ctx context.Context, tx *sql.Tx, state State, u
 	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE id=?", challenge); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind='telegram' AND epoch=? AND user_id=? AND chat_id=?", state.Epoch, user, chat); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind=? AND epoch=? AND user_id=? AND chat_id=?", s.kind, state.Epoch, user, chat); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,'telegram',?,?,?,?,?)", challenge, state.Epoch, principal, user, chat, s.now().UTC().Format(time.RFC3339Nano))
+	_, err = tx.ExecContext(ctx, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,?,?,?,?,?,?)", challenge, s.kind, state.Epoch, principal, user, chat, s.now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+func (s *Service) claimIdentity(ctx context.Context, tx *sql.Tx, state State, user, chat, name, code string) error {
+	if !allowed(state.Configuration, user, chat) {
+		return ErrBinding
+	}
+	if name == "bind" {
+		if err := s.consumeBinding(ctx, tx, state, user, chat, code); err != nil {
+			return err
+		}
+	}
+	var principal string
+	var start int64
+	var count int
+	err := tx.QueryRowContext(ctx, "SELECT principal,window_start,window_count FROM bot_bindings WHERE kind=? AND epoch=? AND user_id=? AND chat_id=?", s.kind, state.Epoch, user, chat).Scan(&principal, &start, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrBinding
+	}
+	if err != nil {
+		return err
+	}
+	if principal != "admin" {
+		return ErrBinding
+	}
+	now := s.now().Unix()
+	if now-start >= 60 {
+		start, count = now, 0
+	}
+	if count >= 10 {
+		return ErrBinding
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE bot_bindings SET window_start=?,window_count=? WHERE kind=? AND epoch=? AND user_id=? AND chat_id=?", start, count+1, s.kind, state.Epoch, user, chat)
 	return err
 }
 func (s *Service) TestHandler(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
+	if s.kind == "qq" {
+		return s.qqTestHandler(ctx, job)
+	}
 	var spec struct {
 		Revision int64 `json:"revision"`
 	}
@@ -424,7 +449,7 @@ func (s *Service) TestHandler(ctx context.Context, job jobs.Job, _ jobs.Progress
 }
 func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
 	var spec command
-	if job.Kind != CommandKind || job.ResourceType != "bot_command" || job.ResourceID == nil || *job.ResourceID != "telegram" || json.Unmarshal(job.Input, &spec) != nil || spec.Revision < 1 || spec.Epoch < 1 || spec.UpdateID < 1 || !validID(spec.UserID, true) || !validID(spec.ChatID, false) || spec.Name != "help" && spec.Name != "status" && spec.Name != "tasks" && spec.Name != "bind" {
+	if job.Kind != s.commandKind() || job.ResourceType != "bot_command" || job.ResourceID == nil || *job.ResourceID != s.kind || json.Unmarshal(job.Input, &spec) != nil || spec.Revision < 1 || spec.Epoch < 1 || s.kind == "telegram" && spec.UpdateID < 1 || s.kind == "qq" && (!validMessageID(spec.MessageID) || !sameQQScene(spec.UserID, spec.ChatID)) || !validIdentityFor(s.kind, spec.UserID, true) || !validIdentityFor(s.kind, spec.ChatID, false) || spec.Name != "help" && spec.Name != "status" && spec.Name != "tasks" && spec.Name != "bind" {
 		return operations.Change{}, operations.ErrCorrupt
 	}
 	s.control.Lock()
@@ -453,7 +478,7 @@ func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progr
 		return operations.Change{State: "failed", Phase: "reply", Code: "bot_changed"}, nil
 	}
 	var bound int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM bot_bindings WHERE kind='telegram' AND epoch=? AND principal=? AND user_id=? AND chat_id=?", spec.Epoch, job.Principal, spec.UserID, spec.ChatID).Scan(&bound); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM bot_bindings WHERE kind=? AND epoch=? AND principal=? AND user_id=? AND chat_id=?", s.kind, spec.Epoch, job.Principal, spec.UserID, spec.ChatID).Scan(&bound); err != nil {
 		return operations.Change{}, err
 	}
 	if bound != 1 || !allowed(state.Configuration, spec.UserID, spec.ChatID) {
@@ -521,6 +546,9 @@ func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progr
 	defer cancel()
 	stop := context.AfterFunc(active, cancel)
 	defer stop()
+	if s.kind == "qq" {
+		return s.replyQQ(ctx, spec, text)
+	}
 	err = s.sender.Send(ctx, notify.Telegram{APIBase: state.APIBase, BotToken: token, ChatID: spec.ChatID}, text)
 	change := operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}
 	if errors.Is(err, notify.ErrUnknown) {

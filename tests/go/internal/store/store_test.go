@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -60,6 +61,52 @@ func TestCreateReopenAndURIPath(t *testing.T) {
 	info, err := os.Stat(filepath.Join(root, "data", "panel.sqlite"))
 	if err != nil || !private(info) {
 		t.Fatal("database permissions", err)
+	}
+}
+
+func TestSchemaTwentySevenPreservesTelegramSecretsCursorAndBindings(t *testing.T) {
+	root := t.TempDir()
+	old := versionStoreTest(t, root, 26)
+	cipher, err := old.SealSecret("bots", "telegram", "token", []byte("123:abcdefghijklmnopqrst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, old.DB, "UPDATE bots SET revision=7,epoch=3,cursor=12,token_cipher=?,config_json=? WHERE kind='telegram'", cipher, `{"api_base":"https://api.telegram.org","allowed_users":["7"],"allowed_chats":["10"]}`)
+	execTest(t, old.DB, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES('old-binding','telegram',3,'admin','7','10',?)", testTime)
+	execTest(t, old.DB, "INSERT INTO bot_binding_challenges VALUES('old-challenge','telegram',7,3,'admin','7','10',?,9999999999)", bytes.Repeat([]byte{1}, 32))
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var actual []byte
+	var revision, epoch, cursor, count int
+	if err := s.DB.QueryRow("SELECT revision,epoch,cursor,token_cipher FROM bots WHERE kind='telegram'").Scan(&revision, &epoch, &cursor, &actual); err != nil || revision != 7 || epoch != 3 || cursor != 12 || !bytes.Equal(actual, cipher) {
+		t.Fatal("Telegram changed by QQ migration", err)
+	}
+	if plain, err := s.OpenSecret("bots", "telegram", "token", actual); err != nil || string(plain) != "123:abcdefghijklmnopqrst" {
+		t.Fatal("Telegram key changed", err)
+	}
+	if err := s.DB.QueryRow("SELECT (SELECT count(*) FROM bot_bindings WHERE id='old-binding')+(SELECT count(*) FROM bot_binding_challenges WHERE id='old-challenge')").Scan(&count); err != nil || count != 2 {
+		t.Fatal("bindings lost", count, err)
+	}
+	if err := s.DB.QueryRow("SELECT count(*) FROM bots WHERE kind='qq' AND enabled=0 AND token_cipher IS NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatal("QQ initial state", count, err)
+	}
+	rows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("bot migration broke foreign keys", rows.Err())
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "data/migration-checkpoints"))
+	if err != nil || len(entries) != 1 {
+		t.Fatal("QQ migration checkpoint", err)
+	}
+	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
+	if err != nil || checkpoint.FromSchema != 26 || checkpoint.ToSchema != 27 {
+		t.Fatal("QQ checkpoint", checkpoint, err)
 	}
 }
 
