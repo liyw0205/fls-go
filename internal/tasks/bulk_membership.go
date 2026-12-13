@@ -89,11 +89,7 @@ func (s *Service) changeTaskMembership(ctx context.Context, request operations.R
 		})
 	}
 	var receipt operations.Receipt
-	if s.runner != nil {
-		receipt, err = s.runner.WithTaskChange(execute)
-	} else {
-		receipt, err = execute(nil)
-	}
+	receipt, err = s.withTaskChange(execute)
 	if err == nil && changed && s.scheduler != nil {
 		s.scheduler.RequestReload()
 	}

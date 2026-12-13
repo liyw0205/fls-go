@@ -140,8 +140,8 @@ func (s *Service) changeCollection(ctx context.Context, request operations.Reque
 		})
 	}
 	var receipt operations.Receipt
-	if affectsTasks && s.runner != nil {
-		receipt, err = s.runner.WithTaskChange(execute)
+	if affectsTasks {
+		receipt, err = s.withTaskChange(execute)
 	} else {
 		receipt, err = execute(nil)
 	}

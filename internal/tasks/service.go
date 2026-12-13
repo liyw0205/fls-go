@@ -25,6 +25,13 @@ type Service struct {
 	scheduler interface{ RequestReload() }
 }
 
+func (s *Service) withTaskChange(apply func(func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error)) (operations.Receipt, error) {
+	if s.runner == nil {
+		return apply(nil)
+	}
+	return s.runner.WithTaskChange(apply)
+}
+
 // The coordinator serializes task writes with process admission. Cancellation
 // participates in the task transaction; in-memory changes follow its commit.
 type RunCoordinator interface {
@@ -356,11 +363,7 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	}
 	var receipt operations.Receipt
 	// Keep new config-path references ordered with writes, rebinds, and process admission.
-	if s.runner != nil {
-		receipt, err = s.runner.WithTaskChange(execute)
-	} else {
-		receipt, err = execute(nil)
-	}
+	receipt, err = s.withTaskChange(execute)
 	if err == nil && changed && s.scheduler != nil {
 		s.scheduler.RequestReload()
 	}
@@ -394,11 +397,7 @@ func (s *Service) existing(ctx context.Context, request operations.Request, kind
 		})
 	}
 	var receipt operations.Receipt
-	if s.runner != nil {
-		receipt, err = s.runner.WithTaskChange(execute)
-	} else {
-		receipt, err = execute(nil)
-	}
+	receipt, err = s.withTaskChange(execute)
 	if err == nil && changed && s.scheduler != nil {
 		s.scheduler.RequestReload()
 	}
