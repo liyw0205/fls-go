@@ -152,8 +152,71 @@ func TestSchemaTwentyEightPreservesQQBindingsSecretsAndDeduplication(t *testing.
 		t.Fatal("OneBot checkpoint", err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 27 || checkpoint.ToSchema != 28 {
+	if err != nil || checkpoint.FromSchema != 27 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("OneBot checkpoint versions", checkpoint, err)
+	}
+}
+
+func TestSchemaTwentyNinePreservesNotificationReferencesAndCiphertext(t *testing.T) {
+	root := t.TempDir()
+	old := versionStoreTest(t, root, 28)
+	cipher, err := old.SealSecret("notification_channels", "ordinary", "secrets", []byte(`{"WEBHOOK_URL":"https://private.test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, old.DB, "INSERT INTO auth_admin(singleton,credential_hash,revision,created_at) VALUES(1,?,1,1)", strings.Repeat("x", 80))
+	for _, id := range []string{"ordinary", "auth"} {
+		execTest(t, old.DB, "INSERT INTO notification_channels(id,name,channel,secrets_cipher,revision,created_at,updated_at) VALUES(?,?,'webhook',?,7,?,?)", id, id, cipher, testTime, testTime)
+	}
+	execTest(t, old.DB, "INSERT INTO notification_defaults VALUES('ordinary')")
+	execTest(t, old.DB, "INSERT INTO auth_notification VALUES(1,'auth',1,123)")
+	execTest(t, old.DB, `INSERT INTO tasks(id,name,command,notify_json,created_at,updated_at) VALUES('task','Task','true','{"mode":"custom","ids":["ordinary"]}',?,?)`, testTime, testTime)
+	for _, row := range []struct {
+		id       string
+		previous any
+	}{{"delivery", nil}, {"retry", "delivery"}} {
+		execTest(t, old.DB, "INSERT INTO deliveries(id,channel_id,channel_snapshot_json,status,retry_of,version,created_at,updated_at) VALUES(?,'ordinary','{}','unknown',?,?,?,?)", row.id, row.previous, strings.Repeat("a", 64), testTime, testTime)
+	}
+	var policy int
+	if err = old.DB.QueryRow("SELECT revision FROM notification_policy").Scan(&policy); err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var actual []byte
+	var count, revision int
+	if err = s.DB.QueryRow("SELECT secrets_cipher,revision FROM notification_channels WHERE id='ordinary'").Scan(&actual, &revision); err != nil || !bytes.Equal(actual, cipher) || revision != 7 {
+		t.Fatal("ordinary channel changed", err)
+	}
+	if plain, err := s.OpenSecret("notification_channels", "ordinary", "secrets", actual); err != nil || string(plain) != `{"WEBHOOK_URL":"https://private.test"}` {
+		t.Fatal("cipher binding changed", err)
+	}
+	if err = s.DB.QueryRow("SELECT revision FROM notification_policy").Scan(&revision); err != nil || revision != policy {
+		t.Fatal("defaults revision changed during rebuild", err)
+	}
+	if err = s.DB.QueryRow("SELECT (SELECT count(*) FROM notification_defaults WHERE channel_id='ordinary')+(SELECT count(*) FROM auth_notification WHERE channel_id='auth' AND enabled=1 AND next_send_at=123)+(SELECT count(*) FROM deliveries WHERE channel_id='ordinary')").Scan(&count); err != nil || count != 4 {
+		t.Fatal("references lost", count, err)
+	}
+	if _, err = s.DB.Exec("DELETE FROM notification_channels WHERE id='ordinary'"); err == nil {
+		t.Fatal("task deletion protection lost")
+	}
+	if _, err = s.DB.Exec("UPDATE tasks SET notify_json=? WHERE id='task'", `{"mode":"custom","ids":["missing"]}`); err == nil {
+		t.Fatal("task reference trigger lost")
+	}
+	execTest(t, s.DB, "INSERT INTO notification_channels(id,name,channel,created_at,updated_at) VALUES('bot','Bot','bot',?,?)", testTime, testTime)
+	execTest(t, s.DB, "INSERT INTO notification_defaults VALUES('bot')")
+	if err = s.DB.QueryRow("SELECT revision FROM notification_policy").Scan(&revision); err != nil || revision != policy+1 {
+		t.Fatal("defaults trigger lost", err)
+	}
+	rows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("notification migration foreign keys", rows.Err())
 	}
 }
 

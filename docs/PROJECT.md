@@ -77,13 +77,17 @@ schema25 接通首次配置通知向导，在原向导内复用渠道编辑、�
 
 schema26 接通独立 Telegram Bot 凭证、双方白名单、一次性身份绑定/撤销、长轮询及 `/help`、`/status`、分页 `/tasks`。配置与授权变化通过原操作事务提交，游标与命令 Job 同事务认领；重复/unknown 不自动重发，禁用或授权变化取消旧轮询与回复。只允许绑定的面板主体查询，不把聊天文本作为 Shell。Token 更换撤销旧绑定并重置游标，绑定码只显示一次、不保存明文。认证 Telegram 验证码、普通通知渠道和 Bot 是三个独立入口。
 
-Web `/bots` 与首次配置的 Bot 步骤复用 Telegram/QQ/OneBot 真实配置、身份测试、绑定/撤销及原请求恢复。浏览器只保存请求引用，严格验证公开 Operation/Job，拒绝秘密结果；旧会话不能污染新输入。配置或身份测试成功仍不确认向导步骤，只能显式跳过；三适配器专用表单、OneBot 接入地址和未保存切换确认已接通；多适配器通知目标及 Bot 配置确认仍待开发。
+Web `/bots` 与首次配置的 Bot 步骤复用 Telegram/QQ/OneBot 真实配置、身份测试、绑定/撤销及原请求恢复。浏览器只保存请求引用，严格验证公开 Operation/Job，拒绝秘密结果；旧会话不能污染新输入。配置或身份测试成功仍不确认向导步骤，只能显式跳过；三适配器专用表单、OneBot 接入地址和未保存切换确认已接通。schema29 的通知目标在 `/notifications` 共用管理，Bot 向导成功确认仍待开发。
 
 schema27 通过 GoQQBot v0.3.0 接通 QQ 官方 API v2，SDK 处理 access_token 续期和 WebSocket 鉴权/心跳/resume，服务复用加密、绑定、双方白名单、只读命令及 Job/原回执。QQ 私聊使用相同的 `c2c:openid` 发送者/会话，群使用 `group:member_openid` 和 `group:group_openid`，拒绝跨场景授权。凭证、App ID 或沙箱变化撤销旧绑定并递增 epoch；按 epoch/message_id 的持久去重与认领同事务，忽略事件也保留证据。错误鉴权、沙箱域名、响应上限、限流、认领回滚、撤销、重连/重启及 unknown 不重发通过实际协议用例。HTTP 408/5xx 和缺失回复确认不能冒充明确失败，不自动重发。HTTP 固定平台/沙箱业务域且禁用环境代理，SDK 网关仍沿用环境代理；收到首条业务事件后显示 running，不虚构独立 READY 钩子。
 
 schema28 保留 Telegram/QQ 凭证、绑定、挑战与持久去重，接通 OneBot v11 反向 WebSocket。入口为同面板端口 `/ws`，使用独立加密 access_token、实际 TCP peer IP/CIDR 来源限制、精确 self_id/Universal 角色及 `get_login_info` 身份确认；不接受 Cookie、浏览器 Origin、查询 Token 或转发来源头。用户与私聊/群会话严格隔离，复用原绑定、只读命令、事务认领及持久去重。echo 匹配、明确成功确认及有界连接/事件/响应限制避免未知回复自动重发；配置、身份变化或撤销取消旧连接，客户端须重新接入。没有新增依赖或额外端口。
 
 Telegram 的有效专项、构建、独立 schema25 到26升级/强制重启及360/1280像素真实浏览器验证已完成，沿用原证据；QQ 的有效专项、构建和独立 schema26 到27升级、真实 TLS 接入及强制重启不重发联验通过。QQ 浏览器与平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)，不能以交叉编译代替原生验收。OneBot 的有效协议/HTTP/迁移/UI 专项、类型检查及构建通过；独立 schema27 到28升级保留、实际绑定/只读回复、强制重启 unknown/不重发、撤销/禁用及 SQLite 一致性通过，360/1280像素真实浏览器配置/检测/丢失响应跨刷新恢复通过。具体字段、容量和操作见[Telegram 说明](RUNNING.md#telegram-bot-基础接入)、[QQ 说明](RUNNING.md#qq-官方-bot-基础接入)、[OneBot 说明](RUNNING.md#onebot-v11-基础接入)与[Bot 契约](bots-openapi.json)。
+
+schema29 新增 `bot` 通知渠道，仅引用适配器、同主体真实绑定和明确配置修订，不复制凭证。小接口由启动入口注入 Bot 服务，避免 notify/bots 循环依赖；复用通知事件、Job、默认策略、历史和显式重试。保存、默认/测试/重试、任务认领及发送前复核绑定 epoch、双方白名单与修订；发送捕获原 active context、连接/客户端，配置或撤销取消旧授权，不偷用新版凭证。QQ 主动发送不复用旧 msg_id，OneBot 使用身份已确认的原连接；正文最多2000 UTF-8字节，标记截断而不自动拆分。无效目标仍可停用/移除引用/删除，旧事件和 unknown 保留。共用目标界面仅在内存中读取绑定，刷新不自动重绑修订，未知写入只恢复原请求。见[目标说明](RUNNING.md#bot-通知目标)与[目标契约](bot-notifications-openapi.json)。
+
+通知目标的三协议/迁移/UI 专项、受影响 vet、类型检查及最新 Web/本机/Windows 构建通过；独立 schema28 到29升级、实际任务与系统事件、发送中改配置/撤销、强制重启 unknown 和显式成功重试，以及目标360/1280真实浏览器阶段核验通过。共用原回执组件显式默认更新既有请求引用，修复成功回执仍保留 unknown 锁定的问题；向导显式关闭自动引用更新的边界保留。目标阶段已完成，不重复已有核验；Bot 向导成功确认和平台原生验收仍未完成。
 
 ## 仓库约定
 

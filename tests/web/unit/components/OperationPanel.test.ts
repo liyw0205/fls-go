@@ -8,7 +8,7 @@ import { jobFixture, jobId, operationFixture, operationId, requestId } from '../
 import OperationPanel from '../../../../web/src/components/OperationPanel.vue'
 
 const apps: App[] = []
-function mountPanel(props: { requestId?: string; operationId?: string } = { requestId }) {
+function mountPanel(props: { requestId?: string; operationId?: string; recordReference?: boolean } = { requestId }) {
   const root = document.createElement('div')
   document.body.append(root)
   const pinia = createPinia()
@@ -40,13 +40,15 @@ it.each(['accepted', 'running', 'succeeded', 'failed', 'partial', 'unknown', 'ca
   expect(fetcher.mock.calls.every(call => call[1].method === 'GET')).toBe(true)
 })
 
-it('resolves an alias request to its original receipt and updates only existing ID references', async () => {
+it.each([undefined, false])('resolves an alias request and respects recordReference=%s for existing ID references', async recordReference => {
   saveReference('test-instance', 'admin', { request_id: requestId, idempotency_key: '2'.repeat(32), status: 'unknown' })
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope(operationFixture({ request_id: '3'.repeat(32), result: { token: 'MUST_NOT_RENDER', total: 3 }, message: 'MUST_NOT_RENDER' }))))
-  const view = mountPanel()
+  const view = mountPanel({ requestId, ...(recordReference === undefined ? {} : { recordReference }) })
   await vi.waitFor(() => expect(view.root.textContent).toContain(operationId))
   expect(view.root.textContent).not.toContain('MUST_NOT_RENDER')
-  expect(listReferences('test-instance', 'admin')[0]).toMatchObject({ request_id: requestId, operation_id: operationId, status: 'succeeded' })
+  expect(listReferences('test-instance', 'admin')[0]).toEqual(recordReference === false
+    ? { request_id: requestId, idempotency_key: '2'.repeat(32), status: 'unknown' }
+    : { request_id: requestId, idempotency_key: '2'.repeat(32), operation_id: operationId, status: 'succeeded' })
 })
 
 it('rejects malformed identities before fetching', async () => {

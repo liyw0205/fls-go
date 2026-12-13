@@ -1,8 +1,8 @@
 import { api, ApiError, type RequestRef } from './api'
 import { isObject, isOperation, isJob, type Operation, type Job } from './models'
 
-const types = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook']
-const publicKeys = new Set(['BARK_GROUP', 'BARK_SOUND', 'PUSH_PLUS_TEMPLATE', 'SMTP_SSL', 'SMTP_NAME', 'NTFY_PRIORITY', 'GOTIFY_PRIORITY', 'WEBHOOK_METHOD', 'WEBHOOK_CONTENT_TYPE'])
+const types = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook', 'bot']
+const publicKeys = new Set(['BARK_GROUP', 'BARK_SOUND', 'PUSH_PLUS_TEMPLATE', 'SMTP_SSL', 'SMTP_NAME', 'NTFY_PRIORITY', 'GOTIFY_PRIORITY', 'WEBHOOK_METHOD', 'WEBHOOK_CONTENT_TYPE', 'BOT_KIND', 'BOT_BINDING_ID', 'BOT_REVISION'])
 const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(v)
 const integer = (v: unknown, min = 0) => Number.isSafeInteger(v) && Number(v) >= min
 const exact = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key))
@@ -21,12 +21,16 @@ export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'lo
 export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent }
 export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number; pending_count?: number }
 export interface DeliverySubmission { job: Job; operation: Operation }
+const botFields = (v: Record<string, unknown>) => exact(v, ['BOT_KIND', 'BOT_BINDING_ID', 'BOT_REVISION'])
+  && ['telegram', 'qq', 'onebot-v11'].includes(String(v.BOT_KIND)) && typeof v.BOT_BINDING_ID === 'string' && /^binding_[a-f0-9]{32}$/.test(v.BOT_BINDING_ID)
+  && typeof v.BOT_REVISION === 'string' && /^[1-9][0-9]{0,18}$/.test(v.BOT_REVISION) && BigInt(v.BOT_REVISION) <= 9223372036854775807n
 export function isChannel(v: unknown): v is Channel {
   return isObject(v) && exact(v, ['id', 'name', 'channel', 'enabled', 'log_mode', 'revision', 'fields', 'secret_set', 'auth_bound', 'task_count', 'default', 'created_at', 'updated_at'])
     && id(v.id) && typeof v.name === 'string' && typeof v.channel === 'string' && types.includes(v.channel)
     && typeof v.enabled === 'boolean' && (v.log_mode === 'full' || v.log_mode === 'trimmed') && integer(v.revision, 1)
     && isObject(v.fields) && Object.entries(v.fields).every(([key, value]) => publicKeys.has(key) && typeof value === 'string')
     && isObject(v.secret_set) && Object.entries(v.secret_set).every(([key, value]) => /^[A-Z][A-Z0-9_]+$/.test(key) && !publicKeys.has(key) && typeof value === 'boolean')
+    && (v.channel === 'bot' ? botFields(v.fields) && Object.keys(v.secret_set).length === 0 && v.auth_bound === false : Object.keys(v.fields).every(key => !key.startsWith('BOT_')))
     && typeof v.auth_bound === 'boolean' && integer(v.task_count) && typeof v.default === 'boolean'
     && typeof v.created_at === 'string' && Number.isFinite(Date.parse(v.created_at)) && typeof v.updated_at === 'string' && Number.isFinite(Date.parse(v.updated_at))
 }

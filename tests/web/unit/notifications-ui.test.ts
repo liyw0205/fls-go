@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
-import { createMemoryHistory } from 'vue-router'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import PanelApp from '../../../web/src/App.vue'
 import { api } from '../../../web/src/api'
 import { createPanelRouter } from '../../../web/src/router'
@@ -11,8 +11,61 @@ import { isChannel, isDelivery, type Channel, type NotifyDefinition } from '../.
 import { listReferences, saveReference } from '../../../web/src/references'
 import { operationFixture, jobFixture } from '../fixtures/operation-fixture'
 import { derivedNextStep, type OnboardingState } from '../../../web/src/onboarding'
+import NotificationsView from '../../../web/src/views/NotificationsView.vue'
+import type { BotState } from '../../../web/src/bots'
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); api.invalidateSession(); api.onUnauthorized = null })
+
+it.each(['telegram', 'qq', 'onebot-v11'] as const)('manages a %s notification target with explicit revisions and unknown-request recovery', async kind => {
+  const pinia = createPinia(), session = useSessionStore(pinia), instance = `bot-target-${kind}`
+  session.initialized = true; session.instanceId = instance; session.status = 'ready'
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }; api.csrf = session.session.csrf_token
+  const binding = { id: `binding_${'b'.repeat(32)}`, user_id: kind === 'qq' ? 'c2c:alice' : '7', chat_id: kind === 'qq' ? 'c2c:alice' : kind === 'onebot-v11' ? 'group:10' : '10', created_at: '2026-12-14T00:00:00Z' }
+  const bots: BotState[] = (['telegram', 'qq', 'onebot-v11'] as const).map(k => ({ kind: k, available: true, configured: k === kind, enabled: k === kind, token_set: k === kind, revision: 4, allowed_users: k === kind ? [binding.user_id] : [], allowed_chats: k === kind ? [binding.chat_id] : [], bindings: k === kind ? [binding] : [], runtime_state: k === kind ? 'running' : 'disabled', code: '', api_base: k === 'telegram' ? 'https://api.telegram.org' : k === 'qq' ? 'https://api.bot.qq.com' : '', ...(k === 'qq' ? { app_id: k === kind ? '123456' : '', sandbox: false } : {}), ...(k === 'onebot-v11' ? { self_id: k === kind ? '600' : '', allowed_sources: ['127.0.0.1/32'] } : {}) }))
+  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook', 'bot'].map(id => ({ id, name: id, fields: id === 'bot' ? ['BOT_KIND', 'BOT_BINDING_ID', 'BOT_REVISION'].map(key => ({ key, label: key, sensitive: false, kind: 'text', options: [], multiline: false, max_length: 40 })) : [] }))
+  let channel: Channel | null = null, creates = 0, updates = 0
+  const ok = (data: unknown, status = 200, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' || options.method === 'PUT') {
+      const input = JSON.parse(options.body as string), request = new Headers(options.headers).get('X-Request-ID')!
+      expect(listReferences(instance, 'admin').find(r => r.request_id === request)).toBeDefined()
+      expect(input.channel).toBe('bot'); expect(input.fields).toEqual({ BOT_KIND: { mode: 'replace', value: kind }, BOT_BINDING_ID: { mode: 'replace', value: binding.id }, BOT_REVISION: { mode: 'replace', value: options.method === 'POST' ? '4' : '5' } })
+      if (options.method === 'POST') {
+        creates++; channel = { id: `notify_${'a'.repeat(32)}`, name: input.name, channel: 'bot', enabled: true, log_mode: 'full', revision: 1, fields: { BOT_KIND: kind, BOT_BINDING_ID: binding.id, BOT_REVISION: '4' }, secret_set: {}, auth_bound: false, task_count: 0, default: false, created_at: '2026-12-14T00:00:00Z', updated_at: '2026-12-14T00:00:00Z' }
+        expect(isChannel(channel)).toBe(true); expect(isChannel({ ...channel, fields: { ...channel.fields, BOT_REVISION: '04' } })).toBe(false); expect(isChannel({ ...channel, secret_set: { BOT_TOKEN: true } })).toBe(false)
+        return ok(operationFixture({ request_id: request, kind: 'notifications.create', resource_type: 'notification', resource_id: channel.id, result: { channel } }), 201, request)
+      }
+      updates++; throw new TypeError('lost update response')
+    }
+    if (url === '/api/v1/bots') return ok(bots)
+    if (url === '/api/v1/notifications/schema') return ok(schema)
+    if (url === '/api/v1/notifications/defaults') return ok({ ids: [], revision: 1 })
+    if (url.startsWith('/api/v1/notifications?')) return ok({ items: channel ? [channel] : [], total: channel ? 1 : 0, page: 1, page_size: 20 })
+    if (url.startsWith('/api/v1/notification-deliveries?')) return ok({ items: [], total: 0, page: 1, page_size: 20 })
+    return Response.json({ ok: false, error: { code: 'not_found', message: 'missing' } }, { status: 404 })
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', redirect: '/notifications' }, { path: '/notifications', component: NotificationsView }, { path: '/bots', component: { render: () => null } }, { path: '/operations', name: 'operations', component: { render: () => null } }] })
+  const root = document.createElement('div'); document.body.append(root)
+  let app = createApp(NotificationsView).use(pinia).use(router); app.mount(root)
+  const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
+  const input = (selector: string, value: string, event = 'change') => { const el = root.querySelector<HTMLInputElement>(selector)!; el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })) }
+  try {
+    await vi.waitFor(() => expect(button('新建 Bot 目标')?.disabled).toBe(false)); button('新建 Bot 目标').click()
+    await vi.waitFor(() => expect(root.querySelector<HTMLSelectElement>('#notify-BOT_KIND')?.disabled).toBe(false))
+    input('#notify-name', 'Bound Bot', 'input'); input('#notify-BOT_KIND', kind); await nextTick(); input('#notify-BOT_BINDING_ID', binding.id); await nextTick()
+    expect(root.textContent).toContain('绑定修订 4'); root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="编辑 Bound Bot"]')).not.toBeNull()); expect(creates).toBe(1)
+    bots.find(b => b.kind === kind)!.revision = 5
+    root.querySelector<HTMLButtonElement>('[aria-label="编辑 Bound Bot"]')!.click(); await vi.waitFor(() => expect(root.textContent).toContain('当前修订 5'))
+    expect(root.textContent).toContain('绑定修订 4'); root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await nextTick(); expect(updates).toBe(0)
+    root.querySelector<HTMLButtonElement>('[aria-label="重读 Bot 绑定"]')!.click(); await nextTick(); await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="绑定当前配置修订"]')?.disabled).toBe(false)); expect(root.textContent).toContain('绑定修订 4')
+    root.querySelector<HTMLButtonElement>('[aria-label="绑定当前配置修订"]')!.click(); await nextTick(); root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(root.textContent).toContain('原通知操作结果待核对')); expect(updates).toBe(1)
+    app.unmount(); app = createApp(NotificationsView).use(pinia).use(router); app.mount(root)
+    await vi.waitFor(() => expect(root.textContent).toContain('原通知操作结果待核对')); expect(button('新建 Bot 目标').disabled).toBe(true); expect(updates).toBe(1)
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/BOT_KIND|BOT_BINDING_ID|BOT_REVISION|sdk-token|csrf_token/)
+  } finally { app.unmount(); root.remove(); session.clear() }
+})
 
 it('configures and tests inside the guarded onboarding route, confirms only a successful test, and leaves Bot explicit', async () => {
   const pinia = createPinia(), session = useSessionStore(pinia), instance = 'onboarding-ui'
@@ -20,7 +73,7 @@ it('configures and tests inside the guarded onboarding route, confirms only a su
   session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
   session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now()+3600000).toISOString() }; api.csrf = session.session.csrf_token
   let current: OnboardingState = { revision: 1, notification: { status: 'pending', configuration_available: true }, bots: { status: 'pending', configuration_available: false }, next_step: 'notification', complete: false }
-  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook'].map(id => ({ id, name: id, fields: id === 'webhook' ? [{ key: 'WEBHOOK_URL', label: 'Webhook 地址', sensitive: true, kind: 'secret', options: [], multiline: false, max_length: 4096 }] : [] }))
+  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook', 'bot'].map(id => ({ id, name: id, fields: id === 'webhook' ? [{ key: 'WEBHOOK_URL', label: 'Webhook 地址', sensitive: true, kind: 'secret', options: [], multiline: false, max_length: 4096 }] : [] }))
   const channel: Channel = { id: `notify_${'a'.repeat(32)}`, name: 'First channel', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1, fields: {}, secret_set: { WEBHOOK_URL: true }, auth_bound: false, task_count: 0, default: false, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
   const snapshot = { id: channel.id, name: channel.name, channel: channel.channel, revision: 1 }
   const job = jobFixture({ kind: 'notifications.test', resource_type: 'notification_delivery', resource_id: channel.id })
@@ -97,7 +150,7 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
   session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
   session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }; api.csrf = session.session.csrf_token
   saveReference(instance, 'admin', { request_id: 'e'.repeat(32), idempotency_key: 'e'.repeat(32), target: 'notifications.page_open.notifications', status: 'unknown' })
-  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook'].map(id => ({ id, name: id, fields: id === 'webhook' ? ['WEBHOOK_URL', 'WEBHOOK_HEADERS'].map(key => ({ key, label: key, sensitive: true, kind: 'secret', options: [], multiline: key === 'WEBHOOK_HEADERS', max_length: 4096 })) : [] }))
+  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook', 'bot'].map(id => ({ id, name: id, fields: id === 'webhook' ? ['WEBHOOK_URL', 'WEBHOOK_HEADERS'].map(key => ({ key, label: key, sensitive: true, kind: 'secret', options: [], multiline: key === 'WEBHOOK_HEADERS', max_length: 4096 })) : [] }))
   const channel: Channel = { id: `notify_${'a'.repeat(32)}`, name: 'Webhook', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1, fields: {}, secret_set: { WEBHOOK_URL: true, WEBHOOK_HEADERS: false }, auth_bound: false, task_count: 0, default: false, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
   expect(isChannel({ ...channel, fields: { WEBHOOK_URL: 'secret' } })).toBe(false)
   const snapshot = { id: channel.id, name: channel.name, channel: channel.channel, revision: 1 }

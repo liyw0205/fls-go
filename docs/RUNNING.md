@@ -145,11 +145,11 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；三适配器基础接入见下文，Bot 通知目标和向导成功确认仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种普通渠道及 `bot` 通知目标管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认，schema29 接通三适配器通知目标。三适配器基础接入及目标操作见下文，Bot 向导成功确认仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
-| GET `/api/v1/notifications/schema` | 13种渠道及字段定义、公开/秘密属性、类型和选项 |
+| GET `/api/v1/notifications/schema` | 13种普通渠道及 `bot` 目标的字段定义、公开/秘密属性、类型和选项 |
 | GET `/api/v1/notifications` | `page/page_size/q`，默认每页20项、最多100项 |
 | GET `/api/v1/notifications/{id}` | 公开字段、秘密设置标记、引用数量与修订；不返回秘密值 |
 | POST `/api/v1/notifications` | 创建渠道，201 返回原操作回执 |
@@ -188,7 +188,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 “检测身份”提交真实 `getMe` Job；接受作业不等于检测成功，刷新原请求查看结果。启用后长轮询接收消息，用户和聊天必须同时位于白名单，且通过管理员发起的绑定才能查询。选择用户/聊天并生成绑定码，在对应聊天发送 `/bind CODE`；验证码仅显示一次、有效5分钟，原请求重放不回显，丢失后需显式生成新的绑定。撤销只删除身份授权，不改写原命令回执。
 
-已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ 基础接入见下一节，Bot 通知目标与向导成功确认仍未实现；OneBot 基础接入见下文。
+已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ/OneBot 基础接入及三适配器通知目标见下文，Bot 向导成功确认仍未实现。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
@@ -219,7 +219,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | POST `/api/v1/bots/qq/bindings` | `revision/user_id/chat_id`；验证双方白名单和场景，仅原响应返回一次绑定码 |
 | DELETE `/api/v1/bots/qq/bindings/{id}` | `revision`；撤销该适配器中当前主体的绑定，保留旧命令与去重证据 |
 
-公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功仍不确认 Bot 向导；Bot 通知目标和向导成功确认继续待开发，OneBot 基础接入见下文。
+公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功仍不确认 Bot 向导；通知目标见下文，向导成功确认继续待开发。
 
 ## OneBot v11 基础接入
 
@@ -241,7 +241,21 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | DELETE `/api/v1/bots/onebot-v11/bindings/{id}` | `revision`；撤销当前主体的原绑定，保留旧命令与去重证据 |
 | GET `/ws` | 独立 OneBot 协议鉴权后升级，使用上述头字段，不使用面板 Cookie/Bearer 会话 |
 
-公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。当前实现不确认 Bot 向导、不接通 Bot 通知目标，也不代表平台原生或发行验收。
+公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。当前实现不确认 Bot 向导，也不代表平台原生或发行验收。
+
+## Bot 通知目标
+
+先在 `/bots` 配置并完成真实身份绑定，再在 `/notifications` 选择“新建 Bot 目标”，选择适配器和原绑定。也可从 Bot 页面进入通知目标管理。目标复用普通渠道的增改删、启停、默认策略、任务选择、测试、历史、取消和显式重试，不维护第二套发送状态。
+
+`channel` 为 `bot`，公开字段是 `BOT_KIND`（telegram/qq/onebot-v11）、`BOT_BINDING_ID` 和 `BOT_REVISION`（正十进制 int64 字符串）；三字段使用原 `{mode,value?}` 协议。目标不保存 Token，发送使用原 Bot 配置的加密凭证。保存启用目标、设默认、测试/重试、任务认领和实际发送均核对主体、绑定 epoch、双方白名单及精确配置修订。Bot 保存任何配置后，原目标修订失效；“重读 Bot 绑定”不会自动更新原引用，必须显式选择绑定或“绑定当前配置修订”再保存。撤销/停用的旧目标仍可停用、从默认策略移除及删除，原事件/作业/回执保留。
+
+Telegram 使用原 Bot Token 向绑定聊天发送；QQ 使用官方主动消息 API，不伪造或复用旧消息 `msg_id/msg_seq`，平台权限、主动消息配额或拒绝会保留明确失败；OneBot 使用原已验证连接发送私聊/群消息。配置变化和撤销会取消旧授权发送，不拿新版连接或凭证替代原目标。标题与正文合并、清理控制字符，并有界截断为最多2000个 UTF-8 字节，包含显式截断标记；不自动拆分或重发。
+
+`notifications.test` 发送固定测试正文，`notifications.event` 复用任务终态与系统事件，私有正文按事件/Job身份加密。明确平台确认后成功，明确拒绝为 failed，确认缺失/无效或发送中断为 unknown，重启不重发；目标失效记为 `failed/bot_target_unavailable`。显式重试要求原 Job version 和当前渠道 revision，保留原证据；重试 unknown 可能重复送达。通知测试成功仍不确认 Bot 向导。
+
+接口及字段见[通知目标契约](bot-notifications-openapi.json)，普通渠道接口与容量沿用上文。schema29 重建渠道类型约束并保留普通渠道密文、默认策略修订、认证引用、任务引用和旧投递记录；不修改旧迁移 checksum。
+
+三适配器实际协议、迁移和界面定向验证通过；独立程序升级、实际任务/系统投递、强制重启 unknown 不重发、显式成功重试及发送中配置/撤销核验通过。目标真实 Termux Chromium 创建/显式修订/丢失响应恢复与360/1280布局通过，原回执组件默认引用更新缺陷已修复。Bot 向导成功确认仍未实现；平台原生验收和发行状态见[重构路线图](REFACTOR-ROADMAP.md)，不以交叉构建或阶段联验替代。
 
 ## 认证基础 API
 

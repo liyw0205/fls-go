@@ -370,16 +370,24 @@ func (s *Service) replyQQ(ctx context.Context, spec command, text string) (opera
 	if client == nil {
 		return operations.Change{State: "failed", Phase: "reply", Code: "bot_stopped"}, nil
 	}
-	scene, openid, _ := strings.Cut(spec.ChatID, ":")
+	return sendQQMessage(ctx, client, spec.ChatID, text, spec.MessageID), nil
+}
+
+func sendQQMessage(ctx context.Context, client *qqapi.Client, chat, text, replyID string) operations.Change {
+	scene, openid, _ := strings.Cut(chat, ":")
 	path := "/v2/users/" + openid + "/messages"
 	if scene == "group" {
 		path = "/v2/groups/" + openid + "/messages"
 	}
-	data, err := client.Post(ctx, path, map[string]any{"content": text, "msg_type": 0, "msg_id": spec.MessageID, "msg_seq": 1})
+	input := map[string]any{"content": text, "msg_type": 0}
+	if replyID != "" {
+		input["msg_id"], input["msg_seq"] = replyID, 1
+	}
+	data, err := client.Post(ctx, path, input)
 	change := operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}
 	var apiErr *qqapi.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode != http.StatusRequestTimeout && apiErr.StatusCode < http.StatusInternalServerError {
-		return operations.Change{State: "failed", Phase: "reply", Code: qqCode(err)}, nil
+		return operations.Change{State: "failed", Phase: "reply", Code: qqCode(err)}
 	}
 	var result struct {
 		ID string `json:"id"`
@@ -387,5 +395,5 @@ func (s *Service) replyQQ(ctx context.Context, spec command, text string) (opera
 	if err != nil || json.Unmarshal(data, &result) != nil || !validMessageID(result.ID) {
 		change.State, change.Code, change.Result = "unknown", "bot_reply_unknown", nil
 	}
-	return change, nil
+	return change
 }

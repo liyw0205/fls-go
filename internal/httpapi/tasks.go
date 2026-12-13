@@ -96,6 +96,8 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "auth_channel_protected", "Authentication notification requires the authentication configuration flow")
 	case errors.Is(err, notify.ErrDisabled):
 		apiError(w, 409, "notification_disabled", "Notification channel is disabled")
+	case errors.Is(err, notify.ErrBotTarget):
+		apiError(w, 409, "bot_target_unavailable", "Bot binding or configuration changed; select an enabled target explicitly")
 	case errors.Is(err, proxies.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid proxy configuration")
 	case errors.Is(err, proxies.ErrStale):

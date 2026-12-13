@@ -1,0 +1,77 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title":"fls-go Bot Notification Targets","version":"1.0.0","description":"schema29. Bot targets are shared notification channels referencing an adapter, an administrator-owned binding and an explicit Bot revision, never copied credentials. This subset specifies bot writes; ordinary channels and shared delivery-history reads remain documented in RUNNING.md. Reuses notifications.test/notifications.event, defaults, encrypted bodies, immutable evidence and explicit retries. No automatic resends or Bot onboarding confirmation."},
+  "servers": [{"url":"http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession":[]},{"BearerSession":[]}],
+  "paths": {
+    "/notifications": {
+      "post": {
+        "operationId":"createBotNotificationTarget",
+        "description":"No query. At most4096 shared channels. Enabled target validates exact adapter revision, binding epoch, principal and sender/chat allowlists in the same transaction as its receipt. Connection is not required when saving. Disabled target must retain valid reference syntax but may refer to a revoked binding. Recover a lost response by original request, never a replacement write.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/TargetInput"}}}},
+        "responses":{"201":{"description":"ok/request_id/data: original Operation, result.channel public channel."},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/notifications/{id}": {
+      "parameters":[{"$ref":"#/components/parameters/ChannelID"}],
+      "put": {
+        "operationId":"updateBotNotificationTarget",
+        "description":"No query. revision is required and at least1; switching channel type requires reset_fields:true. Explicit binding/revision selection creates a new channel revision, never changes old job evidence. Revoked or obsolete targets can be disabled while retaining their reference. Refreshing Bot bindings does not automatically update the saved Bot revision.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"allOf":[{"$ref":"#/components/schemas/TargetInput"},{"required":["revision"],"properties":{"revision":{"minimum":1}}}]}}}},
+        "responses":{"200":{"description":"Original Operation, result.channel public channel."},"default":{"$ref":"#/components/responses/Error"}}
+      },
+      "delete": {
+        "operationId":"deleteBotNotificationTarget","description":"No query. Rejects task/default/authentication references. After removing references even a revoked target can be deleted; old jobs/events/receipts remain readable.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/RevisionInput"}}}},
+        "responses":{"200":{"description":"Original Operation result: id, deleted:true."},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/notifications/defaults": {
+      "put": {
+        "operationId":"setBotNotificationDefaults","description":"No query. Shared strategy, not a second Bot strategy. Validates policy, all selected channel revisions and enabled/non-auth state; bot targets also require current authorization/configuration. Clearing obsolete references is allowed. Task admission revalidates and snapshots selected targets; queued/retry runs retain their original snapshot.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["revision","ids","revisions"],"properties":{"revision":{"type":"integer","minimum":1},"ids":{"type":"array","maxItems":100,"uniqueItems":true,"items":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,200}$"}},"revisions":{"type":"object","additionalProperties":{"type":"integer","minimum":1}}}}}}},
+        "responses":{"200":{"description":"Original Operation result: ids, revision."},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/notifications/{id}/test": {
+      "parameters":[{"$ref":"#/components/parameters/ChannelID"}],
+      "post": {
+        "operationId":"testBotNotificationTarget",
+        "description":"No query. One notifications.test Job for the original channel revision, not an identity-test Job. Fixed test body; admission and send revalidate authorization. Matching active adapter is required to send. Telegram uses original Bot credentials; QQ sends proactive messages without msg_id/msg_seq; OneBot requires the original verified connection and scoped private/group action. Platform acceptance is not human reading. Explicit rejection=failed, missing/invalid confirmation or interrupted attempts=unknown, no automatic resend. Body is cleaned and capped at2000 UTF-8 bytes including a truncation marker, never automatically split. Test success does not confirm Bot onboarding.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/RevisionInput"}}}},
+        "responses":{"202":{"description":"ok/request_id/data: original operation and public job. accepted/queued does not mean delivered; replay may return a later state."},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    },
+    "/notification-deliveries/{id}/retry": {
+      "parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string","pattern":"^job_[a-f0-9]{32}$"}}],
+      "post": {
+        "operationId":"retryBotNotificationDelivery",
+        "description":"No query. Only failed/unknown/cancelled original jobs. Validates original Job version, explicitly chosen current channel revision and current target authorization. New job keeps retry_of and the original event while binding private body to the new Job identity. Obsolete Bot revisions first require an explicit target update. Old unknown may already have been delivered; never retry automatically. Task/system-event history and original evidence share the existing notification-deliveries endpoints.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/Origin"},{"$ref":"#/components/parameters/CSRF"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["expected_version","channel_revision"],"properties":{"expected_version":{"type":"string","pattern":"^[a-f0-9]{64}$"},"channel_revision":{"type":"integer","minimum":1}}}}}},
+        "responses":{"202":{"description":"Original operation and new public job."},"default":{"$ref":"#/components/responses/Error"}}
+      }
+    }
+  },
+  "components": {
+    "securitySchemes":{"CookieSession":{"type":"apiKey","in":"cookie","name":"fls_session"},"BearerSession":{"type":"http","scheme":"bearer"}},
+    "parameters": {
+      "RequestID":{"name":"X-Request-ID","in":"header","required":true,"schema":{"type":"string","pattern":"^[a-f0-9]{32}$"}},
+      "IdempotencyKey":{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","pattern":"^[a-f0-9]{32}$"}},
+      "Origin":{"name":"Origin","in":"header","schema":{"type":"string","format":"uri"},"description":"Same-origin required for Cookie writes."},
+      "CSRF":{"name":"X-CSRF-Token","in":"header","schema":{"type":"string","pattern":"^[a-f0-9]{64}$"},"description":"Required for Cookie writes."},
+      "ChannelID":{"name":"id","in":"path","required":true,"schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,200}$"}}
+    },
+    "schemas": {
+      "RevisionInput":{"type":"object","additionalProperties":false,"required":["revision"],"properties":{"revision":{"type":"integer","format":"int64","minimum":1}}},
+      "PublicPatch":{"oneOf":[{"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"enum":["keep","clear"]}}},{"type":"object","additionalProperties":false,"required":["mode","value"],"properties":{"mode":{"const":"replace"},"value":{"type":"string"}}}]},
+      "TargetInput":{"type":"object","additionalProperties":false,"required":["name","channel","enabled","fields"],"properties":{"revision":{"type":"integer","format":"int64","minimum":0,"description":"Omitted or0 on create; at least1 on update."},"name":{"type":"string","minLength":1,"maxLength":200},"channel":{"const":"bot"},"enabled":{"type":"boolean"},"log_mode":{"enum":["full","trimmed"],"default":"full"},"reset_fields":{"type":"boolean","default":false},"fields":{"type":"object","additionalProperties":false,"properties":{"BOT_KIND":{"$ref":"#/components/schemas/PublicPatch"},"BOT_BINDING_ID":{"$ref":"#/components/schemas/PublicPatch"},"BOT_REVISION":{"$ref":"#/components/schemas/PublicPatch"}},"description":"Omitted patch=keep. Final values: telegram/qq/onebot-v11, binding_[a-f0-9]{32}, canonical positive signed-int64 revision string (at most9223372036854775807). Public channel response returns these three fields, empty secret_set, auth_bound:false, plus ordinary channel id/name/enabled/log_mode/revision/task_count/default/created_at/updated_at. No Token fields."}}}
+    },
+    "responses":{"Error":{"description":"Stable status/code: invalid_request=400; unauthenticated=401; csrf_failed=403; not_found=404; stale_revision, notification_disabled, notification_referenced, auth_channel_protected or bot_target_unavailable=409; jobs/capacity unavailable may be503. failed/bot_target_unavailable indicates invalid original authorization; failed/delivery_rejected indicates explicit platform rejection; unknown/delivery_unknown is never automatically resent. Do not depend on message wording."}}
+  }
+}

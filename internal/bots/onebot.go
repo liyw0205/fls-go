@@ -495,29 +495,33 @@ func (s *Service) replyOneBot(ctx context.Context, spec command, text string) (o
 	if peer == nil {
 		return operations.Change{State: "failed", Phase: "reply", Code: "bot_not_connected"}, nil
 	}
+	return sendOneBotMessage(ctx, peer, spec.ChatID, text), nil
+}
+
+func sendOneBotMessage(ctx context.Context, peer *onebotSession, chat, text string) operations.Change {
 	peer.mu.Lock()
 	verified := peer.verified
 	peer.mu.Unlock()
 	if !verified {
-		return operations.Change{State: "failed", Phase: "reply", Code: "bot_not_connected"}, nil
+		return operations.Change{State: "failed", Phase: "reply", Code: "bot_not_connected"}
 	}
-	scene, target, _ := strings.Cut(spec.ChatID, ":")
+	scene, target, _ := strings.Cut(chat, ":")
 	action, field := "send_private_msg", "user_id"
 	if scene == "group" {
 		action, field = "send_group_msg", "group_id"
 	}
 	data, err := peer.call(ctx, action, map[string]any{field: json.Number(target), "message": []map[string]any{{"type": "text", "data": map[string]string{"text": text}}}})
 	if errors.Is(err, errOneBotRejected) {
-		return operations.Change{State: "failed", Phase: "reply", Code: "bot_reply_failed"}, nil
+		return operations.Change{State: "failed", Phase: "reply", Code: "bot_reply_failed"}
 	}
 	var result struct {
 		MessageID json.RawMessage `json:"message_id"`
 	}
 	if err != nil || json.Unmarshal(data, &result) != nil {
-		return operations.Change{State: "unknown", Phase: "reply", Code: "bot_reply_unknown"}, nil
+		return operations.Change{State: "unknown", Phase: "reply", Code: "bot_reply_unknown"}
 	}
 	if _, err := oneBotNumber(result.MessageID, false); err != nil {
-		return operations.Change{State: "unknown", Phase: "reply", Code: "bot_reply_unknown"}, nil
+		return operations.Change{State: "unknown", Phase: "reply", Code: "bot_reply_unknown"}
 	}
-	return operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}, nil
+	return operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}
 }

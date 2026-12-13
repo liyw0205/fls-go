@@ -65,6 +65,11 @@ func Schema() []Definition {
 		{"gotify", "Gotify", fields("GOTIFY_URL", "服务地址", "GOTIFY_TOKEN", "应用 Token", "GOTIFY_PRIORITY", "优先级")},
 		{"pushdeer", "PushDeer", fields("DEER_KEY", "Key", "DEER_URL", "服务地址")},
 		{"webhook", "Webhook", fields("WEBHOOK_URL", "请求地址", "WEBHOOK_METHOD", "请求方法", "WEBHOOK_CONTENT_TYPE", "Content-Type", "WEBHOOK_HEADERS", "请求头", "WEBHOOK_BODY", "请求体")},
+		{"bot", "Bot 通知目标", []Field{
+			{Key: "BOT_KIND", Label: "适配器", Kind: "select", Options: []string{"telegram", "qq", "onebot-v11"}, MaxLength: 20},
+			{Key: "BOT_BINDING_ID", Label: "身份绑定", Kind: "text", Options: []string{}, MaxLength: 40},
+			{Key: "BOT_REVISION", Label: "Bot 配置修订", Kind: "integer", Options: []string{}, MaxLength: 19},
+		}},
 	}
 }
 

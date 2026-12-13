@@ -65,6 +65,7 @@ type Service struct {
 	database *store.Store
 	ops      *operations.Service
 	sender   *ChannelSender
+	bots     BotSender
 	now      func() time.Time
 }
 
@@ -284,6 +285,16 @@ func (s *Service) Write(ctx context.Context, request operations.Request, id stri
 			}
 		}
 		fields, _ := json.Marshal(public)
+		if input.Channel == "bot" {
+			if _, err := botTarget(public); err != nil {
+				return operations.Change{}, err
+			}
+			if input.Enabled {
+				if err := s.validateBotTx(ctx, tx, request.Principal, Channel{Channel: "bot", Fields: public}); err != nil {
+					return operations.Change{}, err
+				}
+			}
+		}
 		plain, _ := json.Marshal(secrets)
 		if len(plain) > 60000 {
 			return operations.Change{}, ErrConfig
@@ -405,6 +416,9 @@ func (s *Service) SetDefaults(ctx context.Context, request operations.Request, r
 			}
 			if !c.Enabled {
 				return operations.Change{}, ErrDisabled
+			}
+			if err := s.validateBotTx(ctx, tx, request.Principal, c); err != nil {
+				return operations.Change{}, err
 			}
 		}
 		want := map[string]bool{}

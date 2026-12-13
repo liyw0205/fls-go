@@ -8,7 +8,7 @@ import { useSessionStore } from '../session'
 import { isTaskBulkResult } from '../task-bulk'
 import ConfirmDialog from './ConfirmDialog.vue'
 
-const props = defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean }>()
+const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean }>(), { recordReference: true })
 const emit = defineEmits<{ 'reference-change': []; 'inspect-request': [requestId: string]; 'inspect-operation': [operationId: string] }>()
 const session = useSessionStore()
 const operation = ref<Operation | null>(null)

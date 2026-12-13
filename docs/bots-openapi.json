@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Bot API",
-    "version": "1.2.0",
-    "description": "schema28 adds OneBot v11 reverse WebSocket on the panel port at /ws, independent encrypted access_token, explicit TCP-peer IP/CIDR sources, self_id verification, scoped private/group bindings and durable message deduplication. Telegram polling and QQ official Bot API v2 remain separate adapters. All three provide administrator-created bindings, identity-test jobs and read-only commands. Ordinary notification channels and authentication Telegram are separate configurations. Bot notification targets and Bot onboarding confirmation remain unimplemented."
+    "version": "1.3.0",
+    "description": "schema28 adds OneBot v11 reverse WebSocket on the panel port at /ws, independent encrypted access_token, explicit TCP-peer IP/CIDR sources, self_id verification, scoped private/group bindings and durable message deduplication. Telegram polling and QQ official Bot API v2 remain separate adapters. All three provide administrator-created bindings, identity-test jobs and read-only commands. schema29 adds notification targets using these bindings and explicit Bot revisions, documented in bot-notifications-openapi.json. Ordinary notification credentials and authentication Telegram remain separate. Bot onboarding confirmation remains unimplemented."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],

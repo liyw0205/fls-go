@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
+import { Bell, Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
@@ -143,7 +143,7 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
 
 <template>
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
-    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="bots-title" class="heading-6">机器人</component><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div>
+    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="bots-title" class="heading-6">机器人</component><RouterLink v-if="!onboarding" to="/notifications" class="button-sm"><Bell aria-hidden="true" />通知目标</RouterLink><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div>
     <ul class="platforms" role="tablist" aria-label="机器人类型"><li v-for="bot in bots" :key="bot.kind" role="presentation"><button type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)"><Bot aria-hidden="true" />{{ names[bot.kind] }}</button><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
     <p v-if="loading" class="body-6" role="status">正在读取机器人</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>

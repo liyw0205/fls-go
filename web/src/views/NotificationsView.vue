@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Send, Trash2, X } from '@lucide/vue'
+import { Bot, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Send, Trash2, X } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { getChannel, getDefaults, getDelivery, getNotifySchema, listChannels, listDeliveries, submitDelivery, systemEventLabel, writeChannel, writeDefaults, type Channel, type ChannelInput, type ChannelPage, type Delivery, type DeliveryPage, type NotifyDefaults, type NotifyDefinition } from '../notifications'
@@ -9,6 +9,7 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import type { NotificationConfiguration } from '../onboarding'
+import { listBots, type BotState } from '../bots'
 
 const props = defineProps<{ onboarding?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ configure: [evidence: NotificationConfiguration]; busyChange: [busy: boolean] }>()
@@ -25,16 +26,22 @@ const selected = ref<Delivery | null>(null), retry = ref<{ delivery: Delivery; c
 const form = reactive({ name: '', channel: 'webhook', enabled: true, log_mode: 'full', reset_fields: false })
 const values = reactive<Record<string, string>>({}), modes = reactive<Record<string, 'keep' | 'replace' | 'clear'>>({})
 const fields = computed(() => definitions.value.find(d => d.id === form.channel)?.fields ?? [])
+const botStates = ref<BotState[]>([]), targetLoading = ref(false), targetError = ref('')
+const targetBot = computed(() => botStates.value.find(b => b.kind === values.BOT_KIND))
+const targetBinding = computed(() => targetBot.value?.bindings.find(b => b.id === values.BOT_BINDING_ID))
+const targetValid = computed(() => targetBot.value?.enabled && targetBinding.value && String(targetBot.value.revision) === values.BOT_REVISION)
+const botNames: Record<string, string> = { telegram: 'Telegram', qq: 'QQ 官方 Bot', 'onebot-v11': 'OneBot v11' }
 const pages = computed(() => Math.max(1, Math.ceil((channels.value?.total ?? 0) / 20)))
 const historyPages = computed(() => Math.max(1, Math.ceil((deliveries.value?.total ?? 0) / 20)))
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
 const blocked = computed(() => props.disabled || loading.value || writing.value || !session.authenticated || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
 watch(() => loading.value || writing.value, busy => emit('busyChange', busy), { immediate: true, flush: 'sync' })
 const labels: Record<string, string> = { queued: '排队中', running: '发送中', succeeded: '投递已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
-const codes: Record<string, string> = { channel_missing: '渠道已删除', channel_changed: '渠道修订已变化', channel_disabled: '渠道已停用', channel_invalid: '渠道配置不完整或无效', auth_channel_protected: '认证渠道受保护', delivery_rejected: '接收端拒绝投递', delivery_unknown: '无法确认接收结果', delivery_cancelled: '发送前已取消' }
+const codes: Record<string, string> = { channel_missing: '渠道已删除', channel_changed: '渠道修订已变化', channel_disabled: '渠道已停用', channel_invalid: '渠道配置不完整或无效', bot_target_unavailable: 'Bot 已停用、绑定已撤销或配置修订已变化', auth_channel_protected: '认证渠道受保护', delivery_rejected: '接收端拒绝投递', delivery_unknown: '无法确认接收结果', delivery_cancelled: '发送前已取消' }
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
 let generation = 0, writeGeneration = 0, disposed = false
 let controller: AbortController | null = null
+let targetController: AbortController | null = null, targetGeneration = 0
 const same = (s: NonNullable<ReturnType<typeof scope>>) => !disposed && session.instanceId === s.instance && session.session === s.session
 const message = (cause: unknown) => cause instanceof Error ? cause.message : '通知操作未确认，请查询原请求。'
 function sync() {
@@ -47,16 +54,28 @@ function sync() {
   } catch (cause) { storageError.value = message(cause) }
 }
 function clearValues() { for (const key of Object.keys(values)) delete values[key]; for (const key of Object.keys(modes)) delete modes[key] }
-function cancel() { if (writing.value) return; editor.value = false; editing.value = null; clearValues() }
-function begin(channel: Channel | null) {
+function stopTargets() { targetGeneration++; targetController?.abort(); targetLoading.value = false; botStates.value = []; targetError.value = '' }
+async function loadTargets() {
+  stopTargets(); const s = scope(); if (!s || form.channel !== 'bot' || !editor.value) return
+  const epoch = targetGeneration; targetController = new AbortController(); const signal = targetController.signal; targetLoading.value = true
+  try { const result = await listBots(signal); if (same(s) && epoch === targetGeneration && !signal.aborted) botStates.value = result }
+  catch (cause) { if (same(s) && epoch === targetGeneration && !signal.aborted) targetError.value = message(cause) }
+  finally { if (same(s) && epoch === targetGeneration) targetLoading.value = false }
+}
+function selectTargetBot() { values.BOT_BINDING_ID = ''; values.BOT_REVISION = '' }
+function bindTargetRevision() { if (targetBot.value?.enabled && targetBinding.value) values.BOT_REVISION = String(targetBot.value.revision) }
+function cancel() { if (writing.value) return; stopTargets(); editor.value = false; editing.value = null; clearValues() }
+function begin(channel: Channel | null, kind = 'webhook') {
   sync(); if (blocked.value || !definitions.value.length || channel?.auth_bound) return
   cancel(); editing.value = channel; editor.value = true
-  Object.assign(form, channel ? { name: channel.name, channel: channel.channel, enabled: channel.enabled, log_mode: channel.log_mode, reset_fields: false } : { name: '', channel: 'webhook', enabled: true, log_mode: 'full', reset_fields: false })
+  Object.assign(form, channel ? { name: channel.name, channel: channel.channel, enabled: channel.enabled, log_mode: channel.log_mode, reset_fields: false } : { name: '', channel: kind, enabled: true, log_mode: 'full', reset_fields: false })
   for (const field of fields.value) { values[field.key] = channel?.fields[field.key] ?? ''; modes[field.key] = field.sensitive ? 'keep' : 'replace' }
+  if (form.channel === 'bot') void loadTargets()
 }
 function changeType() {
   clearValues(); form.reset_fields = false
   for (const field of fields.value) { values[field.key] = ''; modes[field.key] = field.sensitive ? 'keep' : 'replace' }
+  if (form.channel === 'bot') void loadTargets(); else stopTargets()
 }
 function stopRead() { generation++; controller?.abort(); loading.value = false }
 async function load(next = page.value, history = historyPage.value) {
@@ -102,6 +121,7 @@ async function save(action: 'create' | 'update' | 'delete') {
   const input: ChannelInput = { ...form, fields: {} }
   if (action !== 'delete') {
     if (!form.name.trim() || editing.value && form.channel !== editing.value.channel && !form.reset_fields) { error.value = '请填写名称，并确认清空原渠道字段。'; return }
+    if (form.channel === 'bot' && (targetLoading.value || form.enabled && !targetValid.value)) { error.value = '请选择已启用的 Bot 和真实身份绑定，并确认当前配置修订。'; return }
     for (const field of fields.value) { const mode = modes[field.key] ?? (field.sensitive ? 'keep' : 'replace'); input.fields[field.key] = { mode, ...(mode === 'replace' ? { value: values[field.key] ?? '' } : {}) } }
   }
   deleting.value = null
@@ -139,19 +159,19 @@ function configure() {
 }
 async function refresh() { if (writing.value) return; sync(); cancel(); selected.value = null; await load() }
 watch([() => session.instanceId, () => session.session], () => {
-  stopRead(); writeGeneration++; writing.value = false; editor.value = false; editing.value = null; deleting.value = null; retry.value = null; selected.value = null
+  stopRead(); stopTargets(); writeGeneration++; writing.value = false; editor.value = false; editing.value = null; deleting.value = null; retry.value = null; selected.value = null
   clearValues(); channels.value = null; definitions.value = []; deliveries.value = null; defaults.value = null; pending.value = null; storageError.value = ''; actionError.value = ''; page.value = 1; historyPage.value = 1; q.value = ''
   sync(); if (session.authenticated) void load()
 }, { immediate: true, flush: 'sync' })
 function foreground() { if (document.visibilityState === 'visible') sync() }
 window.addEventListener('pageshow', foreground); document.addEventListener('visibilitychange', foreground)
-onBeforeUnmount(() => { disposed = true; stopRead(); writeGeneration++; clearValues(); emit('busyChange', false); window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
+onBeforeUnmount(() => { disposed = true; stopRead(); stopTargets(); writeGeneration++; clearValues(); emit('busyChange', false); window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
 defineExpose({ refresh })
 </script>
 
 <template>
   <section class="notifications-page" aria-labelledby="notifications-title" :aria-busy="loading || writing">
-    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="begin(null)"><Plus aria-hidden="true" />新建渠道</button></div>
+    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component><div class="actions"><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="begin(null, 'bot')"><Bot aria-hidden="true" />新建 Bot 目标</button><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="begin(null)"><Plus aria-hidden="true" />新建渠道</button></div></div>
     <div class="toolbar"><div class="field"><label for="notify-search">搜索渠道</label><input id="notify-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button type="button" class="icon-button" title="搜索渠道" aria-label="搜索渠道" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" @click="sync">重读原请求记录</button>
@@ -161,7 +181,14 @@ defineExpose({ refresh })
       <fieldset :disabled="blocked">
         <div class="fields"><div class="field"><label for="notify-name">名称</label><input id="notify-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="notify-channel">渠道</label><select id="notify-channel" v-model="form.channel" @change="changeType"><option v-for="d in definitions" :key="d.id" :value="d.id">{{ d.name }}</option></select></div></div>
         <label v-if="editing && form.channel !== editing.channel" class="checkbox-field body-6"><input v-model="form.reset_fields" type="checkbox" /><span>清空原渠道字段</span></label>
-        <div v-for="field in fields" :key="`${form.channel}:${field.key}`" class="field">
+        <div v-if="form.channel === 'bot'" class="bot-target">
+          <div class="section-heading"><h3 class="title-3">Bot 通知目标</h3><button type="button" class="icon-button" title="重读 Bot 绑定" aria-label="重读 Bot 绑定" :disabled="targetLoading" @click="loadTargets"><RefreshCw aria-hidden="true" /></button></div>
+          <p v-if="targetLoading" class="body-6" role="status">正在读取身份绑定</p><p v-if="targetError" class="error body-6" role="alert">{{ targetError }}</p>
+          <div class="fields"><div class="field"><label for="notify-BOT_KIND">适配器</label><select id="notify-BOT_KIND" v-model="values.BOT_KIND" :disabled="targetLoading" @change="selectTargetBot"><option value="">选择 Bot</option><option v-for="kind in ['telegram', 'qq', 'onebot-v11']" :key="kind" :value="kind">{{ botNames[kind] }}</option></select></div><div class="field"><label for="notify-BOT_BINDING_ID">身份绑定</label><select id="notify-BOT_BINDING_ID" v-model="values.BOT_BINDING_ID" :disabled="targetLoading || !targetBot?.enabled" @change="bindTargetRevision"><option value="">选择绑定</option><option v-if="values.BOT_BINDING_ID && !targetBinding" :value="values.BOT_BINDING_ID">原绑定已不可用</option><option v-for="binding in targetBot?.bindings ?? []" :key="binding.id" :value="binding.id">{{ binding.chat_id }} · {{ binding.user_id }}</option></select></div></div>
+          <div class="actions body-6"><span>绑定修订 {{ values.BOT_REVISION || '未选择' }}<template v-if="targetBot"> · 当前修订 {{ targetBot.revision }} · {{ targetBot.enabled ? '启用' : '停用' }}</template></span><button type="button" class="icon-button" title="绑定当前配置修订" aria-label="绑定当前配置修订" :disabled="targetLoading || !targetBot?.enabled || !targetBinding" @click="bindTargetRevision"><RefreshCw aria-hidden="true" /></button><RouterLink v-if="!onboarding" to="/bots">管理 Bot 绑定</RouterLink></div>
+          <p v-if="!targetLoading && values.BOT_KIND && !targetValid" class="error body-6">目标不可用或修订不匹配</p>
+        </div>
+        <div v-for="field in form.channel === 'bot' ? [] : fields" :key="`${form.channel}:${field.key}`" class="field">
           <label :for="`notify-${field.key}`">{{ field.label }}{{ field.sensitive ? (editing?.secret_set[field.key] ? '（已设置）' : '（未设置）') : '' }}</label>
           <select v-if="field.sensitive" :id="`notify-${field.key}-mode`" v-model="modes[field.key]" :aria-label="`${field.label}变更模式`" @change="values[field.key] = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select>
           <template v-if="!field.sensitive || modes[field.key] === 'replace'">
@@ -176,7 +203,7 @@ defineExpose({ refresh })
       </fieldset>
     </form>
     <p v-if="loading" class="body-6" role="status">正在读取通知</p>
-    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ channel.channel }} · {{ channel.enabled ? '启用' : '停用' }} · 修订 {{ channel.revision }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 认证渠道' : '' }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button" :title="`测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled" @click="test(channel)"><Send aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
+    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ channel.channel }} · {{ channel.enabled ? '启用' : '停用' }} · 修订 {{ channel.revision }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 认证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">{{ botNames[channel.fields.BOT_KIND ?? ''] }} · Bot 修订 {{ channel.fields.BOT_REVISION }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button" :title="`测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled" @click="test(channel)"><Send aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
     <p v-if="channels && !channels.total" class="body-6">暂无符合条件的渠道</p>
     <div v-if="channels" class="pagination body-6"><span>共 {{ channels.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页渠道" aria-label="上一页渠道" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页渠道" aria-label="下一页渠道" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     <section class="delivery-history" aria-labelledby="delivery-title"><div class="section-heading"><h2 id="delivery-title" class="heading-6">投递记录</h2></div>
@@ -199,6 +226,9 @@ defineExpose({ refresh })
 .toolbar .field { flex: 1; max-width: 480px; min-width: 120px; margin: 0; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .notify-editor { padding: 16px 0; border-block: 1px solid #dfe2e7; margin-bottom: 24px; }
+.bot-target { min-width: 0; margin-bottom: 16px; }
+.bot-target .actions span { overflow-wrap: anywhere; }
+.section-heading { flex-wrap: wrap; gap: 8px; }
 fieldset { border: 0; padding: 0; margin: 0; }
 .notify-editor .checkbox-field { margin-bottom: 16px; }
 .channel-list { padding: 0; margin: 0; list-style: none; }

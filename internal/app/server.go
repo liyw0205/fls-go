@@ -70,6 +70,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	proxyService := proxies.New(database, receipts)
 	notifyService := notify.New(database, receipts)
 	botService := bots.New(database, receipts)
+	notifyService.SetBotSender(botService)
 	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations}})
 	if err != nil {
 		return err

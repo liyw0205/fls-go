@@ -80,6 +80,9 @@ func (s *Service) CaptureRunTx(ctx context.Context, tx *sql.Tx, principal, id, r
 		if !c.Enabled {
 			return ErrDisabled
 		}
+		if err := s.validateBotTx(ctx, tx, principal, c); err != nil {
+			return err
+		}
 		if c.LogMode != "full" && c.LogMode != "trimmed" {
 			return operations.ErrCorrupt
 		}

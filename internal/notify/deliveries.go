@@ -51,6 +51,9 @@ func (s *Service) ConfirmTestTx(ctx context.Context, tx *sql.Tx, queue *jobs.Ser
 	if c.Revision != evidence.ChannelRevision {
 		return ErrStale
 	}
+	if err := s.validateBotTx(ctx, tx, principal, c); err != nil {
+		return err
+	}
 	job, err := queue.GetTx(ctx, tx, principal, evidence.DeliveryID)
 	if err != nil {
 		return err
@@ -141,6 +144,9 @@ func (s *Service) Test(ctx context.Context, request operations.Request, queue *j
 		}
 		if !c.Enabled {
 			return nil, nil, ErrDisabled
+		}
+		if err := s.validateBotTx(ctx, tx, request.Principal, c); err != nil {
+			return nil, nil, err
 		}
 		data, err := json.Marshal(deliverySpec{Snapshot: deliverySnapshot(c)})
 		return data, &id, err
@@ -247,6 +253,9 @@ func (s *Service) Retry(ctx context.Context, request operations.Request, queue *
 		if !c.Enabled {
 			return nil, nil, ErrDisabled
 		}
+		if err := s.validateBotTx(ctx, tx, request.Principal, c); err != nil {
+			return nil, nil, err
+		}
 		if job.Kind == EventKind {
 			payload, err := s.readMessage("notification_deliveries", job.ID, spec.Cipher)
 			if err != nil {
@@ -301,6 +310,12 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 	if !c.Enabled {
 		return finish("failed", "channel_disabled")
 	}
+	if err := s.validateBotTx(ctx, tx, job.Principal, c); err != nil {
+		if errors.Is(err, ErrBotTarget) || errors.Is(err, ErrConfig) {
+			return finish("failed", "bot_target_unavailable")
+		}
+		return operations.Change{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return operations.Change{}, err
 	}
@@ -314,12 +329,23 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 			return operations.Change{}, err
 		}
 	}
-	err = s.sender.Send(ctx, c.Channel, config, payload.Title, payload.Content)
+	if c.Channel == "bot" {
+		target, targetErr := botTarget(c.Fields)
+		if targetErr != nil {
+			return finish("failed", "channel_invalid")
+		}
+		err = s.bots.SendNotification(ctx, job.Principal, target, botMessage(payload.Title, payload.Content))
+	} else {
+		err = s.sender.Send(ctx, c.Channel, config, payload.Title, payload.Content)
+	}
 	if err == nil {
 		return finish("succeeded", "")
 	}
 	if errors.Is(err, ErrConfig) {
 		return finish("failed", "channel_invalid")
+	}
+	if errors.Is(err, ErrBotTarget) {
+		return finish("failed", "bot_target_unavailable")
 	}
 	if errors.Is(err, ErrFailed) {
 		return finish("failed", "delivery_rejected")
