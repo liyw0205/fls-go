@@ -21,11 +21,312 @@ import (
 	"testing"
 	"time"
 
+	"fls-go/internal/jobs"
+	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/proxies"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
+
+func TestTaskNotificationSnapshotActualDeliveryAndRecovery(t *testing.T) {
+	s, db, taskService, root := serviceFixture(t, 1)
+	ctx := context.Background()
+	receipts := operations.New(db)
+	notifications := notify.New(db, receipts)
+	s.notifications = notifications
+	s.retryWait = func(int) time.Duration { return 10 * time.Millisecond }
+	traffic := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		traffic <- string(body)
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	var channels []notify.Channel
+	for n, mode := range []string{"full", "trimmed", "full"} {
+		url := server.URL
+		body := `{"title":"$title","content":"$content"}`
+		receipt, err := notifications.Write(ctx, runRequest(900+n), "", 0, notify.Input{Name: mode, Channel: "webhook", Enabled: true, LogMode: mode, Fields: map[string]notify.Patch{
+			"WEBHOOK_URL": {Mode: "replace", Value: &url}, "WEBHOOK_BODY": {Mode: "replace", Value: &body},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Channel notify.Channel `json:"channel"`
+		}
+		if json.Unmarshal(receipt.Result, &result) != nil {
+			t.Fatal("invalid channel")
+		}
+		channels = append(channels, result.Channel)
+	}
+	defaults, err := notifications.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := notifications.SetDefaults(ctx, runRequest(903), defaults.Revision, []string{channels[0].ID, channels[1].ID}, map[string]int64{channels[0].ID: 1, channels[1].ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, root, "notify-hold.sh", "#!/bin/sh\ntouch notify-ready\nwhile [ ! -f notify-release ]; do sleep 0.02; done\n")
+	writeScript(t, root, "notify-result.sh", "#!/bin/sh\nif [ ! -f notify-attempt ]; then touch notify-attempt; printf first-failure; exit 7; fi\nprintf 'START-"+strings.Repeat("x", 5000)+"-END'\n")
+	hold := runTask(t, taskService, 904, tasks.Input{Name: "Hold", Command: "task notify-hold.sh"})
+	if _, err := s.Submit(ctx, runRequest(905), hold.ID, hold.Revision); err != nil {
+		t.Fatal(err)
+	}
+	awaitFile(t, filepath.Join(root, "scripts", "notify-ready"))
+	task := runTask(t, taskService, 906, tasks.Input{Name: "Actual task", Command: "task notify-result.sh", Notify: tasks.Notify{Mode: "default"}, Retry: tasks.Retry{Attempts: 1, IntervalSeconds: 5}})
+	first, err := s.Submit(ctx, runRequest(907), task.ID, task.Revision)
+	if err != nil || first.Run.Status != "queued" {
+		t.Fatal("default notifications were not admitted", err, first.Run)
+	}
+	custom := runTask(t, taskService, 908, tasks.Input{Name: "Stale channel task", Command: "printf custom-body", Notify: tasks.Notify{Mode: "custom", IDs: []string{channels[2].ID}}})
+	customRun, err := s.Submit(ctx, runRequest(909), custom.ID, custom.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err = notifications.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := notifications.SetDefaults(ctx, runRequest(910), defaults.Revision, []string{}, map[string]int64{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := notifications.Write(ctx, runRequest(911), channels[2].ID, 1, notify.Input{Name: "Updated", Channel: "webhook", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "notify-release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	failed := awaitRun(t, s, first.Run.ID)
+	if failed.Status != "failed" || failed.RetryRunID == nil {
+		t.Fatal("retry was not scheduled", failed)
+	}
+	finished := awaitRun(t, s, *failed.RetryRunID)
+	awaitRun(t, s, customRun.Run.ID)
+	if finished.Status != "success" {
+		t.Fatal("final retry failed", finished)
+	}
+	var initial, retried string
+	if err := db.DB.QueryRow("SELECT policy_json FROM run_notification_policies WHERE run_id=?", first.Run.ID).Scan(&initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.QueryRow("SELECT policy_json FROM run_notification_policies WHERE run_id=?", finished.ID).Scan(&retried); err != nil || initial != retried || !strings.Contains(initial, channels[0].ID) || !strings.Contains(initial, channels[1].ID) {
+		t.Fatal("retry reread changed defaults", err, initial, retried)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events WHERE run_id=?", first.Run.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("intermediate failure sent completion", err, count)
+	}
+	if _, err := db.DB.Exec("UPDATE run_notification_policies SET policy_json='{}'"); err == nil {
+		t.Fatal("run policy was mutable")
+	}
+	queue, err := jobs.New(db, receipts, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{notify.DeliveryKind, notify.EventKind} {
+		if err := queue.Register(kind, notifications.DeliveryHandler); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := queue.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := queue.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+		queue.Wait()
+	})
+	if _, err := db.DB.Exec("CREATE TRIGGER reject_notification_job BEFORE INSERT ON job_submissions BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifications.Dispatch(ctx, queue); err == nil {
+		t.Fatal("failed event job claim accepted")
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events WHERE job_id IS NOT NULL").Scan(&count); err != nil || count != 0 || len(traffic) != 0 {
+		t.Fatal("event claim rollback lost atomicity", err, count)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_notification_job"); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifications.Dispatch(ctx, queue); err != nil {
+		t.Fatal("outbox job admission", err)
+	}
+	var page notify.DeliveryPage
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		page, err = notifications.ListDeliveries(ctx, queue, "admin", 1, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		terminal := len(page.Items) == 3
+		for _, item := range page.Items {
+			terminal = terminal && item.Job.Status != "queued" && item.Job.Status != "running"
+		}
+		if terminal {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("delivery did not finish", page)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var stale notify.Delivery
+	for _, item := range page.Items {
+		if item.Event == nil {
+			t.Fatal("event binding missing")
+		}
+		data, _ := json.Marshal(item)
+		if strings.Contains(string(data), "START-") || strings.Contains(string(data), "cipher") || strings.Contains(string(data), server.URL) {
+			t.Fatal("business body leaked into public history")
+		}
+		if item.Snapshot.ID == channels[2].ID {
+			stale = item
+			if item.Job.Status != "failed" || item.Job.Code != "channel_changed" {
+				t.Fatal("changed channel was sent", item)
+			}
+		} else if item.Job.Status != "succeeded" || item.Event.RunID != finished.ID {
+			t.Fatal("wrong completion evidence", item)
+		}
+	}
+	if len(traffic) != 2 {
+		t.Fatal("wrong actual send count", len(traffic))
+	}
+	bodies := []string{<-traffic, <-traffic}
+	if !strings.Contains(bodies[0]+bodies[1], "log trimmed") || !strings.Contains(bodies[0]+bodies[1], "START-") || !strings.Contains(bodies[0]+bodies[1], "-END") {
+		t.Fatal("missing actual output or trimmed mode")
+	}
+	if replay, err := s.Submit(ctx, runRequest(907), task.ID, task.Revision); err != nil || replay.Run.ID != first.Run.ID {
+		t.Fatal("run replay created another execution", err)
+	}
+	if err := notifications.Dispatch(ctx, queue); err != nil || len(traffic) != 0 {
+		t.Fatal("event replay sent twice", err)
+	}
+	if other, err := notifications.ListDeliveries(ctx, queue, "other", 1, 20); err != nil || other.Total != 0 {
+		t.Fatal("history crossed subjects", err)
+	}
+	if _, err := notifications.Retry(ctx, runRequest(912), queue, stale.Job.ID, strings.Repeat("0", 64), 2); !errors.Is(err, operations.ErrStale) {
+		t.Fatal("stale retry accepted", err)
+	}
+	retry, err := notifications.Retry(ctx, runRequest(913), queue, stale.Job.ID, stale.Job.Version, 2)
+	if err != nil {
+		t.Fatal("business retry admission", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		item, err := notifications.GetDelivery(ctx, queue, "admin", retry.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.Job.Status == "succeeded" {
+			if item.RetryOf != stale.Job.ID || item.Event == nil || item.Event.RunID != customRun.Run.ID {
+				t.Fatal("retry lost original evidence")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("retry did not finish", item)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(traffic) != 1 || !strings.Contains(<-traffic, "custom-body") {
+		t.Fatal("retry did not send original business body")
+	}
+	if err := queue.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queue.Wait()
+	recovered, err := jobs.New(db, receipts, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Register(notify.EventKind, notifications.DeliveryHandler); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { recovered.Stop(ctx); recovered.Wait() }()
+	if err := notifications.Dispatch(ctx, recovered); err != nil || len(traffic) != 0 {
+		t.Fatal("restart resubmitted linked events", err)
+	}
+	oldID := fmt.Sprintf("run_%032x", 920)
+	oldID, _ = boundOperation(t, s, 920, "manual", "tasks.run", oldID)
+	tx, err := db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := json.Marshal(tasks.Notify{Mode: "custom", IDs: []string{channels[0].ID}})
+	if err := notifications.CaptureRunTx(ctx, tx, "admin", oldID, string(policy)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec("CREATE TRIGGER reject_notification_event BEFORE INSERT ON notification_events BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE runs SET status='failed' WHERE id=?", oldID); err != nil {
+		t.Fatal(err)
+	}
+	if err := notifications.CompleteRunTx(ctx, tx, "admin", notify.RunEvent{RunID: oldID, Status: "failed"}, "Original", "", ""); err == nil {
+		t.Fatal("event failure accepted")
+	}
+	tx.Rollback()
+	var oldStatus string
+	if err := db.DB.QueryRow("SELECT status FROM runs WHERE id=?", oldID).Scan(&oldStatus); err != nil || oldStatus != "unknown" {
+		t.Fatal("failed event committed run result", err, oldStatus)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_notification_event"); err != nil {
+		t.Fatal(err)
+	}
+	if err := receipts.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	newRunner, err := NewService(db, receipts, Options{RuntimeRoot: root, Notifications: notifications})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { newRunner.Close(ctx); newRunner.Wait() }()
+	if err := newRunner.Start(ctx); err != nil {
+		t.Fatal("restart run notification", err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events WHERE run_id=?", oldID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("restart lost unknown event", err, count)
+	}
+	if err := notifications.Dispatch(ctx, recovered); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for len(traffic) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("unknown run event was not sent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(<-traffic, "Status: unknown") {
+		t.Fatal("restart invented successful completion")
+	}
+	if err := notifications.Dispatch(ctx, recovered); err != nil || len(traffic) != 0 {
+		t.Fatal("unknown event resent", err)
+	}
+}
 
 func TestSelectedProxyActuallyCarriesAuthenticatedTaskTraffic(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 1)

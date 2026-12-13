@@ -122,7 +122,7 @@ Web `/proxies` 提供分页搜索、创建/编辑/删除和原请求回查，任
 
 绑定代理的任务在认领事务中捕获配置；普通代理覆盖 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/http_proxy/https_proxy/all_proxy` 并清空 `NO_PROXY/no_proxy`，凭据按标准 URL 编码，排队及重试使用原环境快照。停用代理返回409 `proxy_disabled`，不回退直连。外部脚本需支持相应环境变量和协议，面板不拦截忽略变量的网络程序；脚本主动输出环境时仍可能将秘密写进自身日志。
 
-GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https://github.com/` 环境配置，保留原 `GIT_CONFIG_COUNT/KEY/VALUE`，原数量须为0至100；不修改任意 Shell 文本，不代理普通 curl/Python HTTP 请求。更具体的既有规则仍遵循 Git 自身的优先级。任务普通通知策略仍返回 `unsupported_operation`。
+GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https://github.com/` 环境配置，保留原 `GIT_CONFIG_COUNT/KEY/VALUE`，原数量须为0至100；不修改任意 Shell 文本，不代理普通 curl/Python HTTP 请求。更具体的既有规则仍遵循 Git 自身的优先级。任务通知的实现与验收边界见普通通知章节。
 
 ### 代理诊断
 
@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；任务/系统事件和 Bot 尚未接入。任务执行仍拒绝 `default/custom` 通知策略，不会静默忽略通知。所有 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 还接通任务终态通知、业务历史和显式重试，应用执行器已注入通知服务并支持 `default/custom`，独立程序升级/API/强制重启联验已通过；任务表单策略选择、系统事件、向导和 Bot 仍待开发，发行包及既有预览以各自版本为准。所有 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -157,17 +157,23 @@ Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记
 | DELETE `/api/v1/notifications/{id}` | `{revision}`；认证绑定、任务或默认策略引用时拒绝 |
 | GET/PUT `/api/v1/notifications/defaults` | 读取 `{ids,revision}`；写入 `{ids,revision,revisions:{渠道ID:渠道修订}}`，最多100个选定渠道，可显式清空 |
 | POST `/api/v1/notifications/{id}/test` | `{revision}`，202 仅代表作业已认领，发送固定测试消息 |
-| GET `/api/v1/notification-deliveries` | 当前主体的测试投递记录，支持 `page/page_size` |
-| GET `/api/v1/notification-deliveries/{id}` | Job 状态、非秘密渠道快照和原投递关系 |
+| GET `/api/v1/notification-deliveries` | 当前主体的测试与业务投递记录，支持 `page/page_size`；有未认领事件时返回 `pending_count`，不计入作业 `total` |
+| GET `/api/v1/notification-deliveries/{id}` | Job 状态、非秘密渠道快照和原投递关系；业务记录附 `event:{run_id,status,retry_attempt}`，不返回正文或密文 |
 | POST `/api/v1/notification-deliveries/{id}/retry` | `{expected_version,channel_revision}`；仅失败、取消或 unknown 可显式新建作业 |
 
-配置输入为 `name/channel/enabled/log_mode/reset_fields/fields`，`log_mode` 为 `full/trimmed`；当前测试投递只保存非秘密元数据，不保存业务正文。`fields` 为字段名到 `{mode,value?}` 的映射，`mode` 为 `keep/replace/clear`；仅 replace 接受 value。公开字段和秘密字段都使用该协议，缺省字段保留。更换渠道必须显式 `reset_fields:true`，不继承旧渠道的秘密。公开白名单之外的地址、收件人、Token、请求头与正文模板均加密，仅返回 `secret_set`；总渠道数最多4096。兼容旧导入的整份大写配置密文；认证渠道的小写字段表示单独处理，普通管理/测试/默认策略入口均拒绝认证绑定渠道。
+配置输入为 `name/channel/enabled/log_mode/reset_fields/fields`，`log_mode` 为 `full/trimmed`；测试投递使用固定消息，业务投递将实际正文加密保存为私有事件/作业输入，公开记录只返回非秘密元数据。`fields` 为字段名到 `{mode,value?}` 的映射，`mode` 为 `keep/replace/clear`；仅 replace 接受 value。公开字段和秘密字段都使用该协议，缺省字段保留。更换渠道必须显式 `reset_fields:true`，不继承旧渠道的秘密。公开白名单之外的地址、收件人、Token、请求头与正文模板均加密，仅返回 `secret_set`；总渠道数最多4096。兼容旧导入的整份大写配置密文；认证渠道的小写字段表示单独处理，普通管理/测试/默认策略入口均拒绝认证绑定渠道。
 
 schema22 新增默认策略修订，成员变更（含导入/级联变更）由触发器同事务递增；无变化不递增。设置要求选定渠道当前修订、启用且非认证绑定，冲突全部回滚；既有默认策略可读取，不自动删改旧导入选择。
 
+schema23 在运行认领事务中捕获 `none/default/custom` 策略、默认策略修订及最多100个渠道的公开版本/日志模式快照，不保存渠道秘密配置；禁用或认证绑定渠道拒绝认领。排队与失败重试复制原策略，不读取后来变化的默认选择。Run 终态与每运行/渠道唯一的加密事件同事务提交；有下一次失败重试时不发送中间失败，待执行取消和启动恢复 unknown 也记录事件。旧 Run 没有策略快照时不按当前配置猜测发送。
+
+正文包含原 Run、终态、重试次数、原因及实际日志。日志读取最多12000字节，大文件取首尾并注明截断；`full` 仍为有界内容，不承诺完整文件发送，`trimmed` 超过4000字节时保留前2000及后1500字节并注明精简。无法通过原认证读取链路验证日志时标记 unavailable。正文分别绑定事件 ID 和 Job ID 加密，不进入公开回执、日志或浏览器存储；不自动识别或脱敏脚本自行输出的秘密。
+
 HTTP 发送最多15秒，响应最多16 KiB，不使用环境代理、不跟随重定向、不自动重发；Telegram 复用认证 transport 的3秒上限和确认规则。只在对应渠道明确接受后成功；缺少或类型错误的确认、超限和无法确认的网络结果为 unknown，不表示用户已阅读。SMTP 使用标准客户端、证书校验和有界连接；非 SSL 连接要求 STARTTLS，只有数字 loopback 地址允许无 TLS 的本机协议联验，登录凭据不发送到其他明文服务器。Webhook JSON 模板先结构化解析再替换字符串值，保留大整数；URL 模板按查询编码替换 `$title/$content`，不允许 Host、连接控制或幂等重试类自定义请求头。
 
-测试投递唯一状态来自 `jobs`，不另维护 `deliveries` 表。提交捕获非秘密快照，发送前复核渠道修订并解密；修改、删除或停用不会偷偷发送其他版本。重启未完成投递记为 unknown，不自动重发；显式重试核对原 Job version 和明确提供的当前渠道 revision，新建作业并保留原结果。取消通过原回执的通用作业入口，发送后无法证明结果时仍是 unknown，取消请求不等于撤回已发消息。真实浏览器和平台原生验收仍待完成。
+测试与业务投递唯一状态来自 `jobs`，不另维护 `deliveries` 状态。业务事件只有不可变证据和一次性 Job 关联；独立派发器每秒最多认领20项，事件关联与 Job 创建同事务，网络发送在 SQLite 事务外。容量不足时事件保持未认领，通过 `pending_count` 可见；未认领事件重启后可继续认领，已关联 Job 不再自动提交。业务类 `notifications.event` 上限4096，其他类默认100，均仍受全局 Operation 容量4096及共享等待队列限制，不自动清理旧证据。
+
+提交捕获非秘密快照，发送前复核渠道修订并解密；修改、删除或停用不会偷偷发送其他版本，修订变化记为 `failed/channel_changed`。重启未完成投递记为 unknown，不自动重发；显式重试核对原 Job version 和明确提供的当前渠道 revision，新建作业并保留原结果。业务重试保留原事件与 `retry_of`，正文重新绑定新 Job 加密，不读取当前 Run 来重写旧消息。取消通过原回执的通用作业入口，发送后无法证明结果时仍是 unknown，取消请求不等于撤回已发消息。服务级实际发送/恢复及 schema22 到23的独立程序联验已通过，真实浏览器和平台原生验收仍待完成。
 
 ## 认证基础 API
 
@@ -208,7 +214,7 @@ schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当
 
 发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
-当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道管理及测试投递已接通，但任务/系统通知、Bot 和公网部署验收仍未完成，不应开放公网。
+当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道管理及测试投递已接通，任务通知实现已通过程序联验；系统事件、Bot 和公网部署验收仍未完成，不应开放公网。
 
 ### TOTP 与凭证轮换
 
@@ -235,7 +241,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 | POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
 | POST `/api/v1/settings/auth/notification/disable` | `current_password/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
 
-配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理及测试记录见上文，普通入口不能修改、删除或测试认证绑定渠道；任务/系统通知和业务投递历史仍待开发。
+配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录及任务投递实现见上文，普通入口不能修改、删除或测试认证绑定渠道；系统事件、任务表单策略、向导和 Bot 仍待开发。
 
 `api_base` 可省略，默认 `https://api.telegram.org`；自托管 API 只允许无用户信息/查询/片段/路径的 HTTPS 原点，或用于本机测试的字面量 loopback HTTP。发送不使用环境代理、不跟随重定向、不自动重试，最长3秒、响应最多16KiB。202 的 `challenge.delivery_status` 为 `sent/failed/unknown`，只有明确协议确认才为 sent；失败/未知不能验证登录，分别返回502 `notification_failed`、503 `notification_unknown`。响应丢失或强制重启不会自动再发。
 
@@ -286,7 +292,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前源码 schema 为 22，新增默认通知策略修订及成员变更触发器；schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前源码 schema 为23，增加不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态，独立程序升级联验已通过；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 旧数据与文件导入
 
@@ -458,7 +464,7 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 `retry_wait` 保留单任务占位，但不占全局执行容量，不创建日志文件或进程，不增加运行次数，也不计执行超时。间隔结束后进入现有 FIFO 队列或开始延迟；队列满时保持 `retry_wait`，等有容量后再入队，不挤占已有队列。重试链保留初次认领的命令、环境、超时、随机延迟上限和重试策略快照，每个新 Run 单独抽取一次延迟；已认领后修改任务/设置不改变它，脚本文件内容仍在执行时读取。新手动请求可同事务取消尚未准备/启动的旧重试（含队列/延迟），消息 `task_superseded_before_start`；版本、容量或写入失败整体回滚，同键重放不取消新重试。已准备、运行或 unknown 的重试仍返回409，不被新请求替换。停止、禁用/删除和关闭唤醒旧计时器，取消为 `stopped/cancelled`；禁用后重新启用不复活旧重试。重试身份仅在当前实例内有效，不是账户会话令牌，不按旧身份接管执行。
 
-任务代理已接入，行为见代理章节；普通通知策略尚未接入，配置了普通通知的任务返回409 `unsupported_operation`，不会静默忽略策略后执行。全局和任务环境秘密仅解密传入子进程，不放入回执；脚本自行输出的内容会进入受认证保护的日志。
+任务代理已接入，行为见代理章节；应用已注入普通通知服务，执行认领捕获 `default/custom` 原策略并在终态创建通知事件，不再统一返回 `unsupported_operation`。未注入服务的独立 runner 仍拒绝非 `none` 策略，避免静默忽略。全局和任务环境秘密仅解密传入子进程，不放入回执；脚本自行输出的内容会进入受认证保护的日志，也可能经选定渠道发送为业务正文，不自动脱敏。任务表单通知选择尚未提供，其他边界见普通通知章节。
 
 首次手动认领从已保存设置读取 `task_timeout_seconds`，缺省1800秒，0禁用，整数范围0..9223372036；非法值或重复键拒绝认领并回滚，不静默改成默认值。值作为不可变的 `timeout_seconds` 保存在 Run 中，认领后改设置不改变该次执行及重试链，同键重放不重读当前策略。超时从实际进程开始按单调时钟计算，不包含排队、重试等待或命令构造时间，也不使用面板虚拟时间。到期先共同提交 Run 的 `stop_requested/stop_reason=task_timeout` 与原 Operation 的 timeout 事件，再向原句柄请求优雅停止及5秒后强制升级。释放前仍是 `running`；只有信号接受且进程树、日志释放后才记 `timeout/task_timeout`，原 Operation 为 `failed`，保留真实退出码（优雅处理TERM返回0仍是超时）。先到的用户停止或服务关闭原因不会被超时覆盖，超时原因也不会被后续关闭覆盖。信号未接受或资源未释放不伪称超时已完成，仅已确认的失败/超时按重试策略继续。超时意图或终态提交故障保留原占位，阻止新认领/派发；已有受管句柄只用于资源清理，不把清理当作已提交的终态。
 

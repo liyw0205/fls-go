@@ -218,6 +218,27 @@ func TestQueuedAndRunningCancellationWithIndependentReceipts(t *testing.T) {
 }
 
 func TestRetentionAndAtomicSubmissionFailure(t *testing.T) {
+	t.Run("kind-specific limit", func(t *testing.T) {
+		limits := map[string]int{"test.work": 2}
+		s, db := fixture(t, Options{PerKindLimit: limits}, func(context.Context, Job, Progress) (operations.Change, error) {
+			return operations.Change{State: "succeeded"}, nil
+		})
+		limits["test.work"] = 100
+		for i := 1; i <= 2; i++ {
+			await(t, s, submit(t, s, i).Job.ID, "succeeded")
+		}
+		if _, err := s.Submit(context.Background(), request(3)); !errors.Is(err, operations.ErrCapacity) {
+			t.Fatal("kind limit ignored or externally mutated", err)
+		}
+		if _, err := s.Submit(context.Background(), request(1)); err != nil {
+			t.Fatal("kind limit blocked replay", err)
+		}
+		for _, limit := range []int{0, operations.MaxOperations + 1} {
+			if _, err := New(db, operations.New(db), Options{PerKindLimit: map[string]int{"test.work": limit}}); !errors.Is(err, operations.ErrInvalid) {
+				t.Fatal("invalid kind limit accepted", err)
+			}
+		}
+	})
 	s, db := fixture(t, Options{}, func(context.Context, Job, Progress) (operations.Change, error) {
 		return operations.Change{State: "succeeded"}, nil
 	})

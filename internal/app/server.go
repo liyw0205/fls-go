@@ -68,7 +68,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	taskService := tasks.New(database, receipts)
 	proxyService := proxies.New(database, receipts)
 	notifyService := notify.New(database, receipts)
-	jobService, err := jobs.New(database, receipts, jobs.Options{})
+	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations}})
 	if err != nil {
 		return err
 	}
@@ -79,6 +79,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	if err = jobService.Register(notify.DeliveryKind, notifyService.DeliveryHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(notify.EventKind, notifyService.DeliveryHandler); err != nil {
 		return err
 	}
 	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {
@@ -101,7 +104,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err := jobService.Recover(ctx); err != nil {
 		return err
 	}
-	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir})
+	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService})
 	if err != nil {
 		return err
 	}
@@ -191,6 +194,15 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		jobService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
+	dispatchCtx, cancelDispatch := context.WithCancel(ctx)
+	dispatchDone := make(chan struct{})
+	go func() {
+		defer close(dispatchDone)
+		notifyService.RunDispatcher(dispatchCtx, jobService, func(err error) {
+			logger.Error("notification event admission pending", "code", "notification_pending")
+		})
+	}()
+	defer func() { cancelDispatch(); <-dispatchDone }()
 	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts), Proxies: proxyService, Notify: notifyService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

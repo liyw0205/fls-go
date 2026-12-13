@@ -88,6 +88,11 @@ func (s *Service) scheduleRetryTx(ctx context.Context, tx *sql.Tx, active *activ
 	if _, err := tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", active.principal, claim.Receipt.ID, id); err != nil {
 		return nil, err
 	}
+	if s.notifications != nil {
+		if err := s.notifications.CopyRunTx(ctx, tx, active.principal, parent, id); err != nil {
+			return nil, err
+		}
+	}
 	linked, err := tx.ExecContext(ctx, "UPDATE runs SET retry_run_id=? WHERE id=? AND retry_run_id IS NULL", id, parent)
 	if err != nil {
 		return nil, err

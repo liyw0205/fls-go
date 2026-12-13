@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
@@ -23,6 +24,7 @@ type Service struct {
 	ops              *operations.Service
 	builder          *Builder
 	logs             *os.Root
+	notifications    *notify.Service
 	session          string
 	maxActive        int
 	maxQueued        int
@@ -103,7 +105,7 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		logs.Close()
 		return nil, err
 	}
-	return &Service{database: database, ops: receipts, builder: builder, logs: logs, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, retryWait: func(seconds int) time.Duration { return time.Duration(seconds) * time.Second }, done: make(chan struct{})}, nil
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, notifications: options.Notifications, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, retryWait: func(seconds int) time.Duration { return time.Duration(seconds) * time.Second }, done: make(chan struct{})}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -163,6 +165,19 @@ func (s *Service) Start(ctx context.Context) error {
 			}
 		} else if receipt.State != "unknown" {
 			return operations.ErrCorrupt
+		}
+		if s.notifications != nil {
+			var id string
+			if err := tx.QueryRowContext(ctx, "SELECT run_id FROM run_submissions WHERE principal=? AND operation_id=?", item.principal, item.operation).Scan(&id); err != nil {
+				return err
+			}
+			run, err := s.loadRun(ctx, tx, item.principal, id)
+			if err != nil {
+				return err
+			}
+			if err := s.notifyRunTx(ctx, tx, item.principal, run, ""); err != nil {
+				return err
+			}
 		}
 	}
 	if err = tx.Commit(); err != nil {
@@ -250,8 +265,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if err != nil {
 		return Submission{}, err
 	}
-	// Ordinary task notifications are not connected yet; never silently ignore them.
-	if policies.notify.Mode != "none" {
+	if policies.notify.Mode != "none" && s.notifications == nil {
 		return Submission{}, ErrUnsupported
 	}
 	var cancelled []func()
@@ -339,6 +353,11 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
 		return Submission{}, err
+	}
+	if s.notifications != nil {
+		if err := s.notifications.CaptureRunTx(ctx, tx, request.Principal, id, notify); err != nil {
+			return Submission{}, err
+		}
 	}
 	if fire != nil {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO run_schedules VALUES(?,?,?)", taskID, fire.At.UTC().Format(time.RFC3339Nano), id); err != nil {

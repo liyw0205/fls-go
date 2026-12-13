@@ -179,6 +179,10 @@ func (s *Service) failBeforeStart(active *activeRun, file *os.File, code string)
 }
 
 func (s *Service) finish(active *activeRun, result Result) error {
+	log := ""
+	if result.LogReleased {
+		log = s.notificationLog(active)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	active.released = result.TreeReleased
@@ -245,6 +249,11 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	if receipt.State != "unknown" {
 		next, err = s.scheduleRetryTx(ctx, tx, active, &run)
 		if err != nil {
+			return err
+		}
+	}
+	if run.SlotReleased && next == nil {
+		if err := s.notifyRunTx(ctx, tx, active.principal, run, log); err != nil {
 			return err
 		}
 	}

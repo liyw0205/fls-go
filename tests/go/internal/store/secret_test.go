@@ -191,6 +191,34 @@ func TestSecretColumnsRequireVersionedCiphertext(t *testing.T) {
 }
 
 func TestBadOrLostKeyNeverChangesCiphertext(t *testing.T) {
+	for _, kind := range []string{"event", "delivery"} {
+		t.Run("unbound-"+kind+"-only", func(t *testing.T) {
+			root := t.TempDir()
+			s := openTest(t, root)
+			cipher, err := s.SealSecret("notification_events", "event", "message", []byte(`{"title":"Private","content":"business"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "event" {
+				execTest(t, s.DB, "INSERT INTO runs(id,task_name,command,source,status,created_at) VALUES('run','Task','echo','manual','unknown',?)", testTime)
+				execTest(t, s.DB, "INSERT INTO notification_events VALUES('event','admin','run','channel','{}',?,NULL,?)", cipher, testTime)
+			} else {
+				execTest(t, s.DB, `INSERT INTO jobs(id,kind,resource_type,status,version,created_at,updated_at,principal,input_json) VALUES('job','notifications.event','notification_delivery','unknown',?,?,?,'admin','{"cipher":"private"}')`, fmt.Sprintf("%064x", 1), testTime, testTime)
+			}
+			execTest(t, s.DB, "DELETE FROM encryption_metadata")
+			s.Close()
+			key := filepath.Join(root, "secrets", "instance.key")
+			if err := os.Remove(key); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(context.Background(), root); !errors.Is(err, ErrSecretKey) {
+				t.Fatal("recreated key over notification ciphertext", err)
+			}
+			if _, err := os.Stat(key); !os.IsNotExist(err) {
+				t.Fatal("replaced lost key", err)
+			}
+		})
+	}
 	for _, mode := range []string{"missing", "missing-directory", "empty", "short", "long", "different", "unbound-with-ciphertext"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()

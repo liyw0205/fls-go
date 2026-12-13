@@ -23,28 +23,38 @@ type Snapshot struct {
 	Revision int64  `json:"revision"`
 }
 type deliverySpec struct {
-	Snapshot Snapshot `json:"snapshot"`
-	RetryOf  string   `json:"retry_of"`
+	Snapshot Snapshot  `json:"snapshot"`
+	RetryOf  string    `json:"retry_of"`
+	Event    *RunEvent `json:"event,omitempty"`
+	Cipher   []byte    `json:"cipher,omitempty"`
 }
 type Delivery struct {
-	Job      jobs.Job `json:"job"`
-	Snapshot Snapshot `json:"snapshot"`
-	RetryOf  string   `json:"retry_of"`
+	Job      jobs.Job  `json:"job"`
+	Snapshot Snapshot  `json:"snapshot"`
+	RetryOf  string    `json:"retry_of"`
+	Event    *RunEvent `json:"event,omitempty"`
 }
 type DeliveryPage struct {
 	Items    []Delivery `json:"items"`
 	Page     int        `json:"page"`
 	PageSize int        `json:"page_size"`
 	Total    int        `json:"total"`
+	Pending  int        `json:"pending_count,omitempty"`
 }
 
 func deliverySnapshot(c Channel) Snapshot { return Snapshot{c.ID, c.Name, c.Channel, c.Revision} }
 func decodeDelivery(job jobs.Job) (deliverySpec, error) {
 	var spec deliverySpec
-	if job.Kind != DeliveryKind || job.ResourceType != "notification_delivery" || json.Unmarshal(job.Input, &spec) != nil || !channelID.MatchString(spec.Snapshot.ID) || spec.Snapshot.Revision < 1 || !validText(spec.Snapshot.Name, 200, false) || spec.Snapshot.Name == "" || job.ResourceID == nil || *job.ResourceID != spec.Snapshot.ID || spec.RetryOf != "" && !deliveryID.MatchString(spec.RetryOf) {
+	if job.Kind != DeliveryKind && job.Kind != EventKind || job.ResourceType != "notification_delivery" || json.Unmarshal(job.Input, &spec) != nil || !channelID.MatchString(spec.Snapshot.ID) || spec.Snapshot.Revision < 1 || !validText(spec.Snapshot.Name, 200, false) || spec.Snapshot.Name == "" || job.ResourceID == nil || *job.ResourceID != spec.Snapshot.ID || spec.RetryOf != "" && !deliveryID.MatchString(spec.RetryOf) {
 		return spec, operations.ErrCorrupt
 	}
 	if _, ok := definition(spec.Snapshot.Channel); !ok {
+		return spec, operations.ErrCorrupt
+	}
+	if job.Kind == DeliveryKind && (spec.Event != nil || len(spec.Cipher) != 0) || job.Kind == EventKind && (spec.Event == nil || len(spec.Cipher) < 29) {
+		return spec, operations.ErrCorrupt
+	}
+	if spec.Event != nil && (!runID.MatchString(spec.Event.RunID) || spec.Event.RetryAttempt < 0 || spec.Event.RetryAttempt > 5 || spec.Event.Status != "success" && spec.Event.Status != "failed" && spec.Event.Status != "start_failed" && spec.Event.Status != "timeout" && spec.Event.Status != "stopped" && spec.Event.Status != "unknown") {
 		return spec, operations.ErrCorrupt
 	}
 	return spec, nil
@@ -85,29 +95,67 @@ func (s *Service) GetDelivery(ctx context.Context, queue *jobs.Service, principa
 	if err != nil {
 		return Delivery{}, err
 	}
-	return Delivery{job, spec.Snapshot, spec.RetryOf}, nil
+	return Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event}, nil
 }
 func (s *Service) ListDeliveries(ctx context.Context, queue *jobs.Service, principal string, page, size int) (DeliveryPage, error) {
-	result, err := queue.List(ctx, principal, DeliveryKind, "", page, size)
+	if page < 1 || page > 1000000 || size < 1 || size > 100 {
+		return DeliveryPage{}, ErrConfig
+	}
+	tx, err := s.database.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return DeliveryPage{}, err
 	}
-	response := DeliveryPage{Items: []Delivery{}, Page: result.Page, PageSize: result.PageSize, Total: result.Total}
-	for _, job := range result.Items {
+	defer tx.Rollback()
+	response := DeliveryPage{Items: []Delivery{}, Page: page, PageSize: size}
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM notification_events WHERE principal=? AND job_id IS NULL", principal).Scan(&response.Pending); err != nil {
+		return DeliveryPage{}, err
+	}
+	where := "principal=? AND kind IN (?,?)"
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE "+where, principal, DeliveryKind, EventKind).Scan(&response.Total); err != nil {
+		return DeliveryPage{}, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM jobs WHERE "+where+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", principal, DeliveryKind, EventKind, size, (page-1)*size)
+	if err != nil {
+		return DeliveryPage{}, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return DeliveryPage{}, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return DeliveryPage{}, err
+	}
+	for _, id := range ids {
+		job, err := queue.GetTx(ctx, tx, principal, id)
+		if err != nil {
+			return DeliveryPage{}, err
+		}
 		spec, err := decodeDelivery(job)
 		if err != nil {
 			return DeliveryPage{}, err
 		}
-		response.Items = append(response.Items, Delivery{job, spec.Snapshot, spec.RetryOf})
+		response.Items = append(response.Items, Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event})
 	}
-	return response, nil
+	return response, tx.Commit()
 }
 func (s *Service) Retry(ctx context.Context, request operations.Request, queue *jobs.Service, id, version string, revision int64) (jobs.Submission, error) {
 	if !deliveryID.MatchString(id) || !deliveryVersion.MatchString(version) || revision < 1 {
 		return jobs.Submission{}, ErrConfig
 	}
 	options, _ := json.Marshal(map[string]any{"retry_of": id, "channel_revision": revision})
-	request.Intent = operations.Intent{Kind: DeliveryKind, ResourceType: "notification_delivery", Versions: map[string]string{"job": version}, Options: options}
+	previous, err := queue.Get(ctx, request.Principal, id)
+	if err != nil {
+		return jobs.Submission{}, err
+	}
+	if _, err := decodeDelivery(previous); err != nil {
+		return jobs.Submission{}, err
+	}
+	request.Intent = operations.Intent{Kind: previous.Kind, ResourceType: "notification_delivery", Versions: map[string]string{"job": version}, Options: options}
 	return queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, jobID string) (json.RawMessage, *string, error) {
 		job, err := queue.GetTx(ctx, tx, request.Principal, id)
 		if err != nil {
@@ -136,7 +184,18 @@ func (s *Service) Retry(ctx context.Context, request operations.Request, queue *
 		if !c.Enabled {
 			return nil, nil, ErrDisabled
 		}
-		spec = deliverySpec{Snapshot: deliverySnapshot(c), RetryOf: id}
+		if spec.Event != nil {
+			payload, err := s.readMessage("notification_deliveries", job.ID, spec.Cipher)
+			if err != nil {
+				return nil, nil, err
+			}
+			plain, _ := json.Marshal(payload)
+			spec.Cipher, err = s.database.SealSecret("notification_deliveries", jobID, "message", plain)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		spec.Snapshot, spec.RetryOf = deliverySnapshot(c), id
 		data, err := json.Marshal(spec)
 		return data, &c.ID, err
 	})
@@ -147,7 +206,9 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 		return operations.Change{}, err
 	}
 	finish := func(state, code string) (operations.Change, error) {
-		data, err := json.Marshal(spec)
+		metadata := spec
+		metadata.Cipher = nil
+		data, err := json.Marshal(metadata)
 		return operations.Change{State: state, Code: code, Result: data}, err
 	}
 	if ctx.Err() != nil {
@@ -183,7 +244,14 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 	if ctx.Err() != nil {
 		return finish("cancelled", "delivery_cancelled")
 	}
-	err = s.sender.Send(ctx, c.Channel, config, "FLS notification test", "Notification channel verification.")
+	payload := eventMessage{"FLS notification test", "Notification channel verification."}
+	if spec.Event != nil {
+		payload, err = s.readMessage("notification_deliveries", job.ID, spec.Cipher)
+		if err != nil {
+			return operations.Change{}, err
+		}
+	}
+	err = s.sender.Send(ctx, c.Channel, config, payload.Title, payload.Content)
 	if err == nil {
 		return finish("succeeded", "")
 	}

@@ -14,8 +14,9 @@ export interface ChannelInput { name: string; channel: string; enabled: boolean;
 export interface ChannelPage { items: Channel[]; page: number; page_size: number; total: number }
 export interface NotifyDefaults { ids: string[]; revision: number }
 export interface DeliverySnapshot { id: string; name: string; channel: string; revision: number }
-export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string }
-export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number }
+export interface DeliveryEvent { run_id: string; status: string; retry_attempt: number }
+export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent }
+export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number; pending_count?: number }
 export interface DeliverySubmission { job: Job; operation: Operation }
 export function isChannel(v: unknown): v is Channel {
   return isObject(v) && exact(v, ['id', 'name', 'channel', 'enabled', 'log_mode', 'revision', 'fields', 'secret_set', 'auth_bound', 'task_count', 'default', 'created_at', 'updated_at'])
@@ -28,13 +29,18 @@ export function isChannel(v: unknown): v is Channel {
 }
 const isDefaults = (v: unknown): v is NotifyDefaults => isObject(v) && exact(v, ['ids', 'revision']) && integer(v.revision, 1) && Array.isArray(v.ids) && v.ids.length <= 4096 && v.ids.every(id) && new Set(v.ids).size === v.ids.length
 const snapshot = (v: unknown): v is DeliverySnapshot => isObject(v) && exact(v, ['id', 'name', 'channel', 'revision']) && id(v.id) && typeof v.name === 'string' && typeof v.channel === 'string' && types.includes(v.channel) && integer(v.revision, 1)
+const event = (v: unknown): v is DeliveryEvent => isObject(v) && exact(v, ['run_id', 'status', 'retry_attempt']) && typeof v.run_id === 'string' && /^run_[a-f0-9]{32}$/.test(v.run_id)
+  && typeof v.status === 'string' && ['success', 'failed', 'start_failed', 'timeout', 'stopped', 'unknown'].includes(v.status) && integer(v.retry_attempt) && Number(v.retry_attempt) <= 5
 export function isDelivery(v: unknown): v is Delivery {
-  if (!isObject(v) || !exact(v, ['job', 'snapshot', 'retry_of']) || !isJob(v.job) || Object.keys(v.job).length !== 14
-    || v.job.kind !== 'notifications.test' || v.job.resource_type !== 'notification_delivery' || !snapshot(v.snapshot)
+  if (!isObject(v) || !exact(v, ['job', 'snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event'])]) || !isJob(v.job) || Object.keys(v.job).length !== 14
+    || !['notifications.test', 'notifications.event'].includes(v.job.kind) || (v.job.kind === 'notifications.event' ? !event(v.event) : v.event !== undefined) || v.job.resource_type !== 'notification_delivery' || !snapshot(v.snapshot)
     || v.job.resource_id !== v.snapshot.id || !(v.retry_of === '' || jobID(v.retry_of))) return false
   const saved = v.snapshot
+  const savedEvent = event(v.event) ? v.event : undefined
   return [v.job.result, v.job.progress].every(data => data === null || isObject(data) && (Object.keys(data).length === 0
-    || exact(data, ['snapshot', 'retry_of']) && snapshot(data.snapshot) && data.retry_of === v.retry_of && Object.keys(saved).every(key => saved[key as keyof DeliverySnapshot] === (data.snapshot as DeliverySnapshot)[key as keyof DeliverySnapshot])))
+    || exact(data, ['snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event'])]) && snapshot(data.snapshot) && data.retry_of === v.retry_of
+      && (savedEvent === undefined ? data.event === undefined : event(data.event) && data.event.run_id === savedEvent.run_id && data.event.status === savedEvent.status && data.event.retry_attempt === savedEvent.retry_attempt)
+      && Object.keys(saved).every(key => saved[key as keyof DeliverySnapshot] === (data.snapshot as DeliverySnapshot)[key as keyof DeliverySnapshot])))
 }
 export function getNotifySchema(signal?: AbortSignal) {
   return api.request('notifications/schema', (v, status): v is NotifyDefinition[] => status === 200 && Array.isArray(v) && v.length === types.length
@@ -64,7 +70,7 @@ export function writeDefaults(policy: NotifyDefaults, ids: string[], revisions: 
     && v.resource_id === 'default' && v.request_id === reference.request_id && v.state === 'succeeded' && isDefaults(v.result) && v.result.ids.length === ids.length && v.result.ids.every(id => ids.includes(id)), { method: 'PUT', reference, body: { revision: policy.revision, ids, revisions } })
 }
 export function listDeliveries(page = 1, signal?: AbortSignal) {
-  return api.request('notification-deliveries', (v, status): v is DeliveryPage => status === 200 && isObject(v) && exact(v, ['items', 'page', 'page_size', 'total']) && v.page === page && v.page_size === 20
+  return api.request('notification-deliveries', (v, status): v is DeliveryPage => status === 200 && isObject(v) && exact(v, ['items', 'page', 'page_size', 'total', ...(v.pending_count === undefined ? [] : ['pending_count'])]) && (v.pending_count === undefined || integer(v.pending_count, 1)) && v.page === page && v.page_size === 20
     && Array.isArray(v.items) && v.items.length <= 20 && v.items.every(isDelivery) && new Set(v.items.map(d => d.job.id)).size === v.items.length && integer(v.total, v.items.length), { query: { page, page_size: 20 }, signal })
 }
 export function getDelivery(deliveryID: string, signal?: AbortSignal) {
@@ -72,9 +78,10 @@ export function getDelivery(deliveryID: string, signal?: AbortSignal) {
   return api.request(`notification-deliveries/${deliveryID}`, (v, status): v is Delivery => status === 200 && isDelivery(v) && v.job.id === deliveryID, { signal })
 }
 export function submitDelivery(channel: Channel, reference: RequestRef, retry?: Delivery) {
+  const kind = retry?.job.kind ?? 'notifications.test'
   return api.request(retry ? `notification-deliveries/${retry.job.id}/retry` : `notifications/${channel.id}/test`, (v, status): v is DeliverySubmission => status === 202 && isObject(v) && exact(v, ['operation', 'job'])
-    && isOperation(v.operation) && isJob(v.job) && v.operation.kind === 'notifications.test' && v.operation.resource_type === 'notification_delivery' && v.operation.request_id === reference.request_id
-    && v.operation.resource_id === v.job.id && v.operation.id === v.job.operation_id && v.operation.state === 'accepted' && v.job.kind === 'notifications.test' && v.job.resource_type === 'notification_delivery' && v.job.resource_id === channel.id && v.job.status === 'queued', {
+    && isOperation(v.operation) && isJob(v.job) && v.operation.kind === kind && v.operation.resource_type === 'notification_delivery' && v.operation.request_id === reference.request_id
+    && v.operation.resource_id === v.job.id && v.operation.id === v.job.operation_id && v.operation.state === 'accepted' && v.job.kind === kind && v.job.resource_type === 'notification_delivery' && v.job.resource_id === channel.id && v.job.status === 'queued', {
     method: 'POST', reference, body: retry ? { expected_version: retry.job.version, channel_revision: channel.revision } : { revision: channel.revision },
   })
 }

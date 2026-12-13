@@ -27,6 +27,7 @@ type Service struct {
 	reconcilers      map[string]Reconciler
 	active           map[string]context.CancelFunc
 	workers          int
+	limits           map[string]int
 	started, closing bool
 	fault            error
 	stopErr          error
@@ -47,7 +48,15 @@ func New(database *store.Store, receipts *operations.Service, options Options) (
 		return nil, operations.ErrInvalid
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{db: database.DB, ops: receipts, workers: options.Workers, queue: make(chan string, options.Queue), handlers: make(map[string]Handler), reconcilers: make(map[string]Reconciler), active: make(map[string]context.CancelFunc), ctx: ctx, cancel: cancel, done: make(chan struct{})}, nil
+	limits := make(map[string]int, len(options.PerKindLimit))
+	for kind, limit := range options.PerKindLimit {
+		if _, err := operations.Digest("admin", operations.Intent{Kind: kind, ResourceType: "job"}); err != nil || limit < 1 || limit > operations.MaxOperations {
+			cancel()
+			return nil, operations.ErrInvalid
+		}
+		limits[kind] = limit
+	}
+	return &Service{db: database.DB, ops: receipts, workers: options.Workers, limits: limits, queue: make(chan string, options.Queue), handlers: make(map[string]Handler), reconcilers: make(map[string]Reconciler), active: make(map[string]context.CancelFunc), ctx: ctx, cancel: cancel, done: make(chan struct{})}, nil
 }
 
 func (s *Service) Register(kind string, handler Handler) error {
@@ -290,7 +299,11 @@ func (s *Service) SubmitWithAdmission(ctx context.Context, request operations.Re
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE kind=?", request.Intent.Kind).Scan(&count); err != nil {
 		return Submission{}, err
 	}
-	if count >= MaxPerKind {
+	limit := s.limits[request.Intent.Kind]
+	if limit == 0 {
+		limit = MaxPerKind
+	}
+	if count >= limit {
 		return Submission{}, operations.ErrCapacity
 	}
 	var random [16]byte

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 )
 
@@ -58,8 +59,9 @@ type StopSubmission struct {
 }
 
 type Options struct {
-	RuntimeRoot string
-	MaxActive   int
-	MaxQueued   int
-	Builder     Config
+	RuntimeRoot   string
+	MaxActive     int
+	MaxQueued     int
+	Builder       Config
+	Notifications *notify.Service
 }

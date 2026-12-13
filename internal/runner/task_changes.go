@@ -81,6 +81,11 @@ func (s *Service) cancelPendingTx(ctx context.Context, tx *sql.Tx, active *activ
 	if _, err := s.ops.AdvanceTx(ctx, tx, active.principal, active.operationID, receipt.Version, operations.Change{State: state, Phase: "task_cancel", Code: reason, Result: runResult(run)}); err != nil {
 		return nil, err
 	}
+	if run.SlotReleased {
+		if err := s.notifyRunTx(ctx, tx, active.principal, run, ""); err != nil {
+			return nil, err
+		}
+	}
 	return func() {
 		active.stopRequested, active.stopReason, active.cancelCode = true, run.StopReason, reason
 		s.cancelDelay(active)
