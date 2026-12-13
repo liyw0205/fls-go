@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
 import FormActions from '../components/FormActions.vue'
 import ProxyPicker from '../components/ProxyPicker.vue'
+import NotificationPicker from '../components/NotificationPicker.vue'
 import { ApiError, newRequestRef } from '../api'
 import {
   createTask, defaultTaskInput, getTask, taskID, taskInputFrom, updateTask, validTaskConfigPath,
@@ -33,6 +34,9 @@ const server = ref<Task | null>(null)
 const baseline = ref<TaskInput>(defaultTaskInput())
 const fields = reactive<FormFields>({ name: '', remark: '', command: '', cron: '', config_path: '', enabled: true, pinned: false })
 const selectedProxy = ref('')
+const selectedNotify = ref(defaultTaskInput().notify)
+const notificationPicker = ref<InstanceType<typeof NotificationPicker> | null>(null)
+const checkingNotify = ref(false)
 const loading = ref(false)
 const readError = ref('')
 const fieldErrors = reactive<Partial<Record<FieldName | 'form', string>>>({})
@@ -76,7 +80,9 @@ const formInput = computed<TaskInput>(() => ({
   enabled: fields.enabled,
   pinned: fields.pinned,
   proxy_id: selectedProxy.value || null,
+  notify: { mode: selectedNotify.value.mode, ids: [...selectedNotify.value.ids] },
 }))
+const locked = computed(() => busy.value || checkingNotify.value || loading.value || saved.value && !editing.value)
 const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, cron: fields.cron, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
 const sourceRevision = computed(() => restoredRevision.value ?? source.value?.revision ?? null)
 const contextKey = computed(() => scope.value && isEditTarget.value ? `${scope.value.instanceId}|${scope.value.subject}|${target.value}` : '')
@@ -104,6 +110,7 @@ function setFields(task: Task): void {
   fields.enabled = task.enabled
   fields.pinned = task.pinned
   selectedProxy.value = task.proxy_id ?? ''
+  selectedNotify.value = { mode: task.notify.mode, ids: [...task.notify.ids] }
   dirty.value = false
 }
 
@@ -120,6 +127,7 @@ function resetForm(): void {
   fields.enabled = true
   fields.pinned = false
   selectedProxy.value = ''
+  selectedNotify.value = defaultTaskInput().notify
   dirty.value = false
   stale.value = false
   operationReference.value = null
@@ -288,7 +296,11 @@ async function loadTask(keepFields: boolean): Promise<Task | null> {
     if (epoch !== generation || disposed || contextKey.value !== `${current.instanceId}|${current.subject}|${id}`) return null
     server.value = task
     if (!keepFields && !dirty.value) { setFields(task); server.value = task }
-    else if (!source.value) { source.value = task; baseline.value = taskInputFrom(task) }
+    else if (!source.value) {
+      source.value = task
+      baseline.value = taskInputFrom(task)
+      selectedNotify.value = { mode: task.notify.mode, ids: [...task.notify.ids] }
+    }
     return task
   } catch (cause) {
     if (epoch === generation && !disposed) {
@@ -300,7 +312,7 @@ async function loadTask(keepFields: boolean): Promise<Task | null> {
 }
 
 async function refresh(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || checkingNotify.value) return
   if (!isEditTarget.value) { readError.value = '任务 ID 无效。'; return }
   if (!scope.value) return
   if (!editing.value) {
@@ -364,13 +376,19 @@ function lockSaved(): void {
 }
 
 async function save(): Promise<void> {
-  if (submitting || busy.value || saved.value) return
+  if (submitting || busy.value || checkingNotify.value || saved.value) return
   if (operationUncertain.value) { writeError.value = '写入结果不确定，请查询原请求，勿重复提交。'; return }
   if (stale.value) { writeError.value = '请先处理服务端版本冲突。'; return }
   if (!scope.value || !isEditTarget.value) return
   if (editing.value && (!source.value || loading.value)) return
   if (!validate()) return
   if (!saveDraft()) { writeError.value = '任务草稿保存失败，未发送业务写入。'; return }
+  const notifyContext = contextKey.value
+  const notifyEpoch = writeGeneration
+  checkingNotify.value = true
+  try {
+    if (!await notificationPicker.value?.validate() || notifyContext !== contextKey.value || notifyEpoch !== writeGeneration || disposed) return
+  } finally { checkingNotify.value = false }
   const reference = createReference()
   if (!reference) return
   if (operationUncertain.value || reference.status === 'succeeded') {
@@ -478,7 +496,7 @@ async function adoptServer(): Promise<void> {
 }
 
 async function cancel(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || checkingNotify.value) return
   if (dirty.value) {
     saveDraft()
     if (!await ask('离开会丢失仅在内存中的命令等字段。允许持久化的草稿会保留。')) return
@@ -492,7 +510,7 @@ function isAuthNavigation(): boolean {
 }
 
 onBeforeRouteLeave(async (to) => {
-  if (busy.value && !navigating && session.authenticated && to.name !== 'login' && to.name !== 'verify') return false
+  if ((busy.value || checkingNotify.value) && !navigating && session.authenticated && to.name !== 'login' && to.name !== 'verify') return false
   if (navigating || !dirty.value || isAuthNavigation() || to.name === 'login' || to.name === 'verify') return true
   saveDraft()
   if (blockedReturn && blockedFrom === to.fullPath) return blockedReturn
@@ -543,7 +561,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 </script>
 
 <template>
-  <section ref="page" class="task-form-page" aria-labelledby="task-form-title" :aria-busy="loading || busy">
+  <section ref="page" class="task-form-page" aria-labelledby="task-form-title" :aria-busy="loading || busy || checkingNotify">
     <RouterLink to="/tasks" class="back-link button-sm" @click.prevent="cancel"><ArrowLeft :size="18" aria-hidden="true" />返回任务</RouterLink>
     <div class="section-heading form-title-row">
       <h1 id="task-form-title" class="heading-6">{{ editing ? '编辑任务' : '新建任务' }}</h1>
@@ -565,23 +583,23 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
       </section>
       <form v-if="!readError" ref="form" novalidate @input="markDirty" @submit.prevent="save">
         <div class="field-group">
-          <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" ref="nameInput" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
-          <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
+          <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" ref="nameInput" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
+          <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
         </div>
-        <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>
-        <div class="field" data-field="cron"><label for="task-cron">Cron 计划</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5/6 字段 Cron；表达式会保存，当前版本尚未应用调度。</p></div>
-        <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="busy || loading || (saved && !editing)" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
+        <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>
+        <div class="field" data-field="cron"><label for="task-cron">Cron 计划</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5/6 字段 Cron；表达式会保存，当前版本尚未应用调度。</p></div>
+        <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
         <div class="toggle-fields">
-          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="busy || loading || (saved && !editing)" /><span>启用任务</span></label>
-          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="busy || loading || (saved && !editing)" /><span>置顶任务</span></label>
+          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
+          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="locked" /><span>置顶任务</span></label>
         </div>
-        <ProxyPicker v-model="selectedProxy" :disabled="busy || loading || (saved && !editing) || stale || operationUncertain" @update:model-value="markDirty" />
+        <ProxyPicker v-model="selectedProxy" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
+        <NotificationPicker :key="contextKey" ref="notificationPicker" v-model="selectedNotify" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
         <section v-if="editing && source" class="read-only-settings" aria-labelledby="advanced-title">
           <h2 id="advanced-title" class="title-3">保留的高级设置</h2>
           <dl>
             <div><dt>合集</dt><dd>{{ source.collection_id ?? '未设置' }}</dd></div>
             <div><dt>代理</dt><dd>{{ source.proxy_id ?? '未设置' }}</dd></div>
-            <div><dt>通知</dt><dd>{{ source.notify.mode === 'none' ? '未启用' : source.notify.mode === 'default' ? '默认渠道' : `自定义 ${source.notify.ids.length} 个渠道` }}</dd></div>
             <div><dt>随机延迟</dt><dd>{{ source.random_delay.mode === 'none' ? '未启用' : source.random_delay.mode === 'default' ? '默认延迟' : `${source.random_delay.seconds} 秒` }}</dd></div>
             <div><dt>重试</dt><dd>{{ source.retry.attempts }} 次，间隔 {{ source.retry.interval_seconds }} 秒</dd></div>
             <div><dt>环境变量</dt><dd>{{ Object.keys(source.env_set).length }} 项保留</dd></div>
@@ -600,7 +618,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
           <p class="mono body-6 request-id">{{ operationReference.request_id }}</p>
           <button type="button" class="button-sm" @click="router.push({ name: 'operations', query: { request_id: operationReference.request_id } })">查询原请求</button>
         </section>
-        <FormActions :dirty="dirty" :busy="busy" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，调度尚未可用' : ''" @save="save" @cancel="cancel" />
+        <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，调度尚未可用' : ''" @save="save" @cancel="cancel" />
       </form>
     </template>
     <Teleport to="body">

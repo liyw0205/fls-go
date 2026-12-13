@@ -59,7 +59,12 @@ function isCurrent(scope: NonNullable<ReturnType<typeof currentScope>>): boolean
 }
 
 function setError(cause: unknown, suffix = '') {
-  const message = cause instanceof ApiError && cause.status ? `${cause.message}（HTTP ${cause.status}）` : cause instanceof ApiError ? cause.message : '执行请求结果不确定。'
+  const notificationErrors: Record<string, string> = {
+    notification_disabled: '通知渠道已停用，请调整任务通知策略后再运行。',
+    auth_channel_protected: '认证专用渠道不能用于任务通知，请重新选择。',
+  }
+  const text = cause instanceof ApiError ? notificationErrors[cause.code ?? ''] ?? cause.message : '执行请求结果不确定。'
+  const message = cause instanceof ApiError && cause.status ? `${text}（HTTP ${cause.status}）` : text
   actionError.value = `${message}${suffix}`
 }
 

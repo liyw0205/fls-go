@@ -194,13 +194,18 @@ it('retains an uncertain reference for 503 instead of marking the write rejected
   expect(view.root.textContent).toContain('查询原请求')
 })
 
-it('allows a definite revision rejection to recover only after a fresh Task is read', async () => {
-  const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: false, error: { code: 'stale_revision', message: 'Synthetic conflict' } }, { status: 409 }))
+it.each([
+  ['stale_revision', '版本或请求标识冲突，请重新查询'],
+  ['notification_disabled', '通知渠道已停用'],
+  ['auth_channel_protected', '认证专用渠道不能用于任务通知'],
+])('allows a definite %s rejection to recover only after a fresh Task is read', async (code, expected) => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: false, error: { code, message: 'Synthetic conflict' } }, { status: 409 }))
   vi.stubGlobal('fetch', fetcher)
   const view = await mount(null)
   click(view.root, '运行任务')
   await vi.waitFor(() => expect(view.pending).toHaveLength(1))
   expect(listReferences(instance, 'admin')[0]!.status).toBe('rejected')
+  expect(view.root.textContent).toContain(expected)
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
   view.state.task = { ...view.state.task, revision: view.state.task.revision + 1 }
   await nextTick()

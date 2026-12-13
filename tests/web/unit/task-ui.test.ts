@@ -11,6 +11,7 @@ import { operationFixture } from '../fixtures/operation-fixture'
 import { readTaskDraft, saveTaskDraft, createTaskDraft } from '../../../web/src/task-drafts'
 import { taskFixture, receiptFixture } from '../fixtures/task-fixture'
 import PanelApp from '../../../web/src/App.vue'
+import type { Channel } from '../../../web/src/notifications'
 
 const taskId = `task_${'a'.repeat(32)}`
 const otherId = `task_${'b'.repeat(32)}`
@@ -21,8 +22,13 @@ const ok = (data: unknown, status = 200, requestId?: string) => Response.json({ 
 const page = (items = [task], pageNumber = 1, total = items.length) => ({ items, page: pageNumber, page_size: 20, total })
 const apps: VueApp[] = []
 const stores: ReturnType<typeof useSessionStore>[] = []
+const channelFixture = (overrides: Partial<Channel> = {}): Channel => ({
+  id: 'channel-1', name: 'Task channel', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1,
+  fields: {}, secret_set: { WEBHOOK_URL: true }, auth_bound: false, task_count: 0, default: false,
+  created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z', ...overrides,
+})
 
-async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>; runs?: boolean } = {}) {
+async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>; runs?: boolean; notificationAPI?: boolean } = {}) {
   const pinia = (await import('pinia')).createPinia()
   const store = useSessionStore(pinia)
   store.initialized = true
@@ -50,6 +56,8 @@ async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>
       if (!options.runs && url.startsWith('/api/v1/runs?')) {
         return Promise.resolve(ok({ items: [], page: 1, page_size: 20, total: 0 }))
       }
+      if (!options.notificationAPI && url === '/api/v1/notifications/channel-1') return Promise.resolve(ok(channelFixture()))
+      if (!options.notificationAPI && url === '/api/v1/notifications/defaults') return Promise.resolve(ok({ ids: [], revision: 1 }))
       return fetcher(input, init)
     })
   }
@@ -92,7 +100,7 @@ it('selects a real paginated proxy without changing other task policies or cachi
     if (options.method === 'PUT') {
       body = JSON.parse(options.body as string)
       const reference = { request_id: writeHeaders(options).get('X-Request-ID')!, idempotency_key: writeHeaders(options).get('Idempotency-Key')! }
-      return ok(receiptFixture(reference, { ...task, proxy_id: proxy.id, revision: 4 }), 200, reference.request_id)
+      return ok(receiptFixture(reference, { ...task, proxy_id: proxy.id, revision: 4 }, { kind: 'tasks.update' }), 200, reference.request_id)
     }
     return ok(task)
   })
@@ -109,7 +117,137 @@ it('selects a real paginated proxy without changing other task policies or cachi
   submit(view.root)
   await vi.waitFor(() => expect(body).not.toBeNull())
   expect(body).toMatchObject({ proxy_id: proxy.id, collection_id: task.collection_id, notify: task.notify, retry: task.retry })
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
   expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain(proxy.id)
+})
+
+it('edits notification modes with paginated channels, fresh revisions, privacy and unknown-request recovery', async () => {
+  const first = channelFixture(), second = channelFixture({ id: 'channel-2', name: '第二页通知渠道'.repeat(8) })
+  const stopped = channelFixture({ id: 'channel-stopped', name: '停用渠道', enabled: false })
+  const auth = channelFixture({ id: 'channel-auth', name: '认证渠道', auth_bound: true })
+  let policy = { ids: [first.id], revision: 1 }, serverTask = { ...task }, holdRead = false, failRead = false, loseWrite = false
+  let finishRead!: (value: Response) => void
+  const writes: Record<string, unknown>[] = []
+  const fetcher = vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/notifications/defaults') return ok(policy)
+    if (url.startsWith('/api/v1/notifications?')) {
+      const params = new URL(url, 'http://localhost').searchParams, current = Number(params.get('page'))
+      return ok({ items: current === 2 ? [second] : [first, stopped, auth], page: current, page_size: 20, total: 21 })
+    }
+    if (url.startsWith('/api/v1/notifications/')) {
+      if (failRead) return Response.json({ ok: false, error: { code: 'unavailable' } }, { status: 503 })
+      if (holdRead && url.endsWith(second.id)) return new Promise<Response>(resolve => { finishRead = resolve })
+      return ok(url.endsWith(second.id) ? second : first)
+    }
+    if (options.method === 'PUT') {
+      const body = JSON.parse(options.body as string); writes.push(body)
+      serverTask = { ...serverTask, name: body.name, notify: body.notify, revision: serverTask.revision + 1 }
+      if (loseWrite) throw new TypeError('lost notification-task write response')
+      const reference = { request_id: writeHeaders(options).get('X-Request-ID')!, idempotency_key: writeHeaders(options).get('Idempotency-Key')! }
+      return ok(receiptFixture(reference, serverTask, { kind: 'tasks.update' }), 200, reference.request_id)
+    }
+    return ok(serverTask)
+  })
+  const view = await mount(`/tasks/${taskId}/edit`, { fetcher, notificationAPI: true })
+  const picker = () => view.root.querySelector<HTMLElement>('.notification-picker')!
+  const mode = async (value: string) => { const radio = picker().querySelector<HTMLInputElement>(`input[value="${value}"]`)!; radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); await tick() }
+  const refreshNotify = async () => {
+    picker().querySelector<HTMLButtonElement>('[aria-label="刷新通知配置"]')!.click()
+    await tick()
+    await vi.waitFor(() => expect(picker().textContent).not.toContain('正在读取通知配置'))
+  }
+  const open = async () => { const details = picker().querySelector<HTMLDetailsElement>('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await tick(); await vi.waitFor(() => expect(details.textContent).toContain('共 21 项')) }
+  const choose = async (name: string) => { const checkbox = picker().querySelector<HTMLInputElement>(`[aria-label="选择通知渠道 ${name}"]`)!; checkbox.checked = true; checkbox.dispatchEvent(new Event('change', { bubbles: true })); await tick() }
+  await vi.waitFor(() => expect(picker().textContent).toContain(first.name))
+  await open()
+  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 停用渠道"]')!.disabled).toBe(true)
+  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 认证渠道"]')!.disabled).toBe(true)
+  input(picker(), 'input[type="search"]', '通知')
+  picker().querySelector<HTMLButtonElement>('[aria-label="搜索通知渠道"]')!.click()
+  await vi.waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('q=%E9%80%9A%E7%9F%A5'))).toBe(true))
+  await vi.waitFor(() => expect(picker().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.disabled).toBe(false))
+  picker().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.click()
+  await vi.waitFor(() => expect(picker().textContent).toContain(second.name))
+  await choose(second.name)
+  await vi.waitFor(() => expect(picker().textContent).toContain('已选 2 / 100 项'))
+  input(view.root, '#task-name', '通知编辑')
+  first.enabled = false
+  submit(view.root)
+  await vi.waitFor(() => expect(picker().textContent).toContain('已停用，请调整通知选择'))
+  expect(writes).toHaveLength(0)
+  first.enabled = true; second.revision = 2
+  submit(view.root)
+  await vi.waitFor(() => expect(picker().textContent).toContain('已变化，请刷新通知配置后确认'))
+  expect(writes).toHaveLength(0)
+  expect(listReferences(instance, 'admin')).toHaveLength(0)
+  await refreshNotify()
+  holdRead = true
+  submit(view.root)
+  await vi.waitFor(() => expect(finishRead).toBeTypeOf('function'))
+  expect(view.root.querySelector<HTMLInputElement>('#task-name')!.disabled).toBe(true)
+  expect(picker().querySelector<HTMLFieldSetElement>('.notification-modes')!.disabled).toBe(true)
+  submit(view.root)
+  expect(writes).toHaveLength(0)
+  const oldRead = finishRead
+  holdRead = false
+  view.store.session = { ...sessionRecord(), csrf_token: '2'.repeat(64) }
+  await tick()
+  oldRead(ok(second))
+  await vi.waitFor(() => expect(view.root.querySelector<HTMLInputElement>('#task-name')!.disabled).toBe(false))
+  expect(writes).toHaveLength(0)
+  expect(listReferences(instance, 'admin')).toHaveLength(0)
+  submit(view.root)
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ notify: { mode: 'custom', ids: [first.id, second.id] }, collection_id: task.collection_id, proxy_id: task.proxy_id, retry: task.retry })
+  expect(writes[0]).not.toHaveProperty('env')
+
+  await mode('default')
+  await vi.waitFor(() => expect(picker().textContent).toContain('默认策略修订 1'))
+  policy = { ids: [], revision: 2 }
+  submit(view.root)
+  await vi.waitFor(() => expect(picker().textContent).toContain('默认通知策略已变化'))
+  expect(writes).toHaveLength(1)
+  await refreshNotify()
+  expect(picker().textContent).toContain('默认策略未选择渠道')
+  submit(view.root)
+  await vi.waitFor(() => expect(writes).toHaveLength(2))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  expect(writes[1]).toMatchObject({ notify: { mode: 'default', ids: [] } })
+  await mode('none')
+  const reads = fetcher.mock.calls.filter(([url]) => String(url).includes('/notifications')).length
+  submit(view.root)
+  await vi.waitFor(() => expect(writes).toHaveLength(3))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/notifications'))).toHaveLength(reads)
+  expect(writes[2]).toMatchObject({ notify: { mode: 'none', ids: [] } })
+
+  await mode('custom')
+  submit(view.root)
+  await vi.waitFor(() => expect(picker().textContent).toContain('请选择1至100个通知渠道'))
+  await open(); await choose(first.name)
+  failRead = true
+  submit(view.root)
+  await vi.waitFor(() => expect(picker().textContent).toContain('无法读取通知配置'))
+  expect(writes).toHaveLength(3)
+  failRead = false; loseWrite = true
+  submit(view.root)
+  await vi.waitFor(() => expect(view.root.textContent).toContain('写入结果不确定'))
+  expect(writes).toHaveLength(4)
+  const original = listReferences(instance, 'admin').find(value => value.status === 'unknown')!
+  expect(original).toBeDefined()
+  const stored = Object.keys(localStorage).map(key => localStorage.getItem(key)).join()
+  expect(stored).not.toContain(first.id)
+  expect(stored).not.toContain(second.id)
+  expect(stored).not.toContain('WEBHOOK_URL')
+  const navigation = view.router.push('/service')
+  await vi.waitFor(() => expect(button(document.body, '确认离开')).toBeDefined())
+  button(document.body, '确认离开')!.click(); await navigation
+  await view.router.push(`/tasks/${taskId}/edit`)
+  await vi.waitFor(() => expect(view.root.textContent).toContain(original.request_id))
+  expect(picker().querySelector<HTMLFieldSetElement>('.notification-modes')!.disabled).toBe(true)
+  submit(view.root); await tick()
+  expect(writes).toHaveLength(4)
 })
 
 it('creates with a persisted request reference, preserves advanced fields, and shows scheduler pending', async () => {
@@ -237,6 +375,9 @@ it('keeps the dirty form when a background refresh finishes and does not overwri
   input(view.root, '#task-name', '正在编辑')
   input(view.root, '#task-command', 'echo local-only')
   resolveFirst(ok(task))
+  await vi.waitFor(() => expect(view.root.querySelector<HTMLInputElement>('#task-name')!.disabled).toBe(false))
+  expect(view.root.querySelector<HTMLInputElement>('.notification-picker input[value="custom"]')!.checked).toBe(true)
+  await vi.waitFor(() => expect(view.root.querySelector('.notification-picker')!.textContent).toContain('Task channel'))
   await vi.waitFor(() => expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('正在编辑'))
   view.root.querySelector<HTMLButtonElement>('[aria-label="刷新当前页面"]')!.click()
   await tick()
