@@ -250,9 +250,8 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if err != nil {
 		return Submission{}, err
 	}
-	// Until their own migration stages are implemented, do not silently run
-	// with a different proxy or notification policy.
-	if proxy.Valid || policies.notify.Mode != "none" {
+	// Ordinary task notifications are not connected yet; never silently ignore them.
+	if policies.notify.Mode != "none" {
 		return Submission{}, ErrUnsupported
 	}
 	var cancelled []func()
@@ -302,7 +301,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 			return Submission{}, err
 		}
 	}
-	env, err := s.environment(ctx, tx, taskID)
+	env, err := s.environment(ctx, tx, taskID, proxy.String)
 	if err != nil {
 		return Submission{}, err
 	}

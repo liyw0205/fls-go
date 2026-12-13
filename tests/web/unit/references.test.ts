@@ -15,6 +15,8 @@ it('persists only permitted identifiers and separates instances and subjects', (
   expect(() => saveReference(instance, subject, { ...ref, csrf_token: 'private' } as typeof ref)).toThrow(ReferenceError)
   expect(() => saveReference(instance, subject, { ...ref, target: 'admin_token=private' })).toThrow(ReferenceError)
   expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('private')
+  saveReference(instance, subject, { ...ref, request_id: 'e'.repeat(32), target: 'proxies.update' })
+  expect(listReferences(instance, subject).at(-1)?.target).toBe('proxies.update')
 })
 
 it('preserves request identity while attaching the original receipt', () => {

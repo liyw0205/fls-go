@@ -1,0 +1,193 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from '@lucide/vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { ApiError, newRequestRef } from '../api'
+import { listProxies, proxyTypes, writeProxy, type ProxyConfig, type ProxyInput, type ProxyPage } from '../proxies'
+import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
+import { useSessionStore } from '../session'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import OperationPanel from '../components/OperationPanel.vue'
+
+const session = useSessionStore()
+const router = useRouter()
+const page = ref(1)
+const q = ref('')
+const result = ref<ProxyPage | null>(null)
+const loading = ref(false)
+const writing = ref(false)
+const error = ref('')
+const storageError = ref('')
+const notice = ref('')
+const mode = ref<'create' | 'update' | null>(null)
+const editing = ref<ProxyConfig | null>(null)
+const deleting = ref<ProxyConfig | null>(null)
+const pending = ref<StoredReference | null>(null)
+const emptyInput = (): ProxyInput => ({ name: '', type: 'http', host: '', port: 8080, username: '', url: '', enabled: true, password_mode: 'keep' })
+const form = reactive<ProxyInput>(emptyInput())
+const password = ref('')
+const unresolved = new Set(['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown', 'not_found'])
+const blocked = computed(() => writing.value || loading.value || !session.authenticated || Boolean(storageError.value) || Boolean(pending.value && unresolved.has(pending.value.status ?? 'unknown')))
+const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / 20)))
+const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
+let controller: AbortController | null = null
+let generation = 0
+let writeGeneration = 0
+let disposed = false
+const same = (value: NonNullable<ReturnType<typeof scope>>) => !disposed && session.instanceId === value.instance && session.session === value.session
+function message(cause: unknown) {
+  if (cause instanceof ApiError && cause.code === 'proxy_referenced') return '代理仍被任务绑定，请先修改任务代理。'
+  if (cause instanceof ApiError && cause.code === 'stale_revision') return '代理版本已变化，请重新读取后再编辑。'
+  return cause instanceof Error ? cause.message : '无法完成代理操作，请查询原请求。'
+}
+function syncReference() {
+  const value = scope()
+  if (!value) { pending.value = null; return }
+  try {
+    const refs = listReferences(value.instance, value.session.subject).filter(item => item.target?.startsWith('proxies.'))
+    pending.value = refs.filter(item => unresolved.has(item.status ?? 'unknown')).at(-1) ?? refs.find(item => item.request_id === pending.value?.request_id) ?? null
+    storageError.value = ''
+  } catch (cause) { storageError.value = message(cause) }
+}
+function stopRead() { generation++; controller?.abort(); loading.value = false }
+async function load(next = page.value) {
+  stopRead()
+  const value = scope()
+  if (!value || !session.authenticated) return
+  const epoch = generation
+  controller = new AbortController()
+  const signal = controller.signal
+  loading.value = true
+  error.value = ''
+  result.value = null
+  try {
+    const found = await listProxies(next, q.value.trim(), signal)
+    if (epoch !== generation || signal.aborted || !same(value)) return
+    const last = Math.max(1, Math.ceil(found.total / 20))
+    if (next > last) { await load(last); return }
+    page.value = next
+    result.value = found
+  } catch (cause) { if (epoch === generation && !signal.aborted && same(value)) error.value = message(cause) }
+  finally { if (epoch === generation && same(value)) loading.value = false }
+}
+function cancel() { if (writing.value) return; mode.value = null; editing.value = null; password.value = ''; form.password_mode = 'keep' }
+function begin(proxy: ProxyConfig | null) {
+  syncReference()
+  if (blocked.value) return
+  cancel()
+  editing.value = proxy ? { ...proxy } : null
+  Object.assign(form, proxy ? { name: proxy.name, type: proxy.type, host: proxy.host, port: proxy.port, username: proxy.username, url: proxy.url, enabled: proxy.enabled, password_mode: 'keep' } : emptyInput())
+  mode.value = proxy ? 'update' : 'create'
+  error.value = ''
+  notice.value = ''
+}
+async function submit(action: 'create' | 'update' | 'delete') {
+  syncReference()
+  const value = scope()
+  if (!value || blocked.value || action !== 'delete' && !mode.value) return
+  const target = action === 'delete' ? deleting.value : editing.value
+  const input: ProxyInput = { ...form, name: form.name.trim(), host: form.host.trim(), url: form.url.trim() }
+  if (action !== 'delete') {
+    if (!input.name || input.type !== 'github' && (!input.host || !Number.isInteger(input.port) || Number(input.port) < 1 || Number(input.port) > 65535)) { error.value = '请输入代理名称及有效地址和端口。'; return }
+    if (input.type === 'github') { input.host = ''; input.port = null; input.username = ''; input.password_mode = 'clear' }
+    else if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
+  }
+  const reference: StoredReference = { ...newRequestRef(), target: `proxies.${action}`, status: 'unknown' }
+  try { saveReference(value.instance, value.session.subject, reference) }
+  catch (cause) { storageError.value = message(cause); return }
+  const epoch = ++writeGeneration
+  pending.value = reference
+  writing.value = true
+  error.value = ''
+  deleting.value = null
+  password.value = ''
+  try {
+    const receipt = await writeProxy(action, target, input, reference)
+    if (epoch !== writeGeneration || !same(value)) return
+    updateReference(value.instance, value.session.subject, reference.request_id, { status: receipt.state, operation_id: receipt.id })
+    pending.value = { ...reference, status: receipt.state, operation_id: receipt.id }
+    mode.value = null
+    editing.value = null
+    notice.value = action === 'delete' ? '代理已删除' : '代理已保存'
+    await load(action === 'create' ? 1 : page.value)
+  } catch (cause) {
+    if (epoch !== writeGeneration || !same(value)) return
+    error.value = message(cause)
+    if (cause instanceof ApiError && cause.kind !== 'unknown' && cause.kind !== 'busy' && cause.kind !== 'unauthenticated') {
+      try { updateReference(value.instance, value.session.subject, reference.request_id, { status: 'rejected' }); pending.value = { ...reference, status: 'rejected' } }
+      catch (storageCause) { storageError.value = message(storageCause) }
+      if (cause.code === 'stale_revision' || cause.kind === 'not_found') { mode.value = null; editing.value = null }
+    }
+  } finally { if (epoch === writeGeneration && same(value)) writing.value = false }
+}
+async function refresh() { if (writing.value) return; syncReference(); cancel(); await load() }
+watch(() => form.type, () => { password.value = ''; form.password_mode = 'keep'; if (form.type === 'github') { form.host = ''; form.port = null; form.username = '' } else { form.url = ''; form.port ??= 8080 } })
+watch(() => form.password_mode, () => { password.value = '' })
+watch([() => session.instanceId, () => session.session], () => {
+  stopRead(); writeGeneration++; writing.value = false; mode.value = null; editing.value = null; deleting.value = null; result.value = null; pending.value = null; password.value = ''; Object.assign(form, emptyInput()); q.value = ''; page.value = 1; error.value = ''; notice.value = ''; storageError.value = ''
+  syncReference()
+  if (session.authenticated) void load(1)
+}, { immediate: true, flush: 'sync' })
+function foreground() { if (document.visibilityState === 'visible') syncReference() }
+window.addEventListener('pageshow', foreground)
+document.addEventListener('visibilitychange', foreground)
+onBeforeUnmount(() => { disposed = true; stopRead(); writeGeneration++; password.value = ''; window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
+defineExpose({ refresh })
+</script>
+
+<template>
+  <section class="proxies-page" aria-labelledby="proxies-title" :aria-busy="loading || writing">
+    <div class="section-heading"><h1 id="proxies-title" class="heading-6">代理</h1><button class="button-sm" type="button" :disabled="blocked" @click="begin(null)"><Plus aria-hidden="true" />新建代理</button></div>
+    <div class="proxy-toolbar"><div class="field"><label for="proxy-search">搜索代理</label><input id="proxy-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button class="icon-button" type="button" title="搜索代理" aria-label="搜索代理" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
+    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
+    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重读原请求记录</button>
+    <div v-if="pending && pending.status !== 'rejected'" class="original-request body-6">
+      <p>{{ unresolved.has(pending.status ?? 'unknown') ? '原代理操作结果待核对，请勿重复提交' : '原代理操作已结束' }}</p>
+      <RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查询原请求</RouterLink>
+      <details><summary>原操作回执</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+    </div>
+    <form v-if="mode" class="proxy-editor" @submit.prevent="submit(mode!)">
+      <div class="section-heading"><h2 class="title-3">{{ mode === 'create' ? '新建代理' : '编辑代理' }}</h2><button type="button" class="icon-button" title="取消代理编辑" aria-label="取消代理编辑" :disabled="writing" @click="cancel"><X aria-hidden="true" /></button></div>
+      <fieldset :disabled="blocked">
+        <div class="proxy-fields"><div class="field"><label for="proxy-name">名称</label><input id="proxy-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="proxy-type">类型</label><select id="proxy-type" v-model="form.type"><option v-for="type in proxyTypes" :key="type" :value="type">{{ type.toUpperCase() }}</option></select></div></div>
+        <template v-if="form.type !== 'github'">
+          <div class="proxy-fields"><div class="field"><label for="proxy-host">主机</label><input id="proxy-host" v-model="form.host" required autocomplete="off" /></div><div class="field"><label for="proxy-port">端口</label><input id="proxy-port" v-model.number="form.port" required type="number" min="1" max="65535" /></div></div>
+          <div class="field"><label for="proxy-user">用户名</label><input id="proxy-user" v-model="form.username" autocomplete="off" /></div>
+          <div class="field"><label for="proxy-password-mode">密码{{ editing?.password_set ? '（已设置）' : '' }}</label><select id="proxy-password-mode" v-model="form.password_mode"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select></div>
+          <div v-if="form.password_mode === 'replace'" class="field"><label for="proxy-password">新密码</label><input id="proxy-password" v-model="password" type="password" autocomplete="new-password" required /></div>
+        </template>
+        <div v-else class="field"><label for="proxy-url">GitHub 转发前缀</label><input id="proxy-url" v-model="form.url" type="url" required autocomplete="off" /></div>
+        <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
+        <button type="submit" class="button-sm"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button>
+      </fieldset>
+    </form>
+    <p v-if="loading" class="body-6" role="status">正在读取代理</p>
+    <ul v-if="result" class="proxy-list">
+      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务 · 修订 {{ proxy.revision }}</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
+    </ul>
+    <p v-if="result && !result.total" class="body-6">{{ q ? '没有符合条件的代理' : '暂无代理' }}</p>
+    <div v-if="result" class="proxy-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+    <ConfirmDialog v-if="deleting" title="删除代理" :target="deleting.name" target-label="代理" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
+  </section>
+</template>
+
+<style scoped>
+.proxies-page { min-width: 0; }
+.proxy-toolbar, .proxy-actions, .proxy-pagination { display: flex; align-items: center; gap: 8px; }
+.proxy-toolbar { align-items: flex-end; margin-bottom: 24px; }
+.proxy-toolbar .field { flex: 1; max-width: 480px; margin: 0; }
+.proxy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.proxy-editor { padding: 16px 0; border-block: 1px solid #dfe2e7; margin-bottom: 24px; }
+fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.proxy-editor .checkbox-field { margin-bottom: 16px; }
+.proxy-list { list-style: none; padding: 0; margin: 0; }
+.proxy-list > li { display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
+.proxy-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.proxy-info p { margin: 8px 0 0; }
+.proxy-actions { flex-shrink: 0; }
+.proxy-pagination { margin-top: 16px; flex-wrap: wrap; }
+.original-request { margin-bottom: 16px; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .proxy-fields { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+</style>

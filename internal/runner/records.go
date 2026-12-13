@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/proxies"
 )
 
 const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,coalesce(r.log_id,s.legacy_log_id),r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at,s.legacy_source_id`
@@ -168,7 +169,7 @@ func environmentKey(key, goos string) string {
 	return key
 }
 
-func (s *Service) environment(ctx context.Context, tx *sql.Tx, id string) ([]string, error) {
+func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID string) ([]string, error) {
 	values := make(map[string]string)
 	for _, entry := range os.Environ() {
 		key, value, found := strings.Cut(entry, "=")
@@ -218,6 +219,11 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id string) ([]str
 		}
 		if count > 200 {
 			return nil, operations.ErrCapacity
+		}
+	}
+	if proxyID != "" {
+		if err := proxies.Inject(ctx, tx, s.database, proxyID, values); err != nil {
+			return nil, err
 		}
 	}
 	keys := make([]string, 0, len(values))

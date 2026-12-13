@@ -80,9 +80,9 @@ export function safeReturnPath(value: unknown): string {
       return taskPath
     return '/tasks'
   }
-  if (!/^(?:\/service|\/videos|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!/^(?:\/service|\/videos|\/proxies|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
-  if (url.pathname === '/videos') return '/videos'
+  if (url.pathname === '/videos' || url.pathname === '/proxies') return url.pathname
   const entries = Array.from(url.searchParams.entries())
   if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
   const entry = entries[0]!
@@ -112,6 +112,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
       { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
+      { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
     ],
   })
   router.beforeEach(async (to, from) => {

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
 import FormActions from '../components/FormActions.vue'
+import ProxyPicker from '../components/ProxyPicker.vue'
 import { ApiError, newRequestRef } from '../api'
 import {
   createTask, defaultTaskInput, getTask, taskID, taskInputFrom, updateTask, validTaskConfigPath,
@@ -31,6 +32,7 @@ const restoredRevision = ref<number | null>(null)
 const server = ref<Task | null>(null)
 const baseline = ref<TaskInput>(defaultTaskInput())
 const fields = reactive<FormFields>({ name: '', remark: '', command: '', cron: '', config_path: '', enabled: true, pinned: false })
+const selectedProxy = ref('')
 const loading = ref(false)
 const readError = ref('')
 const fieldErrors = reactive<Partial<Record<FieldName | 'form', string>>>({})
@@ -73,6 +75,7 @@ const formInput = computed<TaskInput>(() => ({
   config_path: fields.config_path.trim() || null,
   enabled: fields.enabled,
   pinned: fields.pinned,
+  proxy_id: selectedProxy.value || null,
 }))
 const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, cron: fields.cron, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
 const sourceRevision = computed(() => restoredRevision.value ?? source.value?.revision ?? null)
@@ -100,6 +103,7 @@ function setFields(task: Task): void {
   fields.config_path = task.config_path ?? ''
   fields.enabled = task.enabled
   fields.pinned = task.pinned
+  selectedProxy.value = task.proxy_id ?? ''
   dirty.value = false
 }
 
@@ -115,6 +119,7 @@ function resetForm(): void {
   fields.config_path = ''
   fields.enabled = true
   fields.pinned = false
+  selectedProxy.value = ''
   dirty.value = false
   stale.value = false
   operationReference.value = null
@@ -570,6 +575,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
           <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="busy || loading || (saved && !editing)" /><span>启用任务</span></label>
           <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="busy || loading || (saved && !editing)" /><span>置顶任务</span></label>
         </div>
+        <ProxyPicker v-model="selectedProxy" :disabled="busy || loading || (saved && !editing) || stale || operationUncertain" @update:model-value="markDirty" />
         <section v-if="editing && source" class="read-only-settings" aria-labelledby="advanced-title">
           <h2 id="advanced-title" class="title-3">保留的高级设置</h2>
           <dl>

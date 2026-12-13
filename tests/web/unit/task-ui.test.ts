@@ -84,6 +84,34 @@ afterEach(() => {
   api.onUnauthorized = null
 })
 
+it('selects a real paginated proxy without changing other task policies or caching the choice', async () => {
+  let body: Record<string, unknown> | null = null
+  const proxy = { id: 'proxy-2', name: 'Selected proxy', type: 'http', host: '127.0.0.1', port: 8080, username: '', password_set: false, url: '', enabled: true, revision: 1, task_count: 0, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
+  const fetcher = vi.fn().mockImplementation(async (url: string, options: RequestInit) => {
+    if (url.startsWith('/api/v1/proxies?')) return ok({ items: [proxy], page: 1, page_size: 20, total: 1 })
+    if (options.method === 'PUT') {
+      body = JSON.parse(options.body as string)
+      const reference = { request_id: writeHeaders(options).get('X-Request-ID')!, idempotency_key: writeHeaders(options).get('Idempotency-Key')! }
+      return ok(receiptFixture(reference, { ...task, proxy_id: proxy.id, revision: 4 }), 200, reference.request_id)
+    }
+    return ok(task)
+  })
+  const view = await mount(`/tasks/${taskId}/edit`, { fetcher })
+  await vi.waitFor(() => expect(view.root.querySelector('.proxy-picker')).not.toBeNull())
+  const picker = view.root.querySelector<HTMLDetailsElement>('.proxy-picker')!
+  picker.open = true
+  picker.dispatchEvent(new Event('toggle'))
+  await vi.waitFor(() => expect(picker.textContent).toContain(proxy.name))
+  const radio = picker.querySelector<HTMLInputElement>('input[type="radio"]')!
+  radio.checked = true
+  radio.dispatchEvent(new Event('change', { bubbles: true }))
+  await nextTick()
+  submit(view.root)
+  await vi.waitFor(() => expect(body).not.toBeNull())
+  expect(body).toMatchObject({ proxy_id: proxy.id, collection_id: task.collection_id, notify: task.notify, retry: task.retry })
+  expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain(proxy.id)
+})
+
 it('creates with a persisted request reference, preserves advanced fields, and shows scheduler pending', async () => {
   let body: Record<string, unknown> | null = null
   let ref: RequestRef | null = null

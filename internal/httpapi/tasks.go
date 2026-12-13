@@ -15,6 +15,7 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
+	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/tasks"
@@ -31,6 +32,7 @@ type Services struct {
 	Scheduler  *scheduler.Runtime
 	Video      *video.Service
 	Onboarding *onboarding.Service
+	Proxies    *proxies.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -80,6 +82,14 @@ func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxB
 
 func businessError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, proxies.ErrInvalid):
+		apiError(w, 400, "invalid_request", "Invalid proxy configuration")
+	case errors.Is(err, proxies.ErrStale):
+		apiError(w, 409, "stale_revision", "Proxy revision changed")
+	case errors.Is(err, proxies.ErrReferenced):
+		apiError(w, 409, "proxy_referenced", "Proxy is referenced by tasks")
+	case errors.Is(err, proxies.ErrDisabled):
+		apiError(w, 409, "proxy_disabled", "Selected proxy is disabled")
 	case errors.Is(err, files.ErrTaskStale), errors.Is(err, files.ErrConfigUnset), errors.Is(err, files.ErrInvalid):
 		fileWriteError(w, err)
 	case errors.Is(err, runner.ErrInvalid):

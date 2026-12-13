@@ -13,6 +13,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/proxies"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
@@ -70,7 +71,51 @@ func taskRouterTest(t *testing.T, handler jobs.Handler, schedulerRuntimes ...*sc
 		_ = jobService.Stop(ctx)
 		jobService.Wait()
 	})
-	return NewRouter("tasks-test", time.Now(), authentication, receipts, Services{Tasks: taskService, Jobs: jobService, Scheduler: schedulerRuntime}), db, jobService
+	return NewRouter("tasks-test", time.Now(), authentication, receipts, Services{Tasks: taskService, Jobs: jobService, Scheduler: schedulerRuntime, Proxies: proxies.New(db, receipts)}), db, jobService
+}
+
+func TestProxyManagementAPIKeepsSecretsAndOriginalReceipts(t *testing.T) {
+	handler, _, _ := taskRouterTest(t, nil)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	body := `{"name":"HTTP proxy","type":"http","host":"127.0.0.1","port":8080,"username":"user","enabled":true,"password_mode":"replace","password":"synthetic-proxy-secret"}`
+	response := authRequest(t, handler, "POST", "http://example.test/api/v1/proxies", body, writeHeaders(token, 880))
+	assertAuthCode(t, response, 201, "")
+	var envelope struct {
+		Data operations.Receipt `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	id, original := *envelope.Data.ResourceID, envelope.Data.ID
+	if strings.Contains(response.Body.String(), "synthetic-proxy-secret") || !strings.Contains(response.Body.String(), `"password_set":true`) {
+		t.Fatal("API leaked proxy password")
+	}
+	response = authRequest(t, handler, "GET", "http://example.test/api/v1/proxies?page=1&page_size=20", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "synthetic-proxy-secret") || !strings.Contains(response.Body.String(), id) {
+		t.Fatal("list secret or identity")
+	}
+	response = authRequest(t, handler, "PUT", "http://example.test/api/v1/proxies/"+id, `{"name":"Changed","type":"http","host":"127.0.0.1","port":8080,"enabled":true,"revision":1,"password_mode":"clear"}`, writeHeaders(token, 881))
+	assertAuthCode(t, response, 200, "")
+	response = authRequest(t, handler, "DELETE", "http://example.test/api/v1/proxies/"+id, `{"revision":1}`, writeHeaders(token, 882))
+	assertAuthCode(t, response, 409, "stale_revision")
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/proxies", body, writeHeaders(token, 880))
+	assertAuthCode(t, response, 201, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope.Data.ID != original || !strings.Contains(response.Body.String(), `"revision":1`) {
+		t.Fatal("replay used current config", err)
+	}
+}
+
+func TestProxySPARouteIsServedButUnknownProxyPagesAreNot(t *testing.T) {
+	handler := NewRouter("proxy-spa", time.Now(), nil, nil)
+	response := authRequest(t, handler, "GET", "http://example.test/proxies", "", nil)
+	if response.Code != 200 || !strings.Contains(response.Header().Get("Content-Type"), "text/html") {
+		t.Fatal("proxy SPA missing", response.Code)
+	}
+	response = authRequest(t, handler, "GET", "http://example.test/proxies/unknown", "", nil)
+	if response.Code != 404 {
+		t.Fatal("unknown proxy page fell back to SPA", response.Code)
+	}
 }
 
 func writeHeaders(token string, n int) map[string]string {

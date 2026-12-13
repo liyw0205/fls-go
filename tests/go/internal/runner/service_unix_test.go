@@ -8,19 +8,159 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/proxies"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
+
+func TestSelectedProxyActuallyCarriesAuthenticatedTaskTraffic(t *testing.T) {
+	s, db, taskService, root := serviceFixture(t, 1)
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	traffic := make(chan bool, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		traffic <- r.URL.String() == "http://proxy-only.invalid/exec" && r.Header.Get("Proxy-Authorization") == "Basic dXNlcjpwYXNzOkAvJT8j"
+		_, _ = io.WriteString(w, "via-selected-proxy")
+	}))
+	defer server.Close()
+	host, rawPort, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := "pass:@/%?#"
+	proxyService := proxies.New(db, operations.New(db))
+	input := proxies.Input{Name: "Execution", Type: "http", Host: host, Port: &port, Username: "user", PasswordMode: "replace", Password: &password, Enabled: true}
+	receipt, err := proxyService.Write(context.Background(), runRequest(870), "", 0, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Proxy proxies.Proxy `json:"proxy"`
+	}
+	if err := json.Unmarshal(receipt.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, root, "proxy.sh", "#!/bin/sh\n\""+curl+"\" -fsS --max-time 5 http://proxy-only.invalid/exec\n")
+	writeScript(t, root, "occupy.sh", "#!/bin/sh\ntouch proxy-ready\nwhile [ ! -f proxy-release ]; do sleep 0.02; done\n")
+	occupier := runTask(t, taskService, 867, tasks.Input{Name: "Occupier", Command: "task occupy.sh"})
+	if _, err := s.Submit(context.Background(), runRequest(868), occupier.ID, occupier.Revision); err != nil {
+		t.Fatal(err)
+	}
+	awaitFile(t, filepath.Join(root, "scripts", "proxy-ready"))
+	environment := map[string]string{"NO_PROXY": "*", "no_proxy": "*", "http_proxy": "http://127.0.0.1:1"}
+	task := runTask(t, taskService, 871, tasks.Input{Name: "Proxy execution", Command: "task proxy.sh", ProxyID: &result.Proxy.ID, Env: &environment})
+	submission, err := s.Submit(context.Background(), runRequest(872), task.ID, task.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if submission.Run.Status != "queued" {
+		t.Fatal("proxy fixture was not queued", submission.Run.Status)
+	}
+	newPassword := "replacement-secret"
+	input.Password = &newPassword
+	if _, err := proxyService.Write(context.Background(), runRequest(869), result.Proxy.ID, 1, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "proxy-release"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := awaitRun(t, s, submission.Run.ID)
+	if run.Status != "success" {
+		t.Fatal("proxy task failed", run)
+	}
+	select {
+	case valid := <-traffic:
+		if !valid {
+			t.Fatal("traffic did not carry target and proxy authentication")
+		}
+	default:
+		t.Fatal("task bypassed proxy")
+	}
+	log, err := s.OpenLog(context.Background(), "admin", *run.LogID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(log)
+	log.Close()
+	if err != nil || !strings.Contains(string(contents), "via-selected-proxy") || strings.Contains(string(contents), password) || strings.Contains(string(submission.Operation.Result), password) {
+		t.Fatal("log evidence or secret leak", err)
+	}
+	input.PasswordMode, input.Password, input.Enabled = "keep", nil, false
+	if _, err := proxyService.Write(context.Background(), runRequest(873), result.Proxy.ID, 2, input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(context.Background(), runRequest(874), task.ID, task.Revision); !errors.Is(err, proxies.ErrDisabled) {
+		t.Fatal("disabled proxy silently bypassed", err)
+	}
+}
+
+func TestGitHubPrefixRewritesActualGitTaskWithoutReplacingExistingConfig(t *testing.T) {
+	s, db, taskService, root := serviceFixture(t, 1)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repositories := t.TempDir()
+	repository := filepath.Join(repositories, "repo.git")
+	for _, args := range [][]string{{"init", "--bare", repository}, {"--git-dir", repository, "update-server-info"}} {
+		if out, err := exec.Command(git, args...).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	traffic := make(chan string, 16)
+	files := http.StripPrefix("/https://github.com/owner/", http.FileServer(http.Dir(repositories)))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { traffic <- r.URL.Path; files.ServeHTTP(w, r) }))
+	defer server.Close()
+	proxyService := proxies.New(db, operations.New(db))
+	receipt, err := proxyService.Write(context.Background(), runRequest(890), "", 0, proxies.Input{Name: "GitHub prefix", Type: "github", URL: server.URL, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Proxy proxies.Proxy `json:"proxy"`
+	}
+	if err := json.Unmarshal(receipt.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	writeScript(t, root, "git-proxy.sh", "#!/bin/sh\n[ \"$GIT_CONFIG_COUNT\" = 2 ] && [ \"$GIT_CONFIG_KEY_0\" = credential.helper ] || exit 9\n\""+git+"\" ls-remote https://github.com/owner/repo.git\n")
+	environment := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "", "HTTP_PROXY": "", "http_proxy": "", "ALL_PROXY": "", "all_proxy": ""}
+	task := runTask(t, taskService, 891, tasks.Input{Name: "Git prefix", Command: "task git-proxy.sh", ProxyID: &result.Proxy.ID, Env: &environment})
+	submission, err := s.Submit(context.Background(), runRequest(892), task.ID, task.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run := awaitRun(t, s, submission.Run.ID); run.Status != "success" {
+		t.Fatal("Git prefix task failed", run)
+	}
+	select {
+	case path := <-traffic:
+		if path != "/https://github.com/owner/repo.git/info/refs" {
+			t.Fatal("Git target was not rewritten", path)
+		}
+	default:
+		t.Fatal("Git bypassed prefix")
+	}
+}
 
 func serviceFixture(t *testing.T, max int) (*Service, *store.Store, *tasks.Service, string) {
 	t.Helper()

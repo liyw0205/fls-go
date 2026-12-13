@@ -1,0 +1,76 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import { listProxies, type ProxyPage } from '../proxies'
+import { useSessionStore } from '../session'
+
+const props = defineProps<{ modelValue: string; disabled?: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
+const session = useSessionStore()
+const id = useId()
+const opened = ref(false)
+const q = ref('')
+const page = ref(1)
+const result = ref<ProxyPage | null>(null)
+const loading = ref(false)
+const error = ref('')
+let controller: AbortController | null = null
+let generation = 0
+const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / 20)))
+function stop() { generation++; controller?.abort(); loading.value = false }
+async function load(next = 1) {
+  if (props.disabled || !session.authenticated) return
+  stop()
+  const epoch = generation
+  controller = new AbortController()
+  const signal = controller.signal
+  page.value = next
+  loading.value = true
+  result.value = null
+  error.value = ''
+  try {
+    const value = await listProxies(next, q.value, signal)
+    if (epoch !== generation || signal.aborted) return
+    const last = Math.max(1, Math.ceil(value.total / 20))
+    if (next > last) { await load(last); return }
+    result.value = value
+  } catch (cause) { if (epoch === generation && !signal.aborted) error.value = cause instanceof Error ? cause.message : '无法读取代理。' }
+  finally { if (epoch === generation) loading.value = false }
+}
+function select(value: string) { opened.value = false; emit('update:modelValue', value) }
+function toggle(event: Event) { opened.value = (event.target as HTMLDetailsElement).open; if (opened.value) void load(); else stop() }
+watch([() => session.instanceId, () => session.session], () => { stop(); opened.value = false; result.value = null; q.value = ''; error.value = '' })
+watch(() => props.disabled, value => { if (value) { stop(); opened.value = false } })
+onBeforeUnmount(stop)
+</script>
+
+<template>
+  <details class="proxy-picker" :open="opened" @toggle="toggle">
+    <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">任务代理：{{ modelValue || '未设置' }}</summary>
+    <fieldset class="picker-content" :disabled="disabled">
+      <div class="field"><label :for="`${id}-search`">搜索代理</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索代理" aria-label="搜索代理" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
+      <p v-if="loading" class="body-6" role="status">正在读取代理</p>
+      <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+      <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
+      <ul v-if="result" class="picker-list">
+        <li v-for="proxy in result.items" :key="proxy.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span>{{ proxy.name }}</span><span>{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label></li>
+      </ul>
+      <p v-if="result && !result.total" class="body-6">没有符合条件的代理</p>
+      <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+      <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除代理</button>
+    </fieldset>
+  </details>
+</template>
+
+<style scoped>
+.proxy-picker { min-width: 0; margin-bottom: 24px; }
+summary { min-height: 44px; padding: 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 4px; overflow-wrap: anywhere; }
+summary[aria-disabled="true"] { opacity: .6; cursor: default; }
+.picker-content { min-width: 0; padding: 12px; margin: 8px 0 0; border: 1px solid #dfe2e7; border-radius: 4px; }
+.picker-row, .picker-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.picker-row input { flex: 1; width: 0; }
+.picker-list { list-style: none; padding: 0; margin: 0 0 12px; }
+.picker-list label { min-height: 44px; }
+.picker-list label span { min-width: 0; overflow-wrap: anywhere; }
+.picker-list label span:first-of-type { flex: 1; }
+</style>

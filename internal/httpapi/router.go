@@ -42,6 +42,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		fileWriter = services[0].Writer
 		registerOnboarding(router, services[0].Onboarding)
 		registerTasks(router, services[0].Tasks, services[0].Jobs)
+		registerProxies(router, services[0].Proxies)
 		registerCollections(router, services[0].Tasks)
 		registerFiles(router, services[0].Files, services[0].Tasks)
 		registerFileWrites(router, fileWriter, services[0].Tasks)
@@ -82,7 +83,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/videos"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/videos", "/proxies"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -101,7 +102,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/collections", "/runs", "/videos":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/collections", "/runs", "/videos", "/proxies":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {

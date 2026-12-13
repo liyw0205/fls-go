@@ -29,7 +29,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 浏览器访问 `http://127.0.0.1:15700/`，首次进入初始化页，初始化后需登录；已启用第二因素时转入验证码页，不把挑战当成会话。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
 
-Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务和脚本入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
+Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本和代理入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
 首次配置当前仅支持按顺序跳过通知与 Bot 两步；普通通知渠道和 Bot 连接尚未配置，步骤状态不会伪称已配置或测试成功。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，可从 `/api/v1/operations/by-request/{request_id}` 查原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
@@ -103,6 +103,26 @@ Linux/Android 保留原有文件交换协议。Windows 的 `windows-replace-v1` 
 配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用返回409 `unsupported_operation`；Windows 使用上述文件协议及限制。
 
 配置摘要预览使用 `kind:tasks.config.update`、`targets:[task_id]`、`revisions:{task_id:task_revision}`、`versions:{file:expected_version}`、`options:{content_sha256}`；不传路径/新文本。仅在SQL读取当前任务绑定，确认令牌同时绑定该原路径；仍返回 `items:[]/evidence_checked:false`，不是文件证据验证。预览后任务改绑必须用最新任务重新预览；丢失写入响应只能查原请求，不能按新绑定自动重写。
+
+## 代理管理与任务代理
+
+| 方法/路径 | 请求与行为 |
+| --- | --- |
+| GET `/api/v1/proxies` | `page/page_size/q` 分页及名称/主机字面搜索；默认每页20项，最多100项 |
+| GET `/api/v1/proxies/{id}` | 返回非秘密配置、`password_set/revision/task_count`；不接受查询参数 |
+| POST `/api/v1/proxies` | 创建配置；返回201及原 Operation |
+| PUT `/api/v1/proxies/{id}` | 全量配置及正整数 `revision`；不匹配返回409 `stale_revision` |
+| DELETE `/api/v1/proxies/{id}` | JSON `revision`；仍有任务绑定返回409 `proxy_referenced` |
+
+配置字段为 `name/type/host/port/username/url/enabled/password_mode`；类型接受 `http/https/socks4/socks5/socks5h/github`。普通代理要求主机及1至65535的端口，`url` 留空；GitHub 类型要求无凭据、查询串和片段的 HTTP(S) 转发前缀，主机/用户名留空、端口为 null，不接受密码替换。代理最多4096项。
+
+`password_mode` 默认为 `keep`，保留原密文且不得带 `password`；`clear` 清除密码且不得带 `password`；`replace` 须提供非空 `password`，使用实例密钥绑定当前代理重新加密。密码不进入查询、响应、回执、浏览器存储或服务诊断日志。写入要求有效 `X-Request-ID/Idempotency-Key`；Cookie 写入还要求同源 Origin 和 CSRF。变更及原回执同事务提交，失败回滚；同键重放原结果，不根据当前配置重建旧回执。任务数量是读取或原结果时的快照，不是永久实时计数。
+
+Web `/proxies` 提供分页搜索、创建/编辑/删除和原请求回查，任务表单支持分页搜索选择、停用项禁止新选择和清除代理；选择不持久化为草稿。写入前先保存原请求标识，存储失败不发送动作；未知状态跨页面保持锁定，重读列表不代替查询原回执。真实浏览器验收仍待完成。
+
+绑定代理的任务在认领事务中捕获配置；普通代理覆盖 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/http_proxy/https_proxy/all_proxy` 并清空 `NO_PROXY/no_proxy`，凭据按标准 URL 编码，排队及重试使用原环境快照。停用代理返回409 `proxy_disabled`，不回退直连。外部脚本需支持相应环境变量和协议，面板不拦截忽略变量的网络程序；脚本主动输出环境时仍可能将秘密写进自身日志。
+
+GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https://github.com/` 环境配置，保留原 `GIT_CONFIG_COUNT/KEY/VALUE`，原数量须为0至100；不修改任意 Shell 文本，不代理普通 curl/Python HTTP 请求。更具体的既有规则仍遵循 Git 自身的优先级。连接/质量诊断、诊断结果及显式重试入口尚未提供，任务普通通知策略仍返回 `unsupported_operation`。
 
 ## 认证基础 API
 
