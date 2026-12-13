@@ -66,7 +66,7 @@ export function isRun(value: unknown): value is Run {
   if (!isObject(value) || !runKeys.every(key => Object.hasOwn(value, key))) return false
   const legacy = Object.hasOwn(value, 'legacy_source_id')
   if (Object.keys(value).length !== runKeys.length + Number(legacy)
-    || legacy && (!boundedText(value.legacy_source_id, 200, false) || value.slot_released !== true || value.log_id !== null
+    || legacy && (!boundedText(value.legacy_source_id, 200, false) || value.slot_released !== true
       || !['success', 'failed', 'timeout', 'stopped', 'start_failed', 'unknown'].includes(value.status as string)
       || value.stop_requested !== false || value.stop_reason !== ''
       || [value.timeout_seconds, value.delay_seconds, value.retry_interval_seconds, value.retry_of, value.retry_run_id,
@@ -81,6 +81,10 @@ export function isRun(value: unknown): value is Run {
     && (value.return_code === null || Number.isSafeInteger(value.return_code))
     && nullableId(value.log_id, 'log') && boundedText(value.message, 12000) && typeof value.stop_requested === 'boolean'
     && stopReasons.includes(value.stop_reason) && typeof value.slot_released === 'boolean' && date(value.created_at)
+}
+
+export function hasRunLog(run: Run): boolean {
+  return run.log_id !== null && (run.start_at !== null || run.legacy_source_id !== undefined)
 }
 
 export function isRunPage(value: unknown): value is RunPage {

@@ -23,8 +23,9 @@ func runLegacyImport(ctx context.Context, args []string, out, stderr io.Writer) 
 	dataDir := flags.String("data-dir", "", "target fls-go runtime root")
 	apply := flags.Bool("apply", false, "apply the previewed import")
 	includeScripts := flags.Bool("include-scripts", false, "preview or import legacy script files in a separate resumable phase")
+	includeLogs := flags.Bool("include-logs", false, "preview or import referenced legacy run logs in a separate resumable phase")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *sourceDir == "" || *dataDir == "" {
-		fmt.Fprintln(stderr, "usage: fls-go import-legacy --source-dir PATH --data-dir PATH [--include-scripts] [--apply]")
+		fmt.Fprintln(stderr, "usage: fls-go import-legacy --source-dir PATH --data-dir PATH [--include-scripts] [--include-logs] [--apply]")
 		return 2
 	}
 	cfg, err := app.ParseConfig([]string{"--data-dir", *dataDir})
@@ -82,8 +83,16 @@ func runLegacyImport(ctx context.Context, args []string, out, stderr io.Writer) 
 	}
 	var report legacyimport.Report
 	var scripts legacyimport.ScriptReport
+	var logs legacyimport.FileReport
 	if *includeScripts {
 		scripts, err = legacyimport.PreviewScripts(ctx, database, *sourceDir, cfg.DataDir)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	if *includeLogs {
+		logs, err = legacyimport.PreviewLogs(ctx, database, *sourceDir, cfg.DataDir)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -103,6 +112,12 @@ func runLegacyImport(ctx context.Context, args []string, out, stderr io.Writer) 
 			scripts, err = legacyimport.ApplyScripts(ctx, database, *sourceDir, cfg.DataDir)
 		}
 		report.Scripts = &scripts
+	}
+	if *includeLogs {
+		if *apply && err == nil {
+			logs, err = legacyimport.ApplyLogs(ctx, database, *sourceDir, cfg.DataDir)
+		}
+		report.Logs = &logs
 	}
 	importErr := err
 	encoder := json.NewEncoder(out)

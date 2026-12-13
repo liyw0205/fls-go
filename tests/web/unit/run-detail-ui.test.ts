@@ -88,15 +88,15 @@ it('renders current unknown Run and original failed receipt as different evidenc
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
 })
 
-it('renders imported history and legacy task navigation without requesting a fabricated receipt', async () => {
+it.each([null, `log_${'a'.repeat(32)}`])('renders imported history and its actual log %s without requesting a fabricated receipt', async logId => {
   const taskId = 'a'.repeat(32)
   const run = runFixture({ legacy_source_id: 'legacy-history', task_id: taskId, command: '', status: 'unknown', slot_released: true,
-    log_id: null, timeout_seconds: null, delay_seconds: null, retry_interval_seconds: null })
+    log_id: logId, start_at: null, timeout_seconds: null, delay_seconds: null, retry_interval_seconds: null })
   const fetcher = vi.fn().mockResolvedValue(ok(run))
   const view = await mount(`/runs/${runId}`, fetcher)
   await vi.waitFor(() => expect(view.root.textContent).toContain('legacy-history'))
   expect(view.root.textContent).toContain('没有原操作回执')
-  expect(view.root.querySelector('a[href^="/logs/"]')).toBeNull()
+  expect(view.root.querySelector('a[href*="/logs/"]')?.getAttribute('href') ?? null).toBe(logId === null ? null : `/api/v1/logs/${logId}/download`)
   expect(view.root.querySelector(`a[href="/tasks/${taskId}/edit"]`)).not.toBeNull()
   expect(view.router.resolve(`/tasks/${taskId}/edit`).name).toBe('task-edit')
   expect(fetcher).toHaveBeenCalledOnce()

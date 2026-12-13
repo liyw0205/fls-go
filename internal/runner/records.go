@@ -2,8 +2,11 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"regexp"
 	"runtime"
@@ -15,7 +18,7 @@ import (
 	"fls-go/internal/operations"
 )
 
-const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,r.log_id,r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at,s.legacy_source_id`
+const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,coalesce(r.log_id,s.legacy_log_id),r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at,s.legacy_source_id`
 
 var runIDPattern = regexp.MustCompile(`^run_[a-f0-9]{32}$`)
 
@@ -237,7 +240,12 @@ func (s *Service) OpenLog(ctx context.Context, principal, id string) (*os.File, 
 	}
 	var path string
 	var identity sql.NullString
-	err := s.database.DB.QueryRowContext(ctx, `SELECT relative_path,file_identity_json FROM logs l JOIN runs r ON r.log_id=l.id JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND l.id=?`, principal, id).Scan(&path, &identity)
+	var content sql.NullString
+	var size sql.NullInt64
+	err := s.database.DB.QueryRowContext(ctx, `SELECT l.relative_path,l.file_identity_json,f.content_sha256,f.size
+FROM logs l LEFT JOIN legacy_log_files f ON f.log_id=l.id WHERE l.id=? AND (
+EXISTS (SELECT 1 FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE r.log_id=l.id AND s.principal=?) OR
+EXISTS (SELECT 1 FROM legacy_run_logs b JOIN legacy_run_owners o ON o.run_id=b.run_id WHERE b.log_id=l.id AND o.principal=?))`, id, principal, principal).Scan(&path, &identity, &content, &size)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, operations.ErrNotFound
 	}
@@ -257,11 +265,36 @@ func (s *Service) OpenLog(ctx context.Context, principal, id string) (*os.File, 
 	}
 	opened, err := file.Stat()
 	if err == nil && os.SameFile(info, opened) {
-		actual, identityErr := logIdentity(file)
+		actual, identityErr := LogIdentity(file)
 		if identityErr == nil && actual == identity.String {
+			if content.Valid {
+				if !size.Valid || size.Int64 < 0 || size.Int64 > 512<<20 || opened.Size() != size.Int64 {
+					file.Close()
+					return nil, ErrLog
+				}
+				hash := sha256.New()
+				n, readErr := io.Copy(hash, io.LimitReader(logReader{ctx, file}, size.Int64+1))
+				_, seekErr := file.Seek(0, io.SeekStart)
+				if readErr != nil || seekErr != nil || n != size.Int64 || hex.EncodeToString(hash.Sum(nil)) != content.String {
+					file.Close()
+					return nil, ErrLog
+				}
+			}
 			return file, nil
 		}
 	}
 	file.Close()
 	return nil, ErrLog
+}
+
+type logReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r logReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
 }

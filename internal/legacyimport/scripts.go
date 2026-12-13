@@ -18,30 +18,42 @@ import (
 
 var ErrScriptsPending = errors.New("legacy script import is unresolved; stop the service and resume import-legacy with the original source and --include-scripts --apply")
 
-type ScriptItem struct {
+type FileItem struct {
 	files.ImportFile
-	State string `json:"state"`
+	State      string   `json:"state"`
+	SourcePath string   `json:"source_path,omitempty"`
+	RunIDs     []string `json:"run_ids,omitempty"`
 }
 
-type ScriptReport struct {
-	SourceSHA256 string       `json:"source_sha256"`
-	AlreadyRun   bool         `json:"already_run"`
-	Applied      bool         `json:"applied"`
-	Copied       int          `json:"copied"`
-	Identical    int          `json:"identical"`
-	Conflicts    int          `json:"conflicts"`
-	Pending      int          `json:"pending"`
-	Files        []ScriptItem `json:"files"`
-	Skipped      []string     `json:"skipped"`
+type FileReport struct {
+	SourceSHA256 string         `json:"source_sha256"`
+	AlreadyRun   bool           `json:"already_run"`
+	Applied      bool           `json:"applied"`
+	Copied       int            `json:"copied"`
+	Identical    int            `json:"identical"`
+	Conflicts    int            `json:"conflicts"`
+	Pending      int            `json:"pending"`
+	Files        []FileItem     `json:"files"`
+	Skipped      []string       `json:"skipped"`
+	References   []LogReference `json:"references,omitempty"`
 }
 
-type scriptDiagnostic struct {
+type ScriptReport = FileReport
+
+type filePhase struct {
+	kind, recordType string
+	pending          error
+}
+
+var scriptsPhase = filePhase{"scripts", "script", ErrScriptsPending}
+
+type fileDiagnostic struct {
 	Record files.ImportRecord `json:"record"`
 	State  string             `json:"state"`
 }
 
-// CheckScriptsReady prevents execution or file edits while copy evidence is unresolved.
-func CheckScriptsReady(ctx context.Context, target *store.Store) error {
+// CheckFilesReady prevents startup while script or log copy evidence is unresolved.
+func CheckFilesReady(ctx context.Context, target *store.Store) error {
 	var pending int
 	if err := target.DB.QueryRowContext(ctx, "SELECT count(*) FROM migration_runs WHERE phase='scripts_pending'").Scan(&pending); err != nil {
 		return err
@@ -49,27 +61,50 @@ func CheckScriptsReady(ctx context.Context, target *store.Store) error {
 	if pending != 0 {
 		return ErrScriptsPending
 	}
+	if err := target.DB.QueryRowContext(ctx, "SELECT count(*) FROM migration_runs WHERE phase='logs_pending'").Scan(&pending); err != nil {
+		return err
+	}
+	if pending != 0 {
+		return ErrLogsPending
+	}
 	return nil
 }
 
-func scriptRoots(sourceRoot, targetRoot string) (*files.Service, *files.Service, error) {
+func importPaths(sourceRoot, targetRoot string) (string, string, error) {
 	sourcePath, err := filepath.Abs(sourceRoot)
 	if err != nil {
-		return nil, nil, err
+		return "", "", err
 	}
 	targetPath, err := filepath.Abs(targetRoot)
 	if err != nil {
-		return nil, nil, err
+		return "", "", err
 	}
+	paths := [2]string{sourcePath, targetPath}
+	// Resolve parent directory aliases before checking or opening either root.
+	for i, root := range paths {
+		info, err := os.Lstat(root)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", "", errors.Join(ErrSource, err)
+		}
+		paths[i], err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return "", "", errors.Join(ErrSource, err)
+		}
+	}
+	sourcePath, targetPath = paths[0], paths[1]
 	for _, pair := range [][2]string{{sourcePath, targetPath}, {targetPath, sourcePath}} {
 		relative, err := filepath.Rel(pair[0], pair[1])
 		if err == nil && (relative == "." || filepath.IsLocal(relative)) {
-			return nil, nil, ErrSource
+			return "", "", ErrSource
 		}
 	}
-	info, err := os.Lstat(sourcePath)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, errors.Join(ErrSource, err)
+	return sourcePath, targetPath, nil
+}
+
+func scriptRoots(sourceRoot, targetRoot string) (*files.Service, *files.Service, error) {
+	sourcePath, targetPath, err := importPaths(sourceRoot, targetRoot)
+	if err != nil {
+		return nil, nil, err
 	}
 	target, err := files.Open(targetPath)
 	if err != nil {
@@ -87,7 +122,7 @@ func scriptRoots(sourceRoot, targetRoot string) (*files.Service, *files.Service,
 }
 
 func scriptPlan(ctx context.Context, source, target *files.Service) (ScriptReport, error) {
-	report := ScriptReport{Files: []ScriptItem{}, Skipped: []string{}}
+	report := ScriptReport{Files: []FileItem{}, Skipped: []string{}}
 	manifest := sha256.New()
 	fmt.Fprint(manifest, "fls-go-script-import-v1\x00")
 	if source == nil {
@@ -109,18 +144,18 @@ func scriptPlan(ctx context.Context, source, target *files.Service) (ScriptRepor
 			if err != nil {
 				return report, err
 			}
-			report.Files = append(report.Files, ScriptItem{item, state})
+			report.Files = append(report.Files, FileItem{ImportFile: item, State: state})
 		}
 		for _, name := range skipped {
 			fmt.Fprintf(manifest, "skipped:%s\x00", name)
 		}
 	}
 	report.SourceSHA256 = hex.EncodeToString(manifest.Sum(nil))
-	countScripts(&report)
+	countFiles(&report)
 	return report, nil
 }
 
-func countScripts(report *ScriptReport) {
+func countFiles(report *FileReport) {
 	report.Copied, report.Identical, report.Conflicts, report.Pending = 0, 0, 0, 0
 	for _, item := range report.Files {
 		switch item.State {
@@ -137,9 +172,13 @@ func countScripts(report *ScriptReport) {
 }
 
 func savedScriptPlan(ctx context.Context, target *store.Store, report ScriptReport) (ScriptReport, string, bool, error) {
-	var id, phase, encoded, hash string
+	return savedFilePlan(ctx, target, report, scriptsPhase)
+}
+
+func savedFilePlan(ctx context.Context, target *store.Store, report FileReport, phase filePhase) (FileReport, string, bool, error) {
+	var id, savedPhase, encoded, hash string
 	err := target.DB.QueryRowContext(ctx, `SELECT id,phase,statistics_json,source_manifest_sha256 FROM migration_runs
-WHERE phase='scripts_pending' OR (source_manifest_sha256=? AND phase='scripts_complete') ORDER BY CASE WHEN phase='scripts_pending' THEN 0 ELSE 1 END LIMIT 1`, report.SourceSHA256).Scan(&id, &phase, &encoded, &hash)
+WHERE phase=? OR (source_manifest_sha256=? AND phase=?) ORDER BY CASE WHEN phase=? THEN 0 ELSE 1 END LIMIT 1`, phase.kind+"_pending", report.SourceSHA256, phase.kind+"_complete", phase.kind+"_pending").Scan(&id, &savedPhase, &encoded, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return report, "", false, nil
 	}
@@ -147,14 +186,14 @@ WHERE phase='scripts_pending' OR (source_manifest_sha256=? AND phase='scripts_co
 		return report, "", false, err
 	}
 	if err := json.Unmarshal([]byte(encoded), &report); err != nil || report.SourceSHA256 != hash {
-		return report, "", false, errors.Join(ErrScriptsPending, err)
+		return report, "", false, errors.Join(phase.pending, err)
 	}
-	if phase == "scripts_complete" {
+	if savedPhase == phase.kind+"_complete" {
 		report.AlreadyRun = true
 		report.Applied = false
 		return report, id, true, nil
 	}
-	rows, err := target.DB.QueryContext(ctx, "SELECT source_id,diagnostic_json FROM legacy_records WHERE migration_id=? AND source_type='script'", id)
+	rows, err := target.DB.QueryContext(ctx, "SELECT source_id,diagnostic_json FROM legacy_records WHERE migration_id=? AND source_type=?", id, phase.recordType)
 	if err != nil {
 		return report, "", false, err
 	}
@@ -162,7 +201,7 @@ WHERE phase='scripts_pending' OR (source_manifest_sha256=? AND phase='scripts_co
 	states := map[string]string{}
 	for rows.Next() {
 		var name, encoded string
-		var diagnostic scriptDiagnostic
+		var diagnostic fileDiagnostic
 		if err := rows.Scan(&name, &encoded); err != nil {
 			return report, "", false, err
 		}
@@ -179,7 +218,7 @@ WHERE phase='scripts_pending' OR (source_manifest_sha256=? AND phase='scripts_co
 			report.Files[i].State = state
 		}
 	}
-	countScripts(&report)
+	countFiles(&report)
 	return report, id, false, nil
 }
 
@@ -219,17 +258,23 @@ func ApplyScripts(ctx context.Context, target *store.Store, sourceRoot, targetRo
 	if err != nil {
 		return report, err
 	}
+	return applyFilePlan(ctx, target, source, destination, report, scriptsPhase, nil)
+}
+
+// File publication is shared by script and log imports. Binding preparation does
+// file IO before the final transaction commits metadata and phase completion.
+func applyFilePlan(ctx context.Context, target *store.Store, source, destination *files.Service, report FileReport, phase filePhase, prepareBindings func(string, *FileReport) (func(*sql.Tx) error, error)) (FileReport, error) {
 	hash := report.SourceSHA256
-	report, id, complete, err := savedScriptPlan(ctx, target, report)
+	report, id, complete, err := savedFilePlan(ctx, target, report, phase)
 	if err != nil || complete {
 		return report, err
 	}
 	if report.SourceSHA256 != hash {
-		return report, ErrScriptsPending
+		return report, phase.pending
 	}
 	if id == "" {
-		id = "legacy_scripts_" + hash[:32]
-		if err := recordScriptPlan(ctx, target, id, report); err != nil {
+		id = "legacy_" + phase.kind + "_" + hash[:32]
+		if err := recordFilePlan(ctx, target, id, report, phase); err != nil {
 			return report, err
 		}
 	}
@@ -239,40 +284,40 @@ func ApplyScripts(ctx context.Context, target *store.Store, sourceRoot, targetRo
 			continue
 		}
 		var encoded string
-		if err := target.DB.QueryRowContext(ctx, "SELECT diagnostic_json FROM legacy_records WHERE migration_id=? AND source_type='script' AND source_id=?", id, item.Path).Scan(&encoded); err != nil {
+		if err := target.DB.QueryRowContext(ctx, "SELECT diagnostic_json FROM legacy_records WHERE migration_id=? AND source_type=? AND source_id=?", id, phase.recordType, item.Path).Scan(&encoded); err != nil {
 			return report, err
 		}
-		var diagnostic scriptDiagnostic
+		var diagnostic fileDiagnostic
 		if err := json.Unmarshal([]byte(encoded), &diagnostic); err != nil {
 			return report, err
 		}
 		if diagnostic.State != "new" && diagnostic.Record.ImportFile != item.ImportFile {
-			return report, ErrScriptsPending
+			return report, phase.pending
 		}
 		save := func(record files.ImportRecord, state string) error {
-			diagnostic = scriptDiagnostic{record, state}
+			diagnostic = fileDiagnostic{record, state}
 			encoded, err := json.Marshal(diagnostic)
 			if err != nil {
 				return err
 			}
-			result, err := target.DB.ExecContext(ctx, "UPDATE legacy_records SET diagnostic_json=? WHERE migration_id=? AND source_type='script' AND source_id=?", string(encoded), id, item.Path)
+			result, err := target.DB.ExecContext(ctx, "UPDATE legacy_records SET diagnostic_json=? WHERE migration_id=? AND source_type=? AND source_id=?", string(encoded), id, phase.recordType, item.Path)
 			if err == nil {
 				var changed int64
 				changed, err = result.RowsAffected()
 				if changed != 1 {
-					err = errors.Join(ErrScriptsPending, err)
+					err = errors.Join(phase.pending, err)
 				}
 			}
 			if err == nil {
 				item.State = state
-				countScripts(&report)
+				countFiles(&report)
 			}
 			return err
 		}
 		if diagnostic.State != "new" {
 			outcome, err := destination.ResolveImport(ctx, diagnostic.Record)
 			if err != nil {
-				return report, errors.Join(ErrScriptsPending, err)
+				return report, errors.Join(phase.pending, err)
 			}
 			if outcome != files.UpdateNotApplied {
 				state := outcome
@@ -302,19 +347,23 @@ func ApplyScripts(ctx context.Context, target *store.Store, sourceRoot, targetRo
 		if err := save(record, "reserved"); err != nil {
 			return report, err
 		}
-		record, err = destination.PrepareImport(ctx, source, record, func(record files.ImportRecord) error { return save(record, "copying") })
+		sourcePath := item.SourcePath
+		if sourcePath == "" {
+			sourcePath = item.Path
+		}
+		record, err = destination.PrepareImportFrom(ctx, source, sourcePath, record, func(record files.ImportRecord) error { return save(record, "copying") })
 		if err != nil {
-			return report, errors.Join(ErrScriptsPending, err)
+			return report, errors.Join(phase.pending, err)
 		}
 		if err := save(record, "prepared"); err != nil {
 			return report, err
 		}
 		outcome, err := destination.ResolveImport(ctx, record)
 		if err != nil {
-			return report, errors.Join(ErrScriptsPending, err)
+			return report, errors.Join(phase.pending, err)
 		}
 		if outcome != files.UpdateApplied && outcome != "conflict" {
-			return report, ErrScriptsPending
+			return report, phase.pending
 		}
 		state = "copied"
 		if outcome == "conflict" {
@@ -324,19 +373,39 @@ func ApplyScripts(ctx context.Context, target *store.Store, sourceRoot, targetRo
 			return report, err
 		}
 	}
+	var bind func(*sql.Tx) error
+	if prepareBindings != nil {
+		bind, err = prepareBindings(id, &report)
+		if err != nil {
+			return report, errors.Join(phase.pending, err)
+		}
+	}
+	tx, err := target.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return report, err
+	}
+	defer tx.Rollback()
+	if bind != nil {
+		if err := bind(tx); err != nil {
+			return report, errors.Join(phase.pending, err)
+		}
+	}
 	report.Applied = true
-	countScripts(&report)
+	countFiles(&report)
 	encoded, err := json.Marshal(report)
 	if err != nil {
 		return report, err
 	}
-	result, err := target.DB.ExecContext(ctx, "UPDATE migration_runs SET phase='scripts_complete',statistics_json=?,updated_at=? WHERE id=? AND phase='scripts_pending'", string(encoded), time.Now().UTC().Format(time.RFC3339Nano), id)
+	result, err := tx.ExecContext(ctx, "UPDATE migration_runs SET phase=?,statistics_json=?,updated_at=? WHERE id=? AND phase=?", phase.kind+"_complete", string(encoded), time.Now().UTC().Format(time.RFC3339Nano), id, phase.kind+"_pending")
 	if err == nil {
 		var changed int64
 		changed, err = result.RowsAffected()
 		if changed != 1 {
-			err = errors.Join(ErrScriptsPending, err)
+			err = errors.Join(phase.pending, err)
 		}
+	}
+	if err == nil {
+		err = tx.Commit()
 	}
 	if err != nil {
 		report.Applied = false
@@ -345,6 +414,10 @@ func ApplyScripts(ctx context.Context, target *store.Store, sourceRoot, targetRo
 }
 
 func recordScriptPlan(ctx context.Context, target *store.Store, id string, report ScriptReport) error {
+	return recordFilePlan(ctx, target, id, report, scriptsPhase)
+}
+
+func recordFilePlan(ctx context.Context, target *store.Store, id string, report FileReport, phase filePhase) error {
 	tx, err := target.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -357,11 +430,11 @@ func recordScriptPlan(ctx context.Context, target *store.Store, id string, repor
 	if admins != 1 {
 		return ErrAccount
 	}
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM migration_runs WHERE phase='scripts_pending'").Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM migration_runs WHERE phase=?", phase.kind+"_pending").Scan(&pending); err != nil {
 		return err
 	}
 	if pending != 0 {
-		return ErrScriptsPending
+		return phase.pending
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {
@@ -369,7 +442,7 @@ func recordScriptPlan(ctx context.Context, target *store.Store, id string, repor
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO migration_runs(id,source_manifest_sha256,target_schema,statistics_json,phase,version,created_at,updated_at)
-VALUES(?,?,(SELECT max(version) FROM schema_migrations),?,'scripts_pending',?,?,?)`, id, report.SourceSHA256, string(encoded), report.SourceSHA256, now, now); err != nil {
+VALUES(?,?,(SELECT max(version) FROM schema_migrations),?,?,?,?,?)`, id, report.SourceSHA256, string(encoded), phase.kind+"_pending", report.SourceSHA256, now, now); err != nil {
 		return err
 	}
 	for _, item := range report.Files {
@@ -380,7 +453,7 @@ VALUES(?,?,(SELECT max(version) FROM schema_migrations),?,'scripts_pending',?,?,
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO legacy_records(migration_id,source_type,source_id,source_json,diagnostic_json) VALUES(?,'script',?,?,?)", id, item.Path, string(encoded), `{"state":"new","record":{}}`); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO legacy_records(migration_id,source_type,source_id,source_json,diagnostic_json) VALUES(?,?,?,?,?)", id, phase.recordType, item.Path, string(encoded), `{"state":"new","record":{}}`); err != nil {
 			return err
 		}
 	}

@@ -2,11 +2,14 @@ package legacyimport
 
 import (
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -107,7 +110,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 			t.Fatal("wrong destination", name, string(actual), err)
 		}
 	}
-	if err := CheckScriptsReady(ctx, database); err != nil {
+	if err := CheckFilesReady(ctx, database); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", "unsafe.txt")); !errors.Is(err, os.ErrNotExist) {
@@ -147,7 +150,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	save := func(record files.ImportRecord) error {
-		encoded, err := json.Marshal(scriptDiagnostic{record, "prepared"})
+		encoded, err := json.Marshal(fileDiagnostic{record, "prepared"})
 		if err != nil {
 			return err
 		}
@@ -167,7 +170,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	if err := os.Rename(filepath.Join(targetRoot, "scripts", ".fls-write", record.Temporary), filepath.Join(targetRoot, "scripts", "recovery.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckScriptsReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
+	if err := CheckFilesReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
 		t.Fatal("pending publication did not block startup", err)
 	}
 	recovered, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
@@ -177,7 +180,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", ".fls-write", record.Temporary)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("owned stage not cleaned", err)
 	}
-	if err := CheckScriptsReady(ctx, database); err != nil {
+	if err := CheckFilesReady(ctx, database); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := destination.Inspect(ctx, "recovery.txt", ""); err != nil {
@@ -195,7 +198,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	if err == nil || failed.Applied || failed.Copied != 1 {
 		t.Fatal("failed commit misreported", failed, err)
 	}
-	if err := CheckScriptsReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
+	if err := CheckFilesReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
 		t.Fatal(err)
 	}
 	if _, err := database.DB.Exec("DROP TRIGGER fail_script_commit"); err != nil {
@@ -205,7 +208,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	if err != nil || !committed.Applied || committed.Copied != 1 {
 		t.Fatal(committed, err)
 	}
-	if err := CheckScriptsReady(ctx, database); err != nil {
+	if err := CheckFilesReady(ctx, database); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,7 +233,7 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, err := json.Marshal(scriptDiagnostic{unknownRecord, "reserved"})
+	encoded, err := json.Marshal(fileDiagnostic{unknownRecord, "reserved"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +258,300 @@ func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
 	}
 	if _, err := ApplyScripts(ctx, database, sourceRoot, targetRoot); !errors.Is(err, ErrScriptsPending) {
 		t.Fatal("changed source replaced pending intent", err)
+	}
+}
+
+func TestLogImportMappingIsolationAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	targetRoot, sourceRoot := t.TempDir(), t.TempDir()
+	database := openImportTargetAt(t, targetRoot)
+	writeLegacySource(t, sourceRoot)
+	history := []map[string]any{}
+	for _, reference := range []struct {
+		id   string
+		path any
+	}{
+		{"shared-a", "/moved/old/log/shared.log"}, {"shared-b", `C:\old\log\shared.log`},
+		{"empty", "empty.log"}, {"conflict", "log/conflict.log"}, {"same", "same.log"},
+		{"missing", "missing.log"}, {"invalid", "../log/shared.log"}, {"foreign", "foreign.log"},
+		{"malformed", map[string]string{"path": "shared.log"}}, {"linked", "linked.log"},
+		{"public", "public.log"},
+	} {
+		history = append(history, map[string]any{"id": reference.id, "source": "manual", "status": "success", "log_file": reference.path})
+	}
+	encoded, err := json.Marshal(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceRoot, "data", "task_history.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(sourceRoot, "log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	contents := map[string]string{"shared.log": "attempt 1\n\x00\xff\nattempt 2\n", "empty.log": "", "conflict.log": "source", "same.log": "identical", "foreign.log": "not ours", "public.log": "public target"}
+	for name, content := range contents {
+		if err := os.WriteFile(filepath.Join(sourceRoot, "log", name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(sourceRoot, "log", "shared.log"), filepath.Join(sourceRoot, "log", "linked.log")); err != nil && !errors.Is(err, os.ErrPermission) {
+		t.Log("symlink fixture unavailable", err)
+	}
+	input, err := readSource(sourceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignID := importedRunID("foreign")
+	if _, err := database.DB.Exec(`INSERT INTO runs(id,task_name,command,source,status,slot_released,created_at)
+VALUES(?,'Foreign','','manual','success',1,'2026-01-01T00:00:00Z')`, foreignID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("INSERT INTO legacy_run_owners VALUES(?,'other','foreign',?)", foreignID, input.hash); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewLogs(ctx, database, sourceRoot, targetRoot)
+	if err != nil || preview.Applied || preview.Pending != 5 {
+		t.Fatal("bad read-only log preview", preview, err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("preview created log directory", err)
+	}
+	var ledger int
+	if err := database.DB.QueryRow("SELECT count(*) FROM migration_runs").Scan(&ledger); err != nil || ledger != 0 {
+		t.Fatal("preview wrote ledger", ledger, err)
+	}
+	if _, err := PreviewLogs(ctx, database, sourceRoot, sourceRoot); !errors.Is(err, ErrSource) {
+		t.Fatal("overlapping roots accepted", err)
+	}
+	t.Run("parent_directory_aliases", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "parent")
+		if err := os.Symlink(filepath.Dir(sourceRoot), alias); err != nil {
+			t.Skipf("directory symlink fixture unavailable: %v", err)
+		}
+		aliasedSource := filepath.Join(alias, filepath.Base(sourceRoot))
+		for _, roots := range [][2]string{
+			{sourceRoot, aliasedSource}, {aliasedSource, sourceRoot},
+			{sourceRoot, filepath.Join(aliasedSource, "log")},
+			{filepath.Join(sourceRoot, "log"), aliasedSource},
+		} {
+			if _, _, err := importPaths(roots[0], roots[1]); !errors.Is(err, ErrSource) {
+				t.Fatalf("aliased overlapping roots accepted: %v: %v", roots, err)
+			}
+		}
+		if _, err := PreviewLogs(ctx, database, sourceRoot, aliasedSource); !errors.Is(err, ErrSource) {
+			t.Fatal("log preview accepted aliased overlapping roots", err)
+		}
+		if _, err := PreviewLogs(ctx, database, aliasedSource, targetRoot); err != nil {
+			t.Fatal("disjoint aliased root rejected", err)
+		}
+	})
+	if _, err := Apply(ctx, database, sourceRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("default JSON import copied logs", err)
+	}
+	if err := os.Mkdir(filepath.Join(targetRoot, "log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"conflict.log": "keep target", "same.log": "identical"} {
+		id := importedLogID(input.hash, name)
+		if err := os.WriteFile(filepath.Join(targetRoot, "log", id+".log"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publicPath := filepath.Join(targetRoot, "log", importedLogID(input.hash, "public.log")+".log")
+	if err := os.WriteFile(publicPath, []byte("public target"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(publicPath, 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantIdentical, wantConflicts, wantBindings := 1, 2, 4
+	if runtime.GOOS == "windows" {
+		wantIdentical, wantConflicts, wantBindings = 2, 1, 5
+	}
+	result, err := ApplyLogs(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !result.Applied || result.Copied != 2 || result.Identical != wantIdentical || result.Conflicts != wantConflicts || result.Pending != 0 {
+		t.Fatal(result, err)
+	}
+	service, err := runner.NewService(database, operations.New(database), runner.Options{RuntimeRoot: targetRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.Close(ctx) })
+	sharedID := importedLogID(input.hash, "shared.log")
+	for _, id := range []string{"shared-a", "shared-b", "empty", "same"} {
+		runID := importedRunID(id)
+		run, err := service.Get(ctx, "admin", runID)
+		if err != nil || run.LogID == nil || run.StartedAt != nil || run.LegacySourceID == nil {
+			t.Fatal("log projection fabricated a start or lost history", run, err)
+		}
+		if strings.HasPrefix(id, "shared-") && *run.LogID != sharedID {
+			t.Fatal("shared log was split", run)
+		}
+		var raw sql.NullString
+		if err := database.DB.QueryRow("SELECT log_id FROM runs WHERE id=?", runID).Scan(&raw); err != nil || raw.Valid {
+			t.Fatal("immutable snapshot was rewritten", raw, err)
+		}
+		file, err := service.OpenLog(ctx, "admin", *run.LogID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, readErr := io.ReadAll(file)
+		closeErr := file.Close()
+		name := id + ".log"
+		if strings.HasPrefix(id, "shared-") {
+			name = "shared.log"
+		}
+		if readErr != nil || closeErr != nil || string(actual) != contents[name] {
+			t.Fatal("wrong log bytes", id, readErr, closeErr)
+		}
+		if _, err := service.GetOperation(ctx, "admin", runID); !errors.Is(err, operations.ErrNotFound) {
+			t.Fatal("fabricated original operation", err)
+		}
+	}
+	if _, err := service.OpenLog(ctx, "other", sharedID); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal("log crossed principal boundary", err)
+	}
+	for _, id := range []string{"conflict", "missing", "invalid", "malformed", "linked", "public"} {
+		if id == "public" && runtime.GOOS == "windows" {
+			continue
+		}
+		run, err := service.Get(ctx, "admin", importedRunID(id))
+		if err != nil || run.LogID != nil {
+			t.Fatal("unsafe or missing log was bound", id, run, err)
+		}
+	}
+	page, err := service.List(ctx, "admin", runner.Query{}, 1, 20)
+	if err != nil || page.Total != 10 {
+		t.Fatal("history ownership changed", page, err)
+	}
+	bound := 0
+	for _, run := range page.Items {
+		if run.LogID != nil {
+			bound++
+		}
+	}
+	if bound != wantBindings {
+		t.Fatal("list missed log projection", bound)
+	}
+	dashboard, err := service.ReadDashboard(ctx, "admin")
+	if err != nil || len(dashboard.RecentRuns) != 10 {
+		t.Fatal(dashboard, err)
+	}
+	bound = 0
+	for _, run := range dashboard.RecentRuns {
+		if run.LogID != nil {
+			bound++
+		}
+	}
+	if bound != wantBindings {
+		t.Fatal("dashboard missed log projection", bound)
+	}
+	export, err := service.OpenExport(ctx, "admin", runner.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var csvData strings.Builder
+	if err := export.WriteCSV(&csvData); err != nil {
+		export.Close()
+		t.Fatal(err)
+	}
+	export.Close()
+	rows, err := csv.NewReader(strings.NewReader(csvData.String())).ReadAll()
+	if err != nil || len(rows) != 11 || len(rows[0]) != 25 || !strings.Contains(csvData.String(), sharedID) {
+		t.Fatal("CSV missed log binding", rows, err)
+	}
+	for _, statement := range []string{
+		"UPDATE legacy_run_logs SET log_id=log_id", "DELETE FROM legacy_run_logs", "UPDATE legacy_log_files SET size=size", "DELETE FROM legacy_log_files",
+		"UPDATE logs SET file_identity_json=file_identity_json WHERE source='legacy'", "DELETE FROM logs WHERE source='legacy'",
+	} {
+		if _, err := database.DB.Exec(statement); err == nil {
+			t.Fatal("mutable imported log evidence", statement)
+		}
+	}
+	conflict, err := os.ReadFile(filepath.Join(targetRoot, "log", importedLogID(input.hash, "conflict.log")+".log"))
+	if err != nil || string(conflict) != "keep target" {
+		t.Fatal("conflict overwritten", err)
+	}
+	for name, content := range contents {
+		actual, err := os.ReadFile(filepath.Join(sourceRoot, "log", name))
+		if err != nil || string(actual) != content {
+			t.Fatal("source changed", name, err)
+		}
+	}
+	replay, err := ApplyLogs(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !replay.AlreadyRun || replay.Applied {
+		t.Fatal("log replay was not idempotent", replay, err)
+	}
+
+	// Completion failure rolls back bindings, not the already published bytes.
+	missingPath := filepath.Join(sourceRoot, "log", "missing.log")
+	if err := os.WriteFile(missingPath, []byte("recovered log"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Stat(missingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec(`CREATE TRIGGER fail_log_commit BEFORE UPDATE OF phase ON migration_runs WHEN NEW.phase='logs_complete' BEGIN SELECT RAISE(ABORT,'injected log commit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := ApplyLogs(ctx, database, sourceRoot, targetRoot)
+	if err == nil || failed.Applied || failed.Copied != 1 {
+		t.Fatal("failed completion looked successful", failed, err)
+	}
+	if err := CheckFilesReady(ctx, database); !errors.Is(err, ErrLogsPending) {
+		t.Fatal("pending logs did not block startup", err)
+	}
+	run, err := service.Get(ctx, "admin", importedRunID("missing"))
+	if err != nil || run.LogID != nil {
+		t.Fatal("failed binding transaction leaked", run, err)
+	}
+	if err := os.WriteFile(missingPath, []byte("changed source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyLogs(ctx, database, sourceRoot, targetRoot); !errors.Is(err, ErrLogsPending) {
+		t.Fatal("pending source change accepted", err)
+	}
+	if err := os.WriteFile(missingPath, []byte("recovered log"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(missingPath, original.ModTime(), original.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("DROP TRIGGER fail_log_commit"); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := ApplyLogs(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !recovered.Applied || recovered.Copied != 1 {
+		t.Fatal("log publication was not recovered", recovered, err)
+	}
+	if err := CheckFilesReady(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	run, err = service.Get(ctx, "admin", importedRunID("missing"))
+	if err != nil || run.LogID == nil {
+		t.Fatal("recovered binding missing", run, err)
+	}
+
+	sharedPath := filepath.Join(targetRoot, "log", sharedID+".log")
+	if err := os.WriteFile(sharedPath, []byte(strings.Repeat("x", len(contents["shared.log"]))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.OpenLog(ctx, "admin", sharedID); !errors.Is(err, runner.ErrLog) {
+		t.Fatal("same-inode content replacement accepted", err)
+	}
+	if err := os.Rename(sharedPath, sharedPath+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharedPath, []byte(contents["shared.log"]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.OpenLog(ctx, "admin", sharedID); !errors.Is(err, runner.ErrLog) {
+		t.Fatal("same-content identity replacement accepted", err)
 	}
 }
 

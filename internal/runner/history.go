@@ -53,9 +53,10 @@ func historyFilter(principal string, query Query) (string, []any, error) {
 }
 
 const historyFrom = ` FROM runs r JOIN (
-    SELECT run_id,principal,NULL AS legacy_source_id FROM run_submissions
+    SELECT run_id,principal,NULL AS legacy_source_id,NULL AS legacy_log_id FROM run_submissions
     UNION ALL
-    SELECT run_id,principal,source_id AS legacy_source_id FROM legacy_run_owners
+    SELECT o.run_id,o.principal,o.source_id AS legacy_source_id,l.log_id AS legacy_log_id
+    FROM legacy_run_owners o LEFT JOIN legacy_run_logs l ON l.run_id=o.run_id
 ) s ON s.run_id=r.id WHERE `
 
 // RFC3339Nano has variable fractional width; text order reverses .1Z/.11Z.

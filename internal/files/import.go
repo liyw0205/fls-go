@@ -30,6 +30,65 @@ type ImportRecord struct {
 	Identity       string `json:"identity"`
 }
 
+// ImportSnapshot describes one referenced file without scanning unrelated logs.
+func (s *Service) ImportSnapshot(ctx context.Context, name string) (ImportFile, error) {
+	if !ValidPath(name) {
+		return ImportFile{}, ErrInvalid
+	}
+	end, err := s.begin(ctx)
+	if err != nil {
+		return ImportFile{}, err
+	}
+	defer end()
+	hash := sha256.New()
+	snapshot, _, err := s.readFile(ctx, name, "", MaxSnapshot, hash)
+	if err != nil {
+		return ImportFile{}, err
+	}
+	return ImportFile{name, snapshot.Version, hex.EncodeToString(hash.Sum(nil)), snapshot.Size, uint32(0600 | snapshot.mode.Perm()&0100)}, nil
+}
+
+// OpenImported verifies content and, for a published copy, its recorded identity.
+// The caller owns the returned descriptor.
+func (s *Service) OpenImported(ctx context.Context, item ImportFile, expectedIdentity string) (*os.File, error) {
+	if !validImportFile(item) || expectedIdentity != "" && !validVersion(expectedIdentity) {
+		return nil, ErrInvalid
+	}
+	end, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	file, before, err := s.open(item.Path, false)
+	if err != nil {
+		return nil, err
+	}
+	info := before[len(before)-1].info
+	hash := sha256.New()
+	snapshot, err := readHandle(ctx, file, info, item.Path, MaxSnapshot, hash)
+	if err == nil && (snapshot.Size != item.Size || hex.EncodeToString(hash.Sum(nil)) != item.ContentSHA256 || !importModeMatches(info, item.Mode)) {
+		err = ErrUpdateUnknown
+	}
+	if err == nil && expectedIdentity != "" {
+		var actual string
+		actual, err = fileIdentity(file, info)
+		if err == nil && actual != expectedIdentity {
+			err = ErrUpdateUnknown
+		}
+	}
+	if err == nil {
+		err = s.verify(before)
+	}
+	if err == nil {
+		_, err = file.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
 // ImportManifest is read-only, bounded, and never follows unsupported entries.
 func (s *Service) ImportManifest(ctx context.Context) ([]ImportFile, []string, error) {
 	end, err := s.begin(ctx)
@@ -243,6 +302,14 @@ func (s *Service) importRoots(record ImportRecord) (*os.Root, *os.Root, error) {
 }
 
 func (s *Service) PrepareImport(ctx context.Context, source *Service, record ImportRecord, save func(ImportRecord) error) (ImportRecord, error) {
+	return s.PrepareImportFrom(ctx, source, record.Path, record, save)
+}
+
+// PrepareImportFrom supports a source name distinct from the stable destination.
+func (s *Service) PrepareImportFrom(ctx context.Context, source *Service, sourcePath string, record ImportRecord, save func(ImportRecord) error) (ImportRecord, error) {
+	if source == nil || !ValidPath(sourcePath) {
+		return record, ErrInvalid
+	}
 	parent, stage, err := s.importRoots(record)
 	if err != nil {
 		return record, err
@@ -262,7 +329,7 @@ func (s *Service) PrepareImport(ctx context.Context, source *Service, record Imp
 	}
 	if err == nil {
 		hash := sha256.New()
-		_, _, err = source.readFile(ctx, record.Path, record.Version, MaxSnapshot, io.MultiWriter(file, hash))
+		_, _, err = source.readFile(ctx, sourcePath, record.Version, MaxSnapshot, io.MultiWriter(file, hash))
 		if err == nil && hex.EncodeToString(hash.Sum(nil)) != record.ContentSHA256 {
 			err = ErrStale
 		}

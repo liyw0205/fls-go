@@ -211,28 +211,35 @@ func TestDatabaseFailureDoesNotStartServiceAndReleasesLock(t *testing.T) {
 	}
 }
 
-func TestPendingLegacyScriptImportDoesNotListenAndReleasesLock(t *testing.T) {
-	dir := t.TempDir()
-	database, err := store.Open(context.Background(), dir)
-	if err != nil {
-		t.Fatal(err)
+func TestPendingLegacyFileImportDoesNotListenAndReleasesLock(t *testing.T) {
+	for _, phase := range []struct {
+		name    string
+		pending error
+	}{{"scripts", legacyimport.ErrScriptsPending}, {"logs", legacyimport.ErrLogsPending}} {
+		t.Run(phase.name, func(t *testing.T) {
+			dir := t.TempDir()
+			database, err := store.Open(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = database.DB.Exec(`INSERT INTO migration_runs(id,source_manifest_sha256,target_schema,phase,version,created_at,updated_at)
+VALUES('pending-files',?,(SELECT max(version) FROM schema_migrations),?,?,'2026-12-13T00:00:00Z','2026-12-13T00:00:00Z')`, strings.Repeat("a", 64), phase.name+"_pending", strings.Repeat("b", 64))
+			database.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ready := make(chan string, 1)
+			err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+			if !errors.Is(err, phase.pending) || len(ready) != 0 {
+				t.Fatal("pending file import exposed a service", err)
+			}
+			lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
+			if err != nil {
+				t.Fatal("pending file import leaked instance lock", err)
+			}
+			lock.Close()
+		})
 	}
-	_, err = database.DB.Exec(`INSERT INTO migration_runs(id,source_manifest_sha256,target_schema,phase,version,created_at,updated_at)
-VALUES('pending-scripts',?,20,'scripts_pending',?,'2026-12-13T00:00:00Z','2026-12-13T00:00:00Z')`, strings.Repeat("a", 64), strings.Repeat("b", 64))
-	database.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready := make(chan string, 1)
-	err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
-	if !errors.Is(err, legacyimport.ErrScriptsPending) || len(ready) != 0 {
-		t.Fatal("pending script import exposed a service", err)
-	}
-	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
-	if err != nil {
-		t.Fatal("pending script import leaked instance lock", err)
-	}
-	lock.Close()
 }
 
 func TestMissingSecretKeyDoesNotListenAndReleasesLock(t *testing.T) {

@@ -55,7 +55,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	defer database.Close()
-	if err := legacyimport.CheckScriptsReady(ctx, database); err != nil {
+	if err := legacyimport.CheckFilesReady(ctx, database); err != nil {
 		return err
 	}
 	authentication, err := auth.New(ctx, database, cfg.DataDir)

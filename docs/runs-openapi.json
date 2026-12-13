@@ -172,7 +172,7 @@
           "end_at": {"type": ["string", "null"], "format": "date-time"},
           "duration_seconds": {"type": ["number", "null"], "minimum": 0},
           "return_code": {"type": ["integer", "null"], "description": "Actual process exit code; null when unknown, never fabricated as zero."},
-          "log_id": {"type": ["string", "null"]},
+          "log_id": {"type": ["string", "null"], "pattern": "^log_[a-f0-9]{32}$", "description": "Native log binding or the immutable schema21 legacy log projection. Explicit --include-logs imports only referenced regular files; shared legacy logs retain their complete bytes. Missing, unsafe, conflicting or unmapped logs remain null. Imported log downloads verify identity, SHA256 and length, including when start_at is null. The stored legacy runs.log_id snapshot remains null; no original Operation is fabricated."},
           "message": {"type": "string"},
           "stop_requested": {"type": "boolean", "description": "Intent, not proof of release or successful termination."},
           "stop_reason": {"enum": ["", "stop_requested", "service_shutdown", "task_timeout"], "description": "First durable stop cause; retained across shutdown/restart. Empty on migrated records where the cause was not recorded. Not proof of a successful signal or resource release."},
@@ -182,7 +182,7 @@
         },
         "allOf": [{"if": {"required": ["legacy_source_id"]}, "then": {"properties": {
           "status": {"enum": ["success", "failed", "timeout", "stopped", "start_failed", "unknown"]},
-          "slot_released": {"const": true}, "log_id": {"const": null},
+          "slot_released": {"const": true},
           "stop_requested": {"const": false}, "stop_reason": {"const": ""},
           "timeout_seconds": {"const": null}, "delay_seconds": {"const": null}, "retry_interval_seconds": {"const": null},
           "retry_of": {"const": null}, "retry_run_id": {"const": null},

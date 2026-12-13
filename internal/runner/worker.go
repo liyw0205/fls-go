@@ -31,7 +31,7 @@ func (s *Service) execute(active *activeRun) {
 		s.failBeforeStart(active, nil, "log_create_failed")
 		return
 	}
-	identity, err := logIdentity(file)
+	identity, err := LogIdentity(file)
 	if err != nil {
 		s.failBeforeStart(active, file, "log_identity_failed")
 		return

@@ -6,7 +6,7 @@ import { ApiError, newRequestRef } from '../api'
 import type { Operation, Task } from '../models'
 import { saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
-import { reconcileReference, startTaskRun, stopRun, taskRunTarget, type Run, type RunResolution } from '../runs'
+import { hasRunLog, reconcileReference, startTaskRun, stopRun, taskRunTarget, type Run, type RunResolution } from '../runs'
 
 const props = defineProps<{
   task: Task
@@ -205,7 +205,7 @@ onBeforeUnmount(() => { mounted = false })
       <span v-else-if="run.return_code !== null" class="run-code body-6 mono">退出码 {{ run.return_code }}</span>
       <span v-else class="run-code body-6">退出码未知</span>
       <span class="run-id body-6 mono">{{ run.id }}</span>
-      <a v-if="run.log_id && run.start_at !== null" class="run-link body-6" :href="`/api/v1/logs/${run.log_id}/download`">日志<ExternalLink :size="14" aria-hidden="true" /></a>
+      <a v-if="hasRunLog(run)" class="run-link body-6" :href="`/api/v1/logs/${run.log_id}/download`">日志<ExternalLink :size="14" aria-hidden="true" /></a>
       <RouterLink v-if="operationLink" class="run-link body-6" :to="operationLink">原操作<ExternalLink :size="14" aria-hidden="true" /></RouterLink>
     </div>
     <p v-if="actionError" class="run-error body-6" role="alert">{{ actionError }}</p>

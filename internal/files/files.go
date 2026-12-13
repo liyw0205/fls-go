@@ -72,6 +72,7 @@ type Snapshot struct {
 type Service struct {
 	mu               sync.RWMutex
 	runtime, scripts *os.Root
+	directory        string
 	closed           bool
 	reads            chan struct{}
 	updateMu         sync.Mutex
@@ -80,21 +81,29 @@ type Service struct {
 
 // Open pins an existing scripts directory; it does not create or modify it.
 func Open(runtimeRoot string) (*Service, error) {
+	return OpenDirectory(runtimeRoot, "scripts")
+}
+
+// OpenDirectory pins the scripts or log directory without creating it.
+func OpenDirectory(runtimeRoot, directory string) (*Service, error) {
+	if directory != "scripts" && directory != "log" {
+		return nil, ErrInvalid
+	}
 	runtime, err := os.OpenRoot(runtimeRoot)
 	if err != nil {
 		return nil, err
 	}
-	before, err := runtime.Lstat("scripts")
+	before, err := runtime.Lstat(directory)
 	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 		runtime.Close()
 		return nil, errors.Join(ErrUnsafe, err)
 	}
-	scripts, err := runtime.OpenRoot("scripts")
+	scripts, err := runtime.OpenRoot(directory)
 	if err != nil {
 		runtime.Close()
 		return nil, err
 	}
-	s := &Service{runtime: runtime, scripts: scripts, reads: make(chan struct{}, MaxReads), updates: make(map[string]bool)}
+	s := &Service{runtime: runtime, scripts: scripts, directory: directory, reads: make(chan struct{}, MaxReads), updates: make(map[string]bool)}
 	actual, err := scripts.Stat(".")
 	if err != nil || !os.SameFile(before, actual) {
 		s.Close()
@@ -179,7 +188,7 @@ func validVersion(value string) bool {
 }
 
 func (s *Service) anchor() error {
-	current, err := s.runtime.Lstat("scripts")
+	current, err := s.runtime.Lstat(s.directory)
 	if err != nil {
 		return errors.Join(ErrStale, err)
 	}

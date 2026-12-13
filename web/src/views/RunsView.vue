@@ -5,7 +5,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
-import type { RunPage, RunSource, RunStatus } from '../runs'
+import { hasRunLog, type RunPage, type RunSource, type RunStatus } from '../runs'
 import { useSessionStore } from '../session'
 
 const route = useRoute()
@@ -212,7 +212,7 @@ defineExpose({ refresh })
               <p v-if="run.message" class="run-message body-6">{{ run.message }}</p>
             </div>
             <div class="run-actions">
-              <a v-if="run.start_at && run.log_id" class="log-link button-sm" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载运行日志"><Download :size="18" aria-hidden="true" />下载日志</a>
+              <a v-if="hasRunLog(run)" class="log-link button-sm" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载运行日志"><Download :size="18" aria-hidden="true" />下载日志</a>
             </div>
           </li>
         </ul>

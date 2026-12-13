@@ -120,7 +120,7 @@ func retainedRunFixture(t *testing.T, s *Service, taskService *tasks.Service, ro
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity, err := logIdentity(file)
+	identity, err := LogIdentity(file)
 	if err != nil {
 		t.Fatal(err)
 	}

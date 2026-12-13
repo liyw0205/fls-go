@@ -10,7 +10,8 @@ import (
 
 func privateDirectory(info os.FileInfo) bool { return info.Mode().Perm()&0077 == 0 }
 
-func logIdentity(file *os.File) (string, error) {
+// LogIdentity describes a private single-link log, shared by execution and import.
+func LogIdentity(file *os.File) (string, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return "", err

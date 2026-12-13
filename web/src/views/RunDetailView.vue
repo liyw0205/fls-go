@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ApiError } from '../api'
 import { getRunOriginalOperation } from '../run-details'
-import { getRun, type Run, type RunSource, type RunStatus } from '../runs'
+import { getRun, hasRunLog, type Run, type RunSource, type RunStatus } from '../runs'
 import { safeReturnPath } from '../router'
 import { useSessionStore } from '../session'
 
@@ -239,7 +239,7 @@ defineExpose({ refresh: loadTarget })
           刷新
         </button>
         <a
-          v-if="run && run.start_at !== null && run.log_id !== null"
+          v-if="run && hasRunLog(run)"
           class="quiet-action"
           :href="`/api/v1/logs/${run.log_id}/download`"
         >

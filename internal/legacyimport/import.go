@@ -51,6 +51,7 @@ type Report struct {
 	Skipped              map[string]int `json:"skipped"`
 	Warnings             []string       `json:"warnings"`
 	Scripts              *ScriptReport  `json:"scripts,omitempty"`
+	Logs                 *FileReport    `json:"logs,omitempty"`
 }
 
 type source struct {
@@ -105,6 +106,7 @@ type runHistory struct {
 	startAt, endAt                      *string
 	duration                            *float64
 	returnCode                          *int64
+	logFile                             any
 }
 
 // Preview parses only the data files this importer understands and reports
@@ -664,7 +666,7 @@ func readSource(sourceRoot string) (source, error) {
 		return source{}, errors.Join(ErrSource, err)
 	}
 	input := source{globalEnv: map[string]string{}, skipped: map[string]int{}, warnings: []string{
-		"Run history is imported as a snapshot; legacy log files, diagnostics, and unrelated application settings are not migrated. Script files require --include-scripts.",
+		"Run history is imported as a snapshot. Script files require --include-scripts; referenced run logs require --include-logs. Diagnostics and unrelated application settings are not migrated.",
 	}}
 	filesToRead := []string{"collections.json", "tasks.json", "task_history.json", "global_env.json", "proxies.json", "config.json"}
 	var historyData []byte
@@ -934,6 +936,7 @@ func parseRunHistory(data []byte, timezone *time.Location, skipped map[string]in
 			sourceID: cleanText(row["id"]), taskID: cleanText(row["task_id"]),
 			taskName: cleanText(row["task_name"]), command: cleanText(row["command"]),
 			message: cleanText(row["message"]),
+			logFile: row["log_file"],
 		}
 		if !validText(item.sourceID, 200, false) || !validText(item.taskID, 200, true) ||
 			!validText(item.taskName, 200, true) || !validText(item.command, 65536, true) || !validText(item.message, 12000, true) {
