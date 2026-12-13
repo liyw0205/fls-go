@@ -1,0 +1,160 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
+import { RouterLink } from 'vue-router'
+import { ApiError, newRequestRef } from '../api'
+import { createBotBinding, deleteBotBinding, listBots, recoverBot, testTelegram, validBotIdentity, writeTelegram, type BotBinding, type BotInput, type BotState } from '../bots'
+import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
+import { useSessionStore } from '../session'
+import type { Job, Operation } from '../models'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import OperationPanel from '../components/OperationPanel.vue'
+
+const props = defineProps<{ onboarding?: boolean; disabled?: boolean }>()
+const emit = defineEmits<{ busyChange: [busy: boolean] }>()
+const session = useSessionStore()
+const bots = ref<BotState[]>([]), pending = ref<StoredReference | null>(null)
+const current = computed(() => bots.value.find(b => b.kind === 'telegram'))
+const loading = ref(false), writing = ref(false), error = ref(''), storageError = ref(''), dirty = ref(false)
+const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', users: '', chats: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
+const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
+const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
+const blocked = computed(() => props.disabled || !session.authenticated || loading.value || writing.value || !current.value || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
+const runtime: Record<string, string> = { disabled: '停用', stopped: '未运行', connecting: '连接中', running: '运行中', reconnecting: '重连中', failed: '失败', unavailable: '待开发' }
+const jobLabels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '身份已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
+const codes: Record<string, string> = { bot_unauthorized: '凭证无效', bot_forbidden: '接入被拒绝', bot_consumer_conflict: '存在其他轮询消费者', bot_connection_unavailable: '连接不可用', bot_rate_limited: '服务限流', bot_command_pending: '命令持久化失败', bot_changed: '配置已变化', bot_stopped: '接入已停止', invalid_configuration: '配置无效' }
+let generation = 0, disposed = false, controller: AbortController | null = null
+const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
+const same = (s: NonNullable<ReturnType<typeof scope>>, epoch: number) => !disposed && generation === epoch && session.instanceId === s.instance && session.session === s.session
+const message = (cause: unknown) => cause instanceof Error ? cause.message : '机器人操作未确认，请查询原请求。'
+watch(() => loading.value || writing.value, busy => emit('busyChange', busy), { immediate: true, flush: 'sync' })
+function sync() {
+  const s = scope()
+  if (!s) { pending.value = null; return }
+  try {
+    const refs = listReferences(s.instance, s.session.subject).filter(r => r.target?.startsWith('bots.'))
+    pending.value = refs.filter(r => uncertain.has(r.status ?? 'unknown')).at(-1) ?? refs.find(r => r.request_id === pending.value?.request_id) ?? refs.at(-1) ?? null
+    storageError.value = ''
+  } catch (cause) { storageError.value = message(cause) }
+}
+function fill() {
+  if (!current.value) return
+  Object.assign(form, { enabled: current.value.enabled, api_base: current.value.api_base, users: current.value.allowed_users.join('\n'), chats: current.value.allowed_chats.join('\n'), mode: 'keep', token: '' })
+  user.value = current.value.allowed_users[0] ?? ''; chat.value = current.value.allowed_chats[0] ?? ''; dirty.value = false
+}
+async function load(reset = false, preserveError = false) {
+  if (writing.value) return
+  controller?.abort(); const epoch = ++generation, s = scope()
+  if (!s || !session.authenticated) return
+  controller = new AbortController(); loading.value = true; if (!preserveError) error.value = ''
+  try { const result = await listBots(controller.signal); if (!same(s, epoch)) return; bots.value = result; if (reset || !dirty.value) fill() }
+  catch (cause) { if (same(s, epoch)) error.value = message(cause) }
+  finally { if (same(s, epoch)) loading.value = false }
+}
+async function recover() {
+  sync(); const reference = pending.value, s = scope()
+  if (!reference || !s || !session.authenticated || loading.value || writing.value || storageError.value) return
+  controller?.abort(); const epoch = ++generation; controller = new AbortController(); loading.value = true; error.value = ''
+  try {
+    const result = await recoverBot(reference, controller.signal)
+    if (!same(s, epoch)) return
+    updateReference(s.instance, s.session.subject, reference.request_id, { status: result.operation.state, operation_id: result.operation.id })
+    pending.value = { ...reference, status: result.operation.state, operation_id: result.operation.id }; testJob.value = result.job
+    if (result.operation.kind === 'bots.binding.create' && !bindingCode.value) error.value = '原绑定请求已恢复，绑定码未保留。'
+  } catch (cause) { if (same(s, epoch)) error.value = message(cause) }
+  finally { if (same(s, epoch)) { loading.value = false; await load(false, true) } }
+}
+async function execute(target: string, send: (reference: StoredReference, signal: AbortSignal) => Promise<{ operation: Operation; job?: Job; code?: string }>) {
+  sync(); const s = scope()
+  if (!s || blocked.value) return
+  const reference: StoredReference = { ...newRequestRef(), target, status: 'unknown' }
+  try { saveReference(s.instance, s.session.subject, reference) } catch (cause) { storageError.value = message(cause); return }
+  pending.value = reference; controller?.abort(); const epoch = ++generation; controller = new AbortController(); writing.value = true; error.value = ''; bindingCode.value = ''; expiry.value = ''
+  try {
+    const request = send(reference, controller.signal); form.token = ''
+    const result = await request
+    if (!same(s, epoch)) return
+    updateReference(s.instance, s.session.subject, reference.request_id, { status: result.operation.state, operation_id: result.operation.id })
+    pending.value = { ...reference, status: result.operation.state, operation_id: result.operation.id }; testJob.value = result.job ?? null
+    bindingCode.value = result.code ?? ''; if (bindingCode.value && typeof result.operation.result === 'object' && result.operation.result !== null && 'expires_at' in result.operation.result) expiry.value = String(result.operation.result.expires_at)
+    if (target === 'bots.telegram.configure') dirty.value = false
+  } catch (cause) {
+    if (!same(s, epoch)) return
+    error.value = message(cause)
+    if (cause instanceof ApiError && !['unknown', 'busy', 'unauthenticated'].includes(cause.kind)) {
+      try { updateReference(s.instance, s.session.subject, reference.request_id, { status: 'rejected' }); pending.value = { ...reference, status: 'rejected' } }
+      catch (storageCause) { storageError.value = message(storageCause) }
+    }
+  } finally { if (same(s, epoch)) { form.token = ''; writing.value = false; await load(false, true) } }
+}
+function parseIDs(value: string, users: boolean) {
+  const result = value.trim() ? value.trim().split(/[\s,]+/) : []
+  if (result.length > 100 || !result.every(id => validBotIdentity(id, users)) || new Set(result).size !== result.length) throw new ApiError('invalid_request')
+  return result
+}
+async function save() {
+  if (!current.value || blocked.value) return
+  try {
+    const input: BotInput = { revision: current.value.revision, enabled: form.enabled, api_base: form.api_base, allowed_users: parseIDs(form.users, true), allowed_chats: parseIDs(form.chats, false), bot_token: { mode: form.mode, ...(form.mode === 'replace' ? { value: form.token } : {}) } }
+    await execute('bots.telegram.configure', async (reference, signal) => ({ operation: await writeTelegram(input, reference, signal) }))
+  } catch (cause) { error.value = message(cause) }
+}
+async function test() { if (current.value && !dirty.value) await execute('bots.telegram.test', (reference, signal) => testTelegram(current.value!.revision, reference, signal)) }
+async function bind() { if (current.value && !dirty.value) await execute('bots.telegram.binding_create', (reference, signal) => createBotBinding(current.value!.revision, user.value, chat.value, reference, signal)) }
+async function revoke() {
+  const binding = deleting.value; deleting.value = null
+  if (current.value && binding) await execute(`bots.telegram.binding_delete.${binding.id}`, async (reference, signal) => ({ operation: await deleteBotBinding(current.value!.revision, binding.id, reference, signal) }))
+}
+async function copy() { try { await navigator.clipboard.writeText(`/bind ${bindingCode.value}`) } catch { error.value = '无法写入剪贴板。' } }
+watch(() => [session.instanceId, session.session] as const, () => {
+  controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null
+  sync(); void (async () => { await load(true); if (pending.value) await recover() })()
+}, { immediate: true })
+onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form.token = ''; bindingCode.value = '' })
+</script>
+
+<template>
+  <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
+    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="bots-title" class="heading-6">机器人</component><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div>
+    <ul class="platforms"><li v-for="bot in bots" :key="bot.kind"><Bot aria-hidden="true" /><span>{{ bot.kind === 'telegram' ? 'Telegram' : bot.kind === 'qq' ? 'QQ 官方 Bot' : 'OneBot v11' }}</span><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
+    <p v-if="loading" class="body-6" role="status">正在读取机器人</p>
+    <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
+    <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">重读原请求记录</button>
+    <div v-if="pending" class="original body-6"><p>{{ uncertain.has(pending.status ?? 'unknown') ? '原机器人操作待核对，请勿重复提交' : '原机器人操作已认领' }}</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />核对原请求</button><RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查询原请求</RouterLink><details><summary>原操作回执</summary><OperationPanel :request-id="pending.request_id" :record-reference="false" @reference-change="recover" /></details></div>
+    <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
+      <fieldset :disabled="blocked">
+        <h2 class="title-3">Telegram</h2><p class="body-6">{{ runtime[current.runtime_state] }} · 修订 {{ current.revision }}<span v-if="current.code"> · {{ codes[current.code] ?? '接入异常' }}</span></p>
+        <label class="checkbox-field body-6"><input id="bot-enabled" v-model="form.enabled" type="checkbox" /><span>启用</span></label>
+        <div class="fields"><div class="field"><label for="bot-token-mode">Bot Token{{ current.token_set ? '（已设置）' : '（未设置）' }}</label><select id="bot-token-mode" v-model="form.mode" @change="form.token = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select><input v-if="form.mode === 'replace'" id="bot-token" v-model="form.token" aria-label="Bot Token" type="password" required autocomplete="off" spellcheck="false" /></div><div class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div></div>
+        <div class="fields"><div class="field"><label for="bot-users">允许的用户 ID</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">允许的聊天 ID</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
+        <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
+      </fieldset>
+    </form>
+    <section v-if="current" class="bindings" aria-labelledby="bot-bindings-title"><h2 id="bot-bindings-title" class="heading-6">身份绑定</h2>
+      <form @submit.prevent="bind"><fieldset :disabled="blocked || dirty || !current.enabled"><div class="fields"><div class="field"><label for="bot-bind-user">用户 ID</label><select id="bot-bind-user" v-model="user" required><option v-for="id in current.allowed_users" :key="id" :value="id">{{ id }}</option></select></div><div class="field"><label for="bot-bind-chat">聊天 ID</label><select id="bot-bind-chat" v-model="chat" required><option v-for="id in current.allowed_chats" :key="id" :value="id">{{ id }}</option></select></div></div><button type="submit" class="button-sm"><KeyRound aria-hidden="true" />生成绑定码</button></fieldset></form>
+      <div v-if="bindingCode" class="binding-code body-6"><code>/bind {{ bindingCode }}</code><button type="button" class="icon-button" title="复制绑定命令" aria-label="复制绑定命令" @click="copy"><Copy aria-hidden="true" /></button><p>有效期至 {{ expiry }}</p></div>
+      <ul class="binding-list"><li v-for="binding in current.bindings" :key="binding.id"><span class="body-6">{{ binding.user_id }} · {{ binding.chat_id }}</span><button type="button" class="icon-button" :title="`撤销绑定 ${binding.user_id}`" :aria-label="`撤销绑定 ${binding.user_id}`" :disabled="blocked || dirty" @click="deleting = binding"><Trash2 aria-hidden="true" /></button></li></ul><p v-if="!current.bindings.length" class="body-6">暂无身份绑定</p>
+    </section>
+    <section v-if="testJob" class="test-result body-6" aria-labelledby="bot-test-title"><h2 id="bot-test-title" class="heading-6">身份检测</h2><p>{{ jobLabels[testJob.status] ?? testJob.status }}<span v-if="testJob.code"> · {{ codes[testJob.code] ?? '检测异常' }}</span></p><p class="mono">{{ testJob.id }}</p><button type="button" class="icon-button" title="刷新检测" aria-label="刷新检测" :disabled="loading || writing" @click="recover"><RefreshCw aria-hidden="true" /></button></section>
+    <ConfirmDialog v-if="deleting && current" title="撤销机器人身份" :target="`${deleting.user_id} · ${deleting.chat_id}`" :version="String(current.revision)" confirm-label="确认撤销" :disabled="blocked" @cancel="deleting = null" @confirm="revoke" />
+  </section>
+</template>
+
+<style scoped>
+.bots-page, fieldset { min-width: 0; }
+fieldset { border: 0; padding: 0; margin: 0; }
+.platforms, .binding-list { list-style: none; margin: 0 0 24px; padding: 0; }
+.platforms li, .binding-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #dfe2e7; }
+.platforms li > span:first-of-type, .binding-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.platforms svg { width: 20px; height: 20px; flex-shrink: 0; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.checkbox-field { margin-bottom: 16px; }
+.bindings, .test-result { margin-top: 24px; padding-top: 24px; border-top: 1px solid #dfe2e7; }
+.binding-code, .original, .test-result { overflow-wrap: anywhere; }
+.binding-code { margin-top: 16px; }
+.original { padding: 16px 0; }
+.original > a { margin-left: 12px; }
+.original details { margin-top: 12px; }
+@media (max-width: 760px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+</style>

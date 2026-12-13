@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Bell, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, Bell, Bot, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, RefreshCw, Server, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -69,6 +69,7 @@ async function logout() {
         <RouterLink to="/scripts"><FileCode :size="20" aria-hidden="true" /><span>脚本文件</span></RouterLink>
         <RouterLink to="/proxies"><Network :size="20" aria-hidden="true" /><span>代理</span></RouterLink>
         <RouterLink to="/notifications"><Bell :size="20" aria-hidden="true" /><span>通知</span></RouterLink>
+        <RouterLink to="/bots"><Bot :size="20" aria-hidden="true" /><span>机器人</span></RouterLink>
         <RouterLink to="/collections" :class="{ 'router-link-active': route.name === 'collection' }" :aria-current="route.name === 'collection' ? 'page' : undefined"><Folder :size="20" aria-hidden="true" /><span>合集</span></RouterLink>
         <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>
         <RouterLink to="/videos"><Film :size="20" aria-hidden="true" /><span>视频源</span></RouterLink>

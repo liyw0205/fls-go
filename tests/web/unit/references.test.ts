@@ -17,6 +17,8 @@ it('persists only permitted identifiers and separates instances and subjects', (
   expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('private')
   saveReference(instance, subject, { ...ref, request_id: 'e'.repeat(32), target: 'proxies.update' })
   expect(listReferences(instance, subject).at(-1)?.target).toBe('proxies.update')
+  saveReference(instance, subject, { ...ref, request_id: 'f'.repeat(32), target: `bots.telegram.binding_delete.binding_${'a'.repeat(32)}` })
+  expect(listReferences(instance, subject).at(-1)?.target).toContain('bots.telegram.binding_delete.')
 })
 
 it('preserves request identity while attaching the original receipt', () => {

@@ -7,6 +7,7 @@ import { safeReturnPath } from '../router'
 import OperationPanel from '../components/OperationPanel.vue'
 
 const NotificationsView = defineAsyncComponent(() => import('./NotificationsView.vue'))
+const BotsView = defineAsyncComponent(() => import('./BotsView.vue'))
 const router = useRouter()
 const route = useRoute()
 const onboarding = useOnboardingStore()
@@ -14,6 +15,7 @@ const destination = computed(() => safeReturnPath(route.query.return))
 
 const heading = ref<HTMLElement | null>(null)
 const notificationBusy = ref(false)
+const botBusy = ref(false)
 
 const stepMeta: Record<OnboardingStepName, { label: string; icon: typeof Bell; detail: string }> = {
   notification: {
@@ -24,7 +26,7 @@ const stepMeta: Record<OnboardingStepName, { label: string; icon: typeof Bell; d
   bots: {
     label: '机器人接入',
     icon: Bot,
-    detail: '当前版本还没有机器人接入的配置入口。跳过不等于已经连接或验证过任何机器人。',
+    detail: '跳过不会启用机器人。',
   },
 }
 
@@ -47,8 +49,9 @@ const meta = computed(() => stepMeta[current.value])
 const isLastStep = computed(() => current.value === 'bots')
 const actionLabel = computed(() => isLastStep.value ? '跳过并完成' : '跳过并继续')
 const loading = computed(() => onboarding.phase === 'loading' || onboarding.phase === 'idle')
-const canSkip = computed(() => onboarding.phase === 'ready' && onboarding.nextStep !== null && !onboarding.busy && !notificationBusy.value && !onboarding.uncertain)
+const canSkip = computed(() => onboarding.phase === 'ready' && onboarding.nextStep !== null && !onboarding.busy && !notificationBusy.value && !botBusy.value && !onboarding.uncertain)
 const notificationAvailable = computed(() => current.value === 'notification' && onboarding.state?.notification.configuration_available === true)
+const botAvailable = computed(() => current.value === 'bots')
 const showRecovery = computed(() => onboarding.phase === 'error' || onboarding.phase === 'blocked')
 const missingApi = computed(() => onboarding.phase === 'error' && onboarding.error.includes('没有首次配置接口'))
 
@@ -73,7 +76,7 @@ async function configureNotification(configuration: NotificationConfiguration): 
   const next = await onboarding.configureNotification(configuration)
   if (next) { await nextTick(); heading.value?.focus() }
 }
-onBeforeRouteLeave(() => !onboarding.busy && !notificationBusy.value)
+onBeforeRouteLeave(() => !onboarding.busy && !notificationBusy.value && !botBusy.value)
 
 watch(() => onboarding.complete, (done) => {
   if (done) void router.replace(destination.value)
@@ -91,7 +94,7 @@ onMounted(() => {
       <span>FLS Go</span>
     </div>
 
-    <section class="onboarding-surface" :class="{ 'onboarding-surface--notification': notificationAvailable }" :aria-busy="loading || onboarding.busy">
+    <section class="onboarding-surface" :class="{ 'onboarding-surface--notification': notificationAvailable || botAvailable }" :aria-busy="loading || onboarding.busy">
       <p class="onboarding-kicker">首次配置</p>
       <h1 ref="heading" class="onboarding-title" tabindex="-1">{{ meta.label }}</h1>
 
@@ -141,6 +144,10 @@ onMounted(() => {
 
         <fieldset v-if="notificationAvailable" class="notification-flow" :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)">
           <NotificationsView onboarding :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)" @configure="configureNotification" @busy-change="notificationBusy = $event" />
+        </fieldset>
+
+        <fieldset v-if="botAvailable" class="notification-flow" :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)">
+          <BotsView onboarding :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)" @busy-change="botBusy = $event" />
         </fieldset>
 
         <div class="onboarding-actions">

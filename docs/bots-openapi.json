@@ -1,0 +1,99 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Bot API",
+    "version": "1.0.0",
+    "description": "schema26 provides Telegram long polling, administrator-created identity binding, explicit getMe jobs and read-only /help, /status and /tasks commands. Ordinary notification channels and authentication Telegram are separate configurations. QQ official Bot, OneBot v11 and Bot onboarding confirmation are not implemented by this contract."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/bots": {
+      "get": {
+        "operationId": "listBots",
+        "description": "No query parameters. Returns Telegram, QQ official Bot and OneBot v11 in that order. Unavailable adapters contain no configuration. configured describes required fields, not a successful test or completed onboarding. Never returns token, polling cursor, binding code or raw messages.",
+        "responses": {"200": {"$ref": "#/components/responses/BotList"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/bots/{kind}": {
+      "parameters": [{"$ref": "#/components/parameters/Kind"}],
+      "put": {
+        "operationId": "configureBot",
+        "description": "Telegram only; other adapters return 404 bot_unavailable. No query parameters. Every field is required and non-null. keep/clear reject a token value; replace requires one. Enable requires a token and both nonempty identity lists. Configuration, revision and original receipt commit atomically. Changing the token revokes bindings and resets the cursor; any configuration change expires outstanding challenges and cancels the old runtime. Replay returns the original snapshot, not current configuration. Cookie writes require exact same Origin and CSRF.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/Origin"}, {"$ref": "#/components/parameters/CSRF"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TelegramInput"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Receipt"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/bots/{kind}/test": {
+      "parameters": [{"$ref": "#/components/parameters/Kind"}],
+      "post": {
+        "operationId": "testBotIdentity",
+        "description": "Telegram only. No query parameters. Creates one bots.telegram.test Job against the supplied configuration revision. A saved token is required; a disabled bot can be explicitly tested without enabling polling. getMe must return the token's actual bot identity. Testing does not bind a user, send a chat message or complete onboarding. Configuration is checked again before execution. Read the original operation and matching Job through the existing operations/by-request and jobs APIs; unknown is not automatically resent.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/Origin"}, {"$ref": "#/components/parameters/CSRF"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionInput"}}}},
+        "responses": {"202": {"$ref": "#/components/responses/Submission"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/bots/{kind}/bindings": {
+      "parameters": [{"$ref": "#/components/parameters/Kind"}],
+      "post": {
+        "operationId": "createBotBindingChallenge",
+        "description": "Telegram only, enabled and both identities allowed. No query parameters. Issues a five-minute, one-use challenge for exactly this user/chat and the authenticated panel principal. At most 8 active challenges and 100 bindings. The chat must send /bind CODE before it may query tasks. Only a hash is stored. code is present only on the first committed response, never on replay or operation lookup; losing it requires a separate explicit challenge, not automatic resend. The immutable receipt contains only challenge identity and expiry.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/Origin"}, {"$ref": "#/components/parameters/CSRF"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BindingInput"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Challenge"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    },
+    "/bots/{kind}/bindings/{id}": {
+      "parameters": [{"$ref": "#/components/parameters/Kind"}, {"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/BindingID"}}],
+      "delete": {
+        "operationId": "revokeBotBinding",
+        "description": "Telegram only. No query parameters. Revokes a binding owned by the authenticated principal against the supplied bot revision and cancels in-flight replies. Does not erase the original command/Job receipts. Unknown writes recover only through their original request identity.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/Origin"}, {"$ref": "#/components/parameters/CSRF"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevisionInput"}}}},
+        "responses": {"200": {"$ref": "#/components/responses/Receipt"}, "default": {"$ref": "#/components/responses/Error"}}
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "parameters": {
+      "Kind": {"name": "kind", "in": "path", "required": true, "schema": {"enum": ["telegram", "qq", "onebot-v11"]}},
+      "RequestID": {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "Origin": {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "format": "uri"}},
+      "CSRF": {"name": "X-CSRF-Token", "in": "header", "required": false, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+    },
+    "headers": {"NoStore": {"schema": {"const": "no-store"}}},
+    "schemas": {
+      "RequestID": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+      "JobID": {"type": "string", "pattern": "^job_[0-9a-f]{32}$"},
+      "BindingID": {"type": "string", "pattern": "^binding_[0-9a-f]{32}$"},
+      "Version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "UserID": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Decimal positive signed-int64 value; no zero, leading zero, whitespace or coercion."},
+      "ChatID": {"type": "string", "pattern": "^-?[1-9][0-9]{0,18}$", "description": "Decimal nonzero signed-int64 value; groups may be negative."},
+      "Empty": {"type": "object", "additionalProperties": false},
+      "RevisionInput": {"type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "format": "int64", "minimum": 1}}},
+      "TokenPatch": {"oneOf": [{"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"enum": ["keep", "clear"]}}}, {"type": "object", "additionalProperties": false, "required": ["mode", "value"], "properties": {"mode": {"const": "replace"}, "value": {"type": "string", "writeOnly": true, "pattern": "^[0-9]{1,20}:[A-Za-z0-9_-]{20,128}$"}}}]},
+      "TelegramInput": {"type": "object", "additionalProperties": false, "required": ["revision", "enabled", "api_base", "allowed_users", "allowed_chats", "bot_token"], "properties": {"revision": {"type": "integer", "format": "int64", "minimum": 1}, "enabled": {"type": "boolean"}, "api_base": {"type": "string", "maxLength": 2048, "description": "Empty selects https://api.telegram.org. HTTPS authority only, optional root slash; HTTP requires a literal loopback IP. No credentials, query or fragment."}, "allowed_users": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/components/schemas/UserID"}}, "allowed_chats": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/components/schemas/ChatID"}}, "bot_token": {"$ref": "#/components/schemas/TokenPatch"}}},
+      "BindingInput": {"type": "object", "additionalProperties": false, "required": ["revision", "user_id", "chat_id"], "properties": {"revision": {"type": "integer", "format": "int64", "minimum": 1}, "user_id": {"$ref": "#/components/schemas/UserID"}, "chat_id": {"$ref": "#/components/schemas/ChatID"}}},
+      "Binding": {"type": "object", "additionalProperties": false, "required": ["id", "user_id", "chat_id", "created_at"], "properties": {"id": {"$ref": "#/components/schemas/BindingID"}, "user_id": {"$ref": "#/components/schemas/UserID"}, "chat_id": {"$ref": "#/components/schemas/ChatID"}, "created_at": {"type": "string", "format": "date-time"}}},
+      "BotState": {"type": "object", "additionalProperties": false, "required": ["kind", "available", "configured", "enabled", "revision", "token_set", "api_base", "allowed_users", "allowed_chats", "bindings", "runtime_state", "code"], "properties": {"kind": {"enum": ["telegram", "qq", "onebot-v11"]}, "available": {"type": "boolean"}, "configured": {"type": "boolean"}, "enabled": {"type": "boolean"}, "revision": {"type": "integer", "format": "int64", "minimum": 0}, "token_set": {"type": "boolean"}, "api_base": {"type": "string", "maxLength": 2048}, "allowed_users": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/components/schemas/UserID"}}, "allowed_chats": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"$ref": "#/components/schemas/ChatID"}}, "bindings": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/Binding"}}, "runtime_state": {"enum": ["disabled", "stopped", "connecting", "running", "reconnecting", "failed", "unavailable"]}, "code": {"type": "string", "pattern": "^(?:[a-z][a-z0-9_]{0,63})?$"}}},
+      "TestResult": {"type": "object", "additionalProperties": false, "required": ["kind", "revision", "self_id", "tested"], "properties": {"kind": {"const": "telegram"}, "revision": {"type": "integer", "format": "int64", "minimum": 1}, "self_id": {"$ref": "#/components/schemas/UserID"}, "tested": {"const": true}}},
+      "Job": {"type": "object", "additionalProperties": false, "required": ["id", "kind", "operation_id", "status", "resource_type", "resource_id", "progress", "result", "code", "message", "cancel_requested", "version", "created_at", "updated_at"], "properties": {"id": {"$ref": "#/components/schemas/JobID"}, "kind": {"const": "bots.telegram.test"}, "operation_id": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}, "status": {"enum": ["queued", "running", "succeeded", "failed", "cancelled", "partial", "unknown"]}, "resource_type": {"const": "bot_test"}, "resource_id": {"const": "telegram"}, "progress": {"oneOf": [{"$ref": "#/components/schemas/Empty"}, {"type": "null"}]}, "result": {"oneOf": [{"$ref": "#/components/schemas/TestResult"}, {"$ref": "#/components/schemas/Empty"}, {"type": "null"}]}, "code": {"type": "string"}, "message": {"type": "string"}, "cancel_requested": {"type": "boolean"}, "version": {"$ref": "#/components/schemas/Version"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}}},
+      "ChallengeResult": {"type": "object", "additionalProperties": false, "required": ["challenge_id", "user_id", "chat_id", "expires_at"], "properties": {"challenge_id": {"$ref": "#/components/schemas/BindingID"}, "user_id": {"$ref": "#/components/schemas/UserID"}, "chat_id": {"$ref": "#/components/schemas/ChatID"}, "expires_at": {"type": "string", "format": "date-time"}}},
+      "OperationEvent": {"type": "object", "additionalProperties": false, "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}},
+      "Operation": {"type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "kind": {"enum": ["bots.configure", "bots.binding.create", "bots.binding.delete", "bots.telegram.test"]}, "resource_type": {"enum": ["bot", "bot_binding", "bot_test"]}, "resource_id": {"type": "string"}, "intent_hash": {"$ref": "#/components/schemas/Version"}, "state": {"enum": ["prepared", "accepted", "running", "succeeded", "failed", "cancelled", "partial", "unknown", "rejected"]}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"oneOf": [{"$ref": "#/components/schemas/Empty"}, {"type": "object", "additionalProperties": false, "required": ["bot"], "properties": {"bot": {"$ref": "#/components/schemas/BotState"}}}, {"$ref": "#/components/schemas/ChallengeResult"}, {"type": "object", "additionalProperties": false, "required": ["deleted"], "properties": {"deleted": {"const": true}}}, {"type": "object", "additionalProperties": false, "required": ["job_id"], "properties": {"job_id": {"$ref": "#/components/schemas/JobID"}, "status": {"type": "string"}, "result": {"oneOf": [{"$ref": "#/components/schemas/Empty"}, {"$ref": "#/components/schemas/TestResult"}]}}}]}, "version": {"$ref": "#/components/schemas/Version"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "maxItems": 128, "items": {"$ref": "#/components/schemas/OperationEvent"}}}},
+      "ReceiptEnvelope": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"$ref": "#/components/schemas/Operation"}}},
+      "Error": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}
+    },
+    "responses": {
+      "BotList": {"description": "Non-secret states. Runtime diagnostic is current process state, not an immutable configuration receipt.", "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"$ref": "#/components/schemas/BotState"}}}}}}},
+      "Receipt": {"description": "Original receipt; configuration/deletion result does not contain a secret.", "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReceiptEnvelope"}}}},
+      "Submission": {"description": "Original operation and corresponding Job. Fresh submission is accepted/queued; explicit replay may return a later state. Check operation ID, request ID, Job ID and immutable terminal result, not current bot configuration.", "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"type": "object", "additionalProperties": false, "required": ["operation", "job"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "job": {"$ref": "#/components/schemas/Job"}}}}}}}},
+      "Challenge": {"description": "One-time code only on the original committed response; omitted on replay. Never persist the code in browser storage.", "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "code": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}}}}}}},
+      "Error": {"description": "Status and code are authoritative: invalid_request=400; unauthenticated=401; csrf_failed=403; bot_unavailable/not_found=404; stale_version/bot_disabled/bot_identity_not_allowed=409; capacity/jobs_unavailable may be 503. Missing, unknown or unrelated receipts never justify automatic replacement writes.", "headers": {"Cache-Control": {"$ref": "#/components/headers/NoStore"}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    }
+  }
+}

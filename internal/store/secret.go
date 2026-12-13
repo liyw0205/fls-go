@@ -24,7 +24,7 @@ var ErrSecret = errors.New("secret is malformed, cannot be authenticated, or has
 
 func secretAAD(resource, id, field string) ([]byte, error) {
 	switch resource {
-	case "environment", "task_env", "proxies", "proxy_checks", "notification_channels", "notification_events", "notification_deliveries", "auth_totp", "auth_enrollments", "auth_notification_codes", "operation_confirmations":
+	case "environment", "task_env", "proxies", "proxy_checks", "notification_channels", "notification_events", "notification_deliveries", "auth_totp", "auth_enrollments", "auth_notification_codes", "operation_confirmations", "bots":
 	default:
 		return nil, ErrSecret
 	}
@@ -105,6 +105,17 @@ func loadSecrets(ctx context.Context, runtimeRoot string, db *sql.DB) (cipher.AE
 				return nil, err
 			}
 			encrypted += drafts
+		}
+		var hasBots int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='bots'").Scan(&hasBots); err != nil {
+			return nil, err
+		}
+		if hasBots != 0 {
+			var tokens int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM bots WHERE token_cipher IS NOT NULL").Scan(&tokens); err != nil {
+				return nil, err
+			}
+			encrypted += tokens
 		}
 		var hasEvents int
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='notification_events'").Scan(&hasEvents); err != nil {

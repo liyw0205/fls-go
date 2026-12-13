@@ -55,6 +55,10 @@ it('configures and tests inside the guarded onboarding route, confirms only a su
       throw new Error(`unexpected write ${url}`)
     }
     if (url === '/api/v1/onboarding') return ok(current)
+    if (url === '/api/v1/bots') {
+      const base = { configured: false, enabled: false, token_set: false, allowed_users: [], allowed_chats: [], bindings: [], code: '' }
+      return ok([{ ...base, kind: 'telegram', available: true, revision: 1, api_base: 'https://api.telegram.org', runtime_state: 'disabled' }, ...['qq', 'onebot-v11'].map(kind => ({ ...base, kind, available: false, revision: 0, api_base: '', runtime_state: 'unavailable' }))])
+    }
     if (url === '/api/v1/notifications/schema') return ok(schema)
     if (url === '/api/v1/notifications/defaults') return ok({ ids: [], revision: 1 })
     if (url.startsWith('/api/v1/notifications?')) return ok({ items: created ? [channel] : [], total: created ? 1 : 0, page: 1, page_size: 20 })

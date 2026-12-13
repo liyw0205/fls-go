@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/bots"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
@@ -35,6 +36,7 @@ type Services struct {
 	Onboarding *onboarding.Service
 	Proxies    *proxies.Service
 	Notify     *notify.Service
+	Bots       *bots.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

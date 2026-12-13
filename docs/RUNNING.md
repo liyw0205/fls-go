@@ -29,9 +29,9 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 浏览器访问 `http://127.0.0.1:15700/`，首次进入初始化页，初始化后需登录；已启用第二因素时转入验证码页，不把挑战当成会话。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
 
-Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本和代理入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
+Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`、`/notifications`、`/bots`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本、代理、通知与机器人入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
-首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步；Bot 尚未接通配置或控制，不会伪称已配置。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram 管理，但配置/测试不自动确认步骤，仍须显式跳过；QQ/OneBot 不提供假配置。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 视频源页当前只有 MissAV 官网入口和面板本地收藏。官网账号登录与收藏同步没有可验证的接口，因此不向用户收集官网凭证，也不显示官网登录状态。收藏按认证主体隔离，仅保存标题和规范化页面链接；服务端不请求这些链接，不抓取目录或封面，也不提供播放代理。浏览器使用页面链接新标签打开官网。
 
@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；Bot 仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；Telegram Bot 基础接入见下一节，其他 Bot 能力仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -182,13 +182,33 @@ schema24 保留旧任务事件的 ID、密文和 Job 关联，允许系统事件
 
 HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒且只创建一次告警；计数/锁定与事件同事务提交，成功登录或锁定到期清除。来源键仅保存摘要，IP/UA 仅在加密正文；不信任转发头。来源状态最多256条，先清除到期锁，再淘汰最早的未锁定记录；不淘汰活动锁，全部锁定时拒绝新增来源记录。输入不合法、版本变化、MFA 配置/发送错误和尝试限流不算密码失败；MFA 验证码仍属于认证链路。锁定返回429 `login_locked` 与实际剩余秒数 `Retry-After`，页面显示等待时间；容量不足或事务失败不提交部分计数/事件。独立程序已验证 schema23 到24升级、真实页面/阈值投递、锁定跨重启、unknown 不自动重发和原正文显式重试；真实浏览器及平台验收仍待完成。
 
+## Telegram Bot 基础接入
+
+在 `/bots` 或首次配置的 Bot 步骤中设置 Telegram Token、允许的用户 ID 和聊天 ID，再保存。Token 只输入一次，后续明确选择保留、替换或清除；不回显、不进入浏览器存储。API 地址默认为 `https://api.telegram.org`；HTTP 只允许数字 loopback 地址用于本地协议验证，其他地址要求 HTTPS。Token 更换撤销旧绑定、重置游标；同一个 Token 不可同时用于其他长轮询消费者。
+
+“检测身份”提交真实 `getMe` Job；接受作业不等于检测成功，刷新原请求查看结果。启用后长轮询接收消息，用户和聊天必须同时位于白名单，且通过管理员发起的绑定才能查询。选择用户/聊天并生成绑定码，在对应聊天发送 `/bind CODE`；验证码仅显示一次、有效5分钟，原请求重放不回显，丢失后需显式生成新的绑定。撤销只删除身份授权，不改写原命令回执。
+
+已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；Bot 通知目标、QQ 官方 Bot、OneBot v11 与向导成功确认仍未实现。
+
+| 方法/路径 | 输入/行为 |
+| --- | --- |
+| GET `/api/v1/bots` | 返回三个类型的真实能力、配置、修订、绑定及脱敏运行诊断；QQ/OneBot 为 unavailable |
+| PUT `/api/v1/bots/telegram` | `revision/enabled/api_base/allowed_users/allowed_chats/bot_token`；Token 为 `{mode:"keep"}`、`{mode:"clear"}` 或 `{mode:"replace",value:"..."}`，成功返回原回执 |
+| POST `/api/v1/bots/telegram/test` | `revision`；返回202及关联 Operation/Job，真实成功结果包含 Bot 自身 ID |
+| POST `/api/v1/bots/telegram/bindings` | `revision/user_id/chat_id`；仅启用且双方允许时生成绑定码，成功回执不保存明文码 |
+| DELETE `/api/v1/bots/telegram/bindings/{id}` | `revision`；撤销原绑定并返回原回执 |
+
+白名单各最多100项、身份绑定最多100个、有效绑定挑战最多8个；ID 使用十进制字符串，不经浮点转换。所有 API 要求认证；写入沿用原请求/幂等键及 Cookie 的 Origin/CSRF 校验。响应丢失后只核对原请求，不根据当前 Bot 状态猜测原结果或自动重新配置。浏览器严格校验公开回执/Job，不缓存 Token、绑定码或消息文本；跨页面恢复保持未知操作锁定。完整字段和状态见 [Bot OpenAPI 3.1](bots-openapi.json)。
+
+隔离旧 schema25 到26升级、原配置响应恢复、真实身份/绑定/任务查询、强制重启 unknown/不重发和内嵌资产逐字节联验通过；360/1280像素真实 Termux Chromium 的配置、丢失响应跨刷新恢复、向导边界及绑定/撤销通过。Termux 浏览器不等于 Linux 原生验收，QQ/OneBot 和平台发布门禁仍未完成，不据此打 tag。
+
 ## 认证基础 API
 
 首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。
 
 ### 首次配置步骤
 
-新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤仍仅支持跳过，未接通配置与控制。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
+新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤支持上述 Telegram 基础管理，但步骤确认仍仅支持跳过，不会因配置或测试成功变为 configured。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
@@ -251,7 +271,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 | POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
 | POST `/api/v1/settings/auth/notification/disable` | `current_password/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
 
-配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务/系统投递、表单选择及通知向导实现见上文，普通入口不能修改、删除、测试认证绑定渠道或向其投递系统事件；Bot 配置与控制仍待开发。
+配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务/系统投递、表单选择及通知向导实现见上文，普通入口不能修改、删除、测试认证绑定渠道或向其投递系统事件；Telegram Bot 使用独立配置入口，不能替代本认证 API。
 
 `api_base` 可省略，默认 `https://api.telegram.org`；自托管 API 只允许无用户信息/查询/片段/路径的 HTTPS 原点，或用于本机测试的字面量 loopback HTTP。发送不使用环境代理、不跟随重定向、不自动重试，最长3秒、响应最多16KiB。202 的 `challenge.delivery_status` 为 `sent/failed/unknown`，只有明确协议确认才为 sent；失败/未知不能验证登录，分别返回502 `notification_failed`、503 `notification_unknown`。响应丢失或强制重启不会自动再发。
 
