@@ -53,6 +53,6 @@ Web `/collections` 和 `/collections/:id` 提供分页搜索、备注编辑、�
 
 所有测试输入位于仓库根目录 `tests/`，不放进生产源码。Go 包内测试使用 `scripts/go-tests.mjs` 的 overlay 保留包路径和私有成员访问；完整本地检查运行 `sh scripts/check-local.sh`，不要直接运行会遗漏这些测试的 `go test ./...`。
 
-旧版 FLS 核心数据第一阶段通过 `fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR` 显示预览，只有追加 `--apply` 才写入。当前仅导入合集、任务及全局环境变量；旧 `scripts/` 下的任务配置路径和 `task` 脚本路径会映射到新运行根的 `scripts/`。冲突不会覆盖，代理及自定义通知引用的任务会跳过，目标管理员须已初始化。运行历史、代理/通知实体、脚本文件和应用设置尚未迁移；详见[重构路线图](REFACTOR-ROADMAP.md)。
+旧版 FLS 数据通过 `fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR` 预览，只有追加 `--apply` 才写入。当前支持导入合集、任务、全局环境变量、代理、通知渠道及默认通知策略，并保留可映射的任务代理/自定义通知引用；秘密由目标实例密钥加密。冲突不覆盖，导入单事务提交并按源摘要幂等，目标管理员须已初始化。旧 `scripts/` 下的任务配置路径和 `task` 脚本路径会映射到新运行根的 `scripts/`，但不会复制脚本文件。运行历史、脚本文件、诊断和其他应用设置尚未迁移；导入代理/通知数据也不代表代理执行、通知投递或其管理界面已交付。详见[重构路线图](REFACTOR-ROADMAP.md)。
 
 该工程不自动读取旧实例的数据，不安装或替换用户脚本的解释器。
