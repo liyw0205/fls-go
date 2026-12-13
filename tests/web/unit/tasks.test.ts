@@ -19,6 +19,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('accepts multiline command and remark but enforces UTF-8 byte limits and NUL only', () => {
   expect(isTask(taskFixture())).toBe(true)
+  expect(isTask(taskFixture({ id: 'a'.repeat(32) }))).toBe(true)
+  expect(isTask(taskFixture({ id: 'A'.repeat(32) }))).toBe(false)
   expect(isTask(taskFixture({ remark: 'x'.repeat(2000) }))).toBe(true)
   expect(isTask(taskFixture({ remark: '汉'.repeat(667) }))).toBe(false) // 2001 bytes
   expect(isTask(taskFixture({ name: '汉'.repeat(67) }))).toBe(false) // 201 bytes

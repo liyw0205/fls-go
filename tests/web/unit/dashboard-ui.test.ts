@@ -82,7 +82,7 @@ function dashboard(overrides: Partial<Dashboard> = {}): Dashboard {
         return_code: null,
         slot_released: true,
       }),
-      runFixture({ id: runningRunId, status: 'running', slot_released: false }),
+      runFixture({ id: runningRunId, task_id: 'a'.repeat(32), status: 'running', slot_released: false }),
       runFixture({ id: successRunId, status: 'success', slot_released: true, start_at: timestamp }),
     ],
     scheduler: scheduler(),
@@ -175,6 +175,7 @@ it('renders real counts, all Run states, null-safe evidence, and bounded diagnos
   expect(text).toContain('面板时间偏移 +28800 秒')
   expect(text).not.toContain('UTC+08:00')
   expect(view.root.querySelector(`a[href="/runs/${runningRunId}"]`)).not.toBeNull()
+  expect(view.root.querySelector(`a[href="/tasks/${'a'.repeat(32)}/edit"]`)).not.toBeNull()
   expect(view.root.querySelectorAll('.dispatch-list > li')).toHaveLength(10)
   expect(text).toContain('实际采样数为 11')
   expect(text).toContain('显示 10 / 11 条触发诊断')

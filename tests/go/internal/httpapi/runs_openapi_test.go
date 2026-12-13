@@ -20,7 +20,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	if err = json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" {
 		t.Fatal("invalid execution contract", err)
 	}
-	if document["info"].(map[string]any)["version"] != "1.8.0" {
+	if document["info"].(map[string]any)["version"] != "1.9.0" {
 		t.Fatal("execution contract version drift")
 	}
 	var walk func(any)
@@ -119,7 +119,11 @@ func TestRunOpenAPIContract(t *testing.T) {
 		}
 		schema := schemas[name].(map[string]any)
 		properties := schema["properties"].(map[string]any)
-		if len(fields) != len(properties) || len(fields) != len(schema["required"].([]any)) {
+		optional := 0
+		if name == "Run" {
+			optional = 1
+		}
+		if len(fields)+optional != len(properties) || len(fields) != len(schema["required"].([]any)) {
 			t.Fatal("execution schema fields drift", name)
 		}
 		for field := range fields {
@@ -134,6 +138,15 @@ func TestRunOpenAPIContract(t *testing.T) {
 		t.Fatal("historical run result must preserve pre-timeout/pre-delay/pre-retry/pre-Cron shapes")
 	}
 	runProperties := schemas["Run"].(map[string]any)["properties"].(map[string]any)
+	legacy := runProperties["legacy_source_id"].(map[string]any)
+	if legacy["type"] != "string" || legacy["minLength"] != float64(1) || legacy["maxLength"] != float64(200) {
+		t.Fatal("legacy source identity contract drift")
+	}
+	legacyID := "original-history-id"
+	imported, err := json.Marshal(runner.Run{LegacySourceID: &legacyID})
+	if err != nil || !strings.Contains(string(imported), `"legacy_source_id":"original-history-id"`) {
+		t.Fatal("legacy identity was not serialized", err)
+	}
 	if !strings.Contains(string(data), `"tasks.cron"`) || !strings.Contains(string(data), `"cron"`) || runProperties["scheduled_at"] == nil || runProperties["scheduled_virtual_at"] == nil {
 		t.Fatal("Cron Run identity and timing are not documented")
 	}
@@ -202,7 +215,7 @@ func TestRunOpenAPIContract(t *testing.T) {
 	_, token, _ := apiLoginTest(t, handler, "bearer")
 	response := authRequest(t, handler, "GET", "http://example.test/api/v1/runs/export", "", map[string]string{"Authorization": "Bearer " + token})
 	rows, err := csv.NewReader(strings.NewReader(response.Body.String())).ReadAll()
-	if err != nil || response.Code != 200 || len(rows) != 1 || len(rows[0]) != len(columns) || len(columns) != len(runProperties) {
+	if err != nil || response.Code != 200 || len(rows) != 1 || len(rows[0]) != len(columns) || len(columns) != len(schemas["Run"].(map[string]any)["required"].([]any)) {
 		t.Fatal("CSV header/schema drift", response.Code, rows, err)
 	}
 	for i, field := range rows[0] {

@@ -24,6 +24,8 @@ it('matches collection character limits while task search still uses UTF-8 byte 
 it('strictly validates collection records and actual page counts', () => {
   const page = { items: [collection], page: 1, page_size: 20, total: 1 }
   expect(isCollection(collection)).toBe(true)
+  expect(isCollection({ ...collection, id: 'a'.repeat(32) })).toBe(true)
+  expect(isCollection({ ...collection, id: 'A'.repeat(32) })).toBe(false)
   expect(isCollection({ ...collection, task_count: -1 })).toBe(false)
   expect(isCollection({ ...collection, id: 'bad' })).toBe(false)
   expect(isCollection({ ...collection, secret: 'x' })).toBe(false)
@@ -70,13 +72,13 @@ it('rejects mismatched preview effects and malformed write acknowledgements as u
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({})))
   await expect(writeCollection(change, preview.confirmation_token, reference)).rejects.toMatchObject({ kind: 'unknown', reference })
 })
-it('sends and verifies the task collection filter without accepting unrelated tasks', async () => {
-  const task = taskFixture({ collection_id: collection.id })
+it.each([collection.id, 'a'.repeat(32)])('sends and verifies the task collection %s filter without accepting unrelated tasks', async collectionId => {
+  const task = taskFixture({ collection_id: collectionId })
   const fetcher = vi.fn().mockResolvedValue(ok({ items: [task], page: 1, page_size: 20, total: 1 }))
   vi.stubGlobal('fetch', fetcher)
-  const query = { q: '', enabled: '' as const, page: 1, pageSize: 20, collectionId: collection.id }
+  const query = { q: '', enabled: '' as const, page: 1, pageSize: 20, collectionId }
   await listTasks(query)
-  expect(fetcher.mock.calls[0]![0]).toContain(`collection_id=${collection.id}`)
+  expect(fetcher.mock.calls[0]![0]).toContain(`collection_id=${collectionId}`)
   fetcher.mockResolvedValue(ok({ items: [taskFixture()], page: 1, page_size: 20, total: 1 }))
   await expect(listTasks(query)).rejects.toMatchObject({ kind: 'read_error' })
   await expect(listTasks({ ...query, collectionId: '../bad' })).rejects.toMatchObject({ kind: 'invalid_request' })
@@ -84,6 +86,8 @@ it('sends and verifies the task collection filter without accepting unrelated ta
 it('preserves safe collection navigation and rejects duplicate or foreign query options', () => {
   expect(safeReturnPath(`/collections/${collection.id}?tab=add&page=2&q=x`)).toBe(`/collections/${collection.id}?tab=add&page=2&q=x`)
   expect(safeReturnPath(`/tasks?collection_id=${collection.id}`)).toBe(`/tasks?collection_id=${collection.id}`)
+  expect(safeReturnPath(`/collections/${'a'.repeat(32)}?tab=add`)).toBe(`/collections/${'a'.repeat(32)}?tab=add`)
+  expect(safeReturnPath(`/tasks?collection_id=${'a'.repeat(32)}`)).toBe(`/tasks?collection_id=${'a'.repeat(32)}`)
   expect(safeReturnPath('/collections?q=a&q=b')).toBe('/collections')
   expect(safeReturnPath('/collections?tab=add')).toBe('/collections')
   expect(safeReturnPath('/collections?return=https://other.invalid')).toBe('/collections')

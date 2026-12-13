@@ -30,6 +30,8 @@ it('limits the action set and requires unique, bounded task snapshots', () => {
   expect(isTaskBulkAction('delete')).toBe(true)
   expect(isTaskBulkAction('run')).toBe(false)
   expect(validTaskBulkTargets([task])).toBe(true)
+  expect(validTaskBulkTargets([taskFixture({ id: 'a'.repeat(32) })])).toBe(true)
+  expect(validTaskBulkTargets([taskFixture({ id: 'A'.repeat(32) })])).toBe(false)
   expect(validTaskBulkTargets([])).toBe(false)
   expect(validTaskBulkTargets(Array.from({ length: 101 }, (_, index) => taskFixture({ id: `task_${String(index).padStart(32, '0')}` })))).toBe(false)
   expect(validTaskBulkTargets([task, task])).toBe(false)

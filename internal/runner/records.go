@@ -15,12 +15,12 @@ import (
 	"fls-go/internal/operations"
 )
 
-const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,r.log_id,r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at`
+const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,r.log_id,r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at,s.legacy_source_id`
 
 var runIDPattern = regexp.MustCompile(`^run_[a-f0-9]{32}$`)
 
 func (s *Service) loadRun(ctx context.Context, tx *sql.Tx, principal, id string) (Run, error) {
-	return scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+" FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE s.principal=? AND r.id=?", principal, id))
+	return scanRun(tx.QueryRowContext(ctx, "SELECT "+runColumns+historyFrom+"s.principal=? AND r.id=?", principal, id))
 }
 
 func scanRun(row interface{ Scan(...any) error }) (Run, error) {
@@ -29,7 +29,8 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	var duration sql.NullFloat64
 	var code, timeout, delay, interval sql.NullInt64
 	var created string
-	err := row.Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &scheduled, &virtual, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created)
+	var legacy sql.NullString
+	err := row.Scan(&run.ID, &task, &run.TaskName, &run.Command, &run.Source, &run.Status, &run.RetryAttempt, &run.MaxRetries, &timeout, &delay, &interval, &retryOf, &retryRun, &scheduled, &virtual, &start, &end, &duration, &code, &log, &run.Message, &run.StopRequested, &run.StopReason, &run.SlotReleased, &created, &legacy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, operations.ErrNotFound
 	}
@@ -38,6 +39,9 @@ func scanRun(row interface{ Scan(...any) error }) (Run, error) {
 	}
 	if task.Valid {
 		run.TaskID = &task.String
+	}
+	if legacy.Valid {
+		run.LegacySourceID = &legacy.String
 	}
 	if log.Valid {
 		run.LogID = &log.String

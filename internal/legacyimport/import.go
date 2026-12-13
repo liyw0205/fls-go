@@ -43,6 +43,7 @@ type Report struct {
 	Applied              bool           `json:"applied"`
 	Collections          int            `json:"collections"`
 	Tasks                int            `json:"tasks"`
+	RunHistory           int            `json:"run_history"`
 	Proxies              int            `json:"proxies"`
 	NotificationChannels int            `json:"notification_channels"`
 	NotificationDefaults int            `json:"notification_defaults"`
@@ -55,6 +56,7 @@ type source struct {
 	hash           string
 	collections    []collection
 	tasks          []task
+	runHistory     []runHistory
 	proxies        []proxy
 	notifications  []notificationChannel
 	notifyDefaults []string
@@ -93,6 +95,15 @@ type task struct {
 	delayMode                                   string
 	delaySeconds, retryAttempts, retryInterval  int
 	env                                         map[string]string
+}
+
+type runHistory struct {
+	sourceID, taskID, taskName, command string
+	source, status, message             string
+	retryAttempt, maxRetries            int
+	startAt, endAt                      *string
+	duration                            *float64
+	returnCode                          *int64
 }
 
 // Preview parses only the data files this importer understands and reports
@@ -159,6 +170,11 @@ func Apply(ctx context.Context, target *store.Store, sourceRoot string) (Report,
 			return Report{}, fmt.Errorf("import task %q: %w", item.id, err)
 		}
 	}
+	for _, item := range plan.runHistory {
+		if err := insertRunHistory(ctx, tx, input.hash, item); err != nil {
+			return Report{}, fmt.Errorf("import run history %q: %w", item.sourceID, err)
+		}
+	}
 	for _, key := range plan.globalEnvKeys {
 		value := input.globalEnv[key]
 		ciphertext, err := target.SealSecret("environment", "global", key, []byte(value))
@@ -195,6 +211,7 @@ func assess(ctx context.Context, target *store.Store, input source) (Report, err
 type importPlan struct {
 	collections    []collection
 	tasks          []task
+	runHistory     []runHistory
 	proxies        []proxy
 	notifications  []notificationChannel
 	notifyDefaults []string
@@ -220,6 +237,7 @@ func previousImport(ctx context.Context, db queryer, hash string) (Report, bool,
 	var stats struct {
 		Collections          int            `json:"collections"`
 		Tasks                int            `json:"tasks"`
+		RunHistory           int            `json:"run_history"`
 		Proxies              int            `json:"proxies"`
 		NotificationChannels int            `json:"notification_channels"`
 		NotificationDefaults int            `json:"notification_defaults"`
@@ -233,7 +251,7 @@ func previousImport(ctx context.Context, db queryer, hash string) (Report, bool,
 	if err := json.Unmarshal([]byte(warningsJSON), &warnings); err != nil {
 		return Report{}, false, err
 	}
-	return Report{SourceSHA256: hash, AlreadyRun: true, Collections: stats.Collections, Tasks: stats.Tasks,
+	return Report{SourceSHA256: hash, AlreadyRun: true, Collections: stats.Collections, Tasks: stats.Tasks, RunHistory: stats.RunHistory,
 		Proxies: stats.Proxies, NotificationChannels: stats.NotificationChannels, NotificationDefaults: stats.NotificationDefaults,
 		GlobalEnv: stats.GlobalEnv, Skipped: stats.Skipped, Warnings: warnings}, true, nil
 }
@@ -264,6 +282,23 @@ func buildPlan(ctx context.Context, db queryer, input source) (importPlan, error
 	if err != nil {
 		return importPlan{}, err
 	}
+	taskIDs := make(map[string]bool, len(input.tasks))
+	for _, item := range plan.tasks {
+		taskIDs[item.id] = true
+	}
+	for _, item := range input.tasks {
+		var exists int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE id=? AND name=? AND command=?", item.id, item.name, item.command).Scan(&exists); err != nil {
+			return importPlan{}, err
+		}
+		if exists != 0 {
+			taskIDs[item.id] = true
+		}
+	}
+	plan.runHistory, err = planRunHistory(ctx, db, input.runHistory, taskIDs, plan.skipped)
+	if err != nil {
+		return importPlan{}, err
+	}
 	keys := make([]string, 0, len(input.globalEnv))
 	for key := range input.globalEnv {
 		keys = append(keys, key)
@@ -284,7 +319,7 @@ func buildPlan(ctx context.Context, db queryer, input source) (importPlan, error
 }
 
 func reportFor(input source, plan importPlan) Report {
-	return Report{SourceSHA256: input.hash, Collections: len(plan.collections), Tasks: len(plan.tasks),
+	return Report{SourceSHA256: input.hash, Collections: len(plan.collections), Tasks: len(plan.tasks), RunHistory: len(plan.runHistory),
 		Proxies: len(plan.proxies), NotificationChannels: len(plan.notifications), NotificationDefaults: len(plan.notifyDefaults),
 		GlobalEnv: len(plan.globalEnvKeys), Skipped: plan.skipped, Warnings: append([]string(nil), input.warnings...)}
 }
@@ -429,6 +464,75 @@ func planTasks(ctx context.Context, db queryer, items []task, collectionIDs, pro
 	return accepted, nil
 }
 
+func planRunHistory(ctx context.Context, db queryer, items []runHistory, taskIDs map[string]bool, skipped map[string]int) ([]runHistory, error) {
+	accepted := make([]runHistory, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if seen[item.sourceID] {
+			skipped["duplicate_run_history_id"]++
+			continue
+		}
+		seen[item.sourceID] = true
+		if item.taskID != "" && !taskIDs[item.taskID] {
+			item.taskID = ""
+			skipped["unmapped_run_history_task"]++
+		}
+		var exists int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE id=?", importedRunID(item.sourceID)).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists != 0 {
+			skipped["run_history_id_conflict"]++
+			continue
+		}
+		accepted = append(accepted, item)
+	}
+	return accepted, nil
+}
+
+func importedRunID(sourceID string) string {
+	idHash := sha256.Sum256([]byte(sourceID))
+	return "run_" + hex.EncodeToString(idHash[:16])
+}
+
+func insertRunHistory(ctx context.Context, tx *sql.Tx, sourceHash string, item runHistory) error {
+	createdAt := time.Now().UTC().Format(time.RFC3339Nano)
+	if item.startAt != nil {
+		createdAt = *item.startAt
+	} else {
+		item.message = appendMessage(item.message, "旧记录缺少有效开始时间，导入时间仅用于排序。")
+	}
+	var taskID any
+	if item.taskID != "" {
+		taskID = item.taskID
+	}
+	id := importedRunID(item.sourceID)
+	_, err := tx.ExecContext(ctx, `INSERT INTO runs(id,task_id,task_name,command,source,status,retry_attempt,max_retries,start_at,end_at,duration_seconds,return_code,log_id,message,stop_requested,slot_released,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,0,1,?)`,
+		id, taskID, item.taskName, item.command, item.source, item.status,
+		item.retryAttempt, item.maxRetries, item.startAt, item.endAt, item.duration, item.returnCode, item.message, createdAt)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO legacy_run_owners(run_id,principal,source_id,source_manifest_sha256) VALUES(?,'admin',?,?)", id, item.sourceID, sourceHash)
+	return err
+}
+
+func appendMessage(current, addition string) string {
+	if current != "" {
+		current += "；"
+	}
+	message := current + addition
+	if len(message) <= 12000 {
+		return message
+	}
+	limit := 12000
+	for limit > 0 && !utf8.ValidString(message[:limit]) {
+		limit--
+	}
+	return message[:limit]
+}
+
 func insertTask(ctx context.Context, tx *sql.Tx, target *store.Store, item task) error {
 	notifyIDs := item.notifyIDs
 	if item.notifyMode != "custom" {
@@ -511,7 +615,7 @@ func recordImport(ctx context.Context, tx *sql.Tx, input source, report Report) 
 	}
 	id := fmt.Sprintf("legacy_%d_%s", current, input.hash[:32])
 	stats, err := json.Marshal(map[string]any{
-		"collections": report.Collections, "tasks": report.Tasks, "proxies": report.Proxies,
+		"collections": report.Collections, "tasks": report.Tasks, "run_history": report.RunHistory, "proxies": report.Proxies,
 		"notification_channels": report.NotificationChannels, "notification_defaults": report.NotificationDefaults,
 		"global_env": report.GlobalEnv, "skipped": report.Skipped,
 	})
@@ -559,9 +663,11 @@ func readSource(sourceRoot string) (source, error) {
 		return source{}, errors.Join(ErrSource, err)
 	}
 	input := source{globalEnv: map[string]string{}, skipped: map[string]int{}, warnings: []string{
-		"Run history, script files, diagnostics, and unrelated application settings remain outside the current import phase.",
+		"Run history is imported as a snapshot; legacy log files, script files, diagnostics, and unrelated application settings are not migrated.",
 	}}
-	filesToRead := []string{"collections.json", "tasks.json", "global_env.json", "proxies.json", "config.json"}
+	filesToRead := []string{"collections.json", "tasks.json", "task_history.json", "global_env.json", "proxies.json", "config.json"}
+	var historyData []byte
+	historyTimezone := time.FixedZone("legacy", 8*3600)
 	manifest := sha256.New()
 	for _, name := range filesToRead {
 		info, err := dataRoot.Lstat(name)
@@ -595,16 +701,30 @@ func readSource(sourceRoot string) (source, error) {
 			input.collections, input.warnings, input.skipped, err = parseCollections(data, input.warnings, input.skipped)
 		case "tasks.json":
 			input.tasks, input.warnings, input.skipped, err = parseTasks(data, input.warnings, input.skipped, filepath.Join(absolute, "scripts"))
+		case "task_history.json":
+			historyData = data
 		case "global_env.json":
 			input.globalEnv, err = parseEnv(data)
 		case "proxies.json":
 			input.proxies, input.warnings, input.skipped, err = parseProxies(data, input.warnings, input.skipped)
 		case "config.json":
-			input.notifications, input.notifyDefaults, input.warnings, input.skipped, err = parseLegacyConfig(data, input.warnings, input.skipped)
+			var config map[string]any
+			config, err = decodeObject(data)
+			if err == nil {
+				historyTimezone = time.FixedZone("legacy", int(intValue(config["timezone_offset_hours"], 8, -23, 23))*3600)
+				input.notifications, input.notifyDefaults, input.warnings, input.skipped, err = parseLegacyConfig(config, input.warnings, input.skipped)
+			}
 		}
 		if err != nil {
 			return source{}, errors.Join(ErrSource, err)
 		}
+	}
+	if historyData != nil {
+		input.runHistory, input.skipped, err = parseRunHistory(historyData, historyTimezone, input.skipped)
+		if err != nil {
+			return source{}, errors.Join(ErrSource, err)
+		}
+		input.warnings = append(input.warnings, "Unzoned history timestamps use the source timezone_offset_hours (default UTC+8); historical panel clock calibration is not reconstructed.")
 	}
 	input.hash = hex.EncodeToString(manifest.Sum(nil))
 	return input, nil
@@ -708,11 +828,7 @@ func parseProxies(data []byte, warnings []string, skipped map[string]int) ([]pro
 	return result, warnings, skipped, nil
 }
 
-func parseLegacyConfig(data []byte, warnings []string, skipped map[string]int) ([]notificationChannel, []string, []string, map[string]int, error) {
-	config, err := decodeObject(data)
-	if err != nil {
-		return nil, nil, warnings, skipped, err
-	}
+func parseLegacyConfig(config map[string]any, warnings []string, skipped map[string]int) ([]notificationChannel, []string, []string, map[string]int, error) {
 	var channels []notificationChannel
 	if value, exists := config["notify_items"]; exists {
 		rows, ok := value.([]any)
@@ -799,6 +915,141 @@ func supportedChannel(channel string) bool {
 	default:
 		return false
 	}
+}
+
+func parseRunHistory(data []byte, timezone *time.Location, skipped map[string]int) ([]runHistory, map[string]int, error) {
+	rows, err := decodeList(data)
+	if err != nil {
+		return nil, skipped, err
+	}
+	result := make([]runHistory, 0, len(rows))
+	for _, value := range rows {
+		row, ok := value.(map[string]any)
+		if !ok {
+			skipped["invalid_run_history"]++
+			continue
+		}
+		item := runHistory{
+			sourceID: cleanText(row["id"]), taskID: cleanText(row["task_id"]),
+			taskName: cleanText(row["task_name"]), command: cleanText(row["command"]),
+			message: cleanText(row["message"]),
+		}
+		if !validText(item.sourceID, 200, false) || !validText(item.taskID, 200, true) ||
+			!validText(item.taskName, 200, true) || !validText(item.command, 65536, true) || !validText(item.message, 12000, true) {
+			skipped["invalid_run_history"]++
+			continue
+		}
+		if item.taskName == "" {
+			item.taskName = item.taskID
+			if item.taskName == "" {
+				item.taskName = "旧版任务"
+			}
+		}
+		item.source = cleanText(row["source"])
+		if item.source != "manual" && item.source != "cron" && item.source != "retry" {
+			skipped["unsupported_run_history_source"]++
+			continue
+		}
+		var valid bool
+		item.status, valid = legacyRunStatus(cleanText(row["status"]), &item.message)
+		if !valid {
+			skipped["invalid_run_history"]++
+			continue
+		}
+		item.retryAttempt = int(intValue(row["retry_attempt"], 0, 0, 5))
+		item.maxRetries = int(intValue(row["max_retries"], 0, 0, 5))
+		if item.maxRetries < item.retryAttempt {
+			item.maxRetries = item.retryAttempt
+		}
+		if start, ok := importedTimeIn(row["start_at"], timezone); ok {
+			item.startAt = &start
+		} else if cleanText(row["start_at"]) != "" {
+			skipped["invalid_run_history_start_time"]++
+		}
+		if end, ok := importedTimeIn(row["end_at"], timezone); ok {
+			item.endAt = &end
+		} else if cleanText(row["end_at"]) != "" {
+			skipped["invalid_run_history_end_time"]++
+		}
+		item.duration, ok = historyDuration(row["duration_seconds"])
+		if !ok {
+			skipped["invalid_run_history_duration"]++
+		}
+		item.returnCode, ok = historyReturnCode(row["return_code"])
+		if !ok {
+			skipped["invalid_run_history_return_code"]++
+		}
+		if item.duration == nil && item.startAt != nil && item.endAt != nil {
+			start, startErr := time.Parse(time.RFC3339Nano, *item.startAt)
+			end, endErr := time.Parse(time.RFC3339Nano, *item.endAt)
+			if startErr == nil && endErr == nil && !end.Before(start) {
+				duration := end.Sub(start).Seconds()
+				item.duration = &duration
+			}
+		}
+		result = append(result, item)
+	}
+	return result, skipped, nil
+}
+
+func legacyRunStatus(value string, message *string) (string, bool) {
+	switch value {
+	case "success", "failed", "timeout", "stopped", "start_failed", "unknown":
+		return value, true
+	case "starting", "delaying", "queued", "running", "retry_wait", "stopping":
+		note := "旧实例未终止的运行状态无法确认，导入后按结果未知处理。"
+		*message = appendMessage(*message, note)
+		return "unknown", true
+	default:
+		return "", false
+	}
+}
+
+func historyDuration(value any) (*float64, bool) {
+	if value == nil {
+		return nil, true
+	}
+	var text string
+	switch value := value.(type) {
+	case json.Number:
+		text = value.String()
+	case string:
+		text = strings.TrimSpace(value)
+	default:
+		return nil, false
+	}
+	number, err := strconv.ParseFloat(text, 64)
+	if err != nil || number < 0 || math.IsNaN(number) || math.IsInf(number, 0) {
+		return nil, false
+	}
+	return &number, true
+}
+
+func historyReturnCode(value any) (*int64, bool) {
+	if value == nil {
+		return nil, true
+	}
+	var number int64
+	switch value := value.(type) {
+	case json.Number:
+		parsed, err := value.Int64()
+		if err != nil {
+			return nil, false
+		}
+		number = parsed
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		number = parsed
+	default:
+		return nil, false
+	}
+	if number < -(1<<53-1) || number > 1<<53-1 {
+		return nil, false
+	}
+	return &number, true
 }
 
 func parseCollections(data []byte, warnings []string, skipped map[string]int) ([]collection, []string, map[string]int, error) {
@@ -1283,15 +1534,16 @@ func intValue(value any, fallback, min, max int64) int64 {
 }
 
 func importedTime(value any) (string, bool) {
+	return importedTimeIn(value, time.UTC)
+}
+
+func importedTimeIn(value any, location *time.Location) (string, bool) {
 	text := cleanText(value)
 	if text == "" {
 		return time.Now().UTC().Format(time.RFC3339Nano), false
 	}
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
-		if parsed, err := time.Parse(layout, text); err == nil {
-			return parsed.UTC().Format(time.RFC3339Nano), true
-		}
-		if parsed, err := time.ParseInLocation(layout, text, time.Local); err == nil {
+		if parsed, err := time.ParseInLocation(layout, text, location); err == nil {
 			return parsed.UTC().Format(time.RFC3339Nano), true
 		}
 	}

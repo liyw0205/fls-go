@@ -12,6 +12,7 @@ afterEach(() => { vi.unstubAllGlobals(); api.csrf = null })
 
 it('parses missing filters and every contracted route filter without changing the search text', () => {
   expect(parseRunHistoryQuery({})).toEqual(defaults)
+  expect(parseRunHistoryQuery({ task_id: 'a'.repeat(32) })).toEqual({ ...defaults, taskId: 'a'.repeat(32) })
   expect(parseRunHistoryQuery({ q: ' 同步 & # ', task_id: taskId, status: 'failed', source: 'retry', slot_released: 'false', page: '1000000', page_size: '100' }))
     .toEqual({ q: ' 同步 & # ', taskId, status: 'failed', source: 'retry', slotReleased: 'false', page: 1000000, pageSize: 100 })
   expect(parseRunHistoryQuery({ q: '中'.repeat(66) + 'ab' }).q).toHaveLength(68)

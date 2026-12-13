@@ -1,5 +1,5 @@
 import { api, ApiError, newRequestRef, type RequestRef } from './api'
-import { isObject, isOperation, type Operation } from './models'
+import { isObject, isOperation, isTaskID, type Operation } from './models'
 import type { StoredReference } from './references'
 
 export const runStatuses = ['queued', 'retry_wait', 'delaying', 'starting', 'running', 'success', 'failed', 'timeout', 'stopped', 'start_failed', 'unknown'] as const
@@ -33,6 +33,7 @@ export interface Run {
   stop_reason: RunStopReason
   slot_released: boolean
   created_at: string
+  legacy_source_id?: string
 }
 
 export interface RunPage { items: Run[]; page: number; page_size: number; total: number }
@@ -50,7 +51,7 @@ const runKeys = [
 const sources: readonly unknown[] = ['manual', 'cron', 'retry']
 const stopReasons: readonly unknown[] = ['', 'stop_requested', 'service_shutdown', 'task_timeout']
 const runId = (value: unknown): value is string => typeof value === 'string' && /^run_[a-f0-9]{32}$/.test(value)
-const taskId = (value: unknown): value is string => typeof value === 'string' && /^task_[a-f0-9]{32}$/.test(value)
+const taskId = isTaskID
 const logId = (value: unknown): value is string => typeof value === 'string' && /^log_[a-f0-9]{32}$/.test(value)
 const date = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
 const integer = (value: unknown, min: number, max: number): value is number => Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
@@ -62,16 +63,23 @@ const encoder = new TextEncoder()
 const boundedText = (value: unknown, max: number, empty = true) => typeof value === 'string' && (empty || value.length > 0) && encoder.encode(value).byteLength <= max && !value.includes('\u0000')
 
 export function isRun(value: unknown): value is Run {
-  if (!isObject(value) || Object.keys(value).length !== runKeys.length || !runKeys.every(key => Object.hasOwn(value, key))) return false
+  if (!isObject(value) || !runKeys.every(key => Object.hasOwn(value, key))) return false
+  const legacy = Object.hasOwn(value, 'legacy_source_id')
+  if (Object.keys(value).length !== runKeys.length + Number(legacy)
+    || legacy && (!boundedText(value.legacy_source_id, 200, false) || value.slot_released !== true || value.log_id !== null
+      || !['success', 'failed', 'timeout', 'stopped', 'start_failed', 'unknown'].includes(value.status as string)
+      || value.stop_requested !== false || value.stop_reason !== ''
+      || [value.timeout_seconds, value.delay_seconds, value.retry_interval_seconds, value.retry_of, value.retry_run_id,
+        value.scheduled_at, value.scheduled_virtual_at].some(field => field !== null))) return false
   return runId(value.id) && nullableId(value.task_id, 'task') && boundedText(value.task_name, 200, false)
-    && boundedText(value.command, 65536, false) && sources.includes(value.source) && runStatuses.includes(value.status as RunStatus)
+    && boundedText(value.command, 65536, legacy) && sources.includes(value.source) && runStatuses.includes(value.status as RunStatus)
     && integer(value.retry_attempt, 0, 5) && integer(value.max_retries, 0, 5)
     && nullableInteger(value.timeout_seconds, 0, 9223372036) && nullableInteger(value.delay_seconds, 0, 120)
     && nullableInteger(value.retry_interval_seconds, 5, 3600) && nullableId(value.retry_of, 'run') && nullableId(value.retry_run_id, 'run')
     && nullableDate(value.scheduled_at) && nullableDate(value.scheduled_virtual_at) && nullableDate(value.start_at) && nullableDate(value.end_at)
     && nullableDuration(value.duration_seconds)
     && (value.return_code === null || Number.isSafeInteger(value.return_code))
-    && nullableId(value.log_id, 'log') && boundedText(value.message, 2048) && typeof value.stop_requested === 'boolean'
+    && nullableId(value.log_id, 'log') && boundedText(value.message, 12000) && typeof value.stop_requested === 'boolean'
     && stopReasons.includes(value.stop_reason) && typeof value.slot_released === 'boolean' && date(value.created_at)
 }
 
@@ -193,11 +201,12 @@ export function taskRunTarget(kind: TaskRunKind, id: string): string {
 export function parseTaskRunTarget(target: string | undefined): TaskRunTarget | null {
   if (target === 'tasks.run') return { kind: 'tasks.run', id: null }
   if (target === 'tasks.stop') return { kind: 'tasks.stop', id: null }
-  const match = /^(tasks\.(?:run|stop))\.(task|run)_([a-f0-9]{32})$/.exec(target ?? '')
+  const match = /^(tasks\.(?:run|stop))\.(.+)$/.exec(target ?? '')
   if (!match) return null
   const kind = match[1] as TaskRunKind
-  if (kind === 'tasks.run' && match[2] !== 'task' || kind === 'tasks.stop' && match[2] !== 'run') return null
-  return { kind, id: `${match[2]}_${match[3]}` }
+  const id = match[2]!
+  if (kind === 'tasks.run' ? !taskId(id) : !runId(id)) return null
+  return { kind, id }
 }
 
 export function isTaskRunReference(value: { target?: string }): value is { target: string } {

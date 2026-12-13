@@ -115,6 +115,11 @@ function operationErrorMessage(cause: unknown): string {
 
 async function readOperation(value: Run, scope: ReadScope) {
   stopOperationRead()
+  if (value.legacy_source_id !== undefined) {
+    operation.value = null
+    operationError.value = ''
+    return
+  }
   const epoch = operationGeneration
   const controller = new AbortController()
   operationController = controller
@@ -414,7 +419,10 @@ defineExpose({ refresh: loadTarget })
         </div>
         <p class="section-note operation-note">保留提交时的历史结果；当前运行状态不会改写回执。</p>
 
-        <div v-if="operationLoading" class="read-state local-state" aria-live="polite">
+        <p v-if="run.legacy_source_id !== undefined" class="read-state local-state legacy-history-note">
+          旧版运行记录：{{ run.legacy_source_id }}。没有原操作回执。
+        </p>
+        <div v-else-if="operationLoading" class="read-state local-state" aria-live="polite">
           <RefreshCw :size="18" class="spin" aria-hidden="true" />
           正在读取原操作回执…
         </div>
@@ -776,6 +784,11 @@ defineExpose({ refresh: loadTarget })
 
 .local-state {
   min-height: 52px;
+}
+
+.legacy-history-note {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .operation-section {

@@ -52,7 +52,11 @@ func historyFilter(principal string, query Query) (string, []any, error) {
 	return where, args, nil
 }
 
-const historyFrom = " FROM runs r JOIN run_submissions s ON s.run_id=r.id WHERE "
+const historyFrom = ` FROM runs r JOIN (
+    SELECT run_id,principal,NULL AS legacy_source_id FROM run_submissions
+    UNION ALL
+    SELECT run_id,principal,source_id AS legacy_source_id FROM legacy_run_owners
+) s ON s.run_id=r.id WHERE `
 
 // RFC3339Nano has variable fractional width; text order reverses .1Z/.11Z.
 // Compare whole seconds with timezone, then the exact stored fraction and ID.

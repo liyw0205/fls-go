@@ -1,5 +1,5 @@
 import { api, ApiError, type RequestRef } from './api'
-import { isJob, isObject, isOperation, type Job, type Operation, type Task } from './models'
+import { isJob, isObject, isOperation, isTaskID, type Job, type Operation, type Task } from './models'
 import { isCollectionID } from './collections'
 
 export const taskBulkActions = ['enable', 'disable', 'pin', 'unpin', 'copy', 'delete', 'move', 'remove'] as const
@@ -44,7 +44,7 @@ export interface TaskBulkResult {
   unprocessed: number
 }
 
-const taskID = (value: unknown): value is string => typeof value === 'string' && /^task_[0-9a-f]{32}$/.test(value)
+const taskID = isTaskID
 const hex = (value: unknown, size: number) => typeof value === 'string' && new RegExp(`^[0-9a-f]{${size}}$`).test(value)
 const date = (value: unknown) => typeof value === 'string'
   && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)

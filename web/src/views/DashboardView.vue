@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ApiError } from '../api'
+import { isTaskID } from '../models'
 import {
   fetchDashboard,
   fetchSchedulerSnapshot,
@@ -138,10 +139,6 @@ function itemText(value: unknown): string {
   return typeof value === 'string' && value ? value : ''
 }
 
-function isTaskId(value: unknown): value is string {
-  return typeof value === 'string' && /^task_[a-f0-9]{32}$/.test(value)
-}
-
 function isRunId(value: unknown): value is string {
   return typeof value === 'string' && /^run_[a-f0-9]{32}$/.test(value)
 }
@@ -151,7 +148,7 @@ function isOperationId(value: unknown): value is string {
 }
 
 function taskPath(value: unknown): string | null {
-  return isTaskId(value) ? `/tasks/${value}/edit` : null
+  return isTaskID(value) ? `/tasks/${value}/edit` : null
 }
 
 function runPath(value: unknown): string | null {

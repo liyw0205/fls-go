@@ -88,6 +88,21 @@ it('renders current unknown Run and original failed receipt as different evidenc
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
 })
 
+it('renders imported history and legacy task navigation without requesting a fabricated receipt', async () => {
+  const taskId = 'a'.repeat(32)
+  const run = runFixture({ legacy_source_id: 'legacy-history', task_id: taskId, command: '', status: 'unknown', slot_released: true,
+    log_id: null, timeout_seconds: null, delay_seconds: null, retry_interval_seconds: null })
+  const fetcher = vi.fn().mockResolvedValue(ok(run))
+  const view = await mount(`/runs/${runId}`, fetcher)
+  await vi.waitFor(() => expect(view.root.textContent).toContain('legacy-history'))
+  expect(view.root.textContent).toContain('没有原操作回执')
+  expect(view.root.querySelector('a[href^="/logs/"]')).toBeNull()
+  expect(view.root.querySelector(`a[href="/tasks/${taskId}/edit"]`)).not.toBeNull()
+  expect(view.router.resolve(`/tasks/${taskId}/edit`).name).toBe('task-edit')
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(fetcher.mock.calls[0]![0]).toBe(`/api/v1/runs/${runId}`)
+})
+
 it.each([404, 503])('keeps the actual Run when its original receipt read fails with %s', async status => {
   const run = runFixture({ command: 'retained-run-command' })
   const fetcher = vi.fn().mockImplementation(async (url: string) => url.endsWith('/operation') ? error(status, status === 404 ? 'not_found' : 'maintenance_required') : ok(run))

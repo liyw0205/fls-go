@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Task Execution API",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "Implemented manual and internal Cron execution with bounded FIFO queuing, immutable schedule/random-delay/timeout/retry snapshots, transactional pending-run cancellation, and same-instance owned-handle recovery, schema16. Cron consumes each deadline once, skips delays over one second and busy/full/unsupported triggers, and never backfills after restart. The task/deadline permanently resolves to its original Run and Operation. Cron validates current task revision/enabled/expression before admission and never cancels an older retry. Failed/start_failed/verified timeout attempts may create 1..5 independent retry Runs and Operations. Follow retry_run_id, preserving each attempt's actual exit result. Retry waits 5..3600 seconds after the previous completion commits, reserves the task but no execution capacity, and creates no file/process. The chain retains command/environment and policy snapshots; script contents are resolved at execution. A full queue leaves the ready retry waiting until queue admission is available. Stop, disable/delete, shutdown or a committed new manual run cancels pending retries; a new manual run never replaces a preparing/executing/unknown retry. Replays never reschedule or cancel a newer retry. Each new Run samples random delay once from the chain's fixed policy: none is 0, custom samples 1..seconds, default uses the saved random_delay_seconds limit at original admission; 0 disables, limit 120. Replays never resample. Delay starts after dequeue and is excluded from execution timeout. Timeout reads saved task_timeout_seconds at admission, default 1800, 0 disabled; no settings-write API yet. Timeout intent commits before signalling; resource-release evidence is required before completion/retry. Original and next claims commit atomically before any timer starts; persistence faults prevent new admission/dispatch. Unknown/reconciled attempts never automatically retry; lost identities are not adopted or signalled by PID. No general unknown-run reconciliation, proxy, ordinary notification or log cursor API. Unsupported policies are rejected. All routes require a Cookie or Bearer session; do not mix transports. GET /runs supports paginated history and occupied-run discovery; GET /runs/export streams matching CSV. Both preserve principal isolation and current Run fields, including deleted-task snapshots and null exit codes. Per-Run/log reads and execution writes reject query parameters. Query the original operation by request ID after an uncertain POST; never automatically issue a new key. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
@@ -32,7 +32,7 @@
       }
     },
     "/tasks/{id}/runs": {
-      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^task_[a-f0-9]{32}$"}}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^(?:task_)?[a-f0-9]{32}$"}}],
       "post": {
         "operationId": "submitManualRun",
         "description": "Atomically claims an Operation, Run and log record before starting any file/process work. A 202 response confirms admission only; data.run.status may be starting, delaying or queued. The same intent/key returns the original Run without starting another process or resampling delay, even after task changes/deletion or a runner fault. Same-task occupied slots, including queued/delaying Runs, are rejected. Global execution capacity defaults to four occupied slots, including starting/delaying/running/unknown records but excluding queued records. When full, work enters a FIFO queue of at most 100 waiting Runs by default. Queued work creates no worker/log/process; delaying work creates no log/process and is cancellable before execution. Delay is sampled at admission but measured only after dequeue; no timeout clock runs during delay. Task disable/delete cancels log-free pending Runs and their original Operations in the task transaction. Disable during preparation stores cancellation intent and waits for log release; disabling a started script never implicitly signals it, and deleting occupied preparation/running/unknown records is rejected. Capacity is released and work dequeued only after the predecessor's terminal Run/Operation commit and resource release; a fault prevents further dispatch/new admission but not original submission replay. Verified release recovery clears only that Run's release fault; unrelated release and persistence faults still block dispatch/admission. Queue saturation returns 429 queue_full with Retry-After: 5 and rolls back the claim. Queued command/environment snapshots are fixed at admission; no automatic restart dispatch. JSON content type is required, body limit 1 MiB, duplicate/unknown keys and extra values are rejected. Cookie writes require exact Origin and CSRF; Bearer requests do not depend on CSRF.",
@@ -149,11 +149,12 @@
       "StopResult": {"type": "object", "additionalProperties": false, "required": ["run_id", "stop_requested"], "properties": {"run_id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"}, "stop_requested": {"const": true}}},
       "Run": {
         "type": "object",
+        "description": "Native Runs retain their existing 25 required fields. Explicit import-legacy snapshots add only legacy_source_id and belong to the target administrator through immutable legacy_run_owners, not fabricated run_submissions. They appear in the same principal-isolated list, detail, CSV and dashboard reads. Old active states become released unknown snapshots without inventing end times, processes, logs or original Operations; GET /runs/{id}/operation returns 404 for imported records. Retry counts and command/time/exit snapshots are retained, but no retry chain, schedule, stop intent or execution-policy snapshot is invented. Missing or unmapped tasks have task_id=null. Import IDs are stable across source updates; existing Runs are never overwritten. Unzoned timestamps use the source timezone_offset_hours (default UTC+8), without undoing historical panel clock calibration. Missing/invalid start/end times remain null; created_at uses import time only when start_at is absent. CSV keeps its existing 25 columns and does not include legacy_source_id.",
         "additionalProperties": false,
         "required": ["id", "task_id", "task_name", "command", "source", "status", "retry_attempt", "max_retries", "timeout_seconds", "delay_seconds", "retry_interval_seconds", "retry_of", "retry_run_id", "scheduled_at", "scheduled_virtual_at", "start_at", "end_at", "duration_seconds", "return_code", "log_id", "message", "stop_requested", "stop_reason", "slot_released", "created_at"],
         "properties": {
           "id": {"type": "string", "pattern": "^run_[a-f0-9]{32}$"},
-          "task_id": {"type": ["string", "null"], "description": "Null after the original task is deleted; snapshots remain."},
+          "task_id": {"type": ["string", "null"], "description": "Null after task deletion or when a legacy task cannot be mapped; snapshots remain. Native prefixed IDs and legacy 32-digit lowercase hex IDs are supported."},
           "task_name": {"type": "string"},
           "command": {"type": "string"},
           "source": {"enum": ["manual", "retry", "cron"]},
@@ -176,8 +177,17 @@
           "stop_requested": {"type": "boolean", "description": "Intent, not proof of release or successful termination."},
           "stop_reason": {"enum": ["", "stop_requested", "service_shutdown", "task_timeout"], "description": "First durable stop cause; retained across shutdown/restart. Empty on migrated records where the cause was not recorded. Not proof of a successful signal or resource release."},
           "slot_released": {"type": "boolean", "description": "Requires process-tree release and log sync/close evidence, or confirmed cancellation before any queued file/process starts. Queued Runs reserve their task but not execution capacity. Restart-unknown slots remain occupied."},
-          "created_at": {"type": "string", "format": "date-time"}
-        }
+          "created_at": {"type": "string", "format": "date-time"},
+          "legacy_source_id": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Original legacy history ID; present only on explicitly imported snapshots, never null on native Runs."}
+        },
+        "allOf": [{"if": {"required": ["legacy_source_id"]}, "then": {"properties": {
+          "status": {"enum": ["success", "failed", "timeout", "stopped", "start_failed", "unknown"]},
+          "slot_released": {"const": true}, "log_id": {"const": null},
+          "stop_requested": {"const": false}, "stop_reason": {"const": ""},
+          "timeout_seconds": {"const": null}, "delay_seconds": {"const": null}, "retry_interval_seconds": {"const": null},
+          "retry_of": {"const": null}, "retry_run_id": {"const": null},
+          "scheduled_at": {"const": null}, "scheduled_virtual_at": {"const": null}
+        }}}]
       },
       "Operation": {
         "type": "object",

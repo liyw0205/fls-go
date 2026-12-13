@@ -127,8 +127,8 @@ export class ApiClient {
 
   async fileRequest<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<FileResponse<T>> {
     const method = options.method ?? 'GET'
-    if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || /^tasks\/task_[0-9a-f]{32}\/config-file$/.test(path))
-      || method === 'PUT' && (path === 'scripts/file' || /^tasks\/task_[0-9a-f]{32}\/config-file$/.test(path))
+    if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
+      || method === 'PUT' && (path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
       || method === 'POST' && /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path))) throw new ApiError('invalid_request')
     return this.transport(path, validate, options, true)
   }

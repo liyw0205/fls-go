@@ -44,6 +44,7 @@ type Run struct {
 	StopReason           string     `json:"stop_reason"`
 	SlotReleased         bool       `json:"slot_released"`
 	CreatedAt            time.Time  `json:"created_at"`
+	LegacySourceID       *string    `json:"legacy_source_id,omitempty"`
 }
 
 type Submission struct {

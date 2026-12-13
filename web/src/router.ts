@@ -16,8 +16,8 @@ import { parseScriptsSearch } from './scripts'
 function taskReturnPath(value: unknown): string | null {
   if (typeof value !== 'string') return null
   if (value === '/tasks' || value === '/tasks/new') return value
-  if (/^\/tasks\/task_[a-f0-9]{32}\/edit$/.test(value)) return value
-  if (/^\/tasks\/task_[a-f0-9]{32}\/config$/.test(value)) return value
+  if (/^\/tasks\/(?:task_)?[a-f0-9]{32}\/edit$/.test(value)) return value
+  if (/^\/tasks\/(?:task_)?[a-f0-9]{32}\/config$/.test(value)) return value
   if (/^\/tasks\?/.test(value)) return value
   return null
 }
@@ -60,8 +60,8 @@ export function safeReturnPath(value: unknown): string {
   if (url.pathname === '/scripts') {
     try { parseScriptsSearch(url.search); return value } catch { return '/scripts' }
   }
-  if (/^\/tasks\/task_[a-f0-9]{32}\/config$/.test(url.pathname)) return url.pathname
-  if (url.pathname === '/collections' || /^\/collections\/collection_[a-f0-9]{32}$/.test(url.pathname)) {
+  if (/^\/tasks\/(?:task_)?[a-f0-9]{32}\/config$/.test(url.pathname)) return url.pathname
+  if (url.pathname === '/collections' || /^\/collections\/(?:collection_)?[a-f0-9]{32}$/.test(url.pathname)) {
     const entries = [...url.searchParams.entries()]
     if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
       key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000')
@@ -104,12 +104,12 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/operations/:id(op_[a-f0-9]{32})', name: 'operation', component: () => import('./views/OperationsView.vue'), meta: { title: '原操作', requiresAuth: true } },
       { path: '/tasks', name: 'tasks', component: TasksView, meta: { title: '任务', requiresAuth: true } },
       { path: '/collections', name: 'collections', component: () => import('./views/CollectionsView.vue'), meta: { title: '合集', requiresAuth: true } },
-      { path: '/collections/:id(collection_[a-f0-9]{32})', name: 'collection', component: () => import('./views/CollectionsView.vue'), meta: { title: '合集详情', requiresAuth: true } },
+      { path: '/collections/:id(collection_[a-f0-9]{32}|[a-f0-9]{32})', name: 'collection', component: () => import('./views/CollectionsView.vue'), meta: { title: '合集详情', requiresAuth: true } },
       { path: '/runs', name: 'runs', component: () => import('./views/RunsView.vue'), meta: { title: '运行记录', requiresAuth: true } },
       { path: '/runs/:id(run_[a-f0-9]{32})', name: 'run', component: () => import('./views/RunDetailView.vue'), meta: { title: '运行详情', requiresAuth: true } },
       { path: '/tasks/new', name: 'task-new', component: () => import('./views/TaskFormView.vue'), meta: { title: '新建任务', requiresAuth: true } },
-      { path: '/tasks/:id(task_[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
-      { path: '/tasks/:id(task_[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
+      { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
+      { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
       { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
     ],

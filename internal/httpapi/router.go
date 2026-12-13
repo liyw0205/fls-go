@@ -120,6 +120,9 @@ func isSPAPath(path string) bool {
 }
 
 func isSPAResourceID(id, prefix string) bool {
+	if (prefix == "task_" || prefix == "collection_") && len(id) == 32 {
+		prefix = ""
+	}
 	if len(id) != len(prefix)+32 || !strings.HasPrefix(id, prefix) {
 		return false
 	}

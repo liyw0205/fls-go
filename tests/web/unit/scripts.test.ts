@@ -44,12 +44,12 @@ it('reads actual pagination and encodes full 1000-byte paths only for file APIs'
   expect(new URL(fetcher.mock.calls[0]![0], 'http://test').searchParams.get('path')).toBe(path)
   expect(fetcher.mock.calls[0]![0]).toContain('page=3')
 })
-it('reads task-bound configuration without accepting a caller path or another revision identity', async () => {
-  const fetcher = vi.fn().mockResolvedValueOnce(ok(fileFixture({ task_id: fileTaskId, task_revision: 7 }))).mockResolvedValueOnce(ok(fileFixture({ task_id: fileTaskId, task_revision: 0 })))
+it.each([fileTaskId, 'a'.repeat(32)])('reads task-bound configuration for %s without accepting a caller path or another revision identity', async taskId => {
+  const fetcher = vi.fn().mockResolvedValueOnce(ok(fileFixture({ task_id: taskId, task_revision: 7 }))).mockResolvedValueOnce(ok(fileFixture({ task_id: taskId, task_revision: 0 })))
   vi.stubGlobal('fetch', fetcher)
-  await readScriptFile('ignored', fileTaskId)
-  expect(fetcher.mock.calls[0]![0]).toBe(`/api/v1/tasks/${fileTaskId}/config-file`)
-  await expect(readScriptFile('', fileTaskId)).rejects.toMatchObject({ kind: 'read_error' })
+  await readScriptFile('ignored', taskId)
+  expect(fetcher.mock.calls[0]![0]).toBe(`/api/v1/tasks/${taskId}/config-file`)
+  await expect(readScriptFile('', taskId)).rejects.toMatchObject({ kind: 'read_error' })
 })
 it('downloads only the previously read exact version', () => {
   const url = new URL(scriptDownloadURL(fileFixture()), 'http://test')
@@ -94,16 +94,16 @@ it('rejects expired or content-mutated previews before dispatch', async () => {
   await expect(writeFileChange(change, { ...preview, expires_at: '2000-01-01T00:00:00Z' }, newRequestRef())).rejects.toMatchObject({ kind: 'invalid_request' })
   expect(fetcher).not.toHaveBeenCalled()
 })
-it('writes task config with revision but never path', async () => {
+it.each([fileTaskId, 'a'.repeat(32)])('writes task %s config with revision but never path', async taskId => {
   const reference = newRequestRef()
-  const change = { file: fileFixture({ task_id: fileTaskId, task_revision: 7 }), content: 'new' }
+  const change = { file: fileFixture({ task_id: taskId, task_revision: 7 }), content: 'new' }
   const preview = await previewFixture(change)
-  const data = fileOperation('succeeded', { request_id: reference.request_id, kind: 'tasks.config.update', resource_type: 'task', resource_id: fileTaskId,
-    result: { path: change.file.path, before_version: change.file.version, after_version: '5'.repeat(64), outcome: 'applied', task_id: fileTaskId, task_revision: 7 } })
+  const data = fileOperation('succeeded', { request_id: reference.request_id, kind: 'tasks.config.update', resource_type: 'task', resource_id: taskId,
+    result: { path: change.file.path, before_version: change.file.version, after_version: '5'.repeat(64), outcome: 'applied', task_id: taskId, task_revision: 7 } })
   const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: true, request_id: reference.request_id, data, cleanup_pending: false }))
   vi.stubGlobal('fetch', fetcher)
   await writeFileChange(change, preview, reference)
-  expect(fetcher.mock.calls[0]![0]).toBe(`/api/v1/tasks/${fileTaskId}/config-file`)
+  expect(fetcher.mock.calls[0]![0]).toBe(`/api/v1/tasks/${taskId}/config-file`)
   expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({ content: 'new', expected_version: change.file.version, task_revision: 7, confirmation_token: preview.confirmation_token })
 })
 it('verifies a specified original with a fresh audit reference and preserves nested cleanup', async () => {
@@ -128,5 +128,6 @@ it('accepts bounded deep links but rejects cross-origin and unknown configuratio
   expect(safeReturnPath(path)).toBe(path)
   expect(safeReturnPath(`https://example.test${path}`)).toBe('/service')
   expect(safeReturnPath(`/tasks/${fileTaskId}/config?path=other`)).toBe(`/tasks/${fileTaskId}/config`)
+  expect(safeReturnPath(`/tasks/${'a'.repeat(32)}/config`)).toBe(`/tasks/${'a'.repeat(32)}/config`)
   expect(safeReturnPath('/scripts/other')).toBe('/service')
 })

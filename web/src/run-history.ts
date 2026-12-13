@@ -1,5 +1,5 @@
 import { api, ApiError } from './api'
-import { isObject } from './models'
+import { isObject, isTaskID } from './models'
 import { isRunPage, runStatuses, type RunPage, type RunSource, type RunStatus } from './runs'
 
 export interface RunHistoryQuery {
@@ -28,7 +28,7 @@ function validQ(value: unknown): value is string {
 }
 
 function validTaskId(value: unknown): value is string {
-  return value === '' || typeof value === 'string' && /^task_[a-f0-9]{32}$/.test(value)
+  return value === '' || isTaskID(value)
 }
 
 function decimal(value: unknown, max: number): value is string {

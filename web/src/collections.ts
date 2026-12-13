@@ -21,7 +21,7 @@ export interface CollectionPreview {
   confirmation_token: string
   expires_at: string
 }
-export const isCollectionID = (value: unknown): value is string => typeof value === 'string' && /^collection_[0-9a-f]{32}$/.test(value)
+export const isCollectionID = (value: unknown): value is string => typeof value === 'string' && /^(?:collection_)?[0-9a-f]{32}$/.test(value)
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key))
 const integer = (value: unknown, min = 0): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= min
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))

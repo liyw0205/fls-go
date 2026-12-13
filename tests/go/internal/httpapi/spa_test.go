@@ -10,7 +10,7 @@ import (
 
 func TestRegisteredSPARoutesServeEmbeddedIndexOnly(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
-	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit"} {
+	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit", "/tasks/" + strings.Repeat("b", 32) + "/edit"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != 200 || !strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Header().Get("Content-Type"), "text/html") {
@@ -96,7 +96,7 @@ func TestTaskSPAPathsDoNotChangeAPIAuthenticationOrJSONErrors(t *testing.T) {
 func TestScriptsAndTaskConfigSPAPaths(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
 	id := "task_" + strings.Repeat("a", 32)
-	for _, path := range []string{"/scripts?path=example&file=example%2Fconfig.json", "/tasks/" + id + "/config"} {
+	for _, path := range []string{"/scripts?path=example&file=example%2Fconfig.json", "/tasks/" + id + "/config", "/tasks/" + strings.Repeat("a", 32) + "/config"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut} {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(method, path, nil))
@@ -130,7 +130,7 @@ func TestScriptsAndTaskConfigSPAPaths(t *testing.T) {
 func TestCollectionSPAPathAndAPIBoundaries(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
 	id := "collection_" + strings.Repeat("a", 32)
-	for _, path := range []string{"/collections?q=example&page=2", "/collections/" + id + "?tab=add"} {
+	for _, path := range []string{"/collections?q=example&page=2", "/collections/" + id + "?tab=add", "/collections/" + strings.Repeat("a", 32) + "?tab=add"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(method, path, nil))

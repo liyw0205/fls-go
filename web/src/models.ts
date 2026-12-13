@@ -222,7 +222,7 @@ export interface TaskWrite {
   scheduler_pending: true
 }
 
-export const taskID = (value: string) => /^task_[a-f0-9]{32}$/.test(value)
+export const taskID = (value: string) => /^(?:task_)?[a-f0-9]{32}$/.test(value)
 export function isTaskID(value: unknown): value is string { return typeof value === 'string' && taskID(value) }
 const taskFields = ['id', 'name', 'remark', 'command', 'cron', 'config_path', 'collection_id', 'proxy_id', 'enabled', 'pinned', 'env_set', 'notify', 'random_delay', 'retry', 'run_count', 'revision', 'created_at', 'updated_at', 'last_run_at']
 const allowedKeys = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every(key => names.includes(key))
@@ -296,7 +296,7 @@ export interface TaskQuery {
 
 export async function listTasks(query: TaskQuery, signal?: AbortSignal): Promise<TaskPage> {
   const q = query.q.trim()
-  if (query.collectionId && !/^collection_[0-9a-f]{32}$/.test(query.collectionId)) throw new ApiError('invalid_request')
+  if (query.collectionId && !/^(?:collection_)?[0-9a-f]{32}$/.test(query.collectionId)) throw new ApiError('invalid_request')
   if (utf8Length(q) > 200 || q.includes('\u0000') || !['', 'true', 'false'].includes(query.enabled) || !Number.isSafeInteger(query.page) || query.page < 1 || query.page > 1000000 || !Number.isSafeInteger(query.pageSize) || query.pageSize < 1 || query.pageSize > 100) throw new ApiError('invalid_request')
   const params: Record<string, string | number> = { page: query.page, page_size: query.pageSize }
   if (q) params.q = q
