@@ -128,5 +128,6 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 
 - [运行与配置](docs/RUNNING.md)：源码构建、认证、数据恢复和 API。
 - [项目说明](docs/PROJECT.md)：项目定位与功能边界。
+- [重构进度与待开发](docs/REFACTOR-ROADMAP.md)：旧版功能覆盖状态和后续优先级。
 
 本项目不自动导入旧 FLS 数据，也不修改旧 FLS 仓库或 Android APP。
