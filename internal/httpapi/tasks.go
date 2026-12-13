@@ -13,6 +13,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
+	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/proxies"
@@ -33,6 +34,7 @@ type Services struct {
 	Video      *video.Service
 	Onboarding *onboarding.Service
 	Proxies    *proxies.Service
+	Notify     *notify.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -82,6 +84,16 @@ func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxB
 
 func businessError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, notify.ErrConfig):
+		apiError(w, 400, "invalid_request", "Invalid notification configuration")
+	case errors.Is(err, notify.ErrStale):
+		apiError(w, 409, "stale_revision", "Notification revision changed")
+	case errors.Is(err, notify.ErrReferenced):
+		apiError(w, 409, "notification_referenced", "Notification is referenced by tasks or default policy")
+	case errors.Is(err, notify.ErrAuthBound):
+		apiError(w, 409, "auth_channel_protected", "Authentication notification requires the authentication configuration flow")
+	case errors.Is(err, notify.ErrDisabled):
+		apiError(w, 409, "notification_disabled", "Notification channel is disabled")
 	case errors.Is(err, proxies.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid proxy configuration")
 	case errors.Is(err, proxies.ErrStale):

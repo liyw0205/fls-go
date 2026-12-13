@@ -143,6 +143,32 @@ HTTP/HTTPS/SOCKS4/5/5h 与 GitHub 资源检测需要 PATH 中的 curl 8.4+（包
 
 Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情、原回执取消和显式重试。浏览器只持久化请求标识，不缓存密码；写入未知时跨重挂载保持诊断提交锁定，先查询原请求，不自动换键。已有明确 Job ID 的 unknown 可通过版本绑定的显式重试新建诊断，不改写原结果。真实浏览器窄屏及平台原生验收仍待完成。
 
+## 普通通知 API
+
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；任务/系统事件和 Bot 尚未接入。任务执行仍拒绝 `default/custom` 通知策略，不会静默忽略通知。所有 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+
+| 接口 | 行为 |
+| --- | --- |
+| GET `/api/v1/notifications/schema` | 13种渠道及字段定义、公开/秘密属性、类型和选项 |
+| GET `/api/v1/notifications` | `page/page_size/q`，默认每页20项、最多100项 |
+| GET `/api/v1/notifications/{id}` | 公开字段、秘密设置标记、引用数量与修订；不返回秘密值 |
+| POST `/api/v1/notifications` | 创建渠道，201 返回原操作回执 |
+| PUT `/api/v1/notifications/{id}` | 更新渠道，要求当前 `revision`，200 返回原回执 |
+| DELETE `/api/v1/notifications/{id}` | `{revision}`；认证绑定、任务或默认策略引用时拒绝 |
+| GET/PUT `/api/v1/notifications/defaults` | 读取 `{ids,revision}`；写入 `{ids,revision,revisions:{渠道ID:渠道修订}}`，最多100个选定渠道，可显式清空 |
+| POST `/api/v1/notifications/{id}/test` | `{revision}`，202 仅代表作业已认领，发送固定测试消息 |
+| GET `/api/v1/notification-deliveries` | 当前主体的测试投递记录，支持 `page/page_size` |
+| GET `/api/v1/notification-deliveries/{id}` | Job 状态、非秘密渠道快照和原投递关系 |
+| POST `/api/v1/notification-deliveries/{id}/retry` | `{expected_version,channel_revision}`；仅失败、取消或 unknown 可显式新建作业 |
+
+配置输入为 `name/channel/enabled/log_mode/reset_fields/fields`，`log_mode` 为 `full/trimmed`；当前测试投递只保存非秘密元数据，不保存业务正文。`fields` 为字段名到 `{mode,value?}` 的映射，`mode` 为 `keep/replace/clear`；仅 replace 接受 value。公开字段和秘密字段都使用该协议，缺省字段保留。更换渠道必须显式 `reset_fields:true`，不继承旧渠道的秘密。公开白名单之外的地址、收件人、Token、请求头与正文模板均加密，仅返回 `secret_set`；总渠道数最多4096。兼容旧导入的整份大写配置密文；认证渠道的小写字段表示单独处理，普通管理/测试/默认策略入口均拒绝认证绑定渠道。
+
+schema22 新增默认策略修订，成员变更（含导入/级联变更）由触发器同事务递增；无变化不递增。设置要求选定渠道当前修订、启用且非认证绑定，冲突全部回滚；既有默认策略可读取，不自动删改旧导入选择。
+
+HTTP 发送最多15秒，响应最多16 KiB，不使用环境代理、不跟随重定向、不自动重发；Telegram 复用认证 transport 的3秒上限和确认规则。只在对应渠道明确接受后成功；缺少或类型错误的确认、超限和无法确认的网络结果为 unknown，不表示用户已阅读。SMTP 使用标准客户端、证书校验和有界连接；非 SSL 连接要求 STARTTLS，只有数字 loopback 地址允许无 TLS 的本机协议联验，登录凭据不发送到其他明文服务器。Webhook JSON 模板先结构化解析再替换字符串值，保留大整数；URL 模板按查询编码替换 `$title/$content`，不允许 Host、连接控制或幂等重试类自定义请求头。
+
+测试投递唯一状态来自 `jobs`，不另维护 `deliveries` 表。提交捕获非秘密快照，发送前复核渠道修订并解密；修改、删除或停用不会偷偷发送其他版本。重启未完成投递记为 unknown，不自动重发；显式重试核对原 Job version 和明确提供的当前渠道 revision，新建作业并保留原结果。取消通过原回执的通用作业入口，发送后无法证明结果时仍是 unknown，取消请求不等于撤回已发消息。真实浏览器和平台原生验收仍待完成。
+
 ## 认证基础 API
 
 首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。

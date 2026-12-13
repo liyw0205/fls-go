@@ -17,6 +17,7 @@ import (
 	"fls-go/internal/httpapi"
 	"fls-go/internal/jobs"
 	"fls-go/internal/legacyimport"
+	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
@@ -66,6 +67,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	receipts := operations.New(database)
 	taskService := tasks.New(database, receipts)
 	proxyService := proxies.New(database, receipts)
+	notifyService := notify.New(database, receipts)
 	jobService, err := jobs.New(database, receipts, jobs.Options{})
 	if err != nil {
 		return err
@@ -74,6 +76,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	if err = jobService.Register(proxies.CheckKind, proxyService.CheckHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(notify.DeliveryKind, notifyService.DeliveryHandler); err != nil {
 		return err
 	}
 	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {
@@ -186,7 +191,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		jobService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts), Proxies: proxyService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts), Proxies: proxyService, Notify: notifyService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}
