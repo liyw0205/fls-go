@@ -16,6 +16,7 @@ import (
 	"fls-go/internal/files"
 	"fls-go/internal/httpapi"
 	"fls-go/internal/jobs"
+	"fls-go/internal/legacyimport"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
@@ -54,6 +55,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	defer database.Close()
+	if err := legacyimport.CheckScriptsReady(ctx, database); err != nil {
+		return err
+	}
 	authentication, err := auth.New(ctx, database, cfg.DataDir)
 	if err != nil {
 		return err

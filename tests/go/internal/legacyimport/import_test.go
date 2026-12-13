@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"fls-go/internal/files"
 	"fls-go/internal/operations"
 	"fls-go/internal/runner"
 	"fls-go/internal/store"
@@ -21,7 +22,12 @@ const legacyCollectionID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 func openImportTarget(t *testing.T) *store.Store {
 	t.Helper()
-	database, err := store.Open(context.Background(), t.TempDir())
+	return openImportTargetAt(t, t.TempDir())
+}
+
+func openImportTargetAt(t *testing.T, root string) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +36,226 @@ func openImportTarget(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	return database
+}
+
+func TestScriptImportPreviewConflictsAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	targetRoot := t.TempDir()
+	database := openImportTargetAt(t, targetRoot)
+	sourceRoot := t.TempDir()
+	writeLegacySource(t, sourceRoot)
+	for _, root := range []string{sourceRoot, targetRoot} {
+		directory := filepath.Join(root, "scripts")
+		if root == sourceRoot {
+			directory = filepath.Join(directory, "jobs")
+		}
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contents := map[string]string{"jobs/task file.py": "print('imported')\n", "config.yml": "label: imported\n", "binary.dat": "\x00\xff\x01", "empty.txt": "", "same.txt": "same", "conflict.txt": "source"}
+	for name, content := range contents {
+		if err := os.WriteFile(filepath.Join(sourceRoot, "scripts", filepath.FromSlash(name)), []byte(content), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("do not copy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linked := os.Symlink(outside, filepath.Join(sourceRoot, "scripts", "unsafe.txt")) == nil
+	for name, content := range map[string]string{"same.txt": "same", "conflict.txt": "keep-target"} {
+		if err := os.WriteFile(filepath.Join(targetRoot, "scripts", name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview, err := PreviewScripts(ctx, database, sourceRoot, targetRoot)
+	if err != nil || preview.Applied || preview.Pending != 4 || preview.Identical != 1 || preview.Conflicts != 1 {
+		t.Fatalf("preview=%+v err=%v", preview, err)
+	}
+	if linked && (len(preview.Skipped) != 1 || preview.Skipped[0] != "unsafe.txt") {
+		t.Fatal("source symlink was not skipped", preview)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", "config.yml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("preview published a file", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", "jobs")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("preview created a directory", err)
+	}
+	var rows int
+	if err := database.DB.QueryRow("SELECT count(*) FROM migration_runs").Scan(&rows); err != nil || rows != 0 {
+		t.Fatal("preview changed ledger", rows, err)
+	}
+	if _, err := PreviewScripts(ctx, database, sourceRoot, sourceRoot); !errors.Is(err, ErrSource) {
+		t.Fatal("overlapping roots accepted", err)
+	}
+	result, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !result.Applied || result.Copied != 4 || result.Pending != 0 || result.Identical != 1 || result.Conflicts != 1 {
+		t.Fatalf("apply=%+v err=%v", result, err)
+	}
+	for name, content := range contents {
+		source, err := os.ReadFile(filepath.Join(sourceRoot, "scripts", filepath.FromSlash(name)))
+		if err != nil || string(source) != content {
+			t.Fatal("source changed", name, err)
+		}
+		want := content
+		if name == "conflict.txt" {
+			want = "keep-target"
+		}
+		actual, err := os.ReadFile(filepath.Join(targetRoot, "scripts", filepath.FromSlash(name)))
+		if err != nil || string(actual) != want {
+			t.Fatal("wrong destination", name, string(actual), err)
+		}
+	}
+	if err := CheckScriptsReady(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", "unsafe.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("source link was copied", err)
+	}
+	replay, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !replay.AlreadyRun {
+		t.Fatal(replay, err)
+	}
+
+	// Simulate a crash after atomic publication, before committing the outcome.
+	if err := os.WriteFile(filepath.Join(sourceRoot, "scripts", "recovery.txt"), []byte("recover me"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, destination, err := scriptRoots(sourceRoot, targetRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	defer destination.Close()
+	plan, err := scriptPlan(ctx, source, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "legacy_scripts_" + plan.SourceSHA256[:32]
+	if err := recordScriptPlan(ctx, database, id, plan); err != nil {
+		t.Fatal(err)
+	}
+	var item files.ImportFile
+	for _, entry := range plan.Files {
+		if entry.Path == "recovery.txt" {
+			item = entry.ImportFile
+		}
+	}
+	record, err := destination.ReserveImport(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(record files.ImportRecord) error {
+		encoded, err := json.Marshal(scriptDiagnostic{record, "prepared"})
+		if err != nil {
+			return err
+		}
+		_, err = database.DB.Exec("UPDATE legacy_records SET diagnostic_json=? WHERE migration_id=? AND source_id='recovery.txt'", string(encoded), id)
+		return err
+	}
+	if err := save(record); err != nil {
+		t.Fatal(err)
+	}
+	record, err = destination.PrepareImport(ctx, source, record, save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := save(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(targetRoot, "scripts", ".fls-write", record.Temporary), filepath.Join(targetRoot, "scripts", "recovery.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScriptsReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
+		t.Fatal("pending publication did not block startup", err)
+	}
+	recovered, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !recovered.Applied || recovered.Copied != 1 || recovered.Pending != 0 {
+		t.Fatal(recovered, err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", ".fls-write", record.Temporary)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("owned stage not cleaned", err)
+	}
+	if err := CheckScriptsReady(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := destination.Inspect(ctx, "recovery.txt", ""); err != nil {
+		t.Fatal("recovered target is not a safe single-link file", err)
+	}
+
+	// A failed ledger commit must leave the service blocked, without losing a published file.
+	if err := os.WriteFile(filepath.Join(sourceRoot, "scripts", "commit.txt"), []byte("committed payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec(`CREATE TRIGGER fail_script_commit BEFORE UPDATE OF phase ON migration_runs WHEN NEW.phase='scripts_complete' BEGIN SELECT RAISE(ABORT,'injected commit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
+	if err == nil || failed.Applied || failed.Copied != 1 {
+		t.Fatal("failed commit misreported", failed, err)
+	}
+	if err := CheckScriptsReady(ctx, database); !errors.Is(err, ErrScriptsPending) {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("DROP TRIGGER fail_script_commit"); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := ApplyScripts(ctx, database, sourceRoot, targetRoot)
+	if err != nil || !committed.Applied || committed.Copied != 1 {
+		t.Fatal(committed, err)
+	}
+	if err := CheckScriptsReady(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+
+	// A reserved name alone must not authorize deletion or publication of a foreign file.
+	if err := os.WriteFile(filepath.Join(sourceRoot, "scripts", "unknown.txt"), []byte("unknown payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unknownPlan, err := scriptPlan(ctx, source, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownID := "legacy_scripts_" + unknownPlan.SourceSHA256[:32]
+	if err := recordScriptPlan(ctx, database, unknownID, unknownPlan); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range unknownPlan.Files {
+		if entry.Path == "unknown.txt" {
+			item = entry.ImportFile
+		}
+	}
+	unknownRecord, err := destination.ReserveImport(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(scriptDiagnostic{unknownRecord, "reserved"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("UPDATE legacy_records SET diagnostic_json=? WHERE migration_id=? AND source_id='unknown.txt'", string(encoded), unknownID); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(targetRoot, "scripts", ".fls-write", unknownRecord.Temporary)
+	if err := os.WriteFile(foreign, []byte("foreign content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyScripts(ctx, database, sourceRoot, targetRoot); !errors.Is(err, ErrScriptsPending) {
+		t.Fatal("unowned staging file was accepted", err)
+	}
+	if data, err := os.ReadFile(foreign); err != nil || string(data) != "foreign content" {
+		t.Fatal("unowned file changed", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetRoot, "scripts", "unknown.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unowned file was published", err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceRoot, "scripts", "unknown.txt"), []byte("different source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyScripts(ctx, database, sourceRoot, targetRoot); !errors.Is(err, ErrScriptsPending) {
+		t.Fatal("changed source replaced pending intent", err)
+	}
 }
 
 func writeLegacySource(t *testing.T, root string) map[string][]byte {

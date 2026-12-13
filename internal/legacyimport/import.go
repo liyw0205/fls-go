@@ -50,6 +50,7 @@ type Report struct {
 	GlobalEnv            int            `json:"global_env"`
 	Skipped              map[string]int `json:"skipped"`
 	Warnings             []string       `json:"warnings"`
+	Scripts              *ScriptReport  `json:"scripts,omitempty"`
 }
 
 type source struct {
@@ -663,7 +664,7 @@ func readSource(sourceRoot string) (source, error) {
 		return source{}, errors.Join(ErrSource, err)
 	}
 	input := source{globalEnv: map[string]string{}, skipped: map[string]int{}, warnings: []string{
-		"Run history is imported as a snapshot; legacy log files, script files, diagnostics, and unrelated application settings are not migrated.",
+		"Run history is imported as a snapshot; legacy log files, diagnostics, and unrelated application settings are not migrated. Script files require --include-scripts.",
 	}}
 	filesToRead := []string{"collections.json", "tasks.json", "task_history.json", "global_env.json", "proxies.json", "config.json"}
 	var historyData []byte

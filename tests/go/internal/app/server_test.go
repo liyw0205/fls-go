@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"fls-go/internal/legacyimport"
 	"fls-go/internal/platform"
 	"fls-go/internal/store"
 )
@@ -208,6 +209,30 @@ func TestDatabaseFailureDoesNotStartServiceAndReleasesLock(t *testing.T) {
 	if err != nil || string(data) != "synthetic corrupt database" {
 		t.Fatal("startup overwrote bad database", err)
 	}
+}
+
+func TestPendingLegacyScriptImportDoesNotListenAndReleasesLock(t *testing.T) {
+	dir := t.TempDir()
+	database, err := store.Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.DB.Exec(`INSERT INTO migration_runs(id,source_manifest_sha256,target_schema,phase,version,created_at,updated_at)
+VALUES('pending-scripts',?,20,'scripts_pending',?,'2026-12-13T00:00:00Z','2026-12-13T00:00:00Z')`, strings.Repeat("a", 64), strings.Repeat("b", 64))
+	database.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+	if !errors.Is(err, legacyimport.ErrScriptsPending) || len(ready) != 0 {
+		t.Fatal("pending script import exposed a service", err)
+	}
+	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
+	if err != nil {
+		t.Fatal("pending script import leaked instance lock", err)
+	}
+	lock.Close()
 }
 
 func TestMissingSecretKeyDoesNotListenAndReleasesLock(t *testing.T) {
