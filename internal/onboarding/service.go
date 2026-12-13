@@ -7,6 +7,8 @@ import (
 	"errors"
 	"time"
 
+	"fls-go/internal/jobs"
+	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
@@ -17,8 +19,9 @@ var (
 )
 
 type Step struct {
-	Status                 string `json:"status"`
-	ConfigurationAvailable bool   `json:"configuration_available"`
+	Status                 string               `json:"status"`
+	ConfigurationAvailable bool                 `json:"configuration_available"`
+	Configuration          *notify.TestEvidence `json:"configuration,omitempty"`
 }
 
 type State struct {
@@ -30,12 +33,14 @@ type State struct {
 }
 
 type Service struct {
-	db  *sql.DB
-	ops *operations.Service
+	db     *sql.DB
+	ops    *operations.Service
+	notify *notify.Service
+	jobs   *jobs.Service
 }
 
-func New(database *store.Store, receipts *operations.Service) *Service {
-	return &Service{db: database.DB, ops: receipts}
+func New(database *store.Store, receipts *operations.Service, notifications *notify.Service, queue *jobs.Service) *Service {
+	return &Service{db: database.DB, ops: receipts, notify: notifications, jobs: queue}
 }
 
 func makeState(revision int64, notification, bots string) State {
@@ -54,18 +59,31 @@ func makeState(revision int64, notification, bots string) State {
 	return state
 }
 
-func read(ctx context.Context, query interface {
+func (s *Service) read(ctx context.Context, query interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (State, error) {
 	var revision int64
 	var notification, bots string
-	if err := query.QueryRowContext(ctx, "SELECT revision,notification_state,bots_state FROM onboarding_state WHERE singleton=1").Scan(&revision, &notification, &bots); err != nil {
+	var channel, job, version sql.NullString
+	var channelRevision sql.NullInt64
+	if err := query.QueryRowContext(ctx, "SELECT revision,notification_state,bots_state,notification_channel_id,notification_channel_revision,notification_job_id,notification_job_version FROM onboarding_state WHERE singleton=1").Scan(&revision, &notification, &bots, &channel, &channelRevision, &job, &version); err != nil {
 		return State{}, err
 	}
-	if revision < 1 || !validStatus(notification) || !validStatus(bots) {
+	if revision < 1 || !validStatus(notification) && notification != "configured" || !validStatus(bots) {
 		return State{}, ErrUnavailable
 	}
-	return makeState(revision, notification, bots), nil
+	state := makeState(revision, notification, bots)
+	state.Notification.ConfigurationAvailable = s.notify != nil && s.jobs != nil
+	if notification == "configured" {
+		evidence := notify.TestEvidence{ChannelID: channel.String, ChannelRevision: channelRevision.Int64, DeliveryID: job.String, DeliveryVersion: version.String}
+		if !evidence.Valid() {
+			return State{}, ErrUnavailable
+		}
+		state.Notification.Configuration = &evidence
+	} else if channel.Valid || channelRevision.Valid || job.Valid || version.Valid {
+		return State{}, ErrUnavailable
+	}
+	return state, nil
 }
 
 func validStatus(value string) bool {
@@ -73,7 +91,7 @@ func validStatus(value string) bool {
 }
 
 func (s *Service) Get(ctx context.Context) (State, error) {
-	return read(ctx, s.db)
+	return s.read(ctx, s.db)
 }
 
 func (s *Service) Skip(ctx context.Context, request operations.Request, step string, revision int64) (operations.Receipt, error) {
@@ -89,7 +107,7 @@ func (s *Service) Skip(ctx context.Context, request operations.Request, step str
 		Revisions: map[string]int64{"onboarding": revision}, Options: options,
 	}
 	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
-		state, err := read(ctx, tx)
+		state, err := s.read(ctx, tx)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -109,7 +127,7 @@ func (s *Service) Skip(ctx context.Context, request operations.Request, step str
 		if err != nil {
 			return operations.Change{}, err
 		}
-		state, err = read(ctx, tx)
+		state, err = s.read(ctx, tx)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -118,6 +136,42 @@ func (s *Service) Skip(ctx context.Context, request operations.Request, step str
 			return operations.Change{}, err
 		}
 		return operations.Change{Phase: "skip", Result: result, ResourceID: ptr("panel")}, nil
+	})
+}
+
+func (s *Service) ConfigureNotification(ctx context.Context, request operations.Request, revision int64, evidence notify.TestEvidence) (operations.Receipt, error) {
+	if revision < 1 || !evidence.Valid() || s.ops == nil {
+		return operations.Receipt{}, ErrInvalid
+	}
+	if s.notify == nil || s.jobs == nil {
+		return operations.Receipt{}, ErrUnavailable
+	}
+	options, _ := json.Marshal(evidence)
+	request.Intent = operations.Intent{Kind: "onboarding.configure", ResourceType: "onboarding", ResourceID: "panel", Revisions: map[string]int64{"onboarding": revision}, Options: options}
+	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+		state, err := s.read(ctx, tx)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		if state.Revision != revision {
+			return operations.Change{}, operations.ErrStale
+		}
+		if state.NextStep != "notification" || state.Notification.Status != "pending" {
+			return operations.Change{}, ErrInvalid
+		}
+		if err = s.notify.ConfirmTestTx(ctx, tx, s.jobs, request.Principal, evidence); err != nil {
+			return operations.Change{}, err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE onboarding_state SET notification_state='configured',notification_channel_id=?,notification_channel_revision=?,notification_job_id=?,notification_job_version=?,revision=revision+1,updated_at=? WHERE singleton=1 AND revision=?", evidence.ChannelID, evidence.ChannelRevision, evidence.DeliveryID, evidence.DeliveryVersion, time.Now().UTC().Format(time.RFC3339Nano), revision)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		state, err = s.read(ctx, tx)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		result, err := json.Marshal(map[string]State{"onboarding": state})
+		return operations.Change{Phase: "configure", Result: result, ResourceID: ptr("panel")}, err
 	})
 }
 

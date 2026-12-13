@@ -8,7 +8,10 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
+import type { NotificationConfiguration } from '../onboarding'
 
+const props = defineProps<{ onboarding?: boolean; disabled?: boolean }>()
+const emit = defineEmits<{ configure: [evidence: NotificationConfiguration]; busyChange: [busy: boolean] }>()
 const session = useSessionStore()
 const definitions = ref<NotifyDefinition[]>([])
 const channels = ref<ChannelPage | null>(null)
@@ -25,7 +28,8 @@ const fields = computed(() => definitions.value.find(d => d.id === form.channel)
 const pages = computed(() => Math.max(1, Math.ceil((channels.value?.total ?? 0) / 20)))
 const historyPages = computed(() => Math.max(1, Math.ceil((deliveries.value?.total ?? 0) / 20)))
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
-const blocked = computed(() => loading.value || writing.value || !session.authenticated || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
+const blocked = computed(() => props.disabled || loading.value || writing.value || !session.authenticated || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
+watch(() => loading.value || writing.value, busy => emit('busyChange', busy), { immediate: true, flush: 'sync' })
 const labels: Record<string, string> = { queued: '排队中', running: '发送中', succeeded: '投递已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
 const codes: Record<string, string> = { channel_missing: '渠道已删除', channel_changed: '渠道修订已变化', channel_disabled: '渠道已停用', channel_invalid: '渠道配置不完整或无效', auth_channel_protected: '认证渠道受保护', delivery_rejected: '接收端拒绝投递', delivery_unknown: '无法确认接收结果', delivery_cancelled: '发送前已取消' }
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
@@ -74,7 +78,7 @@ async function load(next = page.value, history = historyPage.value) {
 }
 async function execute(action: string, send: (reference: StoredReference, s: NonNullable<ReturnType<typeof scope>>) => Promise<{ id: string; state: StoredReference['status'] }>, explicitRetry = false) {
   sync(); const s = scope()
-  if (!s || writing.value || loading.value || storageError.value || !session.authenticated || blocked.value && !explicitRetry) return
+  if (!s || props.disabled || writing.value || loading.value || storageError.value || !session.authenticated || blocked.value && !explicitRetry) return
   const reference: StoredReference = { ...newRequestRef(), target: `notifications.${action}`, status: 'unknown' }
   try { saveReference(s.instance, s.session.subject, reference) } catch (cause) { storageError.value = message(cause); return }
   pending.value = reference; writing.value = true; actionError.value = ''; const epoch = ++writeGeneration
@@ -127,6 +131,12 @@ async function prepareRetry(delivery: Delivery) {
   catch (cause) { if (same(s) && epoch === generation) error.value = message(cause) }
 }
 async function confirmRetry() { const current = retry.value; if (!current) return; retry.value = null; await execute('retry', async reference => (await submitDelivery(current.channel, reference, current.delivery)).operation, true) }
+function configure() {
+  sync()
+  const delivery = selected.value
+  if (!props.onboarding || blocked.value || !delivery || delivery.job.kind !== 'notifications.test' || delivery.job.status !== 'succeeded') return
+  emit('configure', { channel_id: delivery.snapshot.id, channel_revision: delivery.snapshot.revision, delivery_id: delivery.job.id, delivery_version: delivery.job.version })
+}
 async function refresh() { if (writing.value) return; sync(); cancel(); selected.value = null; await load() }
 watch([() => session.instanceId, () => session.session], () => {
   stopRead(); writeGeneration++; writing.value = false; editor.value = false; editing.value = null; deleting.value = null; retry.value = null; selected.value = null
@@ -135,13 +145,13 @@ watch([() => session.instanceId, () => session.session], () => {
 }, { immediate: true, flush: 'sync' })
 function foreground() { if (document.visibilityState === 'visible') sync() }
 window.addEventListener('pageshow', foreground); document.addEventListener('visibilitychange', foreground)
-onBeforeUnmount(() => { disposed = true; stopRead(); writeGeneration++; clearValues(); window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
+onBeforeUnmount(() => { disposed = true; stopRead(); writeGeneration++; clearValues(); emit('busyChange', false); window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
 defineExpose({ refresh })
 </script>
 
 <template>
   <section class="notifications-page" aria-labelledby="notifications-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h1 id="notifications-title" class="heading-6">通知</h1><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="begin(null)"><Plus aria-hidden="true" />新建渠道</button></div>
+    <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="begin(null)"><Plus aria-hidden="true" />新建渠道</button></div>
     <div class="toolbar"><div class="field"><label for="notify-search">搜索渠道</label><input id="notify-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button type="button" class="icon-button" title="搜索渠道" aria-label="搜索渠道" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" @click="sync">重读原请求记录</button>
@@ -175,6 +185,7 @@ defineExpose({ refresh })
       <p v-if="deliveries && !deliveries.total" class="body-6">暂无投递记录</p>
       <div v-if="deliveries" class="pagination body-6"><span>共 {{ deliveries.total }} 项，第 {{ historyPage }} / {{ historyPages }} 页</span><button type="button" class="icon-button" title="上一页投递" aria-label="上一页投递" :disabled="loading || writing || historyPage <= 1" @click="load(page, historyPage - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页投递" aria-label="下一页投递" :disabled="loading || writing || historyPage >= historyPages" @click="load(page, historyPage + 1)"><ChevronRight aria-hidden="true" /></button></div>
       <div v-if="selected" class="delivery-detail body-6"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><p class="mono">{{ selected.job.id }}</p><p v-if="selected.event"><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p><p v-else-if="selected.system_event">{{ systemEventLabel(selected.system_event) }} · {{ selected.system_event.event_id }}</p><p v-else>渠道测试</p><p v-if="selected.retry_of" class="mono">原投递：{{ selected.retry_of }}</p><p>{{ codes[selected.job.code] ?? selected.job.code }}</p><div class="actions"><button type="button" class="icon-button" title="刷新投递" aria-label="刷新投递" :disabled="loading || writing" @click="inspect(selected)"><RefreshCw aria-hidden="true" /></button><button v-if="['failed', 'unknown', 'cancelled'].includes(selected.job.status)" type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="prepareRetry(selected)"><Send aria-hidden="true" />显式重试</button></div><details><summary>原投递回执</summary><OperationPanel :operation-id="selected.job.operation_id" @reference-change="sync" /></details></div>
+      <button v-if="onboarding && selected?.job.kind === 'notifications.test' && selected.job.status === 'succeeded'" type="button" class="button-sm" :disabled="blocked" @click="configure"><Save aria-hidden="true" />确认通知配置并继续</button>
     </section>
     <ConfirmDialog v-if="deleting" title="删除通知渠道" :target="deleting.name" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="save('delete')" />
     <ConfirmDialog v-if="retry" title="重试通知投递" :target="retry.delivery.job.id" :version="retry.delivery.job.version" confirm-label="确认新建投递" :disabled="loading || writing || Boolean(storageError)" @cancel="retry = null" @confirm="confirmRetry"><p class="body-6">{{ retry.channel.name }} · 当前修订 {{ retry.channel.revision }}</p><p v-if="retry.delivery.job.status === 'unknown'" class="body-6">原结果未知，再次发送可能重复送达。</p></ConfirmDialog>

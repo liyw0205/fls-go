@@ -22,6 +22,56 @@ type Snapshot struct {
 	Channel  string `json:"channel"`
 	Revision int64  `json:"revision"`
 }
+type TestEvidence struct {
+	ChannelID       string `json:"channel_id"`
+	ChannelRevision int64  `json:"channel_revision"`
+	DeliveryID      string `json:"delivery_id"`
+	DeliveryVersion string `json:"delivery_version"`
+}
+
+func (e TestEvidence) Valid() bool {
+	return channelID.MatchString(e.ChannelID) && e.ChannelRevision > 0 && deliveryID.MatchString(e.DeliveryID) && deliveryVersion.MatchString(e.DeliveryVersion)
+}
+
+// Confirmation uses the original successful test, not a current channel or event delivery alone.
+func (s *Service) ConfirmTestTx(ctx context.Context, tx *sql.Tx, queue *jobs.Service, principal string, evidence TestEvidence) error {
+	if !evidence.Valid() || queue == nil {
+		return ErrConfig
+	}
+	c, _, err := s.load(ctx, tx, evidence.ChannelID)
+	if err != nil {
+		return err
+	}
+	if c.AuthBound {
+		return ErrAuthBound
+	}
+	if !c.Enabled {
+		return ErrDisabled
+	}
+	if c.Revision != evidence.ChannelRevision {
+		return ErrStale
+	}
+	job, err := queue.GetTx(ctx, tx, principal, evidence.DeliveryID)
+	if err != nil {
+		return err
+	}
+	if job.Version != evidence.DeliveryVersion {
+		return operations.ErrStale
+	}
+	spec, err := decodeDelivery(job)
+	if err != nil {
+		return err
+	}
+	if job.Kind != DeliveryKind || job.Status != "succeeded" || job.Code != "" || spec.Snapshot != deliverySnapshot(c) {
+		return operations.ErrTransition
+	}
+	var result deliverySpec
+	if json.Unmarshal(job.Result, &result) != nil || result.Snapshot != spec.Snapshot || result.RetryOf != spec.RetryOf || result.Event != nil || result.SystemEvent != nil || len(result.Cipher) != 0 {
+		return operations.ErrCorrupt
+	}
+	return nil
+}
+
 type deliverySpec struct {
 	Snapshot    Snapshot     `json:"snapshot"`
 	RetryOf     string       `json:"retry_of"`

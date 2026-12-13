@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -30,5 +31,39 @@ func TestSchemaTenUpgradePreservesAccountAndTasks(t *testing.T) {
 		if _, err := s.DB.Exec(query); err == nil {
 			t.Fatal("invalid state accepted", query)
 		}
+	}
+}
+
+func TestSchemaTwentyFivePreservesOnboardingStatesAndEvidenceConstraints(t *testing.T) {
+	for _, status := range []string{"pending", "skipped", "not_required"} {
+		t.Run(status, func(t *testing.T) {
+			root := t.TempDir()
+			old := versionStoreTest(t, root, 24)
+			execTest(t, old.DB, "UPDATE onboarding_state SET notification_state=?,bots_state=?,revision=7,updated_at='2026-12-13T00:00:00Z'", status, status)
+			old.Close()
+			s := openTest(t, root)
+			var notification, bots, updated string
+			var revision int
+			var count int
+			if err := s.DB.QueryRow("SELECT notification_state,bots_state,revision,updated_at FROM onboarding_state").Scan(&notification, &bots, &revision, &updated); err != nil || notification != status || bots != status || revision != 7 || updated != "2026-12-13T00:00:00Z" {
+				t.Fatal("upgrade changed original steps", notification, bots, revision, updated, err)
+			}
+			if err := s.DB.QueryRow("SELECT count(*) FROM onboarding_state WHERE notification_channel_id IS NOT NULL OR notification_job_id IS NOT NULL").Scan(&count); err != nil || count != 0 {
+				t.Fatal("upgrade invented configuration", err)
+			}
+			for _, query := range []string{
+				"UPDATE onboarding_state SET notification_state='configured'",
+				"UPDATE onboarding_state SET bots_state='configured'",
+				"UPDATE onboarding_state SET notification_channel_id='channel'",
+			} {
+				if _, err := s.DB.Exec(query); err == nil {
+					t.Fatal("invalid evidence accepted", query)
+				}
+			}
+			entries, err := filepath.Glob(filepath.Join(root, "data", "migration-checkpoints", "*", "manifest.json"))
+			if err != nil || len(entries) != 1 {
+				t.Fatal("upgrade lost checkpoint", entries, err)
+			}
+		})
 	}
 }

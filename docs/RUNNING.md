@@ -31,7 +31,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本和代理入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
-首次配置当前仅支持按顺序跳过通知与 Bot 两步；向导尚未接入普通通知配置或 Bot 连接，步骤状态不会伪称已配置或测试成功。独立 `/notifications` 页面已支持普通渠道管理及测试投递，不会将向导步骤自动标为已配置。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，可从 `/api/v1/operations/by-request/{request_id}` 查原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步；Bot 尚未接通配置或控制，不会伪称已配置。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 视频源页当前只有 MissAV 官网入口和面板本地收藏。官网账号登录与收藏同步没有可验证的接口，因此不向用户收集官网凭证，也不显示官网登录状态。收藏按认证主体隔离，仅保存标题和规范化页面链接；服务端不请求这些链接，不抓取目录或封面，也不提供播放代理。浏览器使用页面链接新标签打开官网。
 
@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；向导和 Bot 仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；Bot 仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -188,14 +188,17 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 ### 首次配置步骤
 
-新账户首次登录后会进入首次配置页。当前向导后端只提供通知和 Bot 两步的状态读取及显式跳过，尚未接入普通通知配置和 Bot 控制，前端不会显示成已配置；普通渠道管理及测试投递由独立 `/notifications` 页面提供。设置保留在 schema11 中，服务重启后继续；schema10 及更早版本中已存在的账户升级时标记为不需向导，不会被强制进入首次向导。
+新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤仍仅支持跳过，未接通配置与控制。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
-| GET `/api/v1/onboarding` | 返回 revision、notification、bots、next_step、complete；每一步包含 status 与 configuration_available；不返回秘密 |
-| PUT `/api/v1/onboarding` | 仅接受当前 next_step 的 `{step,action:"skip",revision}`，带 `X-Request-ID`、`Idempotency-Key`；返回原操作回执 |
+| GET `/api/v1/onboarding` | 返回 revision、notification、bots、next_step、complete；每一步包含 status 与 configuration_available，通知 configured 时另含四字段 configuration 证据；不返回秘密 |
+| PUT `/api/v1/onboarding`：跳过 | 当前 next_step 的 `{step,action:"skip",revision}`；不接受 configuration，显式 null 也拒绝；返回原操作回执 |
+| PUT `/api/v1/onboarding`：确认通知 | `{step:"notification",action:"configure",revision,configuration:{channel_id,channel_revision,delivery_id,delivery_version}}`；仅当前 pending 通知步骤可确认，返回原操作回执 |
 
-Cookie 写请求要求同源 Origin 与 `X-CSRF-Token`，Bearer 使用 `Authorization`。步骤跳过和 revision 更新与原操作事件/请求回执在一个 SQLite 事务内提交。丢失响应后，先查询 `/api/v1/operations/by-request/{request_id}`；不要更换幂等键重发。机器可读契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+两种写入均要求 `X-Request-ID` 与 `Idempotency-Key`；Cookie 写请求要求同源 Origin 与 `X-CSRF-Token`，Bearer 使用 `Authorization`。通知配置只接受渠道 ID、正整数修订、Job ID 和64位小写十六进制 Job version 四字段，拒绝秘密、未知字段、缺失或 null。服务端在同事务核对渠道启用且非认证绑定、渠道修订及完整快照一致，测试属于当前主体且为原成功 `notifications.test`；排队、运行、unknown、任务或系统事件不能用于确认。确认不发送新消息，不修改默认策略；完成通知后 Bot 仍 pending。
+
+跳过或配置的状态/revision、配置证据与原操作事件/请求回执在一个 SQLite 事务内提交，失败全部回滚。同键同意图重放返回原结果，即使渠道后来变化或删除也不重写证据；改意图不能复用原键。丢失响应后，先查询 `/api/v1/operations/by-request/{request_id}`，不更换幂等键重发。浏览器发写请求前保存原请求引用，不保存配置正文或秘密；存储不可用时不发送，存储损坏保持阻止继续。missing/unknown 或无关回执均不解锁，即使当前状态 complete 也不能猜原写入结果；会话/实例变化取消旧请求，不污染新会话。机器可读契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 用户名为 3-32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写。密码为 8-32 个合法 UTF-8 Unicode 字符，按码点而非字节或 UTF-16 单元计数，拒绝控制字符，不 trim 或截断。SQLite 只保存 Argon2id 摘要：64 MiB、3 次、2 lanes、16 字节随机盐、32 字节摘要，不保存可直接登录的密码明文。稳定授权主体仍为 `admin`，不因用户名变更而复制业务权限。
 
@@ -248,7 +251,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 | POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
 | POST `/api/v1/settings/auth/notification/disable` | `current_password/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
 
-配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务/系统投递及表单选择实现见上文，普通入口不能修改、删除、测试认证绑定渠道或向其投递系统事件；向导和 Bot 仍待开发。
+配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务/系统投递、表单选择及通知向导实现见上文，普通入口不能修改、删除、测试认证绑定渠道或向其投递系统事件；Bot 配置与控制仍待开发。
 
 `api_base` 可省略，默认 `https://api.telegram.org`；自托管 API 只允许无用户信息/查询/片段/路径的 HTTPS 原点，或用于本机测试的字面量 loopback HTTP。发送不使用环境代理、不跟随重定向、不自动重试，最长3秒、响应最多16KiB。202 的 `challenge.delivery_status` 为 `sent/failed/unknown`，只有明确协议确认才为 sent；失败/未知不能验证登录，分别返回502 `notification_failed`、503 `notification_unknown`。响应丢失或强制重启不会自动再发。
 
@@ -299,7 +302,9 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前源码 schema 为23，增加不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态，独立程序升级联验已通过；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+当前源码 schema 为25，在原向导状态中增加通知 `configured` 及渠道/成功测试版本证据，保留旧步骤状态、修订和时间，配置与原回执同事务提交；schema24 保存系统事件和来源登录失败/锁定状态，保留原 Run 事件密文及 Job 关联。schema24 到25与 schema23 到24的独立程序升级和强制重启联验已通过。schema23 保存不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。
+
+密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 旧数据与文件导入
 

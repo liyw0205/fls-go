@@ -31,7 +31,7 @@ test('first run skips notification and bots, then lands on the panel', async ({ 
   const heading = page.getByRole('heading', { level: 1 })
   await expect(heading).toHaveText('通知推送')
   await expect(page.getByText('跳过只表示暂不配置，不会开启或测试任何推送通道。')).toBeVisible()
-  await expect(page.getByRole('button', { name: /配置通知/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '新建渠道', exact: true })).toBeVisible()
   await expect.poll(() => noOverflow(page)).toBe(true)
 
   await page.getByRole('button', { name: '跳过并继续' }).click()
@@ -50,13 +50,15 @@ test('first run skips notification and bots, then lands on the panel', async ({ 
   await page.getByRole('button', { name: '跳过并完成' }).click()
 
   await expect(page).toHaveURL(/\/tasks$/)
-  expect(await page.evaluate(() => Object.keys(window.localStorage))).toEqual([])
+  const saved = await page.evaluate(() => Object.values(window.localStorage).join())
+  expect(saved).toContain('onboarding.skip')
+  expect(saved).not.toMatch(/csrf_token|password|channel_revision/)
 
   const state = await page.request.get('/api/v1/onboarding')
   expect(state.ok()).toBe(true)
   const body = await state.json()
   expect(body.data).toMatchObject({ complete: true, next_step: '', revision: 3 })
-  expect(body.data.notification).toEqual({ status: 'skipped', configuration_available: false })
+  expect(body.data.notification).toEqual({ status: 'skipped', configuration_available: true })
   expect(body.data.bots).toEqual({ status: 'skipped', configuration_available: false })
 
   // A completed flow never traps the admin on the onboarding page again.

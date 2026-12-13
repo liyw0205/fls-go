@@ -8,7 +8,7 @@ import { useSessionStore } from '../session'
 import { isTaskBulkResult } from '../task-bulk'
 import ConfirmDialog from './ConfirmDialog.vue'
 
-const props = defineProps<{ requestId?: string; operationId?: string }>()
+const props = defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean }>()
 const emit = defineEmits<{ 'reference-change': []; 'inspect-request': [requestId: string]; 'inspect-operation': [operationId: string] }>()
 const session = useSessionStore()
 const operation = ref<Operation | null>(null)
@@ -65,6 +65,7 @@ function sameContext(value: NonNullable<ReturnType<typeof context>>) {
 }
 
 function recordOriginal(value: Operation, scope: NonNullable<ReturnType<typeof context>>) {
+  if (props.recordReference === false) return
   try {
     const references = listReferences(scope.instanceId, scope.subject)
     const ref = references.find(item => item.request_id === props.requestId) ?? references.find(item => item.operation_id === value.id)

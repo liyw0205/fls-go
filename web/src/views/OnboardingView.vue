@@ -1,22 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Bell, Bot, CheckCircle2, RefreshCw, Server } from '@lucide/vue'
-import { useOnboardingStore, type OnboardingStepName, type OnboardingStepStatus } from '../onboarding'
+import { useOnboardingStore, type NotificationConfiguration, type OnboardingStepName, type OnboardingStepStatus } from '../onboarding'
 import { safeReturnPath } from '../router'
+import OperationPanel from '../components/OperationPanel.vue'
 
+const NotificationsView = defineAsyncComponent(() => import('./NotificationsView.vue'))
 const router = useRouter()
 const route = useRoute()
 const onboarding = useOnboardingStore()
 const destination = computed(() => safeReturnPath(route.query.return))
 
 const heading = ref<HTMLElement | null>(null)
+const notificationBusy = ref(false)
 
 const stepMeta: Record<OnboardingStepName, { label: string; icon: typeof Bell; detail: string }> = {
   notification: {
     label: '通知推送',
     icon: Bell,
-    detail: '当前版本还没有通知推送的配置入口。跳过只表示暂不配置，不会开启或测试任何推送通道。',
+    detail: '跳过只表示暂不配置，不会开启或测试任何推送通道。',
   },
   bots: {
     label: '机器人接入',
@@ -29,6 +32,7 @@ const statusLabel: Record<OnboardingStepStatus, string> = {
   pending: '待处理',
   skipped: '已跳过',
   not_required: '无需处理',
+  configured: '已配置',
 }
 
 const steps = computed(() => (['notification', 'bots'] as const).map((key) => ({
@@ -43,7 +47,8 @@ const meta = computed(() => stepMeta[current.value])
 const isLastStep = computed(() => current.value === 'bots')
 const actionLabel = computed(() => isLastStep.value ? '跳过并完成' : '跳过并继续')
 const loading = computed(() => onboarding.phase === 'loading' || onboarding.phase === 'idle')
-const canSkip = computed(() => onboarding.phase === 'ready' && onboarding.nextStep !== null && !onboarding.busy)
+const canSkip = computed(() => onboarding.phase === 'ready' && onboarding.nextStep !== null && !onboarding.busy && !notificationBusy.value && !onboarding.uncertain)
+const notificationAvailable = computed(() => current.value === 'notification' && onboarding.state?.notification.configuration_available === true)
 const showRecovery = computed(() => onboarding.phase === 'error' || onboarding.phase === 'blocked')
 const missingApi = computed(() => onboarding.phase === 'error' && onboarding.error.includes('没有首次配置接口'))
 
@@ -64,6 +69,11 @@ async function skipCurrent(): Promise<void> {
     heading.value?.focus()
   }
 }
+async function configureNotification(configuration: NotificationConfiguration): Promise<void> {
+  const next = await onboarding.configureNotification(configuration)
+  if (next) { await nextTick(); heading.value?.focus() }
+}
+onBeforeRouteLeave(() => !onboarding.busy && !notificationBusy.value)
 
 watch(() => onboarding.complete, (done) => {
   if (done) void router.replace(destination.value)
@@ -81,7 +91,7 @@ onMounted(() => {
       <span>FLS Go</span>
     </div>
 
-    <section class="onboarding-surface" :aria-busy="loading || onboarding.busy">
+    <section class="onboarding-surface" :class="{ 'onboarding-surface--notification': notificationAvailable }" :aria-busy="loading || onboarding.busy">
       <p class="onboarding-kicker">首次配置</p>
       <h1 ref="heading" class="onboarding-title" tabindex="-1">{{ meta.label }}</h1>
 
@@ -105,7 +115,7 @@ onMounted(() => {
       <template v-else-if="onboarding.complete">
         <p class="onboarding-note onboarding-note--done" role="status">
           <CheckCircle2 :size="18" aria-hidden="true" />
-          两个步骤都已跳过。
+          首次配置步骤已完成。
         </p>
         <div class="onboarding-actions">
           <RouterLink class="onboarding-primary" :to="destination">进入面板</RouterLink>
@@ -123,10 +133,15 @@ onMounted(() => {
             原请求 <code>{{ onboarding.uncertain.request_id }}</code>
             <RouterLink :to="{ name: 'operations', query: { request_id: onboarding.uncertain.request_id } }">查询原请求</RouterLink>
           </p>
+          <details v-if="onboarding.uncertain"><summary>原操作回执</summary><OperationPanel :request-id="onboarding.uncertain.request_id" :record-reference="false" /></details>
           <p v-else-if="missingApi" class="onboarding-request">
             <RouterLink :to="destination">直接进入面板</RouterLink>
           </p>
         </div>
+
+        <fieldset v-if="notificationAvailable" class="notification-flow" :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)">
+          <NotificationsView onboarding :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)" @configure="configureNotification" @busy-change="notificationBusy = $event" />
+        </fieldset>
 
         <div class="onboarding-actions">
           <button
@@ -177,6 +192,8 @@ onMounted(() => {
   padding: 28px 24px 24px;
   box-sizing: border-box;
 }
+.onboarding-surface--notification { max-width: 960px; }
+.notification-flow { border: 0; min-width: 0; padding: 24px 0 0; margin: 0; }
 
 .onboarding-kicker {
   margin: 0 0 4px;

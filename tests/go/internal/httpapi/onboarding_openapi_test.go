@@ -70,4 +70,12 @@ func TestOnboardingOpenAPIContract(t *testing.T) {
 	if !reflect.DeepEqual(keys(input), []string{"action", "revision", "step"}) {
 		t.Fatal("onboarding request schema drift")
 	}
+	configured := schemas["ConfigureNotificationStep"].(map[string]any)["properties"].(map[string]any)
+	if !reflect.DeepEqual(keys(configured), []string{"action", "configuration", "revision", "step"}) {
+		t.Fatal("notification confirmation schema drift")
+	}
+	evidence := schemas["NotificationConfiguration"].(map[string]any)["properties"].(map[string]any)
+	if !reflect.DeepEqual(keys(evidence), []string{"channel_id", "channel_revision", "delivery_id", "delivery_version"}) {
+		t.Fatal("confirmation evidence schema drift")
+	}
 }

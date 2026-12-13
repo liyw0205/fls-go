@@ -10,8 +10,82 @@ import { useSessionStore } from '../../../web/src/session'
 import { isChannel, isDelivery, type Channel, type NotifyDefinition } from '../../../web/src/notifications'
 import { listReferences, saveReference } from '../../../web/src/references'
 import { operationFixture, jobFixture } from '../fixtures/operation-fixture'
+import { derivedNextStep, type OnboardingState } from '../../../web/src/onboarding'
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); api.invalidateSession(); api.onUnauthorized = null })
+
+it('configures and tests inside the guarded onboarding route, confirms only a successful test, and leaves Bot explicit', async () => {
+  const pinia = createPinia(), session = useSessionStore(pinia), instance = 'onboarding-ui'
+  session.initialized = true; session.instanceId = instance; session.status = 'ready'
+  session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now()+3600000).toISOString() }; api.csrf = session.session.csrf_token
+  let current: OnboardingState = { revision: 1, notification: { status: 'pending', configuration_available: true }, bots: { status: 'pending', configuration_available: false }, next_step: 'notification', complete: false }
+  const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook'].map(id => ({ id, name: id, fields: id === 'webhook' ? [{ key: 'WEBHOOK_URL', label: 'Webhook 地址', sensitive: true, kind: 'secret', options: [], multiline: false, max_length: 4096 }] : [] }))
+  const channel: Channel = { id: `notify_${'a'.repeat(32)}`, name: 'First channel', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1, fields: {}, secret_set: { WEBHOOK_URL: true }, auth_bound: false, task_count: 0, default: false, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
+  const snapshot = { id: channel.id, name: channel.name, channel: channel.channel, revision: 1 }
+  const job = jobFixture({ kind: 'notifications.test', resource_type: 'notification_delivery', resource_id: channel.id })
+  const systemJob = { ...job, id: `job_${'d'.repeat(32)}`, kind: 'notifications.event' }
+  const system_event = { event_id: 'e'.repeat(32), type: 'page_open', page: 'onboarding' }
+  let created = false, tested = false, writes = 0
+  const ok = (data: unknown, status = 200, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (options.method === 'POST' || options.method === 'PUT') {
+      writes++; const body = JSON.parse(options.body as string), request = new Headers(options.headers).get('X-Request-ID')!
+      expect(listReferences(instance, 'admin').find(r => r.request_id === request)).toBeDefined()
+      const receipt = (kind: string, type: string, resource: string, result: unknown) => operationFixture({ request_id: request, kind, resource_type: type, resource_id: resource, result })
+      if (url === '/api/v1/notifications') {
+        expect(body.fields.WEBHOOK_URL).toEqual({ mode: 'replace', value: 'http://127.0.0.1/hook?private=secret' }); created = true
+        return ok(receipt('notifications.create', 'notification', channel.id, { channel }), 201, request)
+      }
+      if (url.endsWith('/test')) {
+        tested = true; const operation = { ...receipt('notifications.test', 'notification_delivery', job.id, {}), state: 'accepted' as const }
+        return ok({ operation, job: { ...job, status: 'queued', operation_id: operation.id } }, 202, request)
+      }
+      if (url === '/api/v1/onboarding') {
+        expect(body.revision).toBe(current.revision)
+        if (body.action === 'configure') {
+          expect(body).toEqual({ step: 'notification', action: 'configure', revision: 1, configuration: { channel_id: channel.id, channel_revision: 1, delivery_id: job.id, delivery_version: job.version } })
+          current = { ...current, notification: { status: 'configured', configuration_available: true, configuration: body.configuration }, revision: 2, next_step: 'bots' }
+        } else {
+          expect(body.step).toBe('bots'); current = { ...current, bots: { status: 'skipped', configuration_available: false }, revision: 3, next_step: '', complete: true }
+        }
+        expect(current.next_step).toBe(derivedNextStep(current))
+        return ok(receipt(`onboarding.${body.action}`, 'onboarding', 'panel', { onboarding: current }), 200, request)
+      }
+      throw new Error(`unexpected write ${url}`)
+    }
+    if (url === '/api/v1/onboarding') return ok(current)
+    if (url === '/api/v1/notifications/schema') return ok(schema)
+    if (url === '/api/v1/notifications/defaults') return ok({ ids: [], revision: 1 })
+    if (url.startsWith('/api/v1/notifications?')) return ok({ items: created ? [channel] : [], total: created ? 1 : 0, page: 1, page_size: 20 })
+    if (url.startsWith('/api/v1/notification-deliveries?')) return ok({ items: tested ? [{ job, snapshot, retry_of: '' }, { job: systemJob, snapshot, retry_of: '', system_event }] : [], total: tested ? 2 : 0, page: 1, page_size: 20 })
+    if (url.endsWith(`/notification-deliveries/${systemJob.id}`)) return ok({ job: systemJob, snapshot, retry_of: '', system_event })
+    if (url.endsWith(`/notification-deliveries/${job.id}`)) return ok({ job, snapshot, retry_of: '' })
+    return Response.json({ ok: false, error: { code: 'not_found', message: 'missing' } }, { status: 404 })
+  }))
+  const router = createPanelRouter(pinia, createMemoryHistory()), root = document.createElement('div'); document.body.append(root)
+  const app = createApp(PanelApp).use(pinia).use(router); app.mount(root)
+  const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
+  const input = (selector: string, value: string, event = 'input') => { const el = root.querySelector<HTMLInputElement>(selector)!; el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })) }
+  try {
+    await router.push('/service'); await vi.waitFor(() => expect(button('新建渠道')?.disabled).toBe(false))
+    expect(router.currentRoute.value.path).toBe('/onboarding'); expect(root.querySelectorAll('h1')).toHaveLength(1)
+    button('新建渠道').click(); await nextTick(); input('#notify-name', channel.name); input('#notify-WEBHOOK_URL-mode', 'replace', 'change'); await nextTick(); input('#notify-WEBHOOK_URL', 'http://127.0.0.1/hook?private=secret')
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="测试 First channel"]')?.disabled).toBe(false))
+    root.querySelector<HTMLButtonElement>('[aria-label="测试 First channel"]')!.click(); await vi.waitFor(() => expect(root.querySelector(`[aria-label="读取投递 ${systemJob.id}"]`)).not.toBeNull())
+    root.querySelector<HTMLButtonElement>(`[aria-label="读取投递 ${systemJob.id}"]`)!.click(); await vi.waitFor(() => expect(root.querySelector('.delivery-detail')?.textContent).toContain('页面打开'))
+    expect(button('确认通知配置并继续')).toBeUndefined()
+    root.querySelector<HTMLButtonElement>(`[aria-label="读取投递 ${job.id}"]`)!.click(); await vi.waitFor(() => expect(button('确认通知配置并继续')?.disabled).toBe(false))
+    button('确认通知配置并继续').click(); button('确认通知配置并继续').click()
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('机器人接入'))
+    expect(writes).toBe(3); expect(current.bots.status).toBe('pending'); expect(root.textContent).toContain('已配置')
+    await router.push('/notifications'); expect(router.currentRoute.value.path).toBe('/onboarding')
+    button('跳过并完成').click(); await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/notifications'))
+    expect(current.complete).toBe(true); expect(writes).toBe(4)
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/private=secret|csrf_token|channel_revision/)
+  } finally { app.unmount(); root.remove(); session.clear() }
+})
 
 it('manages defaults, sends and binds explicit retries, never caches secrets, and preserves unknown writes after remount', async () => {
   const pinia = createPinia(), session = useSessionStore(pinia), instance = 'n'.repeat(32)
