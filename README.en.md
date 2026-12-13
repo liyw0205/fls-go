@@ -8,7 +8,8 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 
 - A Chinese responsive interface for desktop and mobile browsers.
 - Username/password setup, admin login, Cookie sessions, TOTP, and Telegram verification codes.
-- Optional first-login notification and bot steps can be skipped; ordinary notification channels and bot configuration are not available yet.
+- Optional first-login notification and bot steps can be skipped; configuration through onboarding and bot configuration are not available yet.
+- The source provides management of all 13 ordinary notification channels, default policies, test deliveries, and delivery recovery; task/system events are not connected yet.
 - Task search, filtering, pagination, creation and editing, with non-sensitive drafts and explicit revision-conflict recovery.
 - Task-row action menus and current-page selection for enable/disable, pin/unpin, copy and delete, with preview confirmation and per-item receipts.
 - Task execution and stop controls, Run status and exit codes, log downloads, and original-request recovery after refresh.
@@ -72,7 +73,7 @@ cd "fls-go_${VERSION}_${TARGET}"
 
 Open `http://127.0.0.1:5700/`, create a username and password, then log in. Usernames contain 3 to 32 ASCII letters, digits, underscores, dots, or hyphens and are case-sensitive. Passwords contain 8 to 32 Unicode characters, with no control characters; spaces are not trimmed. No admin or bootstrap token is required. Initial setup requires direct local access to a loopback-bound listener, not a proxy or public bind.
 
-The default data directory is `$HOME/fls-data` on Linux/Termux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory. After the first login, notification and bot setup steps can be skipped. Ordinary notification channels and bot configuration have not been delivered. Telegram verification codes remain a separate login second-factor feature.
+The default data directory is `$HOME/fls-data` on Linux/Termux or `%LOCALAPPDATA%\fls-go` on Windows. Use `--data-dir` during installation to select an isolated directory. After the first login, notification and bot setup steps can be skipped; configuration through onboarding and bots are not connected yet. The source includes a separate `/notifications` page for ordinary channel management and test delivery, but task/system notifications remain unimplemented. Published packages have the capabilities of their specific version. Telegram verification codes remain a separate login second-factor feature.
 
 On Windows, compare `Get-FileHash -Algorithm SHA256` with `SHA256SUMS`, then extract the ZIP without renaming its root directory. Run `fls-goctl.exe install --user --package-dir . --no-start --json` inside that directory. Run `fls-go.exe serve --listen 127.0.0.1:5700` from the returned `program_dir`. The installer does not modify Windows PATH or register a system service.
 
