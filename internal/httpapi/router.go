@@ -12,6 +12,7 @@ import (
 	"fls-go/internal/buildinfo"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
+	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/web"
 )
@@ -34,7 +35,11 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		})
 	})
 	router.Use(authentication(authenticationService))
-	registerAuth(router, authenticationService)
+	var notificationService *notify.Service
+	if len(services) > 0 {
+		notificationService = services[0].Notify
+	}
+	registerAuth(router, authenticationService, notificationService)
 	var jobService *jobs.Service
 	var fileWriter *files.Writer
 	if len(services) > 0 {

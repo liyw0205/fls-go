@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/notify"
 )
 
 const sessionCookie = "fls_session"
@@ -32,6 +33,7 @@ func WithSetupListener(ctx context.Context, address net.Addr) context.Context {
 func authError(w http.ResponseWriter, err error) {
 	status, code, message := 503, "storage_busy", "Authentication storage unavailable"
 	var cooldown *auth.CooldownError
+	var locked *auth.LoginLockedError
 	switch {
 	case errors.Is(err, auth.ErrInitialized):
 		status, code, message = 409, "already_initialized", "Already initialized"
@@ -45,6 +47,8 @@ func authError(w http.ResponseWriter, err error) {
 		status, code, message = 401, "unauthenticated", "Authentication required"
 	case errors.Is(err, auth.ErrExpired):
 		status, code, message = 401, "session_expired", "Session expired"
+	case errors.As(err, &locked):
+		status, code, message = 429, "login_locked", "Too many failed logins; login temporarily locked"
 	case errors.Is(err, auth.ErrBusy):
 		status, code, message = 429, "rate_limited", "Authentication capacity reached"
 	case errors.Is(err, auth.ErrStale):
@@ -83,6 +87,9 @@ func authError(w http.ResponseWriter, err error) {
 	}
 	if cooldown != nil {
 		w.Header().Set("Retry-After", strconv.Itoa(cooldown.Seconds))
+	}
+	if locked != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(locked.Seconds))
 	}
 	apiError(w, status, code, message)
 }
@@ -227,7 +234,17 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 	}
 }
 
-func registerAuth(router chi.Router, service *auth.Service) {
+func requestPeer(r *http.Request) string {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		if ip := net.ParseIP(peer); ip != nil {
+			return ip.String()
+		}
+	}
+	return "unknown"
+}
+
+func registerAuth(router chi.Router, service *auth.Service, events *notify.Service) {
 	available := func(w http.ResponseWriter) bool {
 		if service == nil {
 			authError(w, errors.New("authentication unavailable"))
@@ -239,14 +256,7 @@ func registerAuth(router chi.Router, service *auth.Service) {
 		if !available(w) {
 			return false
 		}
-		peer, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			peer = "unknown"
-		}
-		if ip := net.ParseIP(peer); ip != nil {
-			peer = ip.String()
-		}
-		allowed, retry := service.AllowAttempt(peer)
+		allowed, retry := service.AllowAttempt(requestPeer(r))
 		if !allowed {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			apiError(w, 429, "rate_limited", "Too many authentication attempts")
@@ -309,7 +319,7 @@ func registerAuth(router chi.Router, service *auth.Service) {
 			apiError(w, 403, "csrf_failed", "Same-origin login required")
 			return
 		}
-		credentials, err := service.LoginAccount(r.Context(), input.Username, input.Password, input.Remember, input.Mode)
+		credentials, err := service.LoginAccountFrom(r.Context(), input.Username, input.Password, input.Remember, input.Mode, requestPeer(r), r.UserAgent(), events)
 		if err != nil {
 			authError(w, err)
 			return

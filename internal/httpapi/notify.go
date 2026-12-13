@@ -33,6 +33,20 @@ func registerNotify(router chi.Router, service *notify.Service, queue *jobs.Serv
 			respond(w, notify.Schema(), nil)
 		}
 	})
+	router.Post("/api/v1/notifications/page-open", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok || !noQuery(w, r) {
+			return
+		}
+		var input struct {
+			Page string `json:"page"`
+		}
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		receipt, err := service.PageOpen(r.Context(), request, input.Page, requestPeer(r), r.UserAgent())
+		respond(w, receipt, err)
+	})
 	router.Get("/api/v1/notifications/defaults", func(w http.ResponseWriter, r *http.Request) {
 		if !noQuery(w, r) {
 			return

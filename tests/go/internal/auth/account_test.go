@@ -3,12 +3,15 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pquerna/otp/totp"
 
+	"fls-go/internal/notify"
+	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
 
@@ -57,6 +60,114 @@ func TestAccountLoginRequiresExactUsernameAndPassword(t *testing.T) {
 	}
 	if _, err := s.Login(ctx, strings.TrimSpace(password), false, "bearer"); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatal("legacy credential-only login accepted", err)
+	}
+}
+
+func TestActualLoginFailuresLockAtomicallyAndSurviveRestart(t *testing.T) {
+	s, db, root, username := serviceTest(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	setupTest(t, s, username)
+	events := notify.New(db, operations.New(db))
+	if _, err := db.DB.Exec("INSERT INTO notification_channels(id,name,channel,created_at,updated_at) VALUES('ordinary','Ordinary','webhook','now','now')"); err != nil {
+		t.Fatal(err)
+	}
+	peer := "192.0.2.20"
+	login := func(password string) error {
+		_, err := s.LoginAccountFrom(ctx, username, password, false, "cookie", peer, "private-agent", events)
+		return err
+	}
+	for n := 0; n < 2; n++ {
+		if err := login("wrong-password"); !errors.Is(err, ErrCredentials) {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.LoginAccountFrom(ctx, username, "short", false, "cookie", peer, "agent", events); !errors.Is(err, ErrInvalid) {
+		t.Fatal("invalid input counted", err)
+	}
+	var count, failures int
+	if err := db.DB.QueryRow("SELECT failures FROM auth_login_failures").Scan(&failures); err != nil || failures != 2 {
+		t.Fatal("actual failure count", failures, err)
+	}
+	if _, err := db.DB.Exec(`CREATE TRIGGER fail_login_event BEFORE INSERT ON notification_events BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := login("wrong-password"); err == nil || errors.Is(err, ErrCredentials) {
+		t.Fatal("event failure ignored", err)
+	}
+	if err := db.DB.QueryRow("SELECT failures FROM auth_login_failures").Scan(&failures); err != nil || failures != 2 {
+		t.Fatal("lock committed without event", failures, err)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER fail_login_event"); err != nil {
+		t.Fatal(err)
+	}
+	var locked *LoginLockedError
+	if err := login("wrong-password"); !errors.As(err, &locked) || locked.Seconds != 300 {
+		t.Fatal("threshold not locked", err)
+	}
+	if err := login(testCredential); !errors.As(err, &locked) {
+		t.Fatal("valid password bypassed lock", err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events").Scan(&count); err != nil || count != 1 {
+		t.Fatal("duplicate threshold alert", count, err)
+	}
+	var source string
+	if err := db.DB.QueryRow("SELECT source_hash FROM auth_login_failures").Scan(&source); err != nil || source == peer || len(source) != 64 {
+		t.Fatal("source IP persisted", source, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	db, err = store.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err = New(ctx, db, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	s.now = func() time.Time { return now }
+	events = notify.New(db, operations.New(db))
+	if err := login(testCredential); !errors.As(err, &locked) || locked.Seconds != 299 {
+		t.Fatal("restart lost lock", err)
+	}
+	now = now.Add(300 * time.Second)
+	if err := login(testCredential); err != nil {
+		t.Fatal("expired lock not reset", err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM auth_login_failures").Scan(&count); err != nil || count != 0 {
+		t.Fatal("success did not clear source", count, err)
+	}
+	if err := login("wrong-password"); !errors.Is(err, ErrCredentials) {
+		t.Fatal(err)
+	}
+	if err := login(testCredential); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM auth_login_failures").Scan(&count); err != nil || count != 0 {
+		t.Fatal("success preserved prior failure", count, err)
+	}
+	var hash string
+	if err := db.DB.QueryRow("SELECT credential_hash FROM auth_admin").Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recordLoginFailure(ctx, &loginSource{key: source, peer: peer, events: events}, 2, hash); !errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrCredentials) {
+		t.Fatal("revision drift counted", err)
+	}
+	for n := 0; n < 256; n++ {
+		if _, err := db.DB.Exec("INSERT INTO auth_login_failures VALUES(?,3,?,?)", fmt.Sprintf("%064x", n), now.Unix()+300, now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.LoginAccountFrom(ctx, username, "wrong-password", false, "cookie", "192.0.2.21", "agent", events); !errors.Is(err, ErrBusy) {
+		t.Fatal("active lock evicted at capacity", err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM auth_login_failures WHERE failures=3").Scan(&count); err != nil || count != 256 {
+		t.Fatal("locks lost", count, err)
 	}
 }
 

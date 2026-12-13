@@ -65,10 +65,11 @@ type Service struct {
 	database *store.Store
 	ops      *operations.Service
 	sender   *ChannelSender
+	now      func() time.Time
 }
 
 func New(database *store.Store, ops *operations.Service) *Service {
-	return &Service{database: database, ops: ops, sender: NewChannelSender()}
+	return &Service{database: database, ops: ops, sender: NewChannelSender(), now: time.Now}
 }
 
 func normalize(input Input) (Input, error) {

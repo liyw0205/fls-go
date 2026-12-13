@@ -15,7 +15,10 @@ export interface ChannelPage { items: Channel[]; page: number; page_size: number
 export interface NotifyDefaults { ids: string[]; revision: number }
 export interface DeliverySnapshot { id: string; name: string; channel: string; revision: number }
 export interface DeliveryEvent { run_id: string; status: string; retry_attempt: number }
-export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent }
+export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '原操作', operation: '原操作详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', videos: '视频源', proxies: '代理', notifications: '通知' } as const
+export type NotificationPage = keyof typeof notificationPages
+export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked'; page?: NotificationPage }
+export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent }
 export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number; pending_count?: number }
 export interface DeliverySubmission { job: Job; operation: Operation }
 export function isChannel(v: unknown): v is Channel {
@@ -31,16 +34,34 @@ const isDefaults = (v: unknown): v is NotifyDefaults => isObject(v) && exact(v, 
 const snapshot = (v: unknown): v is DeliverySnapshot => isObject(v) && exact(v, ['id', 'name', 'channel', 'revision']) && id(v.id) && typeof v.name === 'string' && typeof v.channel === 'string' && types.includes(v.channel) && integer(v.revision, 1)
 const event = (v: unknown): v is DeliveryEvent => isObject(v) && exact(v, ['run_id', 'status', 'retry_attempt']) && typeof v.run_id === 'string' && /^run_[a-f0-9]{32}$/.test(v.run_id)
   && typeof v.status === 'string' && ['success', 'failed', 'start_failed', 'timeout', 'stopped', 'unknown'].includes(v.status) && integer(v.retry_attempt) && Number(v.retry_attempt) <= 5
+export const isSystemEvent = (v: unknown): v is SystemDeliveryEvent => isObject(v) && typeof v.event_id === 'string' && /^[a-f0-9]{32}$/.test(v.event_id)
+  && (v.type === 'page_open' && exact(v, ['event_id', 'type', 'page']) && typeof v.page === 'string' && Object.hasOwn(notificationPages, v.page)
+    || v.type === 'login_locked' && exact(v, ['event_id', 'type']))
+export function systemEventLabel(event: SystemDeliveryEvent): string {
+  return event.type === 'page_open' ? `页面打开 · ${notificationPages[event.page!]}` : '登录失败锁定告警'
+}
 export function isDelivery(v: unknown): v is Delivery {
-  if (!isObject(v) || !exact(v, ['job', 'snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event'])]) || !isJob(v.job) || Object.keys(v.job).length !== 14
-    || !['notifications.test', 'notifications.event'].includes(v.job.kind) || (v.job.kind === 'notifications.event' ? !event(v.event) : v.event !== undefined) || v.job.resource_type !== 'notification_delivery' || !snapshot(v.snapshot)
+  if (!isObject(v)) return false
+  const keys = ['snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event']), ...(v.system_event === undefined ? [] : ['system_event'])]
+  if (!exact(v, ['job', ...keys]) || !isJob(v.job) || Object.keys(v.job).length !== 14
+    || !['notifications.test', 'notifications.event'].includes(v.job.kind)
+    || (v.job.kind === 'notifications.event' ? !(event(v.event) && v.system_event === undefined || isSystemEvent(v.system_event) && v.event === undefined) : v.event !== undefined || v.system_event !== undefined)
+    || v.job.resource_type !== 'notification_delivery' || !snapshot(v.snapshot)
     || v.job.resource_id !== v.snapshot.id || !(v.retry_of === '' || jobID(v.retry_of))) return false
   const saved = v.snapshot
   const savedEvent = event(v.event) ? v.event : undefined
+  const savedSystem = isSystemEvent(v.system_event) ? v.system_event : undefined
   return [v.job.result, v.job.progress].every(data => data === null || isObject(data) && (Object.keys(data).length === 0
-    || exact(data, ['snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event'])]) && snapshot(data.snapshot) && data.retry_of === v.retry_of
+    || exact(data, keys) && snapshot(data.snapshot) && data.retry_of === v.retry_of
       && (savedEvent === undefined ? data.event === undefined : event(data.event) && data.event.run_id === savedEvent.run_id && data.event.status === savedEvent.status && data.event.retry_attempt === savedEvent.retry_attempt)
+      && (savedSystem === undefined ? data.system_event === undefined : isSystemEvent(data.system_event) && data.system_event.event_id === savedSystem.event_id && data.system_event.type === savedSystem.type && data.system_event.page === savedSystem.page)
       && Object.keys(saved).every(key => saved[key as keyof DeliverySnapshot] === (data.snapshot as DeliverySnapshot)[key as keyof DeliverySnapshot])))
+}
+export function submitPageOpen(page: NotificationPage, reference: RequestRef, signal?: AbortSignal) {
+  return api.request('notifications/page-open', (v, status): v is Operation => status === 200 && isOperation(v) && v.kind === 'notifications.page_open' && v.resource_type === 'notification_event'
+    && v.resource_id === reference.request_id && v.request_id === reference.request_id && v.state === 'succeeded' && isObject(v.result) && exact(v.result, ['system_event', 'channel_count'])
+    && isSystemEvent(v.result.system_event) && v.result.system_event.event_id === reference.request_id && v.result.system_event.type === 'page_open' && v.result.system_event.page === page
+    && integer(v.result.channel_count) && Number(v.result.channel_count) <= 4096, { method: 'POST', body: { page }, reference, signal })
 }
 export function getNotifySchema(signal?: AbortSignal) {
   return api.request('notifications/schema', (v, status): v is NotifyDefinition[] => status === 200 && Array.isArray(v) && v.length === types.length

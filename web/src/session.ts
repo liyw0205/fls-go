@@ -13,7 +13,9 @@ const isSetupResponse = (value: unknown, status: number): value is Setup => stat
 const isSessionResponse = (value: unknown, status: number): value is Session => status === 200 && isSession(value)
 const isRevoked = (value: unknown, status: number): value is { revoked: true } => status === 200 && isObject(value) && value.revoked === true
 const isLoginResponse = (value: unknown, status: number): value is LoginResult => isLogin(value) && (status === 200 && 'session' in value || status === 202 && 'challenge' in value)
-const safeError = (error: unknown) => error instanceof ApiError ? error.message : '无法完成认证操作，请稍后检查服务。'
+const safeError = (error: unknown) => error instanceof ApiError
+  ? error.code === 'login_locked' && error.retryAfter ? `登录失败次数过多，请在 ${error.retryAfter} 秒后重试。` : error.message
+  : '无法完成认证操作，请稍后检查服务。'
 
 export const useSessionStore = defineStore('session', () => {
   const session = ref<Session | null>(null)

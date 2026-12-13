@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/jobs"
+	"fls-go/internal/notify"
+	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
 
@@ -234,6 +237,81 @@ func TestHTTPLoginRateLimitIgnoresForwardedPeer(t *testing.T) {
 				t.Fatal("missing retry time")
 			}
 		}
+	}
+}
+
+func TestSystemPagePostAndActualLoginLockHTTP(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err := auth.New(ctx, db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetupAccount(ctx, "admin", apiCredential); err != nil {
+		t.Fatal(err)
+	}
+	ops := operations.New(db)
+	notifications := notify.New(db, ops)
+	queue, err := jobs.New(db, ops, jobs.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec("INSERT INTO notification_channels(id,name,channel,created_at,updated_at) VALUES('ordinary','Ordinary','webhook','now','now')"); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewRouter("system-test", time.Now(), s, ops, Services{Notify: notifications, Jobs: queue})
+	cookie, _, session := apiLoginTest(t, handler, "cookie")
+	target := "http://example.test/api/v1/notifications/page-open"
+	headers := map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken, "X-Request-ID": fmt.Sprintf("%032x", 1), "Idempotency-Key": fmt.Sprintf("%032x", 1), "User-Agent": "private-http-agent", "X-Forwarded-For": "203.0.113.9"}
+	assertAuthCode(t, authRequest(t, handler, "POST", target, `{"page":"tasks"}`, nil), 401, "unauthenticated")
+	assertAuthCode(t, authRequest(t, handler, "POST", target, `{"page":"tasks"}`, map[string]string{"Cookie": cookie.String()}), 403, "csrf_failed")
+	assertAuthCode(t, authRequest(t, handler, "POST", target, `{"page":"tasks","ip":"spoofed"}`, headers), 400, "invalid_request")
+	assertAuthCode(t, authRequest(t, handler, "POST", target, `{"page":"login"}`, headers), 400, "invalid_request")
+	first := authRequest(t, handler, "POST", target, `{"page":"tasks"}`, headers)
+	assertAuthCode(t, first, 200, "")
+	assertAuthCode(t, authRequest(t, handler, "POST", target, `{"page":"tasks"}`, headers), 200, "")
+	if strings.Contains(first.Body.String(), "private-http-agent") || strings.Contains(first.Body.String(), "127.0.0.1") {
+		t.Fatal("page receipt leaked request metadata")
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events").Scan(&count); err != nil || count != 1 {
+		t.Fatal("page replay duplicated", count, err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 1 {
+		t.Fatal("replay operation duplicated", count, err)
+	}
+	var id string
+	var cipher []byte
+	if err := db.DB.QueryRow("SELECT id,payload_cipher FROM notification_events").Scan(&id, &cipher); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := db.OpenSecret("notification_events", id, "message", cipher)
+	if err != nil || !strings.Contains(string(plain), "127.0.0.1") || strings.Contains(string(plain), "203.0.113.9") {
+		t.Fatal("forwarded IP trusted", string(plain), err)
+	}
+	authRequest(t, handler, "GET", "http://example.test/notifications", "", headers)
+	authRequest(t, handler, "GET", target, "", headers)
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events").Scan(&count); err != nil || count != 1 {
+		t.Fatal("GET created events", count, err)
+	}
+	for n := 0; n < 3; n++ {
+		response := authRequest(t, handler, "POST", "http://example.test/api/v1/auth/login", `{"username":"admin","password":"wrong-password"}`, map[string]string{"X-Forwarded-For": fmt.Sprintf("192.0.2.%d", n)})
+		if n < 2 {
+			assertAuthCode(t, response, 401, "unauthenticated")
+		} else {
+			assertAuthCode(t, response, 429, "login_locked")
+			if response.Header().Get("Retry-After") != "300" {
+				t.Fatal("missing lock expiry")
+			}
+		}
+	}
+	assertAuthCode(t, authRequest(t, handler, "POST", "http://example.test/api/v1/auth/login", `{"username":"admin","password":"`+apiCredential+`"}`, nil), 429, "login_locked")
+	if err := db.DB.QueryRow("SELECT count(*) FROM notification_events WHERE json_extract(snapshot_json,'$.system_event.type')='login_locked'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("HTTP threshold duplicate", count, err)
 	}
 }
 

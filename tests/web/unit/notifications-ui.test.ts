@@ -5,9 +5,10 @@ import { createMemoryHistory } from 'vue-router'
 import PanelApp from '../../../web/src/App.vue'
 import { api } from '../../../web/src/api'
 import { createPanelRouter } from '../../../web/src/router'
+import { installPageNotifications } from '../../../web/src/page-notifications'
 import { useSessionStore } from '../../../web/src/session'
 import { isChannel, isDelivery, type Channel, type NotifyDefinition } from '../../../web/src/notifications'
-import { listReferences } from '../../../web/src/references'
+import { listReferences, saveReference } from '../../../web/src/references'
 import { operationFixture, jobFixture } from '../fixtures/operation-fixture'
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); api.invalidateSession(); api.onUnauthorized = null })
@@ -17,6 +18,7 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
   session.initialized = true; session.instanceId = instance; session.status = 'ready'
   session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
   session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }; api.csrf = session.session.csrf_token
+  saveReference(instance, 'admin', { request_id: 'e'.repeat(32), idempotency_key: 'e'.repeat(32), target: 'notifications.page_open.notifications', status: 'unknown' })
   const schema: NotifyDefinition[] = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook'].map(id => ({ id, name: id, fields: id === 'webhook' ? ['WEBHOOK_URL', 'WEBHOOK_HEADERS'].map(key => ({ key, label: key, sensitive: true, kind: 'secret', options: [], multiline: key === 'WEBHOOK_HEADERS', max_length: 4096 })) : [] }))
   const channel: Channel = { id: `notify_${'a'.repeat(32)}`, name: 'Webhook', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1, fields: {}, secret_set: { WEBHOOK_URL: true, WEBHOOK_HEADERS: false }, auth_bound: false, task_count: 0, default: false, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }
   expect(isChannel({ ...channel, fields: { WEBHOOK_URL: 'secret' } })).toBe(false)
@@ -24,6 +26,13 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
   const job = jobFixture({ kind: 'notifications.test', status: 'unknown', resource_type: 'notification_delivery', resource_id: channel.id, code: 'delivery_unknown' })
   const event = { run_id: `run_${'c'.repeat(32)}`, status: 'success', retry_attempt: 1 }
   const eventJob = jobFixture({ ...job, id: `job_${'b'.repeat(32)}`, kind: 'notifications.event', version: 'b'.repeat(64) })
+  const system_event = { event_id: 'f'.repeat(32), type: 'page_open', page: 'tasks' }
+  const systemJob = jobFixture({ ...eventJob, id: `job_${'f'.repeat(32)}` })
+  expect(isDelivery({ job: systemJob, snapshot, retry_of: '', system_event })).toBe(true)
+  expect(isDelivery({ job: systemJob, snapshot, retry_of: '', system_event, event })).toBe(false)
+  expect(isDelivery({ job: systemJob, snapshot, retry_of: '', system_event: { ...system_event, page: 'login' } })).toBe(false)
+  expect(isDelivery({ job: { ...systemJob, result: { snapshot, retry_of: '', system_event: { ...system_event, page: 'scripts' } } }, snapshot, retry_of: '', system_event })).toBe(false)
+  expect(isDelivery({ job: { ...systemJob, result: { snapshot, retry_of: '', system_event, cipher: 'private' } }, snapshot, retry_of: '', system_event })).toBe(false)
   expect(isDelivery({ job: eventJob, snapshot, retry_of: '', event })).toBe(true)
   expect(isDelivery({ job: { ...eventJob, result: { snapshot, retry_of: '', event, cipher: 'secret' } }, snapshot, retry_of: '', event })).toBe(false)
   expect(isDelivery({ job: eventJob, snapshot, retry_of: '', event: { ...event, run_id: 'bad' } })).toBe(false)
@@ -56,7 +65,8 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
     if (url === '/api/v1/notifications/defaults') return ok({ ids: defaults, revision: defaults.length ? 2 : 1 })
     if (url === `/api/v1/notifications/${channel.id}`) return ok({ ...channel, revision: 2 })
     if (url.startsWith('/api/v1/notifications?')) return ok({ items: created ? [{ ...channel, default: Boolean(defaults.length) }] : [], page: 1, page_size: 20, total: created ? 1 : 0 })
-    if (url.startsWith('/api/v1/notification-deliveries?')) return ok({ items: submitted ? [{ job, snapshot, retry_of: '' }, { job: eventJob, snapshot, retry_of: '', event }] : [], page: 1, page_size: 20, total: submitted ? 2 : 0, pending_count: 3 })
+    if (url.startsWith('/api/v1/notification-deliveries?')) return ok({ items: submitted ? [{ job, snapshot, retry_of: '' }, { job: eventJob, snapshot, retry_of: '', event }, { job: systemJob, snapshot, retry_of: '', system_event }] : [], page: 1, page_size: 20, total: submitted ? 3 : 0, pending_count: 3 })
+    if (url.includes(`/api/v1/notification-deliveries/${systemJob.id}`)) return ok({ job: systemJob, snapshot, retry_of: '', system_event })
     if (url.includes(`/api/v1/notification-deliveries/${eventJob.id}`)) return ok({ job: eventJob, snapshot, retry_of: '', event })
     if (url.startsWith('/api/v1/notification-deliveries/')) return ok({ job, snapshot, retry_of: '' })
     return Response.json({ ok: false, error: { code: 'not_found' } }, { status: 404 })
@@ -67,6 +77,7 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
   const input = (selector: string, value: string, event = 'input') => { const el = root.querySelector<HTMLInputElement>(selector)!; el.value = value; el.dispatchEvent(new Event(event, { bubbles: true })) }
   try {
     await router.push('/notifications'); await vi.waitFor(() => expect(root.textContent).toContain('暂无符合条件的渠道'))
+    expect(button('新建渠道').disabled).toBe(false)
     button('新建渠道').click(); await nextTick(); input('#notify-name', 'Webhook'); input('#notify-WEBHOOK_URL-mode', 'replace', 'change'); await nextTick(); input('#notify-WEBHOOK_URL', 'http://127.0.0.1/hook?secret=private')
     root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(root.querySelector('[aria-label="测试 Webhook"]')).not.toBeNull())
@@ -81,10 +92,50 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
     root.querySelector<HTMLButtonElement>(`[aria-label="读取投递 ${eventJob.id}"]`)!.click(); await vi.waitFor(() => expect(root.querySelector(`a[href="/runs/${event.run_id}"]`)).not.toBeNull())
     button('显式重试').click(); await vi.waitFor(() => expect(document.body.textContent).toContain('再次发送可能重复送达'))
     button('确认新建投递', document.body).click(); await vi.waitFor(() => expect(writes).toBe(5)); await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="编辑 Webhook"]')!.disabled).toBe(false))
+    root.querySelector<HTMLButtonElement>(`[aria-label="读取投递 ${systemJob.id}"]`)!.click(); await vi.waitFor(() => expect(root.querySelector('.delivery-detail')?.textContent).toContain('页面打开 · 任务'))
+    expect(root.querySelector('.delivery-detail a[href^="/runs/"]')).toBeNull()
     root.querySelector<HTMLButtonElement>('[aria-label="编辑 Webhook"]')!.click(); await nextTick(); input('#notify-name', 'Changed')
     root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await vi.waitFor(() => expect(root.textContent).toContain('原通知操作结果待核对'))
     expect(bodies.at(-1)).toMatchObject({ fields: { WEBHOOK_URL: { mode: 'keep' } }, revision: 1 })
     await router.push('/service'); await router.push('/notifications'); await vi.waitFor(() => expect(button('新建渠道').disabled).toBe(true))
     button('新建渠道').click(); expect(writes).toBe(6)
   } finally { app.unmount(); root.remove(); session.clear() }
+})
+
+it('records only authenticated route path changes, preserves unknown originals, and stops stale-session requests', async () => {
+  const pinia = createPinia(), session = useSessionStore(pinia), instance = 'p'.repeat(32)
+  session.initialized = true; session.instanceId = instance
+  session.setup = { required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 }
+  const ready = () => { session.status = 'ready'; session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }; api.csrf = session.session.csrf_token }
+  let lost = false, hold = false, heldSignal: AbortSignal | undefined
+  const pages: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/onboarding') return Response.json({ ok: true, data: { revision: 1, notification: { status: 'not_required', configuration_available: false }, bots: { status: 'not_required', configuration_available: false }, next_step: '', complete: true } })
+    if (url !== '/api/v1/notifications/page-open') throw new Error(`unexpected ${url}`)
+    const { page } = JSON.parse(options.body as string), id = (options.headers as Headers).get('X-Request-ID')!
+    expect(Object.keys(JSON.parse(options.body as string))).toEqual(['page'])
+    expect(listReferences(instance, 'admin').find(ref => ref.request_id === id)?.status).toBe('pending')
+    pages.push(page)
+    if (lost) throw new Error('lost response')
+    if (hold) { heldSignal = options.signal as AbortSignal; return new Promise<Response>(() => {}) }
+    return Response.json({ ok: true, data: operationFixture({ request_id: id, kind: 'notifications.page_open', resource_type: 'notification_event', resource_id: id, result: { system_event: { event_id: id, type: 'page_open', page }, channel_count: 2 } }) })
+  }))
+  const router = createPanelRouter(pinia, createMemoryHistory()), stop = installPageNotifications(router, pinia)
+  try {
+    await router.push('/login'); expect(pages).toEqual([])
+    ready(); await router.push('/tasks'); await vi.waitFor(() => expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded'))
+    await router.push('/tasks?q=alpha'); await router.replace('/tasks?q=beta'); expect(pages).toEqual(['tasks'])
+    lost = true; await router.push('/scripts'); await vi.waitFor(() => expect(listReferences(instance, 'admin').at(-1)?.status).toBe('unknown'))
+    lost = false; await router.push('/tasks'); await vi.waitFor(() => expect(pages).toHaveLength(3))
+    await router.push('/scripts'); expect(pages).toEqual(['tasks', 'scripts', 'tasks'])
+    hold = true; await router.push('/notifications'); await vi.waitFor(() => expect(heldSignal).toBeDefined())
+    session.session = { ...session.session!, csrf_token: '2'.repeat(64) }; await nextTick(); expect(heldSignal!.aborted).toBe(true)
+    const old = listReferences(instance, 'admin').find(ref => ref.target === 'notifications.page_open.notifications')!
+    expect(['pending', 'unknown']).toContain(old.status)
+    hold = false
+    const writing = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage denied') })
+    await router.push('/proxies'); expect(pages).toHaveLength(4); writing.mockRestore()
+    session.clear(); await router.push('/service'); expect(pages).toHaveLength(4)
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('csrf_token')
+  } finally { stop(); session.clear() }
 })

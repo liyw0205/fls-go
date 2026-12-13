@@ -63,6 +63,51 @@ func TestCreateReopenAndURIPath(t *testing.T) {
 	}
 }
 
+func TestSchemaTwentyFourPreservesRunEventsAndAllowsImmutableSystemEvents(t *testing.T) {
+	root := t.TempDir()
+	old := versionStoreTest(t, root, 23)
+	execTest(t, old.DB, "INSERT INTO runs(id,task_name,command,source,status,created_at) VALUES('run','Task','true','manual','unknown',?)", testTime)
+	cipher, err := old.SealSecret("notification_events", "original", "message", []byte(`{"title":"Private","content":"original body"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, old.DB, "INSERT INTO notification_events VALUES('original','admin','run','channel','{}',?,NULL,?)", cipher, testTime)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var stored []byte
+	var run string
+	if err := s.DB.QueryRow("SELECT run_id,payload_cipher FROM notification_events WHERE id='original'").Scan(&run, &stored); err != nil || run != "run" {
+		t.Fatal("old event changed", run, err)
+	}
+	if plain, err := s.OpenSecret("notification_events", "original", "message", stored); err != nil || string(plain) != `{"title":"Private","content":"original body"}` {
+		t.Fatal("event cipher or key changed", err)
+	}
+	meta := `{"system_event":{"event_id":"0123456789abcdef0123456789abcdef","type":"login_locked"}}`
+	execTest(t, s.DB, "INSERT INTO notification_events VALUES('system','admin',NULL,'channel',?,?,NULL,?)", meta, cipher, testTime)
+	if _, err := s.DB.Exec("INSERT INTO notification_events VALUES('duplicate','admin',NULL,'channel',?,?,NULL,?)", meta, cipher, testTime); err == nil {
+		t.Fatal("duplicate system channel accepted")
+	}
+	if _, err := s.DB.Exec("UPDATE notification_events SET run_id='run' WHERE id='system'"); err == nil {
+		t.Fatal("nullable binding mutable")
+	}
+	if _, err := s.DB.Exec("DELETE FROM notification_events WHERE id='system'"); err == nil {
+		t.Fatal("system evidence deleted")
+	}
+	if _, err := s.DB.Exec("INSERT INTO notification_events VALUES('missing','admin',NULL,'channel','{}',?,NULL,?)", cipher, testTime); err == nil {
+		t.Fatal("missing system identity accepted")
+	}
+	rows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("migration broke foreign keys", rows.Err())
+	}
+}
+
 func TestPragmasSurviveConnectionReplacement(t *testing.T) {
 	s := openTest(t, t.TempDir())
 	execTest(t, s.DB, "CREATE TABLE parent(id INTEGER PRIMARY KEY)")

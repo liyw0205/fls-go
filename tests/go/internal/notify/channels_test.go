@@ -458,3 +458,206 @@ func TestOrdinaryManagementSecretsRecoveryAndRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemEventFanoutEncryptionRecoveryAndRetry(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	ops := operations.New(database)
+	service := New(database, ops)
+	service.now = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC) }
+	traffic := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		traffic <- string(body)
+		w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	input := Input{Name: "System", Channel: "webhook", Enabled: true, Fields: map[string]Patch{
+		"WEBHOOK_URL": fieldReplace(server.URL), "WEBHOOK_BODY": fieldReplace(`{"title":"$title","content":"$content"}`),
+	}}
+	created, err := service.Write(ctx, notifyRequest(100), "", 0, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel := decodeChannel(t, created)
+	for _, row := range []struct {
+		id      string
+		enabled bool
+	}{{"disabled", false}, {"auth-channel", true}} {
+		if _, err := database.DB.Exec("INSERT INTO notification_channels(id,name,channel,enabled,created_at,updated_at) VALUES(?,?,'webhook',?,?,?)", row.id, row.id, row.enabled, "now", "now"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.DB.Exec("INSERT INTO auth_admin(singleton,credential_hash,revision,created_at) VALUES(1,?,1,1)", strings.Repeat("x", 80)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("INSERT INTO auth_notification(admin_id,channel_id) VALUES(1,'auth-channel')"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := service.PageOpen(ctx, notifyRequest(101), "tasks", "192.0.2.10", "private-agent\r\nInjected\x00\u0085")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(first.Result), "192.0.2.10") || strings.Contains(string(first.Result), "private-agent") || !strings.Contains(string(first.Result), `"channel_count":1`) {
+		t.Fatal("fanout or public privacy", string(first.Result))
+	}
+	if replay, err := service.PageOpen(ctx, notifyRequest(101), "tasks", "other", "other"); err != nil || replay.ID != first.ID {
+		t.Fatal("page replay", err)
+	}
+	if _, err := service.PageOpen(ctx, notifyRequest(101), "runs", "peer", "agent"); !errors.Is(err, operations.ErrConflict) {
+		t.Fatal("changed page accepted", err)
+	}
+	var eventID string
+	var cipher []byte
+	if err := database.DB.QueryRow("SELECT id,payload_cipher FROM notification_events").Scan(&eventID, &cipher); err != nil {
+		t.Fatal(err)
+	}
+	message, err := service.readMessage("notification_events", eventID, cipher)
+	if err != nil || !strings.Contains(message.Content, "IP: 192.0.2.10") || !strings.Contains(message.Content, "User-Agent: private-agent Injected") || strings.Contains(message.Content, "\x00") || strings.Contains(message.Content, "\u0085") {
+		t.Fatal("encrypted body", message, err)
+	}
+	if _, err := service.readMessage("notification_events", "other", cipher); err == nil {
+		t.Fatal("message rebound")
+	}
+	if _, err := database.DB.Exec("INSERT INTO runs(id,task_name,command,source,status,created_at) VALUES('run-existing','Task','true','manual','unknown','now')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.DB.Exec("UPDATE notification_events SET run_id='run-existing'"); err == nil || !strings.Contains(err.Error(), "immutable") {
+		t.Fatal("nullable run binding was mutable", err)
+	}
+	newQueue := func(handler jobs.Handler) *jobs.Service {
+		t.Helper()
+		queue, err := jobs.New(database, ops, jobs.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Register(EventKind, handler); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Recover(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { queue.Stop(ctx); queue.Wait() })
+		return queue
+	}
+	await := func(queue *jobs.Service, id, status string) jobs.Job {
+		t.Helper()
+		for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			job, err := queue.Get(ctx, "admin", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job.Status == status {
+				return job
+			}
+		}
+		t.Fatal("job did not reach", status)
+		return jobs.Job{}
+	}
+	queue := newQueue(func(context.Context, jobs.Job, jobs.Progress) (operations.Change, error) {
+		return operations.Change{State: "unknown"}, nil
+	})
+	if err := service.Dispatch(ctx, queue); err != nil {
+		t.Fatal(err)
+	}
+	var jobID string
+	if err := database.DB.QueryRow("SELECT job_id FROM notification_events").Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	unknown := await(queue, jobID, "unknown")
+	if err := queue.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queue.Wait()
+	queue = newQueue(service.DeliveryHandler)
+	if err := service.Dispatch(ctx, queue); err != nil {
+		t.Fatal(err)
+	}
+	if len(traffic) != 0 {
+		t.Fatal("unknown automatically resent")
+	}
+	retried, err := service.Retry(ctx, notifyRequest(102), queue, unknown.ID, unknown.Version, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(queue, retried.Job.ID, "succeeded")
+	if body := <-traffic; !strings.Contains(body, "private-agent Injected") || !strings.Contains(body, "Page: tasks") {
+		t.Fatal("original body lost", body)
+	}
+	public, err := service.GetDelivery(ctx, queue, "admin", retried.Job.ID)
+	if err != nil || public.Event != nil || public.SystemEvent == nil || public.SystemEvent.ID != notifyRequest(101).RequestID || public.RetryOf != unknown.ID {
+		t.Fatal("system retry metadata", public, err)
+	}
+	data, _ := json.Marshal(public)
+	if strings.Contains(string(data), "private-agent") || strings.Contains(string(data), "192.0.2.10") || strings.Contains(string(data), "cipher") {
+		t.Fatal("public history leaked body")
+	}
+	if _, err := service.GetDelivery(ctx, queue, "other", retried.Job.ID); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal("system principal isolation", err)
+	}
+	if _, err := service.PageOpen(ctx, notifyRequest(103), "scripts", "192.0.2.11", "second-agent"); err != nil {
+		t.Fatal(err)
+	}
+	input.Name = "Revised"
+	if _, err := service.Write(ctx, notifyRequest(104), channel.ID, 1, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Dispatch(ctx, queue); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.QueryRow("SELECT job_id FROM notification_events WHERE json_extract(snapshot_json,'$.system_event.event_id')=?", notifyRequest(103).RequestID).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	failed := await(queue, jobID, "failed")
+	if failed.Code != "channel_changed" || len(traffic) != 0 {
+		t.Fatal("changed channel sent", failed)
+	}
+	retried, err = service.Retry(ctx, notifyRequest(105), queue, failed.ID, failed.Version, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(queue, retried.Job.ID, "succeeded")
+	if body := <-traffic; !strings.Contains(body, "second-agent") || !strings.Contains(body, "Page: scripts") {
+		t.Fatal("retry rewrote original event")
+	}
+	for n := 0; n < 100; n++ {
+		if _, err := database.DB.Exec("INSERT INTO notification_channels(id,name,channel,created_at,updated_at) VALUES(?,?,'webhook','now','now')", fmt.Sprintf("fanout-%d", n), fmt.Sprintf("Fanout %d", n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.DB.Exec(`CREATE TRIGGER fail_system_receipt BEFORE INSERT ON operation_events BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PageOpen(ctx, notifyRequest(106), "notifications", "peer", "agent"); err == nil {
+		t.Fatal("receipt failure ignored")
+	}
+	var count int
+	if err := database.DB.QueryRow("SELECT count(*) FROM notification_events WHERE json_extract(snapshot_json,'$.system_event.event_id')=?", notifyRequest(106).RequestID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial events committed", count, err)
+	}
+	if _, err := database.DB.Exec("DROP TRIGGER fail_system_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	if receipt, err := service.PageOpen(ctx, notifyRequest(106), "notifications", "peer", "agent"); err != nil || !strings.Contains(string(receipt.Result), `"channel_count":101`) {
+		t.Fatal("fanout truncated at 100", string(receipt.Result), err)
+	}
+	if _, err := database.DB.Exec(`WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<3995)
+INSERT INTO notification_events SELECT printf('pending-%d',x),'admin',NULL,printf('pending-%d',x),
+'{"system_event":{"event_id":"0123456789abcdef0123456789abcdef","type":"login_locked"}}',?,NULL,'now' FROM n`, cipher); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.PageOpen(ctx, notifyRequest(107), "notifications", "peer", "agent"); !errors.Is(err, operations.ErrCapacity) {
+		t.Fatal("pending capacity exceeded", err)
+	}
+	if err := queue.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queue.Wait()
+}

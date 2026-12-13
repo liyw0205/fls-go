@@ -132,17 +132,22 @@ func (s *Service) Login(ctx context.Context, credential string, remember bool, k
 	if !validCredential(credential) || kind != "cookie" && kind != "bearer" {
 		return Credentials{}, ErrInvalid
 	}
-	return s.login(ctx, "", credential, remember, kind, 1)
+	return s.login(ctx, "", credential, remember, kind, 1, nil)
 }
 
 func (s *Service) LoginAccount(ctx context.Context, username, password string, remember bool, kind string) (Credentials, error) {
 	if !ValidUsername(username) || !ValidPassword(password) || kind != "cookie" && kind != "bearer" {
 		return Credentials{}, ErrInvalid
 	}
-	return s.login(ctx, username, password, remember, kind, 2)
+	return s.login(ctx, username, password, remember, kind, 2, nil)
 }
 
-func (s *Service) login(ctx context.Context, username, credential string, remember bool, kind string, expectedVersion int) (Credentials, error) {
+func (s *Service) login(ctx context.Context, username, credential string, remember bool, kind string, expectedVersion int, source *loginSource) (Credentials, error) {
+	if source != nil {
+		if err := loginLock(ctx, s.db, source.key, s.now()); err != nil {
+			return Credentials{}, err
+		}
+	}
 	var hash string
 	var revision, version int
 	var actualUsername sql.NullString
@@ -168,13 +173,21 @@ func (s *Service) login(ctx context.Context, username, credential string, rememb
 		return Credentials{}, err
 	}
 	if !valid || version == 2 && subtle.ConstantTimeCompare([]byte(username), []byte(actualUsername.String)) != 1 {
-		return Credentials{}, ErrUnauthenticated
+		if source != nil {
+			return Credentials{}, s.recordLoginFailure(ctx, source, revision, hash)
+		}
+		return Credentials{}, ErrCredentials
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Credentials{}, err
 	}
 	defer tx.Rollback()
+	if source != nil {
+		if err := loginLock(ctx, tx, source.key, s.now()); err != nil {
+			return Credentials{}, err
+		}
+	}
 	var enabled, notification bool
 	err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM auth_totp WHERE admin_id=1),EXISTS(SELECT 1 FROM auth_notification WHERE admin_id=1 AND enabled=1) FROM auth_admin WHERE singleton=1 AND revision=? AND credential_hash=?", revision, hash).Scan(&enabled, &notification)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -208,6 +221,11 @@ func (s *Service) login(ctx context.Context, username, credential string, rememb
 		credentials.Challenge.Method = "notification"
 		pending, err = s.prepareNotification(ctx, tx, credentials.Challenge, channel)
 		if err != nil {
+			return Credentials{}, err
+		}
+	}
+	if source != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM auth_login_failures WHERE source_hash=?", source.key); err != nil {
 			return Credentials{}, err
 		}
 	}

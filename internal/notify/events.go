@@ -241,7 +241,7 @@ func (s *Service) Dispatch(ctx context.Context, queue *jobs.Service) error {
 				return nil, nil, err
 			}
 			var spec deliverySpec
-			if operations.ValidateObject([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &spec) != nil || spec.Event == nil {
+			if operations.ValidateObject([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &spec) != nil || !validSnapshot(spec.Snapshot) || !validEventSpec(spec) || spec.RetryOf != "" || len(spec.Cipher) != 0 {
 				return nil, nil, operations.ErrCorrupt
 			}
 			payload, err := s.readMessage("notification_events", event.id, cipher)

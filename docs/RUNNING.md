@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 还接通任务终态通知、业务历史和显式重试，应用执行器已注入通知服务并支持 `default/custom`，独立程序升级/API/强制重启联验已通过；任务表单策略选择和保存/执行联验已完成，系统事件、向导和 Bot 仍待开发，发行包及既有预览以各自版本为准。所有 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；向导和 Bot 仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -158,6 +158,7 @@ Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记
 | GET/PUT `/api/v1/notifications/defaults` | 读取 `{ids,revision}`；写入 `{ids,revision,revisions:{渠道ID:渠道修订}}`，最多100个选定渠道，可显式清空 |
 | POST `/api/v1/notifications/{id}/test` | `{revision}`，202 仅代表作业已认领，发送固定测试消息 |
 | GET `/api/v1/notification-deliveries` | 当前主体的测试与业务投递记录，支持 `page/page_size`；有未认领事件时返回 `pending_count`，不计入作业 `total` |
+| POST `/api/v1/notifications/page-open` | JSON `page` 为认证路由类型白名单；回执为 `notifications.page_open`，结果含 `system_event` 及 `channel_count`，不含 IP/UA 或正文 |
 | GET `/api/v1/notification-deliveries/{id}` | Job 状态、非秘密渠道快照和原投递关系；业务记录附 `event:{run_id,status,retry_attempt}`，不返回正文或密文 |
 | POST `/api/v1/notification-deliveries/{id}/retry` | `{expected_version,channel_revision}`；仅失败、取消或 unknown 可显式新建作业 |
 
@@ -174,6 +175,12 @@ HTTP 发送最多15秒，响应最多16 KiB，不使用环境代理、不跟随�
 测试与业务投递唯一状态来自 `jobs`，不另维护 `deliveries` 状态。业务事件只有不可变证据和一次性 Job 关联；独立派发器每秒最多认领20项，事件关联与 Job 创建同事务，网络发送在 SQLite 事务外。容量不足时事件保持未认领，通过 `pending_count` 可见；未认领事件重启后可继续认领，已关联 Job 不再自动提交。业务类 `notifications.event` 上限4096，其他类默认100，均仍受全局 Operation 容量4096及共享等待队列限制，不自动清理旧证据。
 
 提交捕获非秘密快照，发送前复核渠道修订并解密；修改、删除或停用不会偷偷发送其他版本，修订变化记为 `failed/channel_changed`。重启未完成投递记为 unknown，不自动重发；显式重试核对原 Job version 和明确提供的当前渠道 revision，新建作业并保留原结果。业务重试保留原事件与 `retry_of`，正文重新绑定新 Job 加密，不读取当前 Run 来重写旧消息。取消通过原回执的通用作业入口，发送后无法证明结果时仍是 unknown，取消请求不等于撤回已发消息。服务级实际发送/恢复及 schema22 到23的独立程序联验已通过，真实浏览器和平台原生验收仍待完成。
+
+schema24 保留旧任务事件的 ID、密文和 Job 关联，允许系统事件的 `run_id` 为空。系统事件的公开 `system_event` 含 `event_id/type`，页面打开另含 `page`；类型为 `page_open` 或 `login_locked`，与任务 `event` 恰好有一个。系统正文使用服务器 UTC 时间、实际 TCP peer 与有界清理后的 User-Agent，分别按事件和投递身份加密，不进入原请求意图、回执或浏览器存储。使用全部启用且非认证绑定的普通渠道，不套用任务默认策略；每事件最多4096渠道，系统写入后的全局未认领事件最多4096，超限整个业务事务回滚，不静默截成前100项。网络发送、历史、unknown 保留及显式重试复用原链路，系统详情不生成 Run 链接。
+
+`page` 白名单为 `dashboard/onboarding/service/operations/operation/tasks/task-new/task-edit/task-config/scripts/collections/collection/runs/run/videos/proxies/notifications`；不接受 URL、任务 ID、IP/UA 或额外字段/查询参数。真实前端入口在认证路径变化时 POST；首次进入认证页面会记录，查询参数变化、局部刷新和 GET 不产生投递。发请求前保存原请求引用，存储失败不发送；未知页面请求保留并阻止该页面事件自动重发，但不锁住渠道编辑。会话/实例变化取消旧请求，只能从原请求回执核对结果，不自动换键。
+
+HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒且只创建一次告警；计数/锁定与事件同事务提交，成功登录或锁定到期清除。来源键仅保存摘要，IP/UA 仅在加密正文；不信任转发头。来源状态最多256条，先清除到期锁，再淘汰最早的未锁定记录；不淘汰活动锁，全部锁定时拒绝新增来源记录。输入不合法、版本变化、MFA 配置/发送错误和尝试限流不算密码失败；MFA 验证码仍属于认证链路。锁定返回429 `login_locked` 与实际剩余秒数 `Retry-After`，页面显示等待时间；容量不足或事务失败不提交部分计数/事件。独立程序已验证 schema23 到24升级、真实页面/阈值投递、锁定跨重启、unknown 不自动重发和原正文显式重试；真实浏览器及平台验收仍待完成。
 
 ## 认证基础 API
 
@@ -214,7 +221,7 @@ schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当
 
 发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
-当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道管理及测试投递已接通，任务通知实现已通过程序联验；系统事件、Bot 和公网部署验收仍未完成，不应开放公网。
+当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务和系统事件实现已通过程序联验；Bot 和公网部署验收仍未完成，不应开放公网。
 
 ### TOTP 与凭证轮换
 
@@ -241,7 +248,7 @@ TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录�
 | POST `/api/v1/settings/auth/notification/confirm` | `challenge_id/code`；仅发起会话可确认，启用后撤销全部会话 |
 | POST `/api/v1/settings/auth/notification/disable` | `current_password/revision`；使用当前已验证会话禁用，成功撤销全部会话 |
 
-配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务投递及表单选择实现见上文，普通入口不能修改、删除或测试认证绑定渠道；系统事件、向导和 Bot 仍待开发。
+配置保存后重新登录，再发起注册并在原会话中确认。通知验证和 TOTP 互斥，不能通过选择不同模式绕过已有第二因素。Bot Token 加密保存，不在状态或日志回显；该 API 当前要求完整替换配置，不能在启用状态直接改收件地址。普通通知的13种渠道管理、测试记录、任务/系统投递及表单选择实现见上文，普通入口不能修改、删除、测试认证绑定渠道或向其投递系统事件；向导和 Bot 仍待开发。
 
 `api_base` 可省略，默认 `https://api.telegram.org`；自托管 API 只允许无用户信息/查询/片段/路径的 HTTPS 原点，或用于本机测试的字面量 loopback HTTP。发送不使用环境代理、不跟随重定向、不自动重试，最长3秒、响应最多16KiB。202 的 `challenge.delivery_status` 为 `sent/failed/unknown`，只有明确协议确认才为 sent；失败/未知不能验证登录，分别返回502 `notification_failed`、503 `notification_unknown`。响应丢失或强制重启不会自动再发。
 
