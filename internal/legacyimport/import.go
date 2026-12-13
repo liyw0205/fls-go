@@ -12,7 +12,6 @@ import (
 	"io"
 	"math"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -38,20 +37,22 @@ var (
 )
 
 type Report struct {
-	SourceSHA256         string         `json:"source_sha256"`
-	AlreadyRun           bool           `json:"already_run"`
-	Applied              bool           `json:"applied"`
-	Collections          int            `json:"collections"`
-	Tasks                int            `json:"tasks"`
-	RunHistory           int            `json:"run_history"`
-	Proxies              int            `json:"proxies"`
-	NotificationChannels int            `json:"notification_channels"`
-	NotificationDefaults int            `json:"notification_defaults"`
-	GlobalEnv            int            `json:"global_env"`
-	Skipped              map[string]int `json:"skipped"`
-	Warnings             []string       `json:"warnings"`
-	Scripts              *ScriptReport  `json:"scripts,omitempty"`
-	Logs                 *FileReport    `json:"logs,omitempty"`
+	SourceSHA256         string           `json:"source_sha256"`
+	AlreadyRun           bool             `json:"already_run"`
+	Applied              bool             `json:"applied"`
+	Collections          int              `json:"collections"`
+	Tasks                int              `json:"tasks"`
+	RunHistory           int              `json:"run_history"`
+	Proxies              int              `json:"proxies"`
+	NotificationChannels int              `json:"notification_channels"`
+	NotificationDefaults int              `json:"notification_defaults"`
+	GlobalEnv            int              `json:"global_env"`
+	Skipped              map[string]int   `json:"skipped"`
+	Warnings             []string         `json:"warnings"`
+	Scripts              *ScriptReport    `json:"scripts,omitempty"`
+	Logs                 *FileReport      `json:"logs,omitempty"`
+	Settings             *SettingsReport  `json:"settings,omitempty"`
+	Inventory            *InventoryReport `json:"inventory,omitempty"`
 }
 
 type source struct {
@@ -635,67 +636,26 @@ func recordImport(ctx context.Context, tx *sql.Tx, input source, report Report) 
 }
 
 func readSource(sourceRoot string) (source, error) {
-	absolute, err := filepath.Abs(sourceRoot)
+	dataRoot, absolute, err := openSourceData(sourceRoot)
 	if err != nil {
 		return source{}, err
 	}
-	rootInfo, err := os.Lstat(absolute)
-	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
-		return source{}, errors.Join(ErrSource, err)
-	}
-	root, err := os.OpenRoot(absolute)
-	if err != nil {
-		return source{}, errors.Join(ErrSource, err)
-	}
-	defer root.Close()
-	openedRootInfo, err := root.Stat(".")
-	if err != nil || !os.SameFile(rootInfo, openedRootInfo) {
-		return source{}, errors.Join(ErrSource, err)
-	}
-	dataInfo, err := root.Lstat("data")
-	if err != nil || !dataInfo.IsDir() || dataInfo.Mode()&os.ModeSymlink != 0 {
-		return source{}, errors.Join(ErrSource, err)
-	}
-	dataRoot, err := root.OpenRoot("data")
-	if err != nil {
-		return source{}, errors.Join(ErrSource, err)
-	}
 	defer dataRoot.Close()
-	openedDataInfo, err := dataRoot.Stat(".")
-	if err != nil || !os.SameFile(dataInfo, openedDataInfo) {
-		return source{}, errors.Join(ErrSource, err)
-	}
 	input := source{globalEnv: map[string]string{}, skipped: map[string]int{}, warnings: []string{
-		"Run history is imported as a snapshot. Script files require --include-scripts; referenced run logs require --include-logs. Diagnostics and unrelated application settings are not migrated.",
+		"Run history is imported as a snapshot. Script files require --include-scripts; referenced run logs require --include-logs; supported runtime settings require --include-settings. Diagnostics, legacy action receipts and other application settings are not migrated.",
 	}}
 	filesToRead := []string{"collections.json", "tasks.json", "task_history.json", "global_env.json", "proxies.json", "config.json"}
 	var historyData []byte
 	historyTimezone := time.FixedZone("legacy", 8*3600)
 	manifest := sha256.New()
 	for _, name := range filesToRead {
-		info, err := dataRoot.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) {
+		data, err := readSourceFile(dataRoot, name)
+		if errors.Is(err, errSourceMissing) {
 			fmt.Fprintf(manifest, "%s\x00missing\x00", name)
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > maxSourceFile {
-			return source{}, errors.Join(ErrSource, err)
-		}
-		file, err := dataRoot.Open(name)
 		if err != nil {
 			return source{}, errors.Join(ErrSource, err)
-		}
-		openedInfo, statErr := file.Stat()
-		if statErr != nil || !os.SameFile(info, openedInfo) || !openedInfo.Mode().IsRegular() {
-			file.Close()
-			return source{}, errors.Join(ErrSource, statErr)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(file, maxSourceFile+1))
-		afterInfo, afterStatErr := file.Stat()
-		closeErr := file.Close()
-		currentInfo, currentErr := dataRoot.Lstat(name)
-		if readErr != nil || afterStatErr != nil || closeErr != nil || currentErr != nil || !os.SameFile(info, afterInfo) || !os.SameFile(info, currentInfo) || info.Size() != afterInfo.Size() || !info.ModTime().Equal(afterInfo.ModTime()) || int64(len(data)) != info.Size() || len(data) > maxSourceFile {
-			return source{}, errors.Join(ErrSource, readErr, afterStatErr, closeErr, currentErr)
 		}
 		digest := sha256.Sum256(data)
 		fmt.Fprintf(manifest, "%s\x00%x\x00", name, digest)
