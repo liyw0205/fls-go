@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Bell, Bot, CheckCircle2, RefreshCw, Server } from '@lucide/vue'
-import { useOnboardingStore, type NotificationConfiguration, type OnboardingStepName, type OnboardingStepStatus } from '../onboarding'
+import { useOnboardingStore, type BotConfiguration, type NotificationConfiguration, type OnboardingStepName, type OnboardingStepStatus } from '../onboarding'
 import { safeReturnPath } from '../router'
 import OperationPanel from '../components/OperationPanel.vue'
 
@@ -76,6 +76,10 @@ async function configureNotification(configuration: NotificationConfiguration): 
   const next = await onboarding.configureNotification(configuration)
   if (next) { await nextTick(); heading.value?.focus() }
 }
+async function configureBots(configuration: BotConfiguration): Promise<void> {
+  const next = await onboarding.configureBots(configuration)
+  if (next) { await nextTick(); heading.value?.focus() }
+}
 onBeforeRouteLeave(() => !onboarding.busy && !notificationBusy.value && !botBusy.value)
 
 watch(() => onboarding.complete, (done) => {
@@ -147,7 +151,7 @@ onMounted(() => {
         </fieldset>
 
         <fieldset v-if="botAvailable" class="notification-flow" :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)">
-          <BotsView onboarding :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)" @busy-change="botBusy = $event" />
+          <BotsView onboarding :configuration-available="onboarding.state?.bots.configuration_available === true" :disabled="onboarding.phase !== 'ready' || onboarding.busy || Boolean(onboarding.uncertain)" @configure="configureBots" @busy-change="botBusy = $event" />
         </fieldset>
 
         <div class="onboarding-actions">

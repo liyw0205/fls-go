@@ -6,10 +6,10 @@
 
 ## 状态口径
 
-- 核对日期：2026-12-14；最新业务交付为 `fcae739`、schema29，已提交推送，完成三适配器通知目标、共用管理及原回执恢复修复。此前 D01 通知向导为 `643ac8e`、schema25，Telegram 基础接入为 `b3e07ab`、schema26，QQ 基础接入为 `121d17e`、schema27，OneBot v11 基础接入为 `eb19b70`、schema28。平台发布门禁未通过。
+- 核对日期：2026-12-14；已推送业务基线为 `fcae739`、schema29，完成三适配器通知目标、共用管理及原回执恢复修复。本地源码现已接通 D02.5–D02.6 Bot 向导成功确认、schema30、严格契约与说明；有效专项和独立程序/真实浏览器联验通过，D02 源码开发已关闭。此前 D01 通知向导为 `643ac8e`、schema25，Telegram 基础接入为 `b3e07ab`、schema26，QQ 基础接入为 `121d17e`、schema27，OneBot v11 基础接入为 `eb19b70`、schema28。平台原生验收与发布门禁仍未通过。
 - `[x]` 为源码已实现且有针对性验证证据的能力；“待开发”中的 `[ ]` 为尚未实现的能力或部分实现模块的剩余缺口。已有实现但尚缺的端到端或发布验收单列“待验收”，不重复列成开发任务。
 - 部分实现的模块拆开记录：已经可用的能力保留在“已实现”，剩余能力只列入“待开发”，不把整个模块提前标为完成。
-- 只有实际代码开发已开始才标注“开发中”，调查或设计不算实现。D02.1–D02.4 已实现，D02.5–D02.6 的剩余能力待开发，整个 D02 未完成。当前50项已实现能力均已提交；后续工作区实现须明确标注“未提交”。实现、验收、提交和发行是不同状态。
+- 只有实际代码开发已开始才标注“开发中”，调查或设计不算实现。D02.1–D02.6 均已实现；D02.5–D02.6 的有效 Go/Web 验证、schema29 到30升级、未知结果恢复及真实浏览器联验通过，D02 源码开发关闭。当前总览区分源码实现、验收、提交和发行状态。
 - 本清单描述源码能力，不代表最新发行包或正式平台验收；条目大小不同且包含新增能力，不据此计算旧版迁移百分比。
 - `fls-go` 是独立实现，不会自动读取旧实例；导入数据不等于相关业务功能已经交付。
 
@@ -17,14 +17,14 @@
 
 | 分类 | 清单项数 | 内容与下一步 |
 | --- | --- | --- |
-| 已实现 `[x]` | 50 | 基础工程、认证与通知向导、任务与合集、执行与历史、代理、脚本读写、通知、旧数据导入、三适配器 Bot 基础接入与通知目标及新增收藏能力 |
-| 待开发 P1 `[ ]` | 9 | D02–D10：Bot 剩余能力，以及脚本生命周期、在线脚本、备份、依赖、日志、全局环境变量、面板配置及账户安全界面 |
+| 已实现 `[x]` | 51 | 基础工程、认证与通知/Bot 向导、任务与合集、执行与历史、代理、脚本读写、通知、旧数据导入、三适配器 Bot 接入与通知目标及新增收藏能力 |
+| 待开发 P1 `[ ]` | 8 | D03–D10：脚本生命周期、在线脚本、备份、依赖、日志、全局环境变量、面板配置及账户安全界面 |
 | 待开发 P2 `[ ]` | 3 | D11–D13：补齐系统服务安装、完整更新与 Android 旧部署链路 |
-| 待验收 `[ ]` | 2 | 代理/通知剩余真实浏览器联验，以及平台原生验收；三适配器基础接入和通知目标已通过的阶段核验不重复列入 |
+| 待验收 `[ ]` | 2 | 代理/通知剩余真实浏览器联验，以及平台原生验收；三适配器基础接入、Bot 向导确认和通知目标已通过的阶段核验不重复列入 |
 
-共50项已实现、12项待开发、2项待验收。下文一级清单项为计数单位，D02 子任务、验证记录和开发顺序不重复计数；这不是完成百分比，也不是发行包功能统计。
+共51项已实现、11项待开发、2项待验收。下文一级清单项为计数单位，D02 子任务、验证记录和开发顺序不重复计数；这不是完成百分比，也不是发行包功能统计。
 
-最近交付：`fcae739` 已完成三适配器通知目标、共用管理、schema29、目标契约与说明，以及成功回执仍锁住页面的修复，阶段验证见下方依据。下一步只开发 D02.5 Bot 向导成功确认与 D02.6 对应契约/说明，再推进完整 D03–D13。当前没有新的业务能力转为已实现；本次仅整理方案，不重跑未受影响测试或构建，发布门禁未过不打 tag。
+最近交付：本次完成 D02.5 Bot 向导成功确认及 D02.6 契约与说明。schema30 将成功检测、Bot 修订、有效绑定与原回执证据同事务保存；不再次检测或发送，撤销/改配置后仍按原回执重放。有效 Go/Web 专项、隔离程序升级与强制重启恢复、真实浏览器 360/1280 布局和丢失响应恢复均通过。D02 关闭；下一业务为 D03 脚本生命周期。代理/通知剩余浏览器及平台原生发布门禁仍待验收，不打 tag。
 
 ## 已实现
 
@@ -43,7 +43,7 @@
 - [x] TOTP 注册/确认/禁用、密码轮换 API，以及浏览器二次验证流程。
 - [x] Telegram 登录验证码、渠道确认、持久冷却与显式重新发送；仅覆盖认证通知。
 - [x] 旧令牌账户的停止状态本机 CLI 显式迁移，保留 MFA、业务数据和密钥。
-- [x] 首次配置步骤与显式跳过状态持久化，兼容旧账户无需向导的状态；跳过不宣称已配置，通知配置见 D01，Bot 仍仅支持跳过。
+- [x] 首次配置步骤与显式跳过状态持久化，兼容旧账户无需向导的状态；跳过不宣称已配置，通知与 Bot 成功确认分别见 D01、D02.5–D02.6。
 - [x] **D01 首次配置通知接入**：向导内复用普通渠道管理、测试及投递历史，只能用同主体、原渠道修订及 Job version 匹配的成功 `notifications.test` 确认配置；确认不发送新通知，任务/系统事件和 unknown 不能冒充成功测试。schema25 保存配置证据，状态/revision 与原回执同事务提交；渠道后来变更或删除不改写原确认及重放结果。浏览器先保存原请求引用，不缓存秘密或配置正文；未知请求跨重挂载恢复，当前状态已完成也不能替代原回执，存储失败不发送，会话变化取消旧请求。认证和向导路由边界不放宽，旧 `skipped/not_required` 不改变，通知完成不提前完成 Bot。有效 Go/Web 用例、构建及独立程序升级/实际测试/强制重启联验通过；真实浏览器和平台原生验收另列。
 
 ### 任务与合集
@@ -99,12 +99,13 @@
 
 ### Bot 接入与通知目标
 
-- [x] **D02.1 Telegram 基础接入**：schema26、独立加密凭证、配置 API、显式 `getMe` 测试、长轮询、持久游标、一次性身份绑定/撤销、用户与聊天双方白名单及 `/help`、`/status`、分页 `/tasks` 只读命令已接通。游标和命令 Job 同事务认领，重复及 unknown 不自动重发，配置变化/禁用取消旧轮询与回复；不把聊天文本当 Shell。Web `/bots` 支持秘密保留/替换/清除、启停、白名单、测试作业、绑定及原请求恢复，并复用于 Bot 向导；严格校验 Operation/Job，拒绝公开结果携带秘密，旧会话不能清空新输入。已随 `b3e07ab` 提交推送；专项、构建、独立程序及真实浏览器证据统一见下方验证依据。此项只完成基础接入，整个 D02 未完成。
-- [x] **D02.2 QQ 官方 Bot 基础接入**：GoQQBot v0.3.0 接通官方 API v2、独立加密 `app_id/client_secret/sandbox` 配置、身份测试、WebSocket 鉴权/心跳/resume、一次性绑定/撤销、双方白名单及只读命令；群与私聊身份隔离，不接个人账号接口，不用 OneBot 冒充官方 Bot。按 epoch/message_id 持久去重，认领与原回执同事务，明确拒绝与不明回复分别保留 failed/unknown，不自动重发。Web QQ 专用表单、未保存切换保护、绑定及原请求恢复、严格客户端/契约和使用说明已接通。有效 Go/HTTP/Web 专项、构建、独立升级/实际协议/强制重启、浏览器配置恢复、撤销/禁用和一致性核验通过；不能据此关闭整个 D02 或确认 Bot 向导。
-- [x] **D02.3 OneBot v11 基础接入**：schema28 保留 Telegram/QQ 数据，同面板端口反向 WebSocket `/ws` 使用独立 Bearer Token、明确 TCP peer IP/CIDR 白名单、`X-Self-ID` 与 `X-Client-Role: Universal`；通过 `get_login_info` 确认身份后才允许回复。用户/私聊/群授权隔离，复用一次性绑定、只读命令、事务认领及持久去重，echo 关联回复，明确失败与未知结果分开且不自动重发。连接、事件、pending echo、帧及读写等待有界。HTTP 配置/测试/绑定、严格 Web 客户端、专用身份/来源/Token 表单、接入地址、切换保护及原请求恢复已接通。实际 WebSocket、HTTP、迁移及参数化 UI 定向验证、类型检查、OpenAPI/说明、受影响 vet 和 Web/本机/Windows 构建通过；独立升级/绑定/只读回复、强制重启不重发、撤销/禁用与一致性，以及360/1280像素真实浏览器配置/检测/丢失响应恢复均通过。已随 `eb19b70` 提交推送，不关闭整个 D02。
-- [x] **D02.4 三适配器通知目标与共用管理**：schema29 增加 `bot` 渠道，仅引用适配器、同主体真实绑定和明确 Bot 修订，不复制凭证；由启动入口注入 Bot 发送接口，复用默认策略、运行快照、通知事件、Job、历史、取消与显式重试。保存、认领和发送前核对修订、binding epoch 与双方白名单，配置/撤销取消原授权，不偷用新版凭证或连接；QQ 主动通知不复用旧 `msg_id`，OneBot 使用已验证的原连接。正文最多2000 UTF-8字节并明确截断，不自动拆分或重发。失效目标可停用、移除引用及删除，旧事件/Job 保留。Web `/notifications` 已接通真实绑定选择、增改删、启停、修订显式更新和原请求恢复，刷新不自动重绑；目标契约、基础 Bot 契约更新与使用说明已补齐。三适配器实际协议、schema28 到29引用/密文保留、UI 工作流、类型检查、受影响 vet、Web/本机/Windows 构建、独立程序与360/1280真实浏览器阶段核验通过，已随 `fcae739` 提交推送；不等于平台原生验收或发行，Bot 向导成功确认仍未实现。
+- [x] **D02.1 Telegram 基础接入**：schema26、独立加密凭证、配置 API、显式 `getMe` 测试、长轮询、持久游标、一次性身份绑定/撤销、用户与聊天双方白名单及 `/help`、`/status`、分页 `/tasks` 只读命令已接通。游标和命令 Job 同事务认领，重复及 unknown 不自动重发，配置变化/禁用取消旧轮询与回复；不把聊天文本当 Shell。Web `/bots` 支持秘密保留/替换/清除、启停、白名单、测试作业、绑定及原请求恢复，并复用于 Bot 向导；严格校验 Operation/Job，拒绝公开结果携带秘密，旧会话不能清空新输入。已随 `b3e07ab` 提交推送；专项、构建、独立程序及真实浏览器证据统一见下方验证依据。本项为 D02 基础能力之一。
+- [x] **D02.2 QQ 官方 Bot 基础接入**：GoQQBot v0.3.0 接通官方 API v2、独立加密 `app_id/client_secret/sandbox` 配置、身份测试、WebSocket 鉴权/心跳/resume、一次性绑定/撤销、双方白名单及只读命令；群与私聊身份隔离，不接个人账号接口，不用 OneBot 冒充官方 Bot。按 epoch/message_id 持久去重，认领与原回执同事务，明确拒绝与不明回复分别保留 failed/unknown，不自动重发。Web QQ 专用表单、未保存切换保护、绑定及原请求恢复、严格客户端/契约和使用说明已接通。有效 Go/HTTP/Web 专项、构建、独立升级/实际协议/强制重启、浏览器配置恢复、撤销/禁用和一致性核验通过；本项不包含后续的首次配置成功确认。
+- [x] **D02.3 OneBot v11 基础接入**：schema28 保留 Telegram/QQ 数据，同面板端口反向 WebSocket `/ws` 使用独立 Bearer Token、明确 TCP peer IP/CIDR 白名单、`X-Self-ID` 与 `X-Client-Role: Universal`；通过 `get_login_info` 确认身份后才允许回复。用户/私聊/群授权隔离，复用一次性绑定、只读命令、事务认领及持久去重，echo 关联回复，明确失败与未知结果分开且不自动重发。连接、事件、pending echo、帧及读写等待有界。HTTP 配置/测试/绑定、严格 Web 客户端、专用身份/来源/Token 表单、接入地址、切换保护及原请求恢复已接通。实际 WebSocket、HTTP、迁移及参数化 UI 定向验证、类型检查、OpenAPI/说明、受影响 vet 和 Web/本机/Windows 构建通过；独立升级/绑定/只读回复、强制重启不重发、撤销/禁用与一致性，以及360/1280像素真实浏览器配置/检测/丢失响应恢复均通过。已随 `eb19b70` 提交推送，本项为 D02 基础能力之一。
+- [x] **D02.4 三适配器通知目标与共用管理**：schema29 增加 `bot` 渠道，仅引用适配器、同主体真实绑定和明确 Bot 修订，不复制凭证；由启动入口注入 Bot 发送接口，复用默认策略、运行快照、通知事件、Job、历史、取消与显式重试。保存、认领和发送前核对修订、binding epoch 与双方白名单，配置/撤销取消原授权，不偷用新版凭证或连接；QQ 主动通知不复用旧 `msg_id`，OneBot 使用已验证的原连接。正文最多2000 UTF-8字节并明确截断，不自动拆分或重发。失效目标可停用、移除引用及删除，旧事件/Job 保留。Web `/notifications` 已接通真实绑定选择、增改删、启停、修订显式更新和原请求恢复，刷新不自动重绑；目标契约、基础 Bot 契约更新与使用说明已补齐。三适配器实际协议、schema28 到29引用/密文保留、UI 工作流、类型检查、受影响 vet、Web/本机/Windows 构建、独立程序与360/1280真实浏览器阶段核验通过，已随 `fcae739` 提交推送；不等于平台原生验收或发行，向导成功确认由 D02.5–D02.6 单独提供。
+- [x] **D02.5–D02.6 Bot 首次配置成功确认与契约**：schema30 在首次配置向导内加入明示的 Bot 配置确认，复用同主体成功 `bots.<kind>.test` Job、同适配器有效绑定及其原 revision/version；五字段证据、`configured` 状态/revision 和原操作回执同一事务提交。严格校验未知/额外字段、Bot 类型、绑定 epoch、主体、双方白名单、检测 Job 的状态/版本/输入/结果及 OneBot `self_id`；排队/运行/unknown/命令/通知投递均不能替代成功身份检测。确认只保存证据，不再次检测、发送、建绑定或改凭证；以后撤销绑定或修改 Bot 配置不改写原确认/重放。通知与 Bot 配置证据各自严格校验，保留旧 `skipped/not_required`，未知写入跨重挂载只恢复原请求，存储故障不发送，会话变化取消旧请求。OpenAPI、前端严格客户端、专用绑定选择/确认控件、中英文 README 与项目/运行说明已同步。有效 Go 服务、迁移、HTTP CSRF/Origin/原回执、OpenAPI 和 Bot UI 定向用例通过；类型检查、受影响包 vet、Web/本机/Windows 构建通过（Windows 仅交叉构建）。独立 schema29 到30保留旧跳过、原 Bot 绑定与 unknown 测试；真实 OneBot 身份检测和绑定选择、丢失确认响应跨刷新恢复且仅一次 PUT、撤销/改配置后原回执不变、重开与 SQLite 完整性通过。真实浏览器 360/1280 布局已检查。具体验收证据见下方验证依据；平台原生验收另列，不代表发行。
 
-三适配器的实际通知投递统一归入 D02.4，不再按适配器重复列项。已实现的显式跳过见“账户与认证”，基础及通知目标契约见上述条目；D02.5–D02.6 仅将剩余的成功确认与对应契约列入“待开发”。
+- 三适配器通知投递统一归入 D02.4；Bot 成功确认与配置状态由 D02.5–D02.6 提供。上述 D02.1–D02.6 均已实现，平台原生验收/发行不在源码完成标记范围内。
 
 ### 新增能力
 
@@ -112,24 +113,11 @@
 
 ## 待开发
 
-以下 D02–D13 只记录尚未实现的剩余能力，均为待开发，不代表已经开始落码。复用已有实现；完成并验证后移入“已实现”，保留编号供历史核对。只缺端到端或发布核验的功能放入“待验收”，不重复排为开发任务。
-
-### P1：D02 Bot 收尾（优先）
-
-- [ ] **D02 Bot 剩余能力（部分实现，未完成）**：仅剩 Bot 首次配置成功确认及对应契约与说明。D02.1–D02.4 和 D01 已实现，不重复开发；通知完成、配置存在或身份测试成功都不能代替 Bot 向导确认。三种接入是用户补充的新能力，旧版没有独立 Bot 模块不构成删减范围的理由。
-
-| 子任务 | 状态 | 待实现能力 | 完成标准 |
-| --- | --- | --- | --- |
-| D02.5 Bot 首次配置确认 | `[ ]` 待开发 | 服务端成功确认、配置证据持久化、HTTP 入口与向导确认界面 | 同主体成功身份检测、有效绑定、Bot 修订及原 Job version 匹配；状态和原回执同事务保存，失败完整回滚；确认不再次发送，重放读取原结果，未知请求跨重挂载恢复；保留跳过与旧状态 |
-| D02.6 Bot 向导契约与使用说明 | `[ ]` 待开发 | 成功确认的 OpenAPI、严格客户端校验及使用说明 | 与 D02.5 同步交付，区分通知与 Bot 配置证据，说明成功确认和跳过边界；不放宽认证、CSRF/Origin、幂等及原请求恢复规则 |
-
-未实现依据：`internal/onboarding/service.go` 当前仅有通知配置确认，Bot 状态不接受 `configured`；`internal/httpapi/onboarding.go` 仅允许通知 `configure`；`web/src/onboarding.ts` 仍拒绝 Bot 配置完成状态。这些是待开发缺口，不是已完成能力的验收问题。
-
-D02.x 是内部子任务，以上2项不额外计入总览。首次配置确认及对应契约完成并取得有效验证与提交后，才能关闭整个 D02；已有通知目标阶段只在后续改动受影响时补验。
+以下 D03–D13 只记录尚未实现的剩余能力，均为待开发，不代表已经开始落码。复用已有实现；完成并验证后移入“已实现”，保留编号供历史核对。只缺端到端或发布核验的功能放入“待验收”，不重复排为开发任务。
 
 ### P1：其他业务能力
 
-完成上述业务接入后依次推进以下8项。复用已经接通的代理、任务执行、脚本读写、数据导入和认证后端，不重复开发。
+依次推进以下8项。复用已经接通的代理、任务执行、脚本读写、数据导入和认证后端，不重复开发。
 
 - [ ] **D03 脚本生命周期**：创建、删除、重命名、目录操作、面板/API 通用文件导入与传输、仓库拉取及脚本调试；复用已有浏览、读取和文本更新能力。旧实例的常规脚本文件 CLI 迁移已完成，不在此重复开发。
 - [ ] **D04 在线脚本**：脚本源与目录刷新、在线任务导入、安装作业、停止及日志恢复。
@@ -151,15 +139,15 @@ D02.x 是内部子任务，以上2项不额外计入总览。首次配置确认�
 以下是已有实现的交付核验，不需要重新开发上述功能，也不计入待开发项数。
 
 - [ ] **平台原生验收（发布前）**：对声明支持的平台完成原生安装、升级、恢复和运行验收；交叉编译成功不视为验收完成，待相应部署能力具备后执行。
-- [ ] **代理/通知 Web 剩余真实浏览器联验**：代理管理、密码变更、任务选择与保存/草稿诊断；普通通知字段变更、默认策略、任务表单通知选择与分页/保存/执行、测试/任务/系统投递、页面事件、Run/系统详情、取消/显式重试及未知请求跨页面恢复；通知向导内创建/测试/成功确认及原请求恢复。复核360与1280像素布局及文本宽度；已有界面用例、类型检查、构建和隔离服务 SPA/API 联验不代替真实浏览器。
+- [ ] **代理/通知 Web 剩余真实浏览器联验**：代理管理、密码变更、任务选择与保存/草稿诊断；普通通知字段变更、默认策略、任务表单通知选择与分页/保存/执行、测试/任务/系统投递、页面事件、Run/系统详情、取消/显式重试及未知请求跨页面恢复；通知向导内创建/测试/成功确认及原请求恢复。复核360与1280像素布局及文本宽度；Bot 向导成功确认已在独立程序完成真实浏览器核验，不重复列入。已有界面用例、类型检查、构建和隔离服务 SPA/API 联验不代替真实浏览器。
 
 不再列为待验收：三适配器基础配置/检测/丢失响应恢复、Bot 向导 pending/显式跳过、路由边界与360/1280布局，Telegram 浏览器绑定/撤销，以及 Bot 通知目标选择/修订/刷新不重绑/原请求恢复与布局均已通过。目标失效处理有真实 API 证据；详细记录见下方验证依据，不重复核验。Termux 浏览器结果不等于 Linux 原生验收。
 
 ## 当前推进顺序
 
-1. 接通 D02.5 Bot 首次配置成功确认及 D02.6 对应契约/说明，绑定同主体、真实成功检测、有效身份绑定及原配置修订的证据，与原回执同事务保存并支持重启/未知请求恢复；保留跳过与旧状态，不重复已有基础管理和通知目标。
-2. 完成对应 API、向导界面和有效验证后提交推送，再关闭整个 D02；已有三协议、迁移、构建和真实浏览器结果只在受影响时补验。
-3. 再推进完整 D03–D13。每个业务目标验证后及时提交推送，保留发布门禁，不重复未受影响测试。
+1. D02.5–D02.6 已实现并验证通过，D02 源码开发关闭；平台原生验收仍作为独立发布门禁。
+2. 下一业务推进 D03 脚本生命周期，复用已有脚本浏览/读取/文本写入、文件发布恢复和旧文件迁移能力，不重复实现这些部分。
+3. 再依次推进 D04–D13。每个业务目标验证后及时提交推送，保留发布门禁，不重复未受影响测试。
 
 ## 已实现项的验证依据
 
@@ -175,8 +163,9 @@ D02.x 是内部子任务，以上2项不额外计入总览。首次配置确认�
 | 业务历史与显式重试已实现 | `internal/notify/deliveries.go`、`web/src/notifications.ts`、`web/src/views/NotificationsView.vue`；业务与测试投递共用 `jobs` 状态 |
 | 任务表单通知策略已实现 | `web/src/components/NotificationPicker.vue`、`web/src/views/TaskFormView.vue` 与 `web/src/components/TaskRunControls.vue`；有效 Web 工作流、类型检查、构建及生产客户端到真实程序的保存/执行联验通过，真实浏览器另列 |
 | 系统事件及持久登录锁定已实现 | `internal/notify/system.go`、`internal/auth/login_failures.go`、`internal/httpapi/notify.go`、`internal/store/migrations/024_system_notifications.sql`、`web/src/main.ts` 和 `web/src/page-notifications.ts`；Go/Web 定向验证与独立程序升级、真实投递和强制重启联验通过 |
-| D01 通知向导已实现 | `internal/onboarding/service.go`、`internal/notify/deliveries.go`、`internal/httpapi/onboarding.go`、`internal/store/migrations/025_onboarding_notification.sql`、`web/src/onboarding.ts`、`web/src/views/OnboardingView.vue` 和 `web/src/views/NotificationsView.vue`；成功测试证据、同事务回执及原请求恢复通过有效定向用例和独立程序联验，Bot 向导成功确认仍待开发 |
-| Telegram 基础接入已实现并完成阶段验证 | `internal/bots/`、`internal/httpapi/bots.go`、`internal/store/migrations/026_telegram_bot.sql`、`web/src/bots.ts`、`web/src/views/BotsView.vue` 及 `docs/bots-openapi.json`；根目录 Bot 协议、HTTP/Web 及受影响向导用例通过，独立程序与真实浏览器已通过，整个 D02 未完成 |
+| D01 通知向导已实现 | `internal/onboarding/service.go`、`internal/notify/deliveries.go`、`internal/httpapi/onboarding.go`、`internal/store/migrations/025_onboarding_notification.sql`、`web/src/onboarding.ts`、`web/src/views/OnboardingView.vue` 和 `web/src/views/NotificationsView.vue`；成功测试证据、同事务回执及原请求恢复通过有效定向用例和独立程序联验；Bot 确认已由 schema30 的 D02.5–D02.6 单独实现 |
+| D02.5–D02.6 Bot 首次配置确认已实现 | `internal/bots/onboarding.go`、`internal/onboarding/service.go`、`internal/httpapi/onboarding.go`、`internal/store/migrations/030_onboarding_bots.sql`、`web/src/onboarding.ts`、`web/src/views/BotsView.vue`、`web/src/views/OnboardingView.vue` 与 `docs/onboarding-openapi.json`；有效服务/迁移/HTTP/OpenAPI/UI 用例、受影响 vet/类型检查/构建及 schema29→30 独立真实浏览器联验通过；`doc/verification/onboarding-bots/smoke-hHEpIG/result.json` 为本地证据，不提交 |
+| Telegram 基础接入已实现并完成阶段验证 | `internal/bots/`、`internal/httpapi/bots.go`、`internal/store/migrations/026_telegram_bot.sql`、`web/src/bots.ts`、`web/src/views/BotsView.vue` 及 `docs/bots-openapi.json`；根目录 Bot 协议、HTTP/Web 及受影响向导用例通过，独立程序与真实浏览器已通过；首次配置成功确认见 D02.5–D02.6 |
 | QQ 基础接入已实现并完成阶段验证 | `internal/bots/qq.go`、共用 service/runtime、`internal/httpapi/bots.go`、`internal/app/server.go`、`internal/store/migrations/027_qq_bot.sql` 与迁移注册、`web/src/bots.ts`、`web/src/views/BotsView.vue`、`docs/bots-openapi.json`；有效协议、HTTP、存储和 QQ Web 专项、构建、独立升级/TLS/强制重启、真实浏览器及撤销/禁用和一致性核验通过 |
 | OneBot 基础接入已实现并完成阶段验证 | `internal/bots/onebot.go`、共用 service/runtime/QQ 认领路径、`internal/httpapi/bots.go`、`internal/app/server.go`、`internal/store/migrations/028_onebot_v11.sql` 及迁移注册、`web/src/bots.ts`、`web/src/views/BotsView.vue`、`docs/bots-openapi.json`；根目录实际协议/HTTP/store/UI 专项、类型检查及构建通过，独立升级/绑定/只读回复/强制重启/撤销/禁用/一致性和真实浏览器核验通过 |
 | 三适配器通知目标与共用管理已实现并完成阶段验证 | `internal/notify/bots.go`、`internal/bots/notifications.go`、`internal/notify/service.go`、`internal/notify/events.go`、`internal/notify/deliveries.go`、`internal/app/server.go`、`internal/store/migrations/029_bot_notification_targets.sql`、`web/src/notifications.ts`、`web/src/views/NotificationsView.vue`；根目录实际协议、迁移和 UI 定向验证、构建、独立程序与真实浏览器通过；共用 `web/src/components/OperationPanel.vue` 的默认引用更新缺陷已复现修复，既有参数化用例验证默认更新和显式 opt-out；目标契约为 `docs/bot-notifications-openapi.json` |
@@ -195,7 +184,7 @@ D02.x 是内部子任务，以上2项不额外计入总览。首次配置确认�
 - **已通过，迁移**：`tests/go/internal/store/store_test.go` 的 `TestSchemaTwentyNinePreservesNotificationReferencesAndCiphertext` 验证 schema28 到29渠道密文、默认策略修订、认证/任务引用、旧 deliveries 自重试关系、删除保护触发器与外键保留；受影响的创建/重开用例通过。旧迁移 checksum 未修改。
 - **已通过，界面与契约**：根目录 `tests/web/unit/notifications-ui.test.ts` 的三适配器目标工作流验证真实绑定选择、显式 revision4 到5、重读不重绑、丢失响应只写1次、重挂载锁定及配置不缓存；最新类型检查、Web 构建通过。Bot OpenAPI 1.3.0 的135个引用、通知目标契约1.0.0 的39个引用结构化解析通过。
 - **已通过，真实程序与浏览器**：独立 schema28 程序创建合成账户、旧普通渠道及 Bot 凭证，升级29后密文和配置保留；新启动入口通过真实 OneBot 绑定接通目标测试、default 任务终态正文和系统页面事件。未确认发送后强制结束，原 Job 重启为 unknown，不重发；显式重试成功并保留原 unknown 与 retry_of。发送中配置变更或撤销关闭旧授权，原 Job 保留 unknown，新 admission 拒绝失效目标；目标停用/清空引用/删除后原历史保留，SQLite integrity/foreign-key 通过。真实 Termux Chromium 创建目标、刷新不重绑、修订2到3显式更新、丢失响应跨刷新锁定、原回执恢复、秘密/配置不缓存和360/1280布局通过，无页面错误，截图已审查。证据为本地 `doc/verification/bot-notifications/smoke-6gGKy9/result.json`，9个检查点通过。
-- **已通过，修复与收尾**：真实浏览器复现原回执已成功但引用仍 unknown；既有 OperationPanel 别名恢复用例同样失败，根因为 Vue 将未提供的可选布尔属性默认成 false。使用显式默认 true，扩展同一用例验证默认更新与显式 false 保持原引用，两分支通过；不削弱向导自身的恢复边界。原运行根只接续剩余核验，没有重做升级、绑定、目标创建或更新，原更新 PUT 总共1次；临时脚本的 Playwright 导入/登录跳转问题已校正。受影响包 overlay vet、最新类型检查、Web 及内嵌新资产的本机/Windows 构建通过，Windows 不算原生验收。临时脚本移除、全部独立进程清理，既有预览未改动；已随 `fcae739` 提交推送，不发行、不打 tag，整个 D02 仍未完成。
+- **已通过，修复与收尾**：真实浏览器复现原回执已成功但引用仍 unknown；既有 OperationPanel 别名恢复用例同样失败，根因为 Vue 将未提供的可选布尔属性默认成 false。使用显式默认 true，扩展同一用例验证默认更新与显式 false 保持原引用，两分支通过；不削弱向导自身的恢复边界。原运行根只接续剩余核验，没有重做升级、绑定、目标创建或更新，原更新 PUT 总共1次；临时脚本的 Playwright 导入/登录跳转问题已校正。受影响包 overlay vet、最新类型检查、Web 及内嵌新资产的本机/Windows 构建通过，Windows 不算原生验收。临时脚本移除、全部独立进程清理，既有预览未改动；已随 `fcae739` 提交推送，不发行、不打 tag；当时整个 D02 仍未完成。
 
 ### OneBot v11 基础接入（2026-12-14）
 
@@ -223,6 +212,11 @@ D02.x 是内部子任务，以上2项不额外计入总览。首次配置确认�
 - **已通过**：最新类型检查、受影响 bots/httpapi/app/store/notify 的 overlay vet、Web 构建、本机及 Windows x86_64 构建；`docs/bots-openapi.json` 的5个路径、20个 Schema、82个引用解析通过。交叉构建不是 Windows 原生验收。
 - **已通过，独立程序收尾**：在原 `smoke-BIJzq3` runtime 恢复原协议端口，公开 Operation 读取与 by-request 一致，原 Job/Operation 为 unknown、游标3，重启新 `sendMessage` 为0；绑定保留/撤销、禁用、Bot 向导仍 pending、SPA/资产逐字节及 SQLite integrity 通过。初次续验缺少登录返回401后补合成账户登录再验证，没有重复升级、创建、绑定或任务查询。证据为本地 `doc/verification/telegram-bot/smoke-BIJzq3/result.json`，临时脚本已移除，所有联验进程已停止。
 - **已通过，真实浏览器**：本地 `browser-tgdiDq` 使用独立运行根和真实 Termux Chromium，配置写入1次，故意丢失提交响应后跨刷新恢复不重配，真实身份测试、一次性绑定及确认撤销通过；Bot 配置/测试不冒充向导成功，显式跳过后才进入面板。360/1280像素页面、控件和文本无溢出，无 JS 错误，Token/绑定码不进入浏览器存储；截图已审查，临时脚本及联验进程已清理。证据为 `doc/verification/telegram-bot/browser-tgdiDq/result.json`，不重复已有专项，不代表平台原生或全部代理/通知页面验收。
+
+### Bot 向导成功确认（schema30）
+
+- **已通过，定向验证**：复用根目录 Go 服务综合用例 `TestBotConfigurationRequiresOriginalEvidenceAndAtomicCommit` 覆盖 Telegram/QQ/OneBot 三适配器的原身份检测、有效绑定/修订与主体校验、unknown 拒绝、失败回滚及成功提交；迁移、HTTP/OpenAPI 用例覆盖 schema30 旧状态/绑定/通知证据保留、CSRF/Origin、严格五字段和原回执。Bot UI Telegram 成功配置工作流定向通过；QQ/OneBot 分支已通过。类型检查、受影响 Go 包 overlay vet、Web 构建、本机及 Windows x86_64 交叉构建通过，Windows 不代表原生验收。
+- **已通过，独立程序与浏览器**：从 schema29 的真实 OneBot 绑定与中断身份检测开始，接续原运行根升级 schema30；旧跳过、绑定和 unknown Job 均保留，重启不自动重测或确认。真实 Termux Chromium 身份检测成功、绑定选择及 360/1280 布局通过；故意丢失确认响应后跨刷新保持锁定，恢复后仅发送一次确认 PUT；随后撤销绑定并修改 Bot 配置，原请求重放仍返回原证据且不再次检测/发送。重开后证据保留，SQLite integrity/foreign-key 检查通过。6个不同阶段检查点通过（schema30恢复检查在接续运行时重复核对）；截图已审查，临时脚本与联验进程已清理。证据为本地 `doc/verification/onboarding-bots/smoke-hHEpIG/result.json`，不提交；平台原生与代理/通知页面验收仍另列。
 
 ### 其他已完成阶段
 

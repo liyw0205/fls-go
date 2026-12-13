@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Bell, Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
+import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
-import type { Job, Operation } from '../models'
+import { isObject, type Job, type Operation } from '../models'
+import { isBotConfiguration, type BotConfiguration } from '../onboarding'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 
-const props = defineProps<{ onboarding?: boolean; disabled?: boolean }>()
-const emit = defineEmits<{ busyChange: [busy: boolean] }>()
+const props = defineProps<{ onboarding?: boolean; disabled?: boolean; configurationAvailable?: boolean }>()
+const emit = defineEmits<{ busyChange: [busy: boolean]; configure: [configuration: BotConfiguration] }>()
 const session = useSessionStore()
 const bots = ref<BotState[]>([]), pending = ref<StoredReference | null>(null)
 const selected = ref<AvailableBot>('telegram'), switching = ref<AvailableBot | null>(null)
@@ -26,6 +27,22 @@ const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
 const bindingChats = computed(() => current.value?.allowed_chats.filter(c => selected.value === 'qq' ? (user.value.startsWith('group:') ? c.startsWith('group:') : c === user.value) : selected.value !== 'onebot-v11' || c.startsWith('group:') || c === `private:${user.value}`) ?? [])
 watch(user, () => { if (!bindingChats.value.includes(chat.value)) chat.value = bindingChats.value[0] ?? '' })
 const blocked = computed(() => props.disabled || !session.authenticated || loading.value || writing.value || !current.value || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
+const confirmationBinding = ref('')
+watch(current, bot => {
+  if (!bot?.bindings.some(binding => binding.id === confirmationBinding.value)) confirmationBinding.value = ''
+})
+const configuration = computed<BotConfiguration | null>(() => {
+  const bot = current.value, job = testJob.value
+  if (blocked.value || dirty.value || !bot?.enabled || !bot.configured || !bot.bindings.some(binding => binding.id === confirmationBinding.value)
+    || !job || job.status !== 'succeeded' || job.code || job.cancel_requested || job.kind !== `bots.${bot.kind}.test` || job.resource_type !== 'bot_test' || job.resource_id !== bot.kind
+    || !isObject(job.result) || job.result.kind !== bot.kind || job.result.revision !== bot.revision || job.result.tested !== true
+    || bot.kind === 'onebot-v11' && job.result.self_id !== bot.self_id) return null
+  const evidence = { kind: bot.kind, bot_revision: bot.revision, binding_id: confirmationBinding.value, test_id: job.id, test_version: job.version }
+  return isBotConfiguration(evidence) ? evidence : null
+})
+function confirmConfiguration() {
+  if (props.onboarding && props.configurationAvailable && configuration.value) emit('configure', configuration.value)
+}
 const runtime: Record<string, string> = { disabled: '停用', stopped: '未运行', connecting: '连接中', running: '运行中', reconnecting: '重连中', failed: '失败', unavailable: '待开发' }
 const jobLabels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '身份已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
 const codes: Record<string, string> = { bot_unauthorized: '凭证无效', bot_forbidden: '接入被拒绝', bot_consumer_conflict: '存在其他轮询消费者', bot_connection_unavailable: '连接不可用', bot_rate_limited: '服务限流', bot_command_pending: '命令持久化失败', bot_changed: '配置已变化', bot_stopped: '接入已停止', bot_not_connected: '未连接', bot_identity_mismatch: '机器人身份不匹配', invalid_configuration: '配置无效' }
@@ -54,7 +71,7 @@ function selectBot(kind: AvailableBot) {
   changeBot(kind)
 }
 function changeBot(kind: AvailableBot) {
-  generation++; controller?.abort(); selected.value = kind; switching.value = null; bindingCode.value = ''; expiry.value = ''; testJob.value = null; deleting.value = null; form.token = ''; fill()
+  generation++; controller?.abort(); selected.value = kind; switching.value = null; bindingCode.value = ''; expiry.value = ''; testJob.value = null; deleting.value = null; confirmationBinding.value = ''; form.token = ''; fill()
 }
 async function load(reset = false, preserveError = false) {
   if (writing.value) return
@@ -134,7 +151,7 @@ async function revoke() {
 async function copy() { try { await navigator.clipboard.writeText(`/bind ${bindingCode.value}`) } catch { error.value = '无法写入剪贴板。' } }
 async function copyEndpoint() { try { await navigator.clipboard.writeText(endpoint) } catch { error.value = '无法写入剪贴板。' } }
 watch(() => [session.instanceId, session.session] as const, () => {
-  controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null; switching.value = null
+  controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null; switching.value = null; confirmationBinding.value = ''
   sync(); const originalKind = pending.value?.target?.split('.')[1]; if (originalKind === 'telegram' || originalKind === 'qq' || originalKind === 'onebot-v11') selected.value = originalKind
   void (async () => { await load(true); if (pending.value) await recover() })()
 }, { immediate: true })
@@ -166,6 +183,11 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
       <ul class="binding-list"><li v-for="binding in current.bindings" :key="binding.id"><span class="body-6">{{ binding.user_id }} · {{ binding.chat_id }}</span><button type="button" class="icon-button" :title="`撤销绑定 ${binding.user_id}`" :aria-label="`撤销绑定 ${binding.user_id}`" :disabled="blocked || dirty" @click="deleting = binding"><Trash2 aria-hidden="true" /></button></li></ul><p v-if="!current.bindings.length" class="body-6">暂无身份绑定</p>
     </section>
     <section v-if="testJob" class="test-result body-6" aria-labelledby="bot-test-title"><h2 id="bot-test-title" class="heading-6">身份检测</h2><p>{{ jobLabels[testJob.status] ?? testJob.status }}<span v-if="testJob.code"> · {{ codes[testJob.code] ?? '检测异常' }}</span></p><p class="mono">{{ testJob.id }}</p><button type="button" class="icon-button" title="刷新检测" aria-label="刷新检测" :disabled="loading || writing" @click="recover"><RefreshCw aria-hidden="true" /></button></section>
+    <section v-if="onboarding && configurationAvailable && current" class="test-result" aria-labelledby="bot-confirm-title">
+      <h2 id="bot-confirm-title" class="heading-6">确认机器人配置</h2>
+      <div class="field"><label for="bot-confirm-binding">确认身份绑定</label><select id="bot-confirm-binding" v-model="confirmationBinding" :disabled="blocked || dirty"><option value="" disabled>请选择身份绑定</option><option v-for="binding in current.bindings" :key="binding.id" :value="binding.id">{{ binding.user_id }} · {{ binding.chat_id }}</option></select></div>
+      <button type="button" class="button-sm" :disabled="!configuration" @click="confirmConfiguration"><CheckCircle2 aria-hidden="true" />确认配置并完成</button>
+    </section>
     <ConfirmDialog v-if="deleting && current" title="撤销机器人身份" :target="`${deleting.user_id} · ${deleting.chat_id}`" :version="String(current.revision)" confirm-label="确认撤销" :disabled="blocked" @cancel="deleting = null" @confirm="revoke" />
     <ConfirmDialog v-if="switching" title="放弃未保存配置" :target="names[switching]" :version="String(current?.revision ?? '')" confirm-label="放弃修改并切换" @cancel="switching = null" @confirm="changeBot(switching!)" />
   </section>

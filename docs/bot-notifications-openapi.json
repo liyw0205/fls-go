@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title":"fls-go Bot Notification Targets","version":"1.0.0","description":"schema29. Bot targets are shared notification channels referencing an adapter, an administrator-owned binding and an explicit Bot revision, never copied credentials. This subset specifies bot writes; ordinary channels and shared delivery-history reads remain documented in RUNNING.md. Reuses notifications.test/notifications.event, defaults, encrypted bodies, immutable evidence and explicit retries. No automatic resends or Bot onboarding confirmation."},
+  "info": {"title":"fls-go Bot Notification Targets","version":"1.0.0","description":"schema29. Bot targets are shared notification channels referencing an adapter, an administrator-owned binding and an explicit Bot revision, never copied credentials. This subset specifies bot writes; ordinary channels and shared delivery-history reads remain documented in RUNNING.md. Reuses notifications.test/notifications.event, defaults, encrypted bodies, immutable evidence and explicit retries. No automatic resends. Target writes do not confirm Bot onboarding; explicit confirmation is documented in onboarding-openapi.json."},
   "servers": [{"url":"http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession":[]},{"BearerSession":[]}],
   "paths": {

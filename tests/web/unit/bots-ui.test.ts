@@ -9,6 +9,7 @@ import { useSessionStore } from '../../../web/src/session'
 import { isBotState, recoverBot, type BotState } from '../../../web/src/bots'
 import { listReferences } from '../../../web/src/references'
 import { operationFixture, jobFixture } from '../fixtures/operation-fixture'
+import type { BotConfiguration } from '../../../web/src/onboarding'
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); api.invalidateSession(); api.onUnauthorized = null })
 
@@ -21,6 +22,7 @@ it('configures, tests and revokes Telegram with secret isolation, strictly recov
   const ok = (data: unknown, status = 200, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
   const receipt = (request_id: string, kind: string, result: unknown, resource_type = 'bot', resource_id = 'telegram') => operationFixture({ request_id, kind, result, resource_type, resource_id })
   const job = jobFixture({ kind: 'bots.telegram.test', resource_type: 'bot_test', resource_id: 'telegram', status: 'queued' })
+  const confirmations: BotConfiguration[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (options.method === 'PUT' || options.method === 'POST' || options.method === 'DELETE') {
       const body = JSON.parse(options.body as string), request = new Headers(options.headers).get('X-Request-ID')!
@@ -67,13 +69,13 @@ it('configures, tests and revokes Telegram with secret isolation, strictly recov
     session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now()+3600000).toISOString() }; api.csrf = session.session.csrf_token
     const router = createPanelRouter(pinia, createMemoryHistory()); await router.push('/bots')
     const root = document.createElement('div'); document.body.append(root)
-    const app = createApp(BotsView).use(pinia).use(router); app.mount(root)
+    const app = createApp(BotsView, { onboarding: true, configurationAvailable: true, onConfigure: (configuration: BotConfiguration) => confirmations.push(configuration) }).use(pinia).use(router); app.mount(root)
     return { root, session, close: () => { app.unmount(); root.remove() } }
   }
   let view = await mount()
   const button = (label: string, container: ParentNode = view.root) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
   const change = async (selector: string, value: string, event = 'input') => { const element = view.root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
-  const save = () => view.root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const save = () => view.root.querySelector('#bot-users')!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   try {
     await vi.waitFor(() => expect(button('保存配置')?.matches(':disabled')).toBe(false))
     expect(isBotState({ ...state, bot_token: 'secret' })).toBe(false); expect(view.root.textContent).toContain('OneBot v11')
@@ -89,21 +91,36 @@ it('configures, tests and revokes Telegram with secret isolation, strictly recov
     secretJob = false
     button('生成绑定码').click(); await vi.waitFor(() => expect(view.root.querySelector('.binding-code')?.textContent).toContain(`/bind ${code}`))
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain(code)
+    expect(button('确认配置并完成').disabled).toBe(true)
+    await change('#bot-confirm-binding', binding, 'change')
+    button('检测身份').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('排队中'))
+    expect(button('确认配置并完成').disabled).toBe(true)
+    button('核对原请求').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
+    button('确认配置并完成').click()
+    expect(confirmations).toEqual([{ kind: 'telegram', bot_revision: 2, binding_id: binding, test_id: job.id, test_version: job.version }])
+    await change('#bot-users', '7'); expect(button('确认配置并完成').disabled).toBe(true)
+    view.root.querySelector<HTMLButtonElement>('[aria-label="刷新机器人"]')!.click()
+    await nextTick()
+    await vi.waitFor(() => expect(view.root.querySelector('.bots-page')?.getAttribute('aria-busy')).toBe('false'))
+    await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
+    save(); await nextTick()
+    await vi.waitFor(() => expect(state.revision, view.root.textContent ?? '').toBe(3)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
+    expect(button('确认配置并完成').disabled).toBe(true)
     await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')?.disabled).toBe(false))
     view.root.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')!.click(); await nextTick(); button('确认撤销', document.querySelector('[role="alertdialog"]')!).click()
     await vi.waitFor(() => expect(state.bindings).toHaveLength(0)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
     unknown = true; await change('#bot-users', '7'); save()
-    await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对')); await vi.waitFor(() => expect(state.revision).toBe(3))
+    await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对')); await vi.waitFor(() => expect(state.revision).toBe(4))
     view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector('#bot-users')).not.toBeNull())
-    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(5)
+    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(7)
     await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
     recoverMode = 'secret'; button('核对原请求').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法读取服务响应'))
     await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false)); expect(view.root.textContent).toContain('无法读取服务响应')
     expect(button('保存配置').matches(':disabled')).toBe(true); expect(listReferences(instance, 'admin').at(-1)?.status).toBe('unknown')
     recoverMode = 'valid'; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
-    expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded'); expect(writes).toBe(5)
+    expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded'); expect(writes).toBe(7)
     const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError') })
-    save(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法保存原请求')); expect(writes).toBe(5); storage.mockRestore()
+    save(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法保存原请求')); expect(writes).toBe(7); storage.mockRestore()
     button('重读原请求记录').click(); await nextTick()
     delayRead = true; view.root.querySelector<HTMLButtonElement>('[aria-label="刷新机器人"]')!.click(); await vi.waitFor(() => expect(delayed).not.toBeNull())
     view.session.clear(); await nextTick(); expect((oldSignal as unknown as AbortSignal).aborted).toBe(true)
@@ -128,6 +145,9 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
   const response = (data: unknown, request_id?: string, status = 200) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
   const receipt = (request_id: string, result: unknown, kind = 'bots.configure', resource_type = 'bot', resource_id = adapter as string) => operationFixture({ request_id, kind, result, resource_type, resource_id })
   const job = jobFixture({ kind: `bots.${adapter}.test`, resource_type: 'bot_test', resource_id: adapter, status: 'queued' })
+  let lastTest = '', testRevision = 0
+  const confirmations: BotConfiguration[] = []
+  const testResult = () => ({ kind: adapter, revision: testRevision, self_id: adapter === 'qq' ? 'qq_bot' : identity, tested: true })
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/onboarding') return response({ revision: 1, notification: { status: 'skipped', configuration_available: true }, bots: { status: 'skipped', configuration_available: false }, next_step: '', complete: true })
     if (url === '/api/v1/bots') return response([telegram, adapter === 'qq' ? state : qq, adapter === 'onebot-v11' ? state : onebot])
@@ -143,12 +163,18 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
       if (lost) { lastRequest = request; original = receipt(request, { bot: state }); throw new Error('lost adapter response') }
       return response(receipt(request, { bot: state }), request)
     }
-    if (url === `/api/v1/bots/${adapter}/test`) return response({ operation: { ...receipt(request, { job_id: job.id }, `bots.${adapter}.test`, 'bot_test', job.id), state: 'accepted' }, job }, request, 202)
+    if (url === `/api/v1/bots/${adapter}/test`) {
+      writes++; lastTest = request; testRevision = JSON.parse(options.body as string).revision
+      return response({ operation: { ...receipt(request, { job_id: job.id }, `bots.${adapter}.test`, 'bot_test', job.id), state: 'accepted' }, job }, request, 202)
+    }
     if (url === `/api/v1/bots/${adapter}/bindings`) {
       expect(JSON.parse(options.body as string)).toEqual({ revision: state.revision, user_id: userID, chat_id: chatID })
+      state = { ...state, bindings: [{ id: binding, user_id: userID, chat_id: chatID, created_at: '2026-12-14T00:00:00Z' }] }
       return response({ operation: receipt(request, { challenge_id: binding, user_id: userID, chat_id: chatID, expires_at: '2026-12-14T00:00:00Z' }, 'bots.binding.create'), code }, request)
     }
     if (url === `/api/v1/operations/by-request/${lastRequest}`) return response(foreign ? receipt(lastRequest, { bot: telegram }, 'bots.configure', 'bot', 'telegram') : original)
+    if (url === `/api/v1/operations/by-request/${lastTest}`) return response(receipt(lastTest, { job_id: job.id, status: 'succeeded', result: testResult() }, `bots.${adapter}.test`, 'bot_test', job.id))
+    if (url === `/api/v1/jobs/${job.id}`) return response({ ...job, status: 'succeeded', result: testResult() })
     return Response.json({ ok: false, error: { code: 'not_found', message: 'missing' } }, { status: 404 })
   }))
   const mount = async () => {
@@ -158,13 +184,13 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
     session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }; api.csrf = session.session.csrf_token
     const router = createPanelRouter(pinia, createMemoryHistory()); await router.push('/bots')
     const root = document.createElement('div'); document.body.append(root)
-    const app = createApp(BotsView).use(pinia).use(router); app.mount(root)
+    const app = createApp(BotsView, { onboarding: true, configurationAvailable: true, onConfigure: (configuration: BotConfiguration) => confirmations.push(configuration) }).use(pinia).use(router); app.mount(root)
     return { root, close: () => { app.unmount(); root.remove() } }
   }
   let view = await mount()
   const button = (label: string, parent: ParentNode = view.root) => [...parent.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
   const change = async (selector: string, value: string, event = 'input') => { const input = view.root.querySelector<HTMLInputElement>(selector)!; input.value = value; input.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
-  const save = () => view.root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const save = () => view.root.querySelector('#bot-users')!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   try {
     await vi.waitFor(() => expect(button(label)?.disabled).toBe(false)); button(label).click(); await nextTick()
     expect(view.root.querySelector('#bot-api-base')).toBeNull(); expect(view.root.querySelector(field)).not.toBeNull()
@@ -180,11 +206,18 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
     expect([...view.root.querySelector<HTMLSelectElement>('#bot-bind-chat')!.options].map(option => option.value)).toEqual(adapter === 'qq' ? ['c2c:alice'] : ['group:10', 'private:7'])
     await change('#bot-bind-chat', chatID, 'change')
     button('生成绑定码').click(); await vi.waitFor(() => expect(view.root.querySelector('.binding-code')?.textContent).toContain(code))
+    await vi.waitFor(() => expect(button('检测身份').matches(':disabled')).toBe(false))
+    await change('#bot-confirm-binding', binding, 'change')
+    expect(button('确认配置并完成').disabled).toBe(true)
+    button('检测身份').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('排队中'))
+    button('核对原请求').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
+    button('确认配置并完成').click()
+    expect(confirmations).toEqual([{ kind: adapter, bot_revision: 2, binding_id: binding, test_id: job.id, test_version: job.version }])
     await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); lost = true; foreign = true; await change('#bot-users', users); save()
     await vi.waitFor(() => expect(state.revision).toBe(3)); await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对'))
     view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector(field)).not.toBeNull()); await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
-    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(2)
-    foreign = false; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(2)
+    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(3)
+    foreign = false; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(3)
     expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded')
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/private-secret|access_token|client_secret|allowed_users|c{32}/)
   } finally { view.close() }

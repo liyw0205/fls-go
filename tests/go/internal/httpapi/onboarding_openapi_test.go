@@ -78,4 +78,16 @@ func TestOnboardingOpenAPIContract(t *testing.T) {
 	if !reflect.DeepEqual(keys(evidence), []string{"channel_id", "channel_revision", "delivery_id", "delivery_version"}) {
 		t.Fatal("confirmation evidence schema drift")
 	}
+	botInput := schemas["ConfigureBotStep"].(map[string]any)["properties"].(map[string]any)
+	if !reflect.DeepEqual(keys(botInput), []string{"action", "configuration", "revision", "step"}) || botInput["step"].(map[string]any)["const"] != "bots" {
+		t.Fatal("Bot confirmation request schema drift")
+	}
+	botEvidence := schemas["BotConfiguration"].(map[string]any)["properties"].(map[string]any)
+	if !reflect.DeepEqual(keys(botEvidence), []string{"binding_id", "bot_revision", "kind", "test_id", "test_version"}) {
+		t.Fatal("Bot confirmation evidence schema drift")
+	}
+	botStep := schemas["BotStep"].(map[string]any)["properties"].(map[string]any)
+	if !reflect.DeepEqual(keys(botStep), []string{"configuration", "configuration_available", "status"}) || botStep["configuration_available"].(map[string]any)["type"] != "boolean" {
+		t.Fatal("Bot configured state schema drift")
+	}
 }

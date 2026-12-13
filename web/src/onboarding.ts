@@ -4,6 +4,7 @@ import { api, ApiError, newRequestRef, type RequestRef } from './api'
 import { isObject, isOperation, type Operation } from './models'
 import { listReferences, saveReference, updateReference, type StoredReference } from './references'
 import { useSessionStore } from './session'
+import type { AvailableBot } from './bots'
 
 export type OnboardingStepName = 'notification' | 'bots'
 export type OnboardingStepStatus = 'pending' | 'skipped' | 'not_required' | 'configured'
@@ -13,15 +14,23 @@ export interface NotificationConfiguration {
   delivery_id: string
   delivery_version: string
 }
-export interface OnboardingStep {
+export interface BotConfiguration {
+  kind: AvailableBot
+  bot_revision: number
+  binding_id: string
+  test_id: string
+  test_version: string
+}
+type Configuration = NotificationConfiguration | BotConfiguration
+export interface OnboardingStep<T = NotificationConfiguration> {
   status: OnboardingStepStatus
   configuration_available: boolean
-  configuration?: NotificationConfiguration
+  configuration?: T
 }
 export interface OnboardingState {
   revision: number
   notification: OnboardingStep
-  bots: OnboardingStep
+  bots: OnboardingStep<BotConfiguration>
   next_step: '' | OnboardingStepName
   complete: boolean
 }
@@ -37,10 +46,27 @@ export function isNotificationConfiguration(value: unknown): value is Notificati
     && typeof value.delivery_id === 'string' && /^job_[a-f0-9]{32}$/.test(value.delivery_id)
     && typeof value.delivery_version === 'string' && /^[a-f0-9]{64}$/.test(value.delivery_version)
 }
-export function isOnboardingStep(value: unknown): value is OnboardingStep {
+export function isBotConfiguration(value: unknown): value is BotConfiguration {
+  return isObject(value) && Object.keys(value).length === 5
+    && ['telegram', 'qq', 'onebot-v11'].includes(String(value.kind))
+    && Number.isSafeInteger(value.bot_revision) && Number(value.bot_revision) > 0
+    && typeof value.binding_id === 'string' && /^binding_[a-f0-9]{32}$/.test(value.binding_id)
+    && typeof value.test_id === 'string' && /^job_[a-f0-9]{32}$/.test(value.test_id)
+    && typeof value.test_version === 'string' && /^[a-f0-9]{64}$/.test(value.test_version)
+}
+function validStep(value: unknown, configuration: (value: unknown) => boolean): boolean {
   return isObject(value) && Object.keys(value).length === (value.status === 'configured' ? 3 : 2)
     && statuses.includes(String(value.status)) && typeof value.configuration_available === 'boolean'
-    && (value.status === 'configured' ? isNotificationConfiguration(value.configuration) : value.configuration === undefined)
+    && (value.status === 'configured' ? configuration(value.configuration) : value.configuration === undefined)
+}
+export function isOnboardingStep(value: unknown): value is OnboardingStep {
+  return validStep(value, isNotificationConfiguration)
+}
+function isBotStep(value: unknown): value is OnboardingStep<BotConfiguration> {
+  return validStep(value, isBotConfiguration)
+}
+function isConfiguration(step: OnboardingStepName, value: unknown): value is Configuration {
+  return step === 'notification' ? isNotificationConfiguration(value) : isBotConfiguration(value)
 }
 export function derivedNextStep(value: Pick<OnboardingState, 'notification' | 'bots'>): '' | OnboardingStepName {
   if (value.notification.status === 'pending') return 'notification'
@@ -50,8 +76,7 @@ export function derivedNextStep(value: Pick<OnboardingState, 'notification' | 'b
 export function isOnboardingState(value: unknown): value is OnboardingState {
   if (!isObject(value) || Object.keys(value).length !== 5) return false
   if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 1) return false
-  if (!isOnboardingStep(value.notification) || !isOnboardingStep(value.bots)
-    || value.bots.configuration_available || value.bots.status === 'configured') return false
+  if (!isOnboardingStep(value.notification) || !isBotStep(value.bots)) return false
   const next = derivedNextStep({ notification: value.notification, bots: value.bots })
   return typeof value.complete === 'boolean' && value.next_step === next && value.complete === (next === '')
 }
@@ -63,7 +88,7 @@ export function onboardingFromOperation(value: unknown, status: number, referenc
     || value.resource_type !== 'onboarding' || value.resource_id !== 'panel') return null
   if (!isObject(value.result) || Object.keys(value.result).length !== 1 || !isOnboardingState(value.result.onboarding)) return null
   const state = value.result.onboarding
-  if (state[step].status !== (action === 'skip' ? 'skipped' : 'configured') || action === 'configure' && step !== 'notification') return null
+  if (state[step].status !== (action === 'skip' ? 'skipped' : 'configured')) return null
   return state
 }
 export async function readOnboarding(signal?: AbortSignal): Promise<OnboardingState> {
@@ -72,11 +97,11 @@ export async function readOnboarding(signal?: AbortSignal): Promise<OnboardingSt
 export async function skipOnboardingStep(step: OnboardingStepName, revision: number, reference: RequestRef, signal?: AbortSignal): Promise<OnboardingState> {
   return writeStep(step, 'skip', revision, reference, signal)
 }
-async function writeStep(step: OnboardingStepName, action: Action, revision: number, reference: RequestRef, signal?: AbortSignal, configuration?: NotificationConfiguration): Promise<OnboardingState> {
-  if (!Number.isSafeInteger(revision) || revision < 1 || action === 'configure' && (!isNotificationConfiguration(configuration) || step !== 'notification')) throw new ApiError('invalid_request')
+async function writeStep(step: OnboardingStepName, action: Action, revision: number, reference: RequestRef, signal?: AbortSignal, configuration?: Configuration): Promise<OnboardingState> {
+  if (!Number.isSafeInteger(revision) || revision < 1 || action === 'configure' && !isConfiguration(step, configuration)) throw new ApiError('invalid_request')
   const value = await api.request('onboarding', (value, status): value is Operation => {
     const next = onboardingFromOperation(value, status, reference, step, action)
-    return next !== null && (!configuration || Object.entries(configuration).every(([key, field]) => next.notification.configuration?.[key as keyof NotificationConfiguration] === field))
+    return next !== null && (!configuration || Object.entries(configuration).every(([key, field]) => Object.entries(next[step].configuration ?? {}).some(([actualKey, actual]) => key === actualKey && field === actual)))
   }, { method: 'PUT', body: { step, action, revision, ...(configuration ? { configuration } : {}) }, reference, signal })
   return onboardingFromOperation(value, 200, reference, step, action)!
 }
@@ -170,12 +195,12 @@ export const useOnboardingStore = defineStore('onboarding', () => {
       return false
     }
   }
-  async function perform(step: OnboardingStepName, action: Action, configuration?: NotificationConfiguration): Promise<OnboardingState | null> {
+  async function perform(step: OnboardingStepName, action: Action, configuration?: Configuration): Promise<OnboardingState | null> {
     const s = scope(), current = state.value
     if (!s || !current || phase.value !== 'ready' || busy.value) return null
     try { sync(s) } catch (cause) { phase.value = 'blocked'; error.value = readFailure(cause); return null }
     if (uncertain.value || current.next_step !== step || current[step].status !== 'pending') return null
-    if (action === 'configure' && (!current.notification.configuration_available || !isNotificationConfiguration(configuration))) return null
+    if (action === 'configure' && (!current[step].configuration_available || !isConfiguration(step, configuration))) return null
     const reference: StoredReference = { ...newRequestRef(), target: `onboarding.${action}.${step}`, status: 'pending' }
     try { saveReference(s.instance, s.session.subject, reference) }
     catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法保存原请求。'; return null }
@@ -194,7 +219,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         try { record(s, reference, { status: 'rejected' }) }
         catch (storageCause) { phase.value = 'blocked'; error.value = readFailure(storageCause); return null }
         phase.value = 'blocked'
-        error.value = '配置、渠道或投递证据已变化或无效，请重新读取后再操作。'
+        error.value = '配置、渠道、机器人绑定或检测证据已变化或无效，请重新读取后再操作。'
         return null
       }
       phase.value = 'blocked'; error.value = '结果未确认，请查询原请求，勿重复提交。'
@@ -209,5 +234,6 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
   const skip = (step: OnboardingStepName) => perform(step, 'skip')
   const configureNotification = (configuration: NotificationConfiguration) => perform('notification', 'configure', configuration)
-  return { state, phase, error, notice, pendingStep, uncertain, complete, nextStep, busy, reset, load, skip, configureNotification }
+  const configureBots = (configuration: BotConfiguration) => perform('bots', 'configure', configuration)
+  return { state, phase, error, notice, pendingStep, uncertain, complete, nextStep, busy, reset, load, skip, configureNotification, configureBots }
 })

@@ -31,7 +31,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`、`/notifications`、`/bots`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本、代理、通知与机器人入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
-首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ/OneBot 管理，但配置/测试不自动确认步骤，仍须显式跳过。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ/OneBot 管理，选择同主体有效绑定并取得当前修订的成功身份检测后，可显式确认配置，也可跳过；配置/测试本身不自动完成步骤。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 视频源页当前只有 MissAV 官网入口和面板本地收藏。官网账号登录与收藏同步没有可验证的接口，因此不向用户收集官网凭证，也不显示官网登录状态。收藏按认证主体隔离，仅保存标题和规范化页面链接；服务端不请求这些链接，不抓取目录或封面，也不提供播放代理。浏览器使用页面链接新标签打开官网。
 
@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种普通渠道及 `bot` 通知目标管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认，schema29 接通三适配器通知目标。三适配器基础接入及目标操作见下文，Bot 向导成功确认仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种普通渠道及 `bot` 通知目标管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认，schema29 接通三适配器通知目标。三适配器基础接入及目标操作见下文，schema30 接通 Bot 向导成功确认，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -188,7 +188,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 “检测身份”提交真实 `getMe` Job；接受作业不等于检测成功，刷新原请求查看结果。启用后长轮询接收消息，用户和聊天必须同时位于白名单，且通过管理员发起的绑定才能查询。选择用户/聊天并生成绑定码，在对应聊天发送 `/bind CODE`；验证码仅显示一次、有效5分钟，原请求重放不回显，丢失后需显式生成新的绑定。撤销只删除身份授权，不改写原命令回执。
 
-已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ/OneBot 基础接入及三适配器通知目标见下文，Bot 向导成功确认仍未实现。
+已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ/OneBot 基础接入及三适配器通知目标见下文，首次配置 Bot 成功确认见“首次配置步骤”。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
@@ -200,7 +200,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 白名单各最多100项、身份绑定最多100个、有效绑定挑战最多8个；ID 使用十进制字符串，不经浮点转换。所有 API 要求认证；写入沿用原请求/幂等键及 Cookie 的 Origin/CSRF 校验。响应丢失后只核对原请求，不根据当前 Bot 状态猜测原结果或自动重新配置。浏览器严格校验公开回执/Job，不缓存 Token、绑定码或消息文本；跨页面恢复保持未知操作锁定。完整字段和状态见 [Bot OpenAPI 3.1](bots-openapi.json)。
 
-隔离旧 schema25 到26升级、原配置响应恢复、真实身份/绑定/任务查询、强制重启 unknown/不重发和内嵌资产逐字节联验通过；360/1280像素真实 Termux Chromium 的配置、丢失响应跨刷新恢复、向导边界及绑定/撤销通过。Termux 浏览器不等于 Linux 原生验收，剩余 Bot 能力和平台发布门禁仍未完成，不据此打 tag。
+隔离旧 schema25 到26升级、原配置响应恢复、真实身份/绑定/任务查询、强制重启 unknown/不重发和内嵌资产逐字节联验通过；360/1280像素真实 Termux Chromium 的配置、丢失响应跨刷新恢复、向导边界及绑定/撤销通过。Bot 向导成功确认已由 schema30 接通并另行完成真实浏览器联验；Termux 浏览器不等于 Linux 原生验收，平台发布门禁仍未完成，不据此打 tag。
 
 ## QQ 官方 Bot 基础接入
 
@@ -219,7 +219,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | POST `/api/v1/bots/qq/bindings` | `revision/user_id/chat_id`；验证双方白名单和场景，仅原响应返回一次绑定码 |
 | DELETE `/api/v1/bots/qq/bindings/{id}` | `revision`；撤销该适配器中当前主体的绑定，保留旧命令与去重证据 |
 
-公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功仍不确认 Bot 向导；通知目标见下文，向导成功确认继续待开发。
+公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功不会自动确认 Bot 向导，必须按下文成功检测后选择绑定并显式确认；通知目标见下文。
 
 ## OneBot v11 基础接入
 
@@ -241,7 +241,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | DELETE `/api/v1/bots/onebot-v11/bindings/{id}` | `revision`；撤销当前主体的原绑定，保留旧命令与去重证据 |
 | GET `/ws` | 独立 OneBot 协议鉴权后升级，使用上述头字段，不使用面板 Cookie/Bearer 会话 |
 
-公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。当前实现不确认 Bot 向导，也不代表平台原生或发行验收。
+公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。Bot 向导成功确认由 schema30 单独接通并经阶段验收，不代表平台原生或发行验收。
 
 ## Bot 通知目标
 
@@ -255,7 +255,7 @@ Telegram 使用原 Bot Token 向绑定聊天发送；QQ 使用官方主动消息
 
 接口及字段见[通知目标契约](bot-notifications-openapi.json)，普通渠道接口与容量沿用上文。schema29 重建渠道类型约束并保留普通渠道密文、默认策略修订、认证引用、任务引用和旧投递记录；不修改旧迁移 checksum。
 
-三适配器实际协议、迁移和界面定向验证通过；独立程序升级、实际任务/系统投递、强制重启 unknown 不重发、显式成功重试及发送中配置/撤销核验通过。目标真实 Termux Chromium 创建/显式修订/丢失响应恢复与360/1280布局通过，原回执组件默认引用更新缺陷已修复。Bot 向导成功确认仍未实现；平台原生验收和发行状态见[重构路线图](REFACTOR-ROADMAP.md)，不以交叉构建或阶段联验替代。
+三适配器实际协议、迁移和界面定向验证通过；独立程序升级、实际任务/系统投递、强制重启 unknown 不重发、显式成功重试及发送中配置/撤销核验通过。目标真实 Termux Chromium 创建/显式修订/丢失响应恢复与360/1280布局通过，原回执组件默认引用更新缺陷已修复。Bot 向导成功确认由 schema30 单独接通并完成阶段验收；平台原生验收和发行状态见[重构路线图](REFACTOR-ROADMAP.md)，不以交叉构建或阶段联验替代。
 
 ## 认证基础 API
 
@@ -263,17 +263,20 @@ Telegram 使用原 Bot Token 向绑定聊天发送；QQ 使用官方主动消息
 
 ### 首次配置步骤
 
-新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤支持上述 Telegram/QQ/OneBot 基础管理，但步骤确认仍仅支持跳过，不会因配置或测试成功变为 configured。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
+新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤支持上述 Telegram/QQ/OneBot 基础管理；配置或检测本身不会自动完成，须在成功身份检测后选择有效绑定并显式确认，也可跳过。schema25 为通知步骤保存配置证据；schema30 增加独立 Bot 证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
-| GET `/api/v1/onboarding` | 返回 revision、notification、bots、next_step、complete；每一步包含 status 与 configuration_available，通知 configured 时另含四字段 configuration 证据；不返回秘密 |
+| GET `/api/v1/onboarding` | 返回 revision、notification、bots、next_step、complete；每一步包含 status 与 configuration_available，configured 时另含 configuration 证据：通知为四字段，Bot 为五字段；不返回秘密 |
 | PUT `/api/v1/onboarding`：跳过 | 当前 next_step 的 `{step,action:"skip",revision}`；不接受 configuration，显式 null 也拒绝；返回原操作回执 |
 | PUT `/api/v1/onboarding`：确认通知 | `{step:"notification",action:"configure",revision,configuration:{channel_id,channel_revision,delivery_id,delivery_version}}`；仅当前 pending 通知步骤可确认，返回原操作回执 |
+| PUT `/api/v1/onboarding`：确认 Bot | `{step:"bots",action:"configure",revision,configuration:{kind,bot_revision,binding_id,test_id,test_version}}`；仅当前 pending Bot 步骤可确认，返回原操作回执 |
 
-两种写入均要求 `X-Request-ID` 与 `Idempotency-Key`；Cookie 写请求要求同源 Origin 与 `X-CSRF-Token`，Bearer 使用 `Authorization`。通知配置只接受渠道 ID、正整数修订、Job ID 和64位小写十六进制 Job version 四字段，拒绝秘密、未知字段、缺失或 null。服务端在同事务核对渠道启用且非认证绑定、渠道修订及完整快照一致，测试属于当前主体且为原成功 `notifications.test`；排队、运行、unknown、任务或系统事件不能用于确认。确认不发送新消息，不修改默认策略；完成通知后 Bot 仍 pending。
+Bot 配置证据严格为上述五字段：kind 为 `telegram/qq/onebot-v11`，bot_revision 为正整数，binding_id 为真实绑定 ID，test_id/test_version 为原身份检测 Job ID/64位小写十六进制版本。服务端在同事务核对 Bot 启用且配置完整、修订、绑定 epoch、同主体归属及双方白名单；只接受同主体成功 `bots.<kind>.test`，原输入/结果修订和适配器匹配，OneBot 身份还须匹配配置。排队、运行、unknown、命令或投递 Job 不能冒充检测。确认不再次检测或发送，也不创建绑定、修改凭证或通知目标；schema30 保存原证据，不通过外键随后来撤销而删除。向导选择有效绑定并点击“确认配置并完成”，配置/检测本身不自动完成；旧跳过及无需处理状态不重开。
 
-跳过或配置的状态/revision、配置证据与原操作事件/请求回执在一个 SQLite 事务内提交，失败全部回滚。同键同意图重放返回原结果，即使渠道后来变化或删除也不重写证据；改意图不能复用原键。丢失响应后，先查询 `/api/v1/operations/by-request/{request_id}`，不更换幂等键重发。浏览器发写请求前保存原请求引用，不保存配置正文或秘密；存储不可用时不发送，存储损坏保持阻止继续。missing/unknown 或无关回执均不解锁，即使当前状态 complete 也不能猜原写入结果；会话/实例变化取消旧请求，不污染新会话。机器可读契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+所有写入均要求 `X-Request-ID` 与 `Idempotency-Key`；Cookie 写请求要求同源 Origin 与 `X-CSRF-Token`，Bearer 使用 `Authorization`。通知配置只接受渠道 ID、正整数修订、Job ID 和64位小写十六进制 Job version 四字段，拒绝秘密、未知字段、缺失或 null。服务端在同事务核对渠道启用且非认证绑定、渠道修订及完整快照一致，测试属于当前主体且为原成功 `notifications.test`；排队、运行、unknown、任务或系统事件不能用于确认。确认不发送新消息，不修改默认策略；完成通知后 Bot 仍 pending。
+
+跳过或配置的状态/revision、配置证据与原操作事件/请求回执在一个 SQLite 事务内提交，失败全部回滚。同键同意图重放返回原结果，即使渠道后来变化或删除、Bot 配置变化或绑定撤销也不重写证据；改意图不能复用原键。丢失响应后，先查询 `/api/v1/operations/by-request/{request_id}`，不更换幂等键重发。浏览器发写请求前保存原请求引用，不保存配置正文或秘密；存储不可用时不发送，存储损坏保持阻止继续。missing/unknown 或无关回执均不解锁，即使当前状态 complete 也不能猜原写入结果；会话/实例变化取消旧请求，不污染新会话。机器可读契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 用户名为 3-32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写。密码为 8-32 个合法 UTF-8 Unicode 字符，按码点而非字节或 UTF-16 单元计数，拒绝控制字符，不 trim 或截断。SQLite 只保存 Argon2id 摘要：64 MiB、3 次、2 lanes、16 字节随机盐、32 字节摘要，不保存可直接登录的密码明文。稳定授权主体仍为 `admin`，不因用户名变更而复制业务权限。
 
@@ -299,7 +302,7 @@ schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当
 
 发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
-当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务和系统事件实现已通过程序联验；Bot 和公网部署验收仍未完成，不应开放公网。
+当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务、系统事件及 Bot 源码能力已通过对应程序联验；平台原生及公网部署验收仍未完成，不应开放公网。
 
 ### TOTP 与凭证轮换
 
@@ -377,7 +380,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
-当前源码 schema 为25，在原向导状态中增加通知 `configured` 及渠道/成功测试版本证据，保留旧步骤状态、修订和时间，配置与原回执同事务提交；schema24 保存系统事件和来源登录失败/锁定状态，保留原 Run 事件密文及 Job 关联。schema24 到25与 schema23 到24的独立程序升级和强制重启联验已通过。schema23 保存不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。
+当前源码 schema 为30。schema30 在首次配置状态中增加 Bot `configured` 证据（Bot 类型/修订、有效绑定 ID、原成功身份检测 Job ID/version），与向导 revision 和原请求回执同事务提交；保留既有通知证据、Bot 密文/绑定/旧状态，绑定撤销或 Bot 改配不删除历史证据。schema29 增加三适配器通知目标并保留原渠道密文/引用/投递状态。schema25 在原向导状态中增加通知 `configured` 及渠道/成功测试版本证据；schema24 保存系统事件和来源登录失败/锁定状态，保留原 Run 事件密文及 Job 关联。schema24 到25与 schema23 到24的独立程序升级和强制重启联验已通过。schema23 保存不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。
 
 密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 

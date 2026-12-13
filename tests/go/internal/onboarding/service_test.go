@@ -2,6 +2,7 @@ package onboarding
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/bots"
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
@@ -26,7 +28,7 @@ func TestSkippableStepsPersistAndUseOriginalReceipts(t *testing.T) {
 	}
 	defer database.Close()
 	ops := operations.New(database)
-	service := New(database, ops, nil, nil)
+	service := New(database, ops, nil, nil, nil)
 	state, err := service.Get(context.Background())
 	if err != nil || state.Revision != 1 || state.NextStep != "notification" || state.Complete || state.Notification.Status != "pending" || state.Notification.ConfigurationAvailable || state.Bots.ConfigurationAvailable {
 		t.Fatalf("initial onboarding state: %+v %v", state, err)
@@ -71,10 +73,250 @@ func TestSkippableStepsPersistAndUseOriginalReceipts(t *testing.T) {
 		t.Fatal("reopen:", err)
 	}
 	defer database.Close()
-	service = New(database, operations.New(database), nil, nil)
+	service = New(database, operations.New(database), nil, nil, nil)
 	state, err = service.Get(context.Background())
 	if err != nil || !state.Complete || state.Revision != 3 {
 		t.Fatalf("onboarding did not persist on reopen: %+v %v", state, err)
+	}
+}
+
+func TestBotConfigurationRequiresOriginalEvidenceAndAtomicCommit(t *testing.T) {
+	for _, kind := range []string{"telegram", "qq", "onebot-v11"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			database, err := store.Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { database.Close() }()
+			ops := operations.New(database)
+			botService := bots.New(database, ops)
+			adapter := botService.ForKind(kind)
+			n := 2000
+			request := func() operations.Request {
+				n++
+				return operations.Request{Principal: "admin", RequestID: fmt.Sprintf("%032x", n), Key: fmt.Sprintf("%032x", n)}
+			}
+			secret, user, chat, self := "123:abcdefghijklmnopqrst", "7", "10", "123"
+			config := bots.Configuration{APIBase: "https://api.telegram.org", Users: []string{user}, Chats: []string{chat}}
+			if kind == "qq" {
+				secret, user, chat, self = "qq-private-secret", "c2c:alice", "c2c:alice", "qq_bot"
+				config = bots.Configuration{AppID: "123456", Users: []string{user}, Chats: []string{chat}}
+			} else if kind == "onebot-v11" {
+				secret, chat, self = "onebot-private-secret", "group:10", "600"
+				config = bots.Configuration{SelfID: self, Sources: []string{"127.0.0.1/32"}, Users: []string{user}, Chats: []string{chat}}
+			}
+			if _, err = adapter.Write(ctx, request(), bots.Input{Revision: 1, Enabled: true, Configuration: config, Token: notify.Patch{Mode: "replace", Value: &secret}}); err != nil {
+				t.Fatal(err)
+			}
+			bot, err := adapter.Get(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binding := "binding_" + strings.Repeat("a", 32)
+			if _, err = database.DB.Exec("INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,?,?,'admin',?,?,'2026-12-14T00:00:00Z')", binding, kind, bot.Epoch, user, chat); err != nil {
+				t.Fatal(err)
+			}
+			queue, err := jobs.New(database, ops, jobs.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate, entered := make(chan struct{}), make(chan struct{})
+			var calls, mode atomic.Int32
+			if err = queue.Register("bots."+kind+".test", func(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
+				if calls.Add(1) == 1 {
+					close(entered)
+					select {
+					case <-gate:
+					case <-ctx.Done():
+						return operations.Change{}, ctx.Err()
+					}
+				}
+				if mode.Load() == 0 {
+					return operations.Change{State: "unknown", Phase: "test"}, nil
+				}
+				result := map[string]any{"kind": kind, "revision": 2, "self_id": self, "tested": true}
+				switch mode.Load() {
+				case 2:
+					result["tested"] = false
+				case 3:
+					result["revision"] = 3
+				case 4:
+					result["secret"] = "must-not-be-confirmed"
+				}
+				data, _ := json.Marshal(result)
+				return operations.Change{State: "succeeded", Phase: "test", Result: data}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err = queue.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { queue.Stop(ctx); queue.Wait() }()
+			service := New(database, ops, nil, queue, botService)
+			wait := func(principal, id, status string) jobs.Job {
+				t.Helper()
+				end := time.Now().Add(5 * time.Second)
+				for time.Now().Before(end) {
+					job, err := queue.Get(ctx, principal, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if job.Status == status {
+						return job
+					}
+					time.Sleep(time.Millisecond)
+				}
+				t.Fatal("job did not reach", status)
+				return jobs.Job{}
+			}
+			submitted, err := adapter.Test(ctx, request(), queue, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("identity test not started")
+			}
+			job := wait("admin", submitted.Job.ID, "running")
+			evidence := bots.TestEvidence{Kind: kind, BotRevision: 2, BindingID: binding, TestID: job.ID, TestVersion: job.Version}
+			if _, err = service.ConfigureBots(ctx, request(), 1, evidence); !errors.Is(err, ErrInvalid) {
+				t.Fatal("out-of-order confirmation", err)
+			}
+			if _, err = service.Skip(ctx, request(), "notification", 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = service.ConfigureBots(ctx, request(), 2, evidence); !errors.Is(err, operations.ErrTransition) {
+				t.Fatal("running identity test accepted", err)
+			}
+			close(gate)
+			job = wait("admin", job.ID, "unknown")
+			evidence.TestVersion = job.Version
+			if _, err = service.ConfigureBots(ctx, request(), 2, evidence); !errors.Is(err, operations.ErrTransition) {
+				t.Fatal("unknown identity test accepted", err)
+			}
+			for _, value := range []int32{2, 3, 4, 1} {
+				mode.Store(value)
+				submitted, err = adapter.Test(ctx, request(), queue, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				job = wait("admin", submitted.Job.ID, "succeeded")
+				evidence.TestID, evidence.TestVersion = job.ID, job.Version
+				if value != 1 {
+					if _, err = service.ConfigureBots(ctx, request(), 2, evidence); !errors.Is(err, operations.ErrCorrupt) {
+						t.Fatal("invalid original identity result accepted", value, err)
+					}
+				}
+			}
+			stale := evidence
+			stale.TestVersion = submitted.Job.Version
+			if _, err = service.ConfigureBots(ctx, request(), 2, stale); !errors.Is(err, operations.ErrStale) {
+				t.Fatal("stale job version accepted", err)
+			}
+			stale = evidence
+			stale.BotRevision--
+			if _, err = service.ConfigureBots(ctx, request(), 2, stale); !errors.Is(err, notify.ErrBotTarget) {
+				t.Fatal("stale configuration accepted", err)
+			}
+			if _, err = service.ConfigureBots(ctx, request(), 1, evidence); !errors.Is(err, operations.ErrStale) {
+				t.Fatal("stale onboarding revision accepted", err)
+			}
+			foreign := request()
+			foreign.Principal = "other"
+			if _, err = service.ConfigureBots(ctx, foreign, 2, evidence); !errors.Is(err, notify.ErrBotTarget) {
+				t.Fatal("foreign binding accepted", err)
+			}
+			other, err := adapter.Test(ctx, foreign, queue, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			other.Job = wait("other", other.Job.ID, "succeeded")
+			foreignEvidence := evidence
+			foreignEvidence.TestID = other.Job.ID
+			if _, err = service.ConfigureBots(ctx, request(), 2, foreignEvidence); !errors.Is(err, operations.ErrNotFound) {
+				t.Fatal("foreign test accepted", err)
+			}
+			for _, change := range []string{"enabled=0", "revision=3"} {
+				if _, err = database.DB.Exec("UPDATE bots SET "+change+" WHERE kind=?", kind); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = service.ConfigureBots(ctx, request(), 2, evidence); !errors.Is(err, notify.ErrBotTarget) {
+					t.Fatal("changed/disabled bot accepted", err)
+				}
+				if _, err = database.DB.Exec("UPDATE bots SET enabled=1,revision=2 WHERE kind=?", kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = database.DB.Exec("UPDATE bot_bindings SET epoch=epoch+1 WHERE id=?", binding); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = service.ConfigureBots(ctx, request(), 2, evidence); !errors.Is(err, notify.ErrBotTarget) {
+				t.Fatal("stale binding epoch accepted", err)
+			}
+			if _, err = database.DB.Exec("UPDATE bot_bindings SET epoch=epoch-1 WHERE id=?", binding); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = database.DB.Exec(`CREATE TRIGGER reject_bot_confirmation BEFORE INSERT ON operation_events WHEN NEW.phase='configure' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			confirmation := request()
+			if _, err = service.ConfigureBots(ctx, confirmation, 2, evidence); err == nil {
+				t.Fatal("receipt failure ignored")
+			}
+			state, err := service.Get(ctx)
+			if err != nil || state.Revision != 2 || state.Bots.Status != "pending" || state.Bots.Configuration != nil || !state.Bots.ConfigurationAvailable {
+				t.Fatal("Bot confirmation escaped rollback", state, err)
+			}
+			if _, err = ops.ByRequest(ctx, "admin", confirmation.RequestID); !errors.Is(err, operations.ErrNotFound) {
+				t.Fatal("failed confirmation retained receipt", err)
+			}
+			if _, err = database.DB.Exec("DROP TRIGGER reject_bot_confirmation"); err != nil {
+				t.Fatal(err)
+			}
+			before := calls.Load()
+			confirmed, err := service.ConfigureBots(ctx, confirmation, 2, evidence)
+			if err != nil || confirmed.State != "succeeded" || strings.Contains(string(confirmed.Result), secret) {
+				t.Fatal("Bot confirmation", confirmed, err)
+			}
+			state, err = service.Get(ctx)
+			if err != nil || !state.Complete || state.Revision != 3 || state.Bots.Configuration == nil || *state.Bots.Configuration != evidence || state.Notification.Status != "skipped" {
+				t.Fatal("Bot confirmation not durable", state, err)
+			}
+			if _, err = adapter.DeleteBinding(ctx, request(), 2, binding); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = adapter.Write(ctx, request(), bots.Input{Revision: 2, Configuration: config, Token: notify.Patch{Mode: "clear"}}); err != nil {
+				t.Fatal(err)
+			}
+			replayed, err := service.ConfigureBots(ctx, confirmation, 2, evidence)
+			if err != nil || replayed.ID != confirmed.ID || string(replayed.Result) != string(confirmed.Result) || calls.Load() != before {
+				t.Fatal("replay rechecked/retested changed Bot", replayed, err)
+			}
+			stale = evidence
+			stale.BotRevision++
+			if _, err = service.ConfigureBots(ctx, confirmation, 2, stale); !errors.Is(err, operations.ErrConflict) {
+				t.Fatal("changed evidence reused original", err)
+			}
+			if err = queue.Stop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			queue.Wait()
+			if err = database.Close(); err != nil {
+				t.Fatal(err)
+			}
+			database, err = store.Open(ctx, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service = New(database, operations.New(database), nil, nil, nil)
+			state, err = service.Get(ctx)
+			if err != nil || !state.Complete || state.Bots.Configuration == nil || *state.Bots.Configuration != evidence {
+				t.Fatal("restart lost Bot evidence", state, err)
+			}
+		})
 	}
 }
 
@@ -120,7 +362,7 @@ func TestNotificationConfigurationRequiresOriginalSuccessfulTestAndCommitsAtomic
 		t.Fatal(err)
 	}
 	defer func() { queue.Stop(ctx); queue.Wait() }()
-	service := New(database, ops, notifications, queue)
+	service := New(database, ops, notifications, queue, nil)
 	request := func(n int) operations.Request {
 		return operations.Request{Principal: "admin", RequestID: fmt.Sprintf("%032x", n), Key: fmt.Sprintf("%032x", n+1000)}
 	}
@@ -299,7 +541,7 @@ func TestNotificationConfigurationRequiresOriginalSuccessfulTestAndCommitsAtomic
 		t.Fatal(err)
 	}
 	defer database.Close()
-	service = New(database, operations.New(database), nil, nil)
+	service = New(database, operations.New(database), nil, nil, nil)
 	state, err = service.Get(ctx)
 	if err != nil || !state.Complete || state.Revision != 3 || state.Notification.Configuration == nil || *state.Notification.Configuration != evidence || state.Bots.Status != "skipped" {
 		t.Fatal("reopen lost original evidence", state, err)

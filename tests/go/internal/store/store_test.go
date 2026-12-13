@@ -64,6 +64,56 @@ func TestCreateReopenAndURIPath(t *testing.T) {
 	}
 }
 
+func TestSchemaThirtyPreservesOnboardingEvidenceAndBotData(t *testing.T) {
+	root := t.TempDir()
+	old := versionStoreTest(t, root, 29)
+	job := "job_" + strings.Repeat("a", 32)
+	version := strings.Repeat("b", 64)
+	binding := "binding_" + strings.Repeat("c", 32)
+	execTest(t, old.DB, "UPDATE onboarding_state SET notification_state='configured',revision=9,notification_channel_id='original',notification_channel_revision=7,notification_job_id=?,notification_job_version=?", job, version)
+	cipher, err := old.SealSecret("bots", "telegram", "token", []byte("123:abcdefghijklmnopqrst"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, old.DB, "UPDATE bots SET revision=5,epoch=3,cursor=12,token_cipher=? WHERE kind='telegram'", cipher)
+	execTest(t, old.DB, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,'telegram',3,'admin','7','10',?)", binding, testTime)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var status, botStatus, channel, originalJob, originalVersion string
+	var revision, channelRevision, empty, botRevision, epoch, cursor int
+	var actual []byte
+	if err := s.DB.QueryRow("SELECT notification_state,bots_state,revision,notification_channel_id,notification_channel_revision,notification_job_id,notification_job_version,bot_kind IS NULL AND bot_revision IS NULL AND bot_binding_id IS NULL AND bot_test_id IS NULL AND bot_test_version IS NULL FROM onboarding_state").Scan(&status, &botStatus, &revision, &channel, &channelRevision, &originalJob, &originalVersion, &empty); err != nil || status != "configured" || botStatus != "pending" || revision != 9 || channel != "original" || channelRevision != 7 || originalJob != job || originalVersion != version || empty != 1 {
+		t.Fatal("schema30 changed original onboarding", err)
+	}
+	if err := s.DB.QueryRow("SELECT revision,epoch,cursor,token_cipher FROM bots WHERE kind='telegram'").Scan(&botRevision, &epoch, &cursor, &actual); err != nil || botRevision != 5 || epoch != 3 || cursor != 12 || !bytes.Equal(actual, cipher) {
+		t.Fatal("schema30 changed Bot data", err)
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT count(*) FROM bot_bindings WHERE id=?", binding).Scan(&count); err != nil || count != 1 {
+		t.Fatal("schema30 lost binding", err)
+	}
+	for _, sql := range []string{"UPDATE onboarding_state SET bots_state='configured'", "UPDATE onboarding_state SET bot_kind='telegram'", "UPDATE onboarding_state SET bots_state='configured',bot_kind='invalid',bot_revision=2,bot_binding_id='invalid',bot_test_id='invalid',bot_test_version='invalid'"} {
+		if _, err := s.DB.Exec(sql); err == nil {
+			t.Fatal("partial or invalid Bot evidence accepted", sql)
+		}
+	}
+	execTest(t, s.DB, "UPDATE onboarding_state SET bots_state='configured',bot_kind='telegram',bot_revision=5,bot_binding_id=?,bot_test_id=?,bot_test_version=?", binding, job, version)
+	execTest(t, s.DB, "DELETE FROM bot_bindings WHERE id=?", binding)
+	if err := s.DB.QueryRow("SELECT count(*) FROM onboarding_state WHERE bots_state='configured' AND bot_binding_id=? AND notification_channel_id='original'", binding).Scan(&count); err != nil || count != 1 {
+		t.Fatal("revocation erased historical evidence", err)
+	}
+	rows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("schema30 foreign keys", rows.Err())
+	}
+}
+
 func TestSchemaTwentySevenPreservesTelegramSecretsCursorAndBindings(t *testing.T) {
 	root := t.TempDir()
 	old := versionStoreTest(t, root, 26)

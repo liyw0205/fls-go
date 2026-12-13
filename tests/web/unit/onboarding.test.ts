@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import {
   derivedNextStep,
   isOnboardingState,
+  isBotConfiguration,
   onboardingFromOperation,
   useOnboardingStore,
   type OnboardingState,
@@ -92,7 +93,14 @@ describe('onboarding contract', () => {
     expect(isOnboardingState(state({ revision: 0 }))).toBe(false)
     expect(isOnboardingState({ ...state(), extra: true })).toBe(false)
     expect(isOnboardingState({ ...state(), notification: { status: 'configured', configuration_available: true } })).toBe(false)
-    expect(isOnboardingState({ ...state(), bots: { status: 'pending', configuration_available: true } })).toBe(false)
+    expect(isOnboardingState({ ...state(), bots: { status: 'pending', configuration_available: true } })).toBe(true)
+    const configuration = { kind: 'onebot-v11', bot_revision: 2, binding_id: `binding_${'a'.repeat(32)}`, test_id: `job_${'b'.repeat(32)}`, test_version: 'c'.repeat(64) }
+    const configured = state({ notification: { status: 'skipped', configuration_available: true }, bots: { status: 'configured', configuration_available: true, configuration: { ...configuration, kind: 'onebot-v11' } }, next_step: '', complete: true })
+    expect(isBotConfiguration(configuration)).toBe(true); expect(isOnboardingState(configured)).toBe(true)
+    for (const invalid of [{ ...configuration, secret: 'private' }, { ...configuration, kind: 'invalid' }, { ...configuration, bot_revision: 0 }, { ...configuration, test_version: 'wrong' }, { channel_id: 'first', channel_revision: 1, delivery_id: configuration.test_id, delivery_version: configuration.test_version }]) {
+      expect(isBotConfiguration(invalid)).toBe(false)
+      expect(isOnboardingState({ ...configured, bots: { ...configured.bots, configuration: invalid } })).toBe(false)
+    }
     expect(isOnboardingState(state({ next_step: 'bots' }))).toBe(false)
     expect(isOnboardingState(state({ complete: true }))).toBe(false)
     const done = state({
@@ -240,16 +248,23 @@ describe('onboarding store', () => {
     expect(store.nextStep).toBe('bots')
   })
 
-  it('confirms exact evidence, preserves unknown originals across remount, rejects state guesses and cancels stale sessions', async () => {
-    const configuration = { channel_id: 'notify_first', channel_revision: 3, delivery_id: `job_${'a'.repeat(32)}`, delivery_version: 'b'.repeat(64) }
-    const configured = state({ revision: 2, notification: { status: 'configured', configuration_available: true, configuration }, next_step: 'bots' })
-    const completed = { ...configured, revision: 3, bots: { status: 'skipped' as const, configuration_available: false }, next_step: '' as const, complete: true }
+  it.each(['notification', 'bots'] as const)('confirms exact %s evidence, preserves unknown originals across remount, rejects state guesses and cancels stale sessions', async step => {
+    const notification = { channel_id: 'notify_first', channel_revision: 3, delivery_id: `job_${'a'.repeat(32)}`, delivery_version: 'b'.repeat(64) }
+    const bots = { kind: 'onebot-v11' as const, bot_revision: 3, binding_id: `binding_${'c'.repeat(32)}`, test_id: `job_${'d'.repeat(32)}`, test_version: 'e'.repeat(64) }
+    const configuration = step === 'notification' ? notification : bots
+    const initial = step === 'notification' ? state() : state({ revision: 2, notification: { status: 'skipped', configuration_available: true }, bots: { status: 'pending', configuration_available: true }, next_step: 'bots' })
+    const configured: OnboardingState = { ...initial, revision: initial.revision + 1,
+      notification: step === 'notification' ? { status: 'configured', configuration_available: true, configuration: notification } : initial.notification,
+      bots: step === 'bots' ? { status: 'configured', configuration_available: true, configuration: bots } : initial.bots,
+      next_step: step === 'notification' ? 'bots' : '', complete: step === 'bots' }
+    const completed: OnboardingState = step === 'bots' ? configured : { ...configured, revision: configured.revision + 1, bots: { status: 'skipped', configuration_available: false }, next_step: '', complete: true }
+    const confirm = (store: ReturnType<typeof useOnboardingStore>) => step === 'notification' ? store.configureNotification(notification) : store.configureBots(bots)
     let mode = 'lost', writes = 0, original = '', heldSignal: AbortSignal | undefined
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
       if (init.method === 'PUT') {
         writes++; original = new Headers(init.headers).get('X-Request-ID')!
         expect(listReferences('onboarding-instance', useSessionStore().session!.subject).find(r => r.request_id === original)?.status).toBe('pending')
-        expect(JSON.parse(init.body as string)).toEqual({ step: 'notification', action: 'configure', revision: 1, configuration })
+        expect(JSON.parse(init.body as string)).toEqual({ step, action: 'configure', revision: initial.revision, configuration })
         if (mode === 'hold') { heldSignal = init.signal as AbortSignal; return new Promise<Response>(() => {}) }
         throw new Error('lost response')
       }
@@ -258,12 +273,12 @@ describe('onboarding store', () => {
         if (mode === 'wrong') return reply({ body: { ok: true, data: receipt(completed, { request_id: original }) } })
         return reply({ status: 404, body: { ok: false, error: { code: 'not_found', message: 'missing' } } })
       }
-      return reply({ body: { ok: true, data: mode === 'lost' || mode === 'hold' ? state() : completed } })
+      return reply({ body: { ok: true, data: mode === 'lost' || mode === 'hold' ? initial : completed } })
     }))
     let store = useOnboardingStore(); await store.load()
     const denied = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
-    expect(await store.configureNotification(configuration)).toBeNull(); expect(writes).toBe(0); denied.mockRestore()
-    await store.load(); expect(await store.configureNotification(configuration)).toBeNull()
+    expect(await confirm(store)).toBeNull(); expect(writes).toBe(0); denied.mockRestore()
+    await store.load(); expect(await confirm(store)).toBeNull()
     expect(store.phase).toBe('blocked'); expect(writes).toBe(1)
     const nextPinia = createPinia(); setActivePinia(nextPinia)
     const session = useSessionStore()
@@ -272,12 +287,13 @@ describe('onboarding store', () => {
     api.csrf = session.session.csrf_token
     store = useOnboardingStore(); mode = 'wrong'
     expect(await store.load()).toBe(false); expect(store.state?.complete).toBe(true); expect(store.complete).toBe(false)
-    expect(await store.configureNotification(configuration)).toBeNull(); expect(writes).toBe(1)
+    expect(await confirm(store)).toBeNull(); expect(writes).toBe(1)
     mode = 'confirmed'; expect(await store.load()).toBe(true); expect(store.complete).toBe(true)
     expect(listReferences('onboarding-instance', 'admin').find(r => r.request_id === original)?.status).toBe('succeeded')
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('channel_revision')
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/bot_revision|binding_id|test_version/)
     session.session = { ...session.session!, subject: 'other' }; mode = 'hold'; await store.load()
-    const held = store.configureNotification(configuration)
+    const held = confirm(store)
     await vi.waitFor(() => expect(heldSignal).toBeDefined())
     session.session = { ...session.session!, csrf_token: '3'.repeat(64) }
     expect(await held).toBeNull(); expect(heldSignal!.aborted).toBe(true); expect(store.state).toBeNull()

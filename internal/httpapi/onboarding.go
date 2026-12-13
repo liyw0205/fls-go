@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"fls-go/internal/bots"
 	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/operations"
@@ -63,6 +64,15 @@ func registerOnboarding(router chi.Router, service *onboarding.Service) {
 				return
 			}
 			receipt, err = service.ConfigureNotification(r.Context(), request, input.Revision, evidence)
+		case input.Action == "configure" && input.Step == "bots" && len(input.Configuration) > 0:
+			var evidence bots.TestEvidence
+			decoder := json.NewDecoder(bytes.NewReader(input.Configuration))
+			decoder.DisallowUnknownFields()
+			if operations.ValidateObject(input.Configuration) != nil || decoder.Decode(&evidence) != nil {
+				onboardingError(w, onboarding.ErrInvalid)
+				return
+			}
+			receipt, err = service.ConfigureBots(r.Context(), request, input.Revision, evidence)
 		default:
 			onboardingError(w, onboarding.ErrInvalid)
 			return

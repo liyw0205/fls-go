@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"fls-go/internal/bots"
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
@@ -24,12 +25,18 @@ type Step struct {
 	Configuration          *notify.TestEvidence `json:"configuration,omitempty"`
 }
 
+type BotStep struct {
+	Status                 string             `json:"status"`
+	ConfigurationAvailable bool               `json:"configuration_available"`
+	Configuration          *bots.TestEvidence `json:"configuration,omitempty"`
+}
+
 type State struct {
-	Revision     int64  `json:"revision"`
-	Notification Step   `json:"notification"`
-	Bots         Step   `json:"bots"`
-	NextStep     string `json:"next_step"`
-	Complete     bool   `json:"complete"`
+	Revision     int64   `json:"revision"`
+	Notification Step    `json:"notification"`
+	Bots         BotStep `json:"bots"`
+	NextStep     string  `json:"next_step"`
+	Complete     bool    `json:"complete"`
 }
 
 type Service struct {
@@ -37,17 +44,18 @@ type Service struct {
 	ops    *operations.Service
 	notify *notify.Service
 	jobs   *jobs.Service
+	bots   *bots.Service
 }
 
-func New(database *store.Store, receipts *operations.Service, notifications *notify.Service, queue *jobs.Service) *Service {
-	return &Service{db: database.DB, ops: receipts, notify: notifications, jobs: queue}
+func New(database *store.Store, receipts *operations.Service, notifications *notify.Service, queue *jobs.Service, botService *bots.Service) *Service {
+	return &Service{db: database.DB, ops: receipts, notify: notifications, jobs: queue, bots: botService}
 }
 
 func makeState(revision int64, notification, bots string) State {
 	state := State{
 		Revision:     revision,
 		Notification: Step{Status: notification},
-		Bots:         Step{Status: bots},
+		Bots:         BotStep{Status: bots},
 	}
 	if notification == "pending" {
 		state.NextStep = "notification"
@@ -63,17 +71,20 @@ func (s *Service) read(ctx context.Context, query interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (State, error) {
 	var revision int64
-	var notification, bots string
+	var notification, botStatus string
 	var channel, job, version sql.NullString
 	var channelRevision sql.NullInt64
-	if err := query.QueryRowContext(ctx, "SELECT revision,notification_state,bots_state,notification_channel_id,notification_channel_revision,notification_job_id,notification_job_version FROM onboarding_state WHERE singleton=1").Scan(&revision, &notification, &bots, &channel, &channelRevision, &job, &version); err != nil {
+	var kind, binding, test, testVersion sql.NullString
+	var botRevision sql.NullInt64
+	if err := query.QueryRowContext(ctx, "SELECT revision,notification_state,bots_state,notification_channel_id,notification_channel_revision,notification_job_id,notification_job_version,bot_kind,bot_revision,bot_binding_id,bot_test_id,bot_test_version FROM onboarding_state WHERE singleton=1").Scan(&revision, &notification, &botStatus, &channel, &channelRevision, &job, &version, &kind, &botRevision, &binding, &test, &testVersion); err != nil {
 		return State{}, err
 	}
-	if revision < 1 || !validStatus(notification) && notification != "configured" || !validStatus(bots) {
+	if revision < 1 || !validStatus(notification) && notification != "configured" || !validStatus(botStatus) && botStatus != "configured" {
 		return State{}, ErrUnavailable
 	}
-	state := makeState(revision, notification, bots)
+	state := makeState(revision, notification, botStatus)
 	state.Notification.ConfigurationAvailable = s.notify != nil && s.jobs != nil
+	state.Bots.ConfigurationAvailable = s.bots != nil && s.jobs != nil
 	if notification == "configured" {
 		evidence := notify.TestEvidence{ChannelID: channel.String, ChannelRevision: channelRevision.Int64, DeliveryID: job.String, DeliveryVersion: version.String}
 		if !evidence.Valid() {
@@ -81,6 +92,15 @@ func (s *Service) read(ctx context.Context, query interface {
 		}
 		state.Notification.Configuration = &evidence
 	} else if channel.Valid || channelRevision.Valid || job.Valid || version.Valid {
+		return State{}, ErrUnavailable
+	}
+	if botStatus == "configured" {
+		evidence := bots.TestEvidence{Kind: kind.String, BotRevision: botRevision.Int64, BindingID: binding.String, TestID: test.String, TestVersion: testVersion.String}
+		if !evidence.Valid() {
+			return State{}, ErrUnavailable
+		}
+		state.Bots.Configuration = &evidence
+	} else if kind.Valid || botRevision.Valid || binding.Valid || test.Valid || testVersion.Valid {
 		return State{}, ErrUnavailable
 	}
 	return state, nil
@@ -176,3 +196,39 @@ func (s *Service) ConfigureNotification(ctx context.Context, request operations.
 }
 
 func ptr(value string) *string { return &value }
+
+func (s *Service) ConfigureBots(ctx context.Context, request operations.Request, revision int64, evidence bots.TestEvidence) (operations.Receipt, error) {
+	if revision < 1 || !evidence.Valid() || s.ops == nil {
+		return operations.Receipt{}, ErrInvalid
+	}
+	if s.bots == nil || s.jobs == nil {
+		return operations.Receipt{}, ErrUnavailable
+	}
+	options, _ := json.Marshal(evidence)
+	request.Intent = operations.Intent{Kind: "onboarding.configure", ResourceType: "onboarding", ResourceID: "panel", Revisions: map[string]int64{"onboarding": revision}, Options: options}
+	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+		state, err := s.read(ctx, tx)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		if state.Revision != revision {
+			return operations.Change{}, operations.ErrStale
+		}
+		if state.NextStep != "bots" || state.Bots.Status != "pending" {
+			return operations.Change{}, ErrInvalid
+		}
+		if err = s.bots.ConfirmTestTx(ctx, tx, s.jobs, request.Principal, evidence); err != nil {
+			return operations.Change{}, err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE onboarding_state SET bots_state='configured',bot_kind=?,bot_revision=?,bot_binding_id=?,bot_test_id=?,bot_test_version=?,revision=revision+1,updated_at=? WHERE singleton=1 AND revision=?", evidence.Kind, evidence.BotRevision, evidence.BindingID, evidence.TestID, evidence.TestVersion, time.Now().UTC().Format(time.RFC3339Nano), revision)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		state, err = s.read(ctx, tx)
+		if err != nil {
+			return operations.Change{}, err
+		}
+		result, err := json.Marshal(map[string]State{"onboarding": state})
+		return operations.Change{Phase: "configure", Result: result, ResourceID: ptr("panel")}, err
+	})
+}
