@@ -42,6 +42,9 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	if err = queue.Register(bots.TestKind, service.TestHandler); err != nil {
 		t.Fatal(err)
 	}
+	if err = queue.Register(bots.OneBotTestKind, service.ForKind("onebot-v11").TestHandler); err != nil {
+		t.Fatal(err)
+	}
 	if err = queue.Register(bots.QQTestKind, func(_ context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
 		if job.ResourceID == nil || *job.ResourceID != "qq" {
 			t.Error("QQ test job misrouted")
@@ -105,14 +108,14 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/bots/telegram", body, headers), 200, "")
 	assertAuthCode(t, request("PUT", "bots/telegram", body, 2021), 409, "stale_version")
 	assertAuthCode(t, request("PUT", "bots/qq", body, 2022), 400, "invalid_request")
-	assertAuthCode(t, request("POST", "bots/onebot-v11/test", `{"revision":2}`, 2023), 404, "bot_unavailable")
+	assertAuthCode(t, request("POST", "bots/onebot-v11/test", `{"revision":1}`, 2023), 400, "invalid_request")
 	assertAuthCode(t, request("GET", "bots?unexpected=1", "", 2024), 400, "invalid_request")
 	response = request("GET", "bots", "", 2025)
 	assertAuthCode(t, response, 200, "")
 	var list struct {
 		Data []bots.State `json:"data"`
 	}
-	if err = json.Unmarshal(response.Body.Bytes(), &list); err != nil || len(list.Data) != 3 || !list.Data[0].Configured || !list.Data[1].Available || list.Data[1].Configured || list.Data[2].Available {
+	if err = json.Unmarshal(response.Body.Bytes(), &list); err != nil || len(list.Data) != 3 || !list.Data[0].Configured || !list.Data[1].Available || list.Data[1].Configured || !list.Data[2].Available || list.Data[2].Configured {
 		t.Fatal("capability list", err)
 	}
 	response = request("POST", "bots/telegram/test", `{"revision":2}`, 2030)
@@ -201,5 +204,43 @@ func TestTelegramHTTPConfigurationBindingAndOriginalReceipts(t *testing.T) {
 	}
 	if job.Status != "succeeded" {
 		t.Fatal("QQ test job", job, err)
+	}
+	onebotBody := `{"revision":1,"enabled":true,"self_id":"600","allowed_sources":["127.0.0.1/32"],"allowed_users":["7"],"allowed_chats":["private:7","group:10"],"access_token":{"mode":"replace","value":"onebot-private-secret"}}`
+	for i, bad := range []string{strings.Replace(onebotBody, `"self_id":"600"`, `"self_id":600`, 1), strings.Replace(onebotBody, `"allowed_sources":["127.0.0.1/32"],`, "", 1), strings.Replace(onebotBody, `"127.0.0.1/32"`, `"https://remote.test"`, 1), strings.Replace(onebotBody, `"private:7"`, `"7"`, 1), strings.Replace(onebotBody, `"access_token":`, `"bot_token":`, 1)} {
+		assertAuthCode(t, request("PUT", "bots/onebot-v11", bad, 2200+i), 400, "invalid_request")
+	}
+	response = request("PUT", "bots/onebot-v11", onebotBody, 2210)
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "onebot-private-secret") || !strings.Contains(response.Body.String(), `"self_id":"600"`) || !strings.Contains(response.Body.String(), `"allowed_sources":["127.0.0.1/32"]`) {
+		t.Fatal("OneBot public state", response.Body.String())
+	}
+	assertAuthCode(t, request("PUT", "bots/onebot-v11", onebotBody, 2210), 200, "")
+	assertAuthCode(t, request("PUT", "bots/onebot-v11", onebotBody, 2211), 409, "stale_version")
+	assertAuthCode(t, request("POST", "bots/onebot-v11/bindings", `{"revision":2,"user_id":"7","chat_id":"private:8"}`, 2212), 400, "invalid_request")
+	response = request("POST", "bots/onebot-v11/bindings", `{"revision":2,"user_id":"7","chat_id":"private:7"}`, 2213)
+	assertAuthCode(t, response, 200, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &challenge); err != nil || challenge.Data.Operation.ResourceID == nil || *challenge.Data.Operation.ResourceID != "onebot-v11" || len(challenge.Data.Code) != 32 {
+		t.Fatal("OneBot binding", err)
+	}
+	replay = request("POST", "bots/onebot-v11/bindings", `{"revision":2,"user_id":"7","chat_id":"private:7"}`, 2213)
+	assertAuthCode(t, replay, 200, "")
+	if strings.Contains(replay.Body.String(), challenge.Data.Code) {
+		t.Fatal("OneBot code in replay")
+	}
+	response = request("POST", "bots/onebot-v11/test", `{"revision":2}`, 2214)
+	assertAuthCode(t, response, 202, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil || submitted.Data.Job.Kind != bots.OneBotTestKind {
+		t.Fatal("OneBot Job routing", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		job, err = queue.Get(ctx, "admin", submitted.Data.Job.ID)
+		if err == nil && job.Status == "failed" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if job.Status != "failed" || job.Code != "bot_not_connected" {
+		t.Fatal("disconnected OneBot test pretended success", job, err)
 	}
 }

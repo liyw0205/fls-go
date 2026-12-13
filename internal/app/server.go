@@ -70,7 +70,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	proxyService := proxies.New(database, receipts)
 	notifyService := notify.New(database, receipts)
 	botService := bots.New(database, receipts)
-	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations}})
+	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations}})
 	if err != nil {
 		return err
 	}
@@ -96,6 +96,12 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	if err = jobService.Register(bots.QQCommandKind, botService.ForKind("qq").CommandHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(bots.OneBotTestKind, botService.ForKind("onebot-v11").TestHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(bots.OneBotCommandKind, botService.ForKind("onebot-v11").CommandHandler); err != nil {
 		return err
 	}
 	if err = jobService.RegisterReconciler("tasks.bulk", taskService.ReconcileBulk); err != nil {

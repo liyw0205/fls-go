@@ -26,6 +26,7 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 	if service == nil {
 		return
 	}
+	router.Get("/ws", func(w http.ResponseWriter, r *http.Request) { service.ForKind("onebot-v11").ServeOneBot(w, r, queue) })
 	router.Get("/api/v1/bots", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			botError(w, bots.ErrInvalid)
@@ -53,6 +54,35 @@ func registerBots(router chi.Router, service *bots.Service, queue *jobs.Service)
 		}
 		request, ok := businessRequest(w, r)
 		if !ok {
+			return
+		}
+		if chi.URLParam(r, "kind") == "onebot-v11" {
+			var input struct {
+				Revision int64        `json:"revision"`
+				Enabled  *bool        `json:"enabled"`
+				SelfID   *string      `json:"self_id"`
+				Sources  []string     `json:"allowed_sources"`
+				Users    []string     `json:"allowed_users"`
+				Chats    []string     `json:"allowed_chats"`
+				Token    notify.Patch `json:"access_token"`
+			}
+			if r.URL.RawQuery != "" {
+				botError(w, bots.ErrInvalid)
+				return
+			}
+			if !decodeBusiness(w, r, &input) {
+				return
+			}
+			if input.Enabled == nil || input.SelfID == nil || input.Sources == nil {
+				botError(w, bots.ErrInvalid)
+				return
+			}
+			receipt, err := adapter.Write(r.Context(), request, bots.Input{Revision: input.Revision, Enabled: *input.Enabled, Configuration: bots.Configuration{SelfID: *input.SelfID, Sources: input.Sources, Users: input.Users, Chats: input.Chats}, Token: input.Token})
+			if err != nil {
+				botError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
 			return
 		}
 		if chi.URLParam(r, "kind") == "qq" {

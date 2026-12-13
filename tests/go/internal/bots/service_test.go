@@ -54,7 +54,7 @@ func TestTelegramActualProtocolBindingAtomicCursorAndUnknownRecovery(t *testing.
 		t.Fatal("timeout:", label)
 	}
 	list, err := service.List(ctx)
-	if err != nil || len(list) != 3 || !list[0].Available || list[0].Configured || !list[1].Available || list[1].Configured || list[2].Available {
+	if err != nil || len(list) != 3 || !list[0].Available || list[0].Configured || !list[1].Available || list[1].Configured || !list[2].Available || list[2].Configured {
 		t.Fatal("capabilities", list, err)
 	}
 	var mu sync.Mutex

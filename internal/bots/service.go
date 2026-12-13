@@ -26,6 +26,8 @@ const TestKind = "bots.telegram.test"
 const CommandKind = "bots.telegram.command"
 const QQTestKind = "bots.qq.test"
 const QQCommandKind = "bots.qq.command"
+const OneBotTestKind = "bots.onebot-v11.test"
+const OneBotCommandKind = "bots.onebot-v11.command"
 
 var ErrInvalid = errors.New("invalid bot configuration")
 var ErrDisabled = errors.New("bot is disabled")
@@ -39,6 +41,8 @@ type Configuration struct {
 	Chats   []string `json:"allowed_chats"`
 	AppID   string   `json:"app_id,omitempty"`
 	Sandbox *bool    `json:"sandbox,omitempty"`
+	SelfID  string   `json:"self_id,omitempty"`
+	Sources []string `json:"allowed_sources,omitempty"`
 }
 type Input struct {
 	Revision int64 `json:"revision"`
@@ -73,6 +77,13 @@ type Challenge struct {
 
 func (s State) MarshalJSON() ([]byte, error) {
 	type state State
+	if s.Kind == "onebot-v11" {
+		return json.Marshal(struct {
+			state
+			SelfID  string   `json:"self_id"`
+			Sources []string `json:"allowed_sources"`
+		}{state(s), s.SelfID, s.Sources})
+	}
 	if s.Kind != "qq" {
 		return json.Marshal(state(s))
 	}
@@ -86,6 +97,8 @@ func (s State) MarshalJSON() ([]byte, error) {
 type Service struct {
 	kind                 string
 	qq                   *Service
+	onebot               *Service
+	onebotSession        *onebotSession
 	qqHTTP               http.RoundTripper
 	qqClient             *qqapi.Client
 	db                   *store.Store
@@ -104,6 +117,7 @@ type Service struct {
 func New(database *store.Store, receipts *operations.Service) *Service {
 	s := &Service{kind: "telegram", db: database, ops: receipts, sender: notify.NewTelegramSender(), wake: make(chan struct{}, 1), now: time.Now}
 	s.qq = &Service{kind: "qq", db: database, ops: receipts, wake: make(chan struct{}, 1), now: time.Now}
+	s.onebot = &Service{kind: "onebot-v11", db: database, ops: receipts, wake: make(chan struct{}, 1), now: time.Now}
 	return s
 }
 func (s *Service) ForKind(kind string) *Service {
@@ -113,15 +127,24 @@ func (s *Service) ForKind(kind string) *Service {
 	if kind == "qq" {
 		return s.qq
 	}
+	if kind == "onebot-v11" {
+		return s.onebot
+	}
 	return nil
 }
 func (s *Service) testKind() string {
+	if s.kind == "onebot-v11" {
+		return OneBotTestKind
+	}
 	if s.kind == "qq" {
 		return QQTestKind
 	}
 	return TestKind
 }
 func (s *Service) commandKind() string {
+	if s.kind == "onebot-v11" {
+		return OneBotCommandKind
+	}
 	if s.kind == "qq" {
 		return QQCommandKind
 	}
@@ -178,7 +201,7 @@ func contains(values []string, value string) bool {
 	return false
 }
 func allowed(config Configuration, user, chat string) bool {
-	return contains(config.Users, user) && contains(config.Chats, chat) && (config.Sandbox == nil || sameQQScene(user, chat))
+	return contains(config.Users, user) && contains(config.Chats, chat) && (config.Sandbox == nil || sameQQScene(user, chat)) && (config.Sources == nil || sameOneBotScene(user, chat))
 }
 func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
 	state := State{Kind: s.kind, Available: true, Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}}
@@ -210,7 +233,7 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
 		token = string(plain)
 	}
 	state.TokenSet = token != ""
-	state.Configured = state.TokenSet && len(state.Users) > 0 && len(state.Chats) > 0 && (s.kind != "qq" || state.AppID != "")
+	state.Configured = state.TokenSet && len(state.Users) > 0 && len(state.Chats) > 0 && (s.kind != "qq" || state.AppID != "") && (s.kind != "onebot-v11" || state.SelfID != "")
 	if state.TokenSet && !validSecret(s.kind, state.Configuration, token) || state.Enabled && !state.Configured {
 		return state, "", operations.ErrCorrupt
 	}
@@ -266,7 +289,11 @@ func (s *Service) List(ctx context.Context) ([]State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []State{state, qq, {Kind: "onebot-v11", Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}, RuntimeState: "unavailable"}}, nil
+	onebot, err := s.onebot.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []State{state, qq, onebot}, nil
 }
 func (s *Service) changed() {
 	s.mu.Lock()
@@ -324,7 +351,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		}
 		data, _ := json.Marshal(config)
 		epoch, cursor := state.Epoch, state.Cursor
-		if previous != token || s.kind == "qq" && (state.AppID != config.AppID || *state.Sandbox != *config.Sandbox) {
+		if previous != token || s.kind == "qq" && (state.AppID != config.AppID || *state.Sandbox != *config.Sandbox) || s.kind == "onebot-v11" && state.SelfID != config.SelfID {
 			epoch++
 			cursor = 0
 			if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind=?", s.kind); err != nil {
@@ -352,7 +379,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 	return receipt, err
 }
 func (s *Service) CreateBinding(ctx context.Context, request operations.Request, revision int64, user, chat string) (Challenge, error) {
-	if revision < 1 || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || s.kind == "qq" && !sameQQScene(user, chat) {
+	if revision < 1 || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || s.kind == "qq" && !sameQQScene(user, chat) || s.kind == "onebot-v11" && !sameOneBotScene(user, chat) {
 		return Challenge{}, ErrInvalid
 	}
 	code, err := id()

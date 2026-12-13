@@ -105,8 +105,55 @@ func TestSchemaTwentySevenPreservesTelegramSecretsCursorAndBindings(t *testing.T
 		t.Fatal("QQ migration checkpoint", err)
 	}
 	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
-	if err != nil || checkpoint.FromSchema != 26 || checkpoint.ToSchema != 27 {
+	if err != nil || checkpoint.FromSchema != 26 || checkpoint.ToSchema != schema.Current().Max {
 		t.Fatal("QQ checkpoint", checkpoint, err)
+	}
+}
+
+func TestSchemaTwentyEightPreservesQQBindingsSecretsAndDeduplication(t *testing.T) {
+	root := t.TempDir()
+	old := versionStoreTest(t, root, 27)
+	cipher, err := old.SealSecret("bots", "qq", "token", []byte("qq-private-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	execTest(t, old.DB, "UPDATE bots SET revision=5,epoch=3,token_cipher=?,config_json=? WHERE kind='qq'", cipher, `{"app_id":"123456","sandbox":false,"allowed_users":["c2c:alice"],"allowed_chats":["c2c:alice"]}`)
+	execTest(t, old.DB, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES('qq-binding','qq',3,'admin','c2c:alice','c2c:alice',?)", testTime)
+	execTest(t, old.DB, "INSERT INTO bot_binding_challenges VALUES('qq-challenge','qq',5,3,'admin','c2c:alice','c2c:alice',?,9999999999)", bytes.Repeat([]byte{1}, 32))
+	execTest(t, old.DB, "INSERT INTO bot_messages VALUES('qq',3,'original')")
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t, root)
+	var actual []byte
+	var revision, epoch, count int
+	if err := s.DB.QueryRow("SELECT revision,epoch,token_cipher FROM bots WHERE kind='qq'").Scan(&revision, &epoch, &actual); err != nil || revision != 5 || epoch != 3 || !bytes.Equal(actual, cipher) {
+		t.Fatal("QQ changed during OneBot upgrade", err)
+	}
+	if plain, err := s.OpenSecret("bots", "qq", "token", actual); err != nil || string(plain) != "qq-private-secret" {
+		t.Fatal("QQ cipher binding changed", err)
+	}
+	if err := s.DB.QueryRow("SELECT (SELECT count(*) FROM bot_bindings WHERE id='qq-binding')+(SELECT count(*) FROM bot_binding_challenges WHERE id='qq-challenge')+(SELECT count(*) FROM bot_messages WHERE kind='qq' AND epoch=3 AND message_id='original')").Scan(&count); err != nil || count != 3 {
+		t.Fatal("QQ evidence lost", count, err)
+	}
+	if err := s.DB.QueryRow("SELECT count(*) FROM bots WHERE kind='onebot-v11' AND enabled=0 AND token_cipher IS NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatal("OneBot initial state", count, err)
+	}
+	rows, err := s.DB.Query("PRAGMA foreign_key_check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("OneBot foreign keys", rows.Err())
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "data/migration-checkpoints"))
+	if err != nil || len(entries) != 1 {
+		t.Fatal("OneBot checkpoint", err)
+	}
+	checkpoint, err := VerifyMigrationCheckpoint(context.Background(), root, entries[0].Name())
+	if err != nil || checkpoint.FromSchema != 27 || checkpoint.ToSchema != 28 {
+		t.Fatal("OneBot checkpoint versions", checkpoint, err)
 	}
 }
 

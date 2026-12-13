@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Bot, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
-import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validQQIdentity, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
+import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import type { Job, Operation } from '../models'
@@ -18,15 +18,17 @@ const selected = ref<AvailableBot>('telegram'), switching = ref<AvailableBot | n
 const current = computed(() => bots.value.find(b => b.kind === selected.value))
 const names = { telegram: 'Telegram', qq: 'QQ 官方 Bot', 'onebot-v11': 'OneBot v11' }
 const loading = ref(false), writing = ref(false), error = ref(''), storageError = ref(''), dirty = ref(false)
-const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, users: '', chats: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
+const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, self_id: '', sources: '', users: '', chats: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
+const secretLabel = computed(() => selected.value === 'qq' ? 'Client Secret' : selected.value === 'onebot-v11' ? '接入 Token' : 'Bot Token')
+const endpoint = `${window.location.origin.replace(/^http/, 'ws')}/ws`
 const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
-const bindingChats = computed(() => current.value?.allowed_chats.filter(c => selected.value !== 'qq' || (user.value.startsWith('group:') ? c.startsWith('group:') : c === user.value)) ?? [])
+const bindingChats = computed(() => current.value?.allowed_chats.filter(c => selected.value === 'qq' ? (user.value.startsWith('group:') ? c.startsWith('group:') : c === user.value) : selected.value !== 'onebot-v11' || c.startsWith('group:') || c === `private:${user.value}`) ?? [])
 watch(user, () => { if (!bindingChats.value.includes(chat.value)) chat.value = bindingChats.value[0] ?? '' })
 const blocked = computed(() => props.disabled || !session.authenticated || loading.value || writing.value || !current.value || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
 const runtime: Record<string, string> = { disabled: '停用', stopped: '未运行', connecting: '连接中', running: '运行中', reconnecting: '重连中', failed: '失败', unavailable: '待开发' }
 const jobLabels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '身份已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
-const codes: Record<string, string> = { bot_unauthorized: '凭证无效', bot_forbidden: '接入被拒绝', bot_consumer_conflict: '存在其他轮询消费者', bot_connection_unavailable: '连接不可用', bot_rate_limited: '服务限流', bot_command_pending: '命令持久化失败', bot_changed: '配置已变化', bot_stopped: '接入已停止', invalid_configuration: '配置无效' }
+const codes: Record<string, string> = { bot_unauthorized: '凭证无效', bot_forbidden: '接入被拒绝', bot_consumer_conflict: '存在其他轮询消费者', bot_connection_unavailable: '连接不可用', bot_rate_limited: '服务限流', bot_command_pending: '命令持久化失败', bot_changed: '配置已变化', bot_stopped: '接入已停止', bot_not_connected: '未连接', bot_identity_mismatch: '机器人身份不匹配', invalid_configuration: '配置无效' }
 let generation = 0, disposed = false, controller: AbortController | null = null
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
 const same = (s: NonNullable<ReturnType<typeof scope>>, epoch: number) => !disposed && generation === epoch && session.instanceId === s.instance && session.session === s.session
@@ -43,7 +45,7 @@ function sync() {
 }
 function fill() {
   if (!current.value) return
-  Object.assign(form, { enabled: current.value.enabled, api_base: current.value.api_base, app_id: current.value.app_id ?? '', sandbox: current.value.sandbox ?? false, users: current.value.allowed_users.join('\n'), chats: current.value.allowed_chats.join('\n'), mode: 'keep', token: '' })
+  Object.assign(form, { enabled: current.value.enabled, api_base: current.value.api_base, app_id: current.value.app_id ?? '', sandbox: current.value.sandbox ?? false, self_id: current.value.self_id ?? '', sources: current.value.allowed_sources?.join('\n') ?? '', users: current.value.allowed_users.join('\n'), chats: current.value.allowed_chats.join('\n'), mode: 'keep', token: '' })
   user.value = current.value.allowed_users[0] ?? ''; chat.value = bindingChats.value[0] ?? ''; dirty.value = false
 }
 function selectBot(kind: AvailableBot) {
@@ -101,7 +103,7 @@ async function execute(target: string, send: (reference: StoredReference, signal
 }
 function parseIDs(value: string, users: boolean) {
   const result = value.trim() ? value.trim().split(/[\s,]+/) : []
-  if (result.length > 100 || !result.every(id => selected.value === 'qq' ? validQQIdentity(id) : validBotIdentity(id, users)) || new Set(result).size !== result.length) throw new ApiError('invalid_request')
+  if (result.length > 100 || !result.every(id => selected.value === 'qq' ? validQQIdentity(id) : selected.value === 'onebot-v11' ? validOneBotIdentity(id, users) : validBotIdentity(id, users)) || new Set(result).size !== result.length) throw new ApiError('invalid_request')
   return result
 }
 async function save() {
@@ -109,7 +111,12 @@ async function save() {
   try {
     const secret = { mode: form.mode, ...(form.mode === 'replace' ? { value: form.token } : {}) }
     const common = { revision: current.value.revision, enabled: form.enabled, allowed_users: parseIDs(form.users, true), allowed_chats: parseIDs(form.chats, false) }
-    if (selected.value === 'qq') {
+    if (selected.value === 'onebot-v11') {
+      const sources = form.sources.trim().split(/[\s,]+/)
+      if (!sources[0] || sources.length > 32 || new Set(sources).size !== sources.length) throw new ApiError('invalid_request')
+      const input = { ...common, self_id: form.self_id, allowed_sources: sources, access_token: secret }
+      await execute('bots.onebot-v11.configure', async (reference, signal) => ({ operation: await writeOneBot(input, reference, signal) }))
+    } else if (selected.value === 'qq') {
       const input = { ...common, app_id: form.app_id, sandbox: form.sandbox, client_secret: secret }
       await execute('bots.qq.configure', async (reference, signal) => ({ operation: await writeQQ(input, reference, signal) }))
     } else {
@@ -125,9 +132,10 @@ async function revoke() {
   if (current.value && binding) await execute(`bots.${selected.value}.binding_delete.${binding.id}`, async (reference, signal) => ({ operation: await deleteBotBinding(current.value!.revision, binding.id, reference, signal, selected.value) }))
 }
 async function copy() { try { await navigator.clipboard.writeText(`/bind ${bindingCode.value}`) } catch { error.value = '无法写入剪贴板。' } }
+async function copyEndpoint() { try { await navigator.clipboard.writeText(endpoint) } catch { error.value = '无法写入剪贴板。' } }
 watch(() => [session.instanceId, session.session] as const, () => {
   controller?.abort(); generation++; loading.value = false; writing.value = false; bots.value = []; bindingCode.value = ''; expiry.value = ''; form.token = ''; dirty.value = false; testJob.value = null; deleting.value = null; switching.value = null
-  sync(); const originalKind = pending.value?.target?.split('.')[1]; if (originalKind === 'telegram' || originalKind === 'qq') selected.value = originalKind
+  sync(); const originalKind = pending.value?.target?.split('.')[1]; if (originalKind === 'telegram' || originalKind === 'qq' || originalKind === 'onebot-v11') selected.value = originalKind
   void (async () => { await load(true); if (pending.value) await recover() })()
 }, { immediate: true })
 onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form.token = ''; bindingCode.value = '' })
@@ -136,7 +144,7 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
 <template>
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
     <div class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="bots-title" class="heading-6">机器人</component><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div>
-    <ul class="platforms" role="tablist" aria-label="机器人类型"><li v-for="bot in bots" :key="bot.kind" role="presentation"><button type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="bot.kind !== 'onebot-v11' && selectBot(bot.kind)"><Bot aria-hidden="true" />{{ names[bot.kind] }}</button><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
+    <ul class="platforms" role="tablist" aria-label="机器人类型"><li v-for="bot in bots" :key="bot.kind" role="presentation"><button type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)"><Bot aria-hidden="true" />{{ names[bot.kind] }}</button><span>{{ runtime[bot.runtime_state] }}</span></li></ul>
     <p v-if="loading" class="body-6" role="status">正在读取机器人</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">重读原请求记录</button>
@@ -146,8 +154,9 @@ onBeforeUnmount(() => { disposed = true; generation++; controller?.abort(); form
         <h2 class="title-3">{{ names[selected] }}</h2><p class="body-6">{{ runtime[current.runtime_state] }} · 修订 {{ current.revision }}<span v-if="current.code"> · {{ codes[current.code] ?? '接入异常' }}</span></p>
         <label class="checkbox-field body-6"><input id="bot-enabled" v-model="form.enabled" type="checkbox" /><span>启用</span></label>
         <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>沙箱环境</span></label>
-        <div class="fields"><div class="field"><label for="bot-token-mode">{{ selected === 'qq' ? 'Client Secret' : 'Bot Token' }}{{ current.token_set ? '（已设置）' : '（未设置）' }}</label><select id="bot-token-mode" v-model="form.mode" @change="form.token = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select><input v-if="form.mode === 'replace'" id="bot-token" v-model="form.token" :aria-label="selected === 'qq' ? 'Client Secret' : 'Bot Token'" type="password" required autocomplete="off" spellcheck="false" /></div><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
-        <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的发送者（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的会话（c2c:/group:）' : '允许的聊天 ID' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
+        <div class="fields"><div class="field"><label for="bot-token-mode">{{ secretLabel }}{{ current.token_set ? '（已设置）' : '（未设置）' }}</label><select id="bot-token-mode" v-model="form.mode" @change="form.token = ''"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select><input v-if="form.mode === 'replace'" id="bot-token" v-model="form.token" :aria-label="secretLabel" type="password" required autocomplete="off" spellcheck="false" /></div><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else-if="selected === 'qq'" class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div><div v-else class="field"><label for="bot-self-id">机器人 ID</label><input id="bot-self-id" v-model="form.self_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
+        <div v-if="selected === 'onebot-v11'" class="fields"><div class="field"><label for="bot-sources">允许的来源 IP/CIDR</label><textarea id="bot-sources" v-model="form.sources" rows="4" spellcheck="false" required /></div><div class="field"><label for="bot-ws-endpoint">反向 WebSocket</label><input id="bot-ws-endpoint" :value="endpoint" type="text" readonly /><button type="button" class="icon-button" title="复制接入地址" aria-label="复制接入地址" @click="copyEndpoint"><Copy aria-hidden="true" /></button></div></div>
+        <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的发送者（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的会话（c2c:/group:）' : selected === 'onebot-v11' ? '允许的会话（private:/group:）' : '允许的聊天 ID' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
         <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
       </fieldset>
     </form>

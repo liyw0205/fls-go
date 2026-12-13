@@ -31,7 +31,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/videos`、`/proxies`、`/notifications`、`/bots`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本、代理、通知与机器人入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
-首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ 管理，但配置/测试不自动确认步骤，仍须显式跳过；OneBot 不提供假配置。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
+首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ/OneBot 管理，但配置/测试不自动确认步骤，仍须显式跳过。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
 视频源页当前只有 MissAV 官网入口和面板本地收藏。官网账号登录与收藏同步没有可验证的接口，因此不向用户收集官网凭证，也不显示官网登录状态。收藏按认证主体隔离，仅保存标题和规范化页面链接；服务端不请求这些链接，不抓取目录或封面，也不提供播放代理。浏览器使用页面链接新标签打开官网。
 
@@ -145,7 +145,7 @@ Web `/proxies` 提供保存/草稿检测、模式及目标、结果列表/详情
 
 ## 普通通知 API
 
-Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；Telegram Bot 基础接入见下一节，其他 Bot 能力仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
+Web `/notifications` 提供13种渠道管理、默认策略、测试投递及记录/详情；schema23 接通任务终态通知、业务历史和显式重试，schema24 接通认证页面打开和登录失败阈值系统事件，schema25 接通通知向导的成功测试确认。任务表单策略选择、保存/执行及独立程序升级/API/强制重启联验已完成；三适配器基础接入见下文，Bot 通知目标和向导成功确认仍待开发，发行包及既有预览以各自版本为准。所有业务 API 要求认证，写入沿用 `X-Request-ID/Idempotency-Key` 及 Cookie 会话的 CSRF/Origin 校验；未知请求查询原回执，不自动换键。
 
 | 接口 | 行为 |
 | --- | --- |
@@ -188,11 +188,11 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 “检测身份”提交真实 `getMe` Job；接受作业不等于检测成功，刷新原请求查看结果。启用后长轮询接收消息，用户和聊天必须同时位于白名单，且通过管理员发起的绑定才能查询。选择用户/聊天并生成绑定码，在对应聊天发送 `/bind CODE`；验证码仅显示一次、有效5分钟，原请求重放不回显，丢失后需显式生成新的绑定。撤销只删除身份授权，不改写原命令回执。
 
-已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ 基础接入见下一节，Bot 通知目标、OneBot v11 与向导成功确认仍未实现。
+已绑定的聊天支持 `/help`、`/status`、`/tasks [page]`，只查询当前面板主体的数据，不执行聊天中的 Shell。schema26 的游标推进与命令认领同事务提交；重复更新不重复发送，缺少明确确认或重启中的回复为 unknown，不自动重发。禁用、配置变化或撤销会取消旧授权下的回复。普通通知渠道、认证 Telegram 验证码和 Bot 分别配置；QQ 基础接入见下一节，Bot 通知目标与向导成功确认仍未实现；OneBot 基础接入见下文。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |
-| GET `/api/v1/bots` | 依次返回 Telegram、QQ 和 OneBot 的真实能力、配置、修订、绑定及脱敏运行诊断；仅 OneBot 为 unavailable |
+| GET `/api/v1/bots` | 依次返回 Telegram、QQ 和 OneBot 的真实能力、配置、修订、绑定及脱敏运行诊断；三适配器均已接通 |
 | PUT `/api/v1/bots/telegram` | `revision/enabled/api_base/allowed_users/allowed_chats/bot_token`；Token 为 `{mode:"keep"}`、`{mode:"clear"}` 或 `{mode:"replace",value:"..."}`，成功返回原回执 |
 | POST `/api/v1/bots/telegram/test` | `revision`；返回202及关联 Operation/Job，真实成功结果包含 Bot 自身 ID |
 | POST `/api/v1/bots/telegram/bindings` | `revision/user_id/chat_id`；仅启用且双方允许时生成绑定码，成功回执不保存明文码 |
@@ -200,7 +200,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 白名单各最多100项、身份绑定最多100个、有效绑定挑战最多8个；ID 使用十进制字符串，不经浮点转换。所有 API 要求认证；写入沿用原请求/幂等键及 Cookie 的 Origin/CSRF 校验。响应丢失后只核对原请求，不根据当前 Bot 状态猜测原结果或自动重新配置。浏览器严格校验公开回执/Job，不缓存 Token、绑定码或消息文本；跨页面恢复保持未知操作锁定。完整字段和状态见 [Bot OpenAPI 3.1](bots-openapi.json)。
 
-隔离旧 schema25 到26升级、原配置响应恢复、真实身份/绑定/任务查询、强制重启 unknown/不重发和内嵌资产逐字节联验通过；360/1280像素真实 Termux Chromium 的配置、丢失响应跨刷新恢复、向导边界及绑定/撤销通过。Termux 浏览器不等于 Linux 原生验收，OneBot、剩余 Bot 能力和平台发布门禁仍未完成，不据此打 tag。
+隔离旧 schema25 到26升级、原配置响应恢复、真实身份/绑定/任务查询、强制重启 unknown/不重发和内嵌资产逐字节联验通过；360/1280像素真实 Termux Chromium 的配置、丢失响应跨刷新恢复、向导边界及绑定/撤销通过。Termux 浏览器不等于 Linux 原生验收，剩余 Bot 能力和平台发布门禁仍未完成，不据此打 tag。
 
 ## QQ 官方 Bot 基础接入
 
@@ -219,7 +219,29 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | POST `/api/v1/bots/qq/bindings` | `revision/user_id/chat_id`；验证双方白名单和场景，仅原响应返回一次绑定码 |
 | DELETE `/api/v1/bots/qq/bindings/{id}` | `revision`；撤销该适配器中当前主体的绑定，保留旧命令与去重证据 |
 
-公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功仍不确认 Bot 向导；OneBot、Bot 通知目标和向导成功确认继续待开发。
+公开 QQ 状态比 Telegram 多 `app_id/sandbox` 两个字段，不返回 Client Secret、access_token 或原消息。接口共用认证、Origin/CSRF 和原请求恢复，字段契约见 [Bot OpenAPI 3.1](bots-openapi.json)。有效 SDK/HTTP/Web 用例及独立 schema26 到27升级、真实 TLS 接入和强制重启联验通过；浏览器及平台验收状态统一见[重构路线图](REFACTOR-ROADMAP.md)。QQ 配置或检测成功仍不确认 Bot 向导；Bot 通知目标和向导成功确认继续待开发，OneBot 基础接入见下文。
+
+## OneBot v11 基础接入
+
+在 `/bots` 或首次配置的 Bot 步骤切换到“OneBot v11”，填写机器人 ID、允许的来源 IP/CIDR、接入 Token 及双方白名单。反向 WebSocket 地址是面板当前协议/主机/端口上的 `/ws`（HTTPS 对应 wss），不是 `/api/v1/ws`，不另开监听端口。将此地址配置到 OneBot v11 客户端的 Universal 反向连接；服务器使用已有 Gorilla WebSocket，不替代 QQ 官方 Bot，也不管理外部客户端进程。
+
+机器人及用户 ID 为正十进制 int64 字符串，私聊会话为 `private:用户ID`，群会话为 `group:群ID`；私聊必须匹配发送者。来源是1至32个明确的 IP/CIDR，保存时掩码规范化、排序并拒绝重复，不接受域名、zone 或 IPv4-mapped IPv6 前缀。只核对实际 TCP peer，不信任或透传代理来源；经过反向代理时不能依赖 XFF 还原用户地址。用户/会话白名单各最多100项，全部适配器共用100个绑定及8个有效的5分钟挑战。
+
+接入 Token 为16至256个非空格可打印 ASCII 字符，独立于面板会话、普通通知及认证 Telegram，绑定 `bots/onebot-v11/token` 加密。每次连接必须使用唯一 `Authorization: Bearer TOKEN`、精确的 `X-Self-ID` 及 `X-Client-Role: Universal`；拒绝查询参数、Cookie、浏览器 Origin、Forwarded/X-Forwarded-For/X-Real-IP。400表示角色/身份或握手无效，401为凭证无效，403为来源/转发头拒绝，409为停用/连接已占用，503为运行器或存储不可用。面板 `/api/v1` 仍使用原认证与 Cookie Origin/CSRF，不因协议入口放宽。
+
+先启用并保存配置，再连接客户端。建连后真实 `get_login_info` 必须返回匹配的机器人 ID，确认前不允许回复。“检测身份”创建 `bots.onebot-v11.test`，通过当前连接再次读取身份；未连接时作业失败 `bot_not_connected`，保存配置或接受作业不等于身份检测成功。生成绑定码后在指定私聊/群发送 `/bind CODE`，才能使用 `/help`、`/status`、`/tasks [page]` 只读查询；不执行聊天 Shell，纯文本和 text/at-self segments 以外的内容不当命令。
+
+仅1个连接、8个缓冲事件、16个 pending echo、1 MiB入站文本帧；RPC/写等待最多5秒，读空闲60秒，每20秒 ping。读事件与处理命令分离，发送 `send_private_msg/send_group_msg` 必须匹配 echo、`status:ok/retcode:0` 和有效十进制 int64 message_id。明确拒绝为 failed，确认缺失/无效或发送中断为 unknown，不自动重发。schema28 的消息身份和 Job/原回执同事务认领，忽略事件也保留去重；每适配器最多4096条，容量/认领失败停止旧运行器，修复后显式保存配置重启，不自动清理证据。普通断线由外部客户端重新接入；配置或撤销会关闭旧连接，应等待关闭后再建连，不向旧连接继续发送。Token/self_id 变化撤销旧绑定并递增 epoch，重启不重发旧 unknown Job。
+
+| 方法/路径 | 输入/行为 |
+| --- | --- |
+| PUT `/api/v1/bots/onebot-v11` | 必填 `revision/enabled/self_id/allowed_sources/allowed_users/allowed_chats/access_token`；秘密使用 `{mode,value?}`，拒绝其他适配器字段 |
+| POST `/api/v1/bots/onebot-v11/test` | `revision`；返回202及原 Operation/Job，成功结果为 `kind/revision/self_id/tested` |
+| POST `/api/v1/bots/onebot-v11/bindings` | `revision/user_id/chat_id`；检查双方白名单及私聊身份，仅原响应返回一次绑定码 |
+| DELETE `/api/v1/bots/onebot-v11/bindings/{id}` | `revision`；撤销当前主体的原绑定，保留旧命令与去重证据 |
+| GET `/ws` | 独立 OneBot 协议鉴权后升级，使用上述头字段，不使用面板 Cookie/Bearer 会话 |
+
+公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。当前实现不确认 Bot 向导、不接通 Bot 通知目标，也不代表平台原生或发行验收。
 
 ## 认证基础 API
 
@@ -227,7 +249,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 
 ### 首次配置步骤
 
-新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤支持上述 Telegram/QQ 基础管理，但步骤确认仍仅支持跳过，不会因配置或测试成功变为 configured。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
+新账户首次登录后会进入首次配置页。通知步骤内直接复用普通渠道管理、测试和投递历史，选定原成功测试后显式确认；不会因创建渠道或发送测试自动完成。Bot 步骤支持上述 Telegram/QQ/OneBot 基础管理，但步骤确认仍仅支持跳过，不会因配置或测试成功变为 configured。schema25 在 schema11 原状态上增加 `configured` 和通知配置证据，服务重启后保留；旧 `pending/skipped/not_required`、revision 和时间不改变，schema10 及更早版本中已存在的账户仍不需向导，不会被强制重新进入。
 
 | 方法/路径 | 输入/行为 |
 | --- | --- |

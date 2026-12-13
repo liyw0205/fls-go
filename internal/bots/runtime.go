@@ -152,10 +152,12 @@ func (s *Service) Run(ctx context.Context, queue *jobs.Service) {
 		s.run(ctx, queue)
 		return
 	}
-	done := make(chan struct{})
-	go func() { defer close(done); s.qq.run(ctx, queue) }()
+	var children sync.WaitGroup
+	for _, adapter := range []*Service{s.qq, s.onebot} {
+		children.Go(func() { adapter.run(ctx, queue) })
+	}
 	s.run(ctx, queue)
-	<-done
+	children.Wait()
 }
 func (s *Service) run(ctx context.Context, queue *jobs.Service) {
 	for ctx.Err() == nil {
@@ -177,7 +179,9 @@ func (s *Service) run(ctx context.Context, queue *jobs.Service) {
 			s.active, s.cancel, s.activeRevision, s.runtime, s.runtimeCode = run, cancel, config.Revision, "connecting", ""
 			s.mu.Unlock()
 			s.control.Unlock()
-			if s.kind == "qq" {
+			if s.kind == "onebot-v11" {
+				<-run.Done()
+			} else if s.kind == "qq" {
 				s.serveQQ(run, cancel, queue, config, token)
 			} else {
 				s.serve(run, cancel, queue, config, token)
@@ -408,6 +412,9 @@ func (s *Service) claimIdentity(ctx context.Context, tx *sql.Tx, state State, us
 	return err
 }
 func (s *Service) TestHandler(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
+	if s.kind == "onebot-v11" {
+		return s.oneBotTestHandler(ctx, job)
+	}
 	if s.kind == "qq" {
 		return s.qqTestHandler(ctx, job)
 	}
@@ -449,7 +456,7 @@ func (s *Service) TestHandler(ctx context.Context, job jobs.Job, _ jobs.Progress
 }
 func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
 	var spec command
-	if job.Kind != s.commandKind() || job.ResourceType != "bot_command" || job.ResourceID == nil || *job.ResourceID != s.kind || json.Unmarshal(job.Input, &spec) != nil || spec.Revision < 1 || spec.Epoch < 1 || s.kind == "telegram" && spec.UpdateID < 1 || s.kind == "qq" && (!validMessageID(spec.MessageID) || !sameQQScene(spec.UserID, spec.ChatID)) || !validIdentityFor(s.kind, spec.UserID, true) || !validIdentityFor(s.kind, spec.ChatID, false) || spec.Name != "help" && spec.Name != "status" && spec.Name != "tasks" && spec.Name != "bind" {
+	if job.Kind != s.commandKind() || job.ResourceType != "bot_command" || job.ResourceID == nil || *job.ResourceID != s.kind || json.Unmarshal(job.Input, &spec) != nil || spec.Revision < 1 || spec.Epoch < 1 || s.kind == "telegram" && spec.UpdateID < 1 || s.kind != "telegram" && !validMessageID(spec.MessageID) || s.kind == "qq" && !sameQQScene(spec.UserID, spec.ChatID) || s.kind == "onebot-v11" && !sameOneBotScene(spec.UserID, spec.ChatID) || !validIdentityFor(s.kind, spec.UserID, true) || !validIdentityFor(s.kind, spec.ChatID, false) || spec.Name != "help" && spec.Name != "status" && spec.Name != "tasks" && spec.Name != "bind" {
 		return operations.Change{}, operations.ErrCorrupt
 	}
 	s.control.Lock()
@@ -548,6 +555,9 @@ func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progr
 	defer stop()
 	if s.kind == "qq" {
 		return s.replyQQ(ctx, spec, text)
+	}
+	if s.kind == "onebot-v11" {
+		return s.replyOneBot(ctx, spec, text)
 	}
 	err = s.sender.Send(ctx, notify.Telegram{APIBase: state.APIBase, BotToken: token, ChatID: spec.ChatID}, text)
 	change := operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}

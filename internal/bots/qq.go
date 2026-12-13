@@ -36,6 +36,9 @@ func qqBase(sandbox bool) string {
 	return qqapi.BaseURL
 }
 func validIdentityFor(kind, value string, user bool) bool {
+	if kind == "onebot-v11" {
+		return validOneBotIdentity(value, user)
+	}
 	if kind != "qq" {
 		return validID(value, user)
 	}
@@ -46,6 +49,12 @@ func sameQQScene(user, chat string) bool {
 	return strings.HasPrefix(user, "group:") && strings.HasPrefix(chat, "group:") || strings.HasPrefix(user, "c2c:") && user == chat
 }
 func normalizeFor(kind string, config Configuration) (Configuration, error) {
+	if kind == "onebot-v11" {
+		return normalizeOneBot(config)
+	}
+	if config.SelfID != "" || config.Sources != nil {
+		return config, ErrInvalid
+	}
 	if kind != "qq" {
 		if config.AppID != "" || config.Sandbox != nil {
 			return config, ErrInvalid
@@ -77,6 +86,9 @@ func normalizeFor(kind string, config Configuration) (Configuration, error) {
 	return config, nil
 }
 func validSecret(kind string, config Configuration, secret string) bool {
+	if kind == "onebot-v11" {
+		return validID(config.SelfID, true) && len(secret) >= 16 && len(secret) <= 256 && !strings.ContainsFunc(secret, func(r rune) bool { return r < 33 || r > 126 })
+	}
 	if kind != "qq" {
 		return (notify.Telegram{APIBase: config.APIBase, ChatID: "1", BotToken: secret}).Validate() == nil
 	}
@@ -239,7 +251,11 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 	if event.Payload.T == message.GROUP_AT_MESSAGE_CREATE {
 		user, chat = "group:"+m.Author.MemberOpenID, "group:"+m.GroupOpenID
 	}
-	name, page, code := parse(event.Text(), "")
+	return s.receiveMessage(ctx, queue, state, m.ID, user, chat, event.Text(), m.Author.Bot)
+}
+
+func (s *Service) receiveMessage(ctx context.Context, queue *jobs.Service, state State, messageID, user, chat, text string, bot bool) error {
+	name, page, code := parse(text, "")
 	tx, err := s.db.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -252,12 +268,12 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 	if current.Revision != state.Revision || current.Epoch != state.Epoch || !current.Enabled {
 		return operations.ErrStale
 	}
-	seen, err := s.qqSeen(ctx, tx, state, m.ID)
+	seen, err := s.qqSeen(ctx, tx, state, messageID)
 	if err != nil || seen {
 		return err
 	}
-	if m.Author.Bot || !validIdentityFor("qq", user, true) || !validIdentityFor("qq", chat, false) || name == "" || !allowed(current.Configuration, user, chat) {
-		if err := s.rememberQQ(ctx, tx, state, m.ID); err != nil {
+	if bot || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || name == "" || !allowed(current.Configuration, user, chat) {
+		if err := s.rememberQQ(ctx, tx, state, messageID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -265,11 +281,11 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 	if err := tx.Rollback(); err != nil {
 		return err
 	}
-	spec := command{Revision: state.Revision, Epoch: state.Epoch, UserID: user, ChatID: chat, Name: name, Page: page, MessageID: m.ID}
+	spec := command{Revision: state.Revision, Epoch: state.Epoch, UserID: user, ChatID: chat, Name: name, Page: page, MessageID: messageID}
 	data, _ := json.Marshal(spec)
-	digest := sha256.Sum256([]byte(fmt.Sprintf("qq:%d:%s", state.Epoch, m.ID)))
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", s.kind, state.Epoch, messageID)))
 	key := hex.EncodeToString(digest[:16])
-	request := operations.Request{Principal: "admin", RequestID: key, Key: key, Intent: operations.Intent{Kind: QQCommandKind, ResourceType: "bot_command", Options: data}}
+	request := operations.Request{Principal: "admin", RequestID: key, Key: key, Intent: operations.Intent{Kind: s.commandKind(), ResourceType: "bot_command", Options: data}}
 	_, err = queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, _ string) (json.RawMessage, *string, error) {
 		current, _, err := s.load(ctx, tx)
 		if err != nil {
@@ -278,7 +294,7 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 		if !current.Enabled || current.Revision != state.Revision || current.Epoch != state.Epoch {
 			return nil, nil, operations.ErrStale
 		}
-		seen, err := s.qqSeen(ctx, tx, state, m.ID)
+		seen, err := s.qqSeen(ctx, tx, state, messageID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -288,10 +304,10 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 		if err := s.claimIdentity(ctx, tx, current, user, chat, name, code); err != nil {
 			return nil, nil, err
 		}
-		if err := s.rememberQQ(ctx, tx, state, m.ID); err != nil {
+		if err := s.rememberQQ(ctx, tx, state, messageID); err != nil {
 			return nil, nil, err
 		}
-		kind := "qq"
+		kind := s.kind
 		return data, &kind, nil
 	})
 	if errors.Is(err, ErrBinding) {
@@ -307,11 +323,11 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 		if current.Revision != state.Revision || current.Epoch != state.Epoch || !current.Enabled {
 			return operations.ErrStale
 		}
-		seen, err := s.qqSeen(ctx, tx, state, m.ID)
+		seen, err := s.qqSeen(ctx, tx, state, messageID)
 		if err != nil || seen {
 			return err
 		}
-		if err := s.rememberQQ(ctx, tx, state, m.ID); err != nil {
+		if err := s.rememberQQ(ctx, tx, state, messageID); err != nil {
 			return err
 		}
 		return tx.Commit()

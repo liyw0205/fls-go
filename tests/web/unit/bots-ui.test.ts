@@ -113,34 +113,40 @@ it('configures, tests and revokes Telegram with secret isolation, strictly recov
   } finally { view.close() }
 })
 
-it('uses QQ-specific credentials and scoped identities, guards unsaved switches and restores the original QQ request without resubmitting', async () => {
-  const instance = 'qq-ui', binding = `binding_${'b'.repeat(32)}`, code = 'c'.repeat(32)
+it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped identities, guards unsaved switches and restores the original request without resubmitting', async adapter => {
+  const instance = `${adapter}-ui`, binding = `binding_${'b'.repeat(32)}`, code = 'c'.repeat(32)
   const telegram: BotState = { kind: 'telegram', available: true, configured: false, enabled: false, revision: 1, token_set: false, api_base: 'https://api.telegram.org', allowed_users: [], allowed_chats: [], bindings: [], runtime_state: 'disabled', code: '' }
-  const onebot: BotState = { ...telegram, kind: 'onebot-v11', available: false, revision: 0, api_base: '', runtime_state: 'unavailable' }
-  let state: BotState = { ...telegram, kind: 'qq', api_base: 'https://api.bot.qq.com', app_id: '', sandbox: false }
+  const onebot: BotState = { ...telegram, kind: 'onebot-v11', api_base: '', self_id: '', allowed_sources: ['127.0.0.1/32'] }
+  const qq: BotState = { ...telegram, kind: 'qq', api_base: 'https://api.bot.qq.com', app_id: '', sandbox: false }
+  let state = adapter === 'qq' ? qq : onebot
+  const label = adapter === 'qq' ? 'QQ 官方 Bot' : 'OneBot v11', field = adapter === 'qq' ? '#bot-app-id' : '#bot-self-id', identity = adapter === 'qq' ? '123456' : '600'
+  const secretKey = adapter === 'qq' ? 'client_secret' : 'access_token', secret = `${adapter}-private-secret`
+  const userID = adapter === 'qq' ? 'c2c:alice' : '7', chatID = adapter === 'qq' ? 'c2c:alice' : 'private:7'
+  const users = adapter === 'qq' ? 'c2c:alice group:member1' : '7 8', chats = adapter === 'qq' ? 'c2c:alice group:g1' : 'private:7 group:10'
   let writes = 0, lost = false, foreign = false, lastRequest = ''
   let original: unknown = null
   const response = (data: unknown, request_id?: string, status = 200) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })
-  const receipt = (request_id: string, result: unknown, kind = 'bots.configure', resource_type = 'bot', resource_id = 'qq') => operationFixture({ request_id, kind, result, resource_type, resource_id })
-  const job = jobFixture({ kind: 'bots.qq.test', resource_type: 'bot_test', resource_id: 'qq', status: 'queued' })
+  const receipt = (request_id: string, result: unknown, kind = 'bots.configure', resource_type = 'bot', resource_id = adapter as string) => operationFixture({ request_id, kind, result, resource_type, resource_id })
+  const job = jobFixture({ kind: `bots.${adapter}.test`, resource_type: 'bot_test', resource_id: adapter, status: 'queued' })
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/onboarding') return response({ revision: 1, notification: { status: 'skipped', configuration_available: true }, bots: { status: 'skipped', configuration_available: false }, next_step: '', complete: true })
-    if (url === '/api/v1/bots') return response([telegram, state, onebot])
+    if (url === '/api/v1/bots') return response([telegram, adapter === 'qq' ? state : qq, adapter === 'onebot-v11' ? state : onebot])
     const request = new Headers(options.headers).get('X-Request-ID')!
     if (options.method === 'PUT') {
-      expect(url).toBe('/api/v1/bots/qq'); writes++
-      expect(listReferences(instance, 'admin').some(ref => ref.request_id === request && ref.target === 'bots.qq.configure')).toBe(true)
+      expect(url).toBe(`/api/v1/bots/${adapter}`); writes++
+      expect(listReferences(instance, 'admin').some(ref => ref.request_id === request && ref.target === `bots.${adapter}.configure`)).toBe(true)
       const body = JSON.parse(options.body as string)
       expect(body.bot_token).toBeUndefined(); expect(body.api_base).toBeUndefined()
-      if (body.client_secret.mode === 'replace') expect(body.client_secret.value).toBe('qq-private-secret')
-      state = { ...state, revision: body.revision + 1, enabled: body.enabled, configured: true, token_set: true, app_id: body.app_id, sandbox: body.sandbox, api_base: body.sandbox ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com', allowed_users: body.allowed_users, allowed_chats: body.allowed_chats, runtime_state: 'stopped' }
-      if (lost) { lastRequest = request; original = receipt(request, { bot: state }); throw new Error('lost QQ response') }
+      if (body[secretKey].mode === 'replace') expect(body[secretKey].value).toBe(secret)
+      if (adapter === 'onebot-v11') { expect(body.client_secret).toBeUndefined(); expect(body.allowed_sources).toEqual(['127.0.0.1/32']) }
+      state = { ...state, revision: body.revision + 1, enabled: body.enabled, configured: true, token_set: true, ...(adapter === 'qq' ? { app_id: body.app_id, sandbox: body.sandbox, api_base: body.sandbox ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com' } : { self_id: body.self_id, allowed_sources: body.allowed_sources }), allowed_users: body.allowed_users.sort(), allowed_chats: body.allowed_chats.sort(), runtime_state: 'stopped' }
+      if (lost) { lastRequest = request; original = receipt(request, { bot: state }); throw new Error('lost adapter response') }
       return response(receipt(request, { bot: state }), request)
     }
-    if (url === '/api/v1/bots/qq/test') return response({ operation: { ...receipt(request, { job_id: job.id }, 'bots.qq.test', 'bot_test', job.id), state: 'accepted' }, job }, request, 202)
-    if (url === '/api/v1/bots/qq/bindings') {
-      expect(JSON.parse(options.body as string)).toEqual({ revision: state.revision, user_id: 'c2c:alice', chat_id: 'c2c:alice' })
-      return response({ operation: receipt(request, { challenge_id: binding, user_id: 'c2c:alice', chat_id: 'c2c:alice', expires_at: '2026-12-14T00:00:00Z' }, 'bots.binding.create'), code }, request)
+    if (url === `/api/v1/bots/${adapter}/test`) return response({ operation: { ...receipt(request, { job_id: job.id }, `bots.${adapter}.test`, 'bot_test', job.id), state: 'accepted' }, job }, request, 202)
+    if (url === `/api/v1/bots/${adapter}/bindings`) {
+      expect(JSON.parse(options.body as string)).toEqual({ revision: state.revision, user_id: userID, chat_id: chatID })
+      return response({ operation: receipt(request, { challenge_id: binding, user_id: userID, chat_id: chatID, expires_at: '2026-12-14T00:00:00Z' }, 'bots.binding.create'), code }, request)
     }
     if (url === `/api/v1/operations/by-request/${lastRequest}`) return response(foreign ? receipt(lastRequest, { bot: telegram }, 'bots.configure', 'bot', 'telegram') : original)
     return Response.json({ ok: false, error: { code: 'not_found', message: 'missing' } }, { status: 404 })
@@ -160,24 +166,26 @@ it('uses QQ-specific credentials and scoped identities, guards unsaved switches 
   const change = async (selector: string, value: string, event = 'input') => { const input = view.root.querySelector<HTMLInputElement>(selector)!; input.value = value; input.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
   const save = () => view.root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   try {
-    await vi.waitFor(() => expect(button('QQ 官方 Bot')?.disabled).toBe(false)); button('QQ 官方 Bot').click(); await nextTick()
-    expect(view.root.querySelector('#bot-api-base')).toBeNull(); expect(view.root.querySelector('#bot-app-id')).not.toBeNull()
-    await change('#bot-app-id', '123456'); button('Telegram').click(); await nextTick()
+    await vi.waitFor(() => expect(button(label)?.disabled).toBe(false)); button(label).click(); await nextTick()
+    expect(view.root.querySelector('#bot-api-base')).toBeNull(); expect(view.root.querySelector(field)).not.toBeNull()
+    if (adapter === 'onebot-v11') { expect(view.root.querySelector<HTMLInputElement>('#bot-ws-endpoint')?.value).toMatch(/^wss?:\/\/.*\/ws$/); expect(view.root.querySelector('#bot-app-id')).toBeNull() }
+    await change(field, identity); button('Telegram').click(); await nextTick()
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('放弃未保存配置')
-    button('返回', document.querySelector('[role="alertdialog"]')!).click(); await nextTick(); expect(view.root.querySelector<HTMLInputElement>('#bot-app-id')?.value).toBe('123456')
-    await change('#bot-token-mode', 'replace', 'change'); await change('#bot-token', 'qq-private-secret'); await change('#bot-users', 'c2c:alice group:member1'); await change('#bot-chats', 'c2c:alice group:g1')
+    button('返回', document.querySelector('[role="alertdialog"]')!).click(); await nextTick(); expect(view.root.querySelector<HTMLInputElement>(field)?.value).toBe(identity)
+    await change('#bot-token-mode', 'replace', 'change'); await change('#bot-token', secret); await change('#bot-users', users); await change('#bot-chats', chats)
     const enabled = view.root.querySelector<HTMLInputElement>('#bot-enabled')!; enabled.checked = true; enabled.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); save(); save()
     await vi.waitFor(() => expect(state.revision).toBe(2)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(1)
     expect(isBotState(state)).toBe(true); expect(isBotState({ ...state, client_secret: 'secret' })).toBe(false)
-    expect(isBotState({ ...state, bindings: [{ id: binding, user_id: 'c2c:alice', chat_id: 'group:g1', created_at: '2026-12-14T00:00:00Z' }] })).toBe(false)
-    expect([...view.root.querySelector<HTMLSelectElement>('#bot-bind-chat')!.options].map(option => option.value)).toEqual(['c2c:alice'])
+    expect(isBotState({ ...state, bindings: [{ id: binding, user_id: userID, chat_id: adapter === 'qq' ? 'group:g1' : 'private:8', created_at: '2026-12-14T00:00:00Z' }] })).toBe(false)
+    expect([...view.root.querySelector<HTMLSelectElement>('#bot-bind-chat')!.options].map(option => option.value)).toEqual(adapter === 'qq' ? ['c2c:alice'] : ['group:10', 'private:7'])
+    await change('#bot-bind-chat', chatID, 'change')
     button('生成绑定码').click(); await vi.waitFor(() => expect(view.root.querySelector('.binding-code')?.textContent).toContain(code))
-    await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); lost = true; foreign = true; await change('#bot-users', 'c2c:alice group:member1'); save()
+    await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); lost = true; foreign = true; await change('#bot-users', users); save()
     await vi.waitFor(() => expect(state.revision).toBe(3)); await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对'))
-    view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector('#bot-app-id')).not.toBeNull()); await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
+    view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector(field)).not.toBeNull()); await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
     expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(2)
     foreign = false; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(2)
     expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded')
-    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/qq-private-secret|client_secret|allowed_users|c{32}/)
+    expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/private-secret|access_token|client_secret|allowed_users|c{32}/)
   } finally { view.close() }
 })
