@@ -129,6 +129,62 @@ func TestScriptReadHTTPAuthenticationQueriesReferencesAndReadOnly(t *testing.T) 
 	}
 }
 
+func TestFileChangePreviewHTTPObservesWholeTreeAndNeverMutates(t *testing.T) {
+	handler, _, db, root := filesRouterTest(t)
+	fileFixture(t, root, "jobs/nested/a.py", []byte("private-file-body"))
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES('ref','reference','task jobs/nested/a.py private-command-body','jobs/config.json','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	base := "http://example.test/api/v1/scripts/change-preview"
+	query := "?action=rename&path=jobs&destination=renamed"
+	assertAuthCode(t, authRequest(t, handler, "GET", base+query, "", nil), 401, "unauthenticated")
+	for _, mode := range []string{"cookie", "bearer"} {
+		cookie, token, csrf := apiLoginTest(t, handler, mode)
+		headers := map[string]string{"Authorization": "Bearer " + token}
+		if mode == "cookie" {
+			headers = map[string]string{"Cookie": cookie.String(), "Origin": "http://example.test", "X-CSRF-Token": csrf.CSRFToken}
+		}
+		response := authRequest(t, handler, "GET", base+query, "", headers)
+		assertAuthCode(t, response, 200, "")
+		var payload struct {
+			Data scriptChangePreview `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Snapshot.Files != 1 || payload.Data.Snapshot.Directories != 2 || len(payload.Data.References.Items) != 1 || payload.Data.References.Items[0].SuggestedConfigPath == nil || *payload.Data.References.Items[0].SuggestedConfigPath != "renamed/config.json" || len(payload.Data.Version) != 64 || len(payload.Data.DestinationVersion) != 64 {
+			t.Fatal("preview shape or mapping drift", response.Body.String(), err)
+		}
+		if response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), "private-file-body") || strings.Contains(response.Body.String(), "private-command-body") || strings.Contains(response.Body.String(), root) {
+			t.Fatal("preview caching or privacy boundary drift", response.Header())
+		}
+		response = authRequest(t, handler, "GET", base+"?action=delete&path=jobs", "", headers)
+		assertAuthCode(t, response, 200, "")
+		if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Action != "delete" || payload.Data.Destination != "" || payload.Data.DestinationVersion != "" || payload.Data.References.Items[0].SuggestedConfigPath != nil {
+			t.Fatal("delete inspection offered a rename or mutation", payload, err)
+		}
+		for _, query := range []string{"", "?", "?action=rename&path=jobs", "?action=delete&path=", "?action=delete&path=jobs&destination=", "?action=rename&path=jobs&destination=jobs/sub", "?action=rename&path=jobs&destination=jobs", "?action=delete&path=../jobs", "?action=delete&path=jobs&path=other", "?action=delete&path=jobs&extra=1", "?action=invalid&path=jobs", "?action=delete&path=%zz"} {
+			assertAuthCode(t, authRequest(t, handler, "GET", base+query, "", headers), 400, "invalid_request")
+		}
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"?action=rename&path=jobs&destination=jobs/nested/a.py", "", headers), 400, "invalid_request")
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"?action=rename&path=jobs/nested/a.py&destination=jobs/config.json", "", headers), 200, "")
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"?action=rename&path=jobs/nested/a.py&destination=jobs/absent/new.py", "", headers), 404, "not_found")
+		assertAuthCode(t, authRequest(t, handler, "GET", base+"?action=delete&path=missing", "", headers), 404, "not_found")
+		for _, method := range []string{"POST", "PUT", "DELETE"} {
+			assertAuthCode(t, authRequest(t, handler, method, base+query, "", headers), 405, "method_not_allowed")
+		}
+	}
+	for _, table := range []string{"operations", "operation_requests", "operation_confirmations", "jobs", "runs"} {
+		var count int
+		if err := db.DB.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatal("preview created business work", table, count, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts/jobs/nested/a.py")); err != nil || string(data) != "private-file-body" {
+		t.Fatal("preview changed original bytes", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "scripts/renamed")); !os.IsNotExist(err) {
+		t.Fatal("preview moved or created destination", err)
+	}
+}
+
 func TestScriptDownloadHTTPBinaryLargeVersionAndNativeRange(t *testing.T) {
 	handler, _, _, root := filesRouterTest(t)
 	_, token, _ := apiLoginTest(t, handler, "bearer")

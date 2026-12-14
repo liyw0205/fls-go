@@ -30,6 +30,9 @@ func TestScriptLinksAndSpecialFilesCannotBeRead(t *testing.T) {
 		if read, err := s.Read(context.Background(), name, ""); !errors.Is(err, ErrUnsafe) || len(read.Data) != 0 {
 			t.Fatal("symlink read exposed contents", name, read, err)
 		}
+		if snapshot, err := s.InspectChange(t.Context(), name); !errors.Is(err, ErrUnsafe) || snapshot.Version != "" {
+			t.Fatal("change scan followed symlink", name, snapshot, err)
+		}
 	}
 	for _, name := range []string{"external", "internal", "file-link"} {
 		if _, err := s.List(context.Background(), name, "", 1, 20); !errors.Is(err, ErrUnsafe) {
@@ -41,6 +44,12 @@ func TestScriptLinksAndSpecialFilesCannotBeRead(t *testing.T) {
 	}
 	if _, err := s.Read(context.Background(), "pipe", ""); !errors.Is(err, ErrUnsafe) {
 		t.Fatal("FIFO read accepted", err)
+	}
+	if _, err := s.InspectChange(t.Context(), "pipe"); !errors.Is(err, ErrUnsafe) {
+		t.Fatal("change scan accepted a special file", err)
+	}
+	if _, err := s.InspectDestination(t.Context(), "file-link"); !errors.Is(err, ErrTargetExists) {
+		t.Fatal("symlink destination was considered absent", err)
 	}
 	started := time.Now()
 	file, err := openRead(s.scripts, "pipe")
@@ -76,6 +85,9 @@ func TestScriptOutsideHardLinkIsRejected(t *testing.T) {
 	}
 	if read, err := s.Read(context.Background(), "hard-link", ""); !errors.Is(err, ErrUnsafe) || len(read.Data) != 0 {
 		t.Fatal("outside hard link was read", read, err)
+	}
+	if snapshot, err := s.InspectChange(t.Context(), "hard-link"); !errors.Is(err, ErrUnsafe) || snapshot.Version != "" {
+		t.Fatal("change scan accepted an outside hard link", snapshot, err)
 	}
 }
 

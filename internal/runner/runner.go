@@ -1,13 +1,14 @@
 package runner
 
 import (
-	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"fls-go/internal/taskcommand"
 )
 
 type Config struct {
@@ -83,14 +84,14 @@ func (b *Builder) Build(raw string) (Command, error) {
 		return Command{}, &BuildError{Code: "empty_command", Message: "Task command is empty or invalid"}
 	}
 	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
-	if !strings.Contains(normalized, "\n") && isTaskLine(normalized) {
+	if !strings.Contains(normalized, "\n") && taskcommand.IsTaskLine(normalized) {
 		return b.buildTask(normalized)
 	}
 	return b.buildMixed(normalized)
 }
 
 func (b *Builder) buildTask(line string) (Command, error) {
-	parts, err := splitWords(strings.TrimSpace(line))
+	parts, err := taskcommand.SplitWords(strings.TrimSpace(line))
 	if err != nil {
 		return Command{}, &BuildError{Code: "command_parse", Message: "Task command quoting is invalid"}
 	}
@@ -119,7 +120,7 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 	lines := strings.Split(raw, "\n")
 	diagnostics := make([]Diagnostic, 0)
 	for index, line := range lines {
-		if !isTaskLine(line) {
+		if !taskcommand.IsTaskLine(line) {
 			continue
 		}
 		command, err := b.buildTask(line)
@@ -282,73 +283,6 @@ func normalizeType(ext string) string {
 	default:
 		return suffix
 	}
-}
-
-func isTaskLine(line string) bool {
-	line = strings.TrimSpace(line)
-	return line == "task" || strings.HasPrefix(line, "task ") || strings.HasPrefix(line, "task\t")
-}
-
-func splitWords(value string) ([]string, error) {
-	words := make([]string, 0)
-	var word strings.Builder
-	var quote rune
-	started, escaped := false, false
-	for _, character := range value {
-		if escaped {
-			// Match legacy shlex: in double quotes only a quote or backslash
-			// consumes the escape. Other backslashes remain literal.
-			if quote == '"' && character != '"' && character != '\\' {
-				word.WriteRune('\\')
-			}
-			word.WriteRune(character)
-			started, escaped = true, false
-			continue
-		}
-		if quote == '\'' {
-			if character == '\'' {
-				quote = 0
-			} else {
-				word.WriteRune(character)
-			}
-			started = true
-			continue
-		}
-		if quote == '"' {
-			switch character {
-			case '"':
-				quote = 0
-			case '\\':
-				escaped = true
-			default:
-				word.WriteRune(character)
-			}
-			started = true
-			continue
-		}
-		switch {
-		case character == '\'' || character == '"':
-			quote, started = character, true
-		case character == '\\':
-			escaped, started = true, true
-		case character == ' ' || character == '\t':
-			if started {
-				words = append(words, word.String())
-				word.Reset()
-				started = false
-			}
-		default:
-			word.WriteRune(character)
-			started = true
-		}
-	}
-	if escaped || quote != 0 {
-		return nil, errors.New("unterminated escape or quote")
-	}
-	if started {
-		words = append(words, word.String())
-	}
-	return words, nil
 }
 
 func joinCommand(args []string, goos string) string {

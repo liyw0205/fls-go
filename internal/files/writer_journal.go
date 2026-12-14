@@ -64,14 +64,8 @@ func (w *Writer) reserve(ctx context.Context, request WriteRequest) (operations.
 	if !claim.Owner {
 		return claim, row, tx.Commit()
 	}
-	var occupied, count int
-	if err := tx.QueryRowContext(ctx, `SELECT
-(SELECT count(*) FROM file_updates)+(SELECT count(*) FROM script_creates),
-(SELECT count(*) FROM file_updates WHERE path=?)+(SELECT count(*) FROM script_creates WHERE path=?)`, row.Path, row.Path).Scan(&count, &occupied); err != nil {
+	if err := w.pathCapacityTx(ctx, tx, row.Path); err != nil {
 		return operations.Claim{}, row, err
-	}
-	if occupied != 0 || count >= MaxUpdates {
-		return operations.Claim{}, row, ErrBusy
 	}
 	row.OperationID = claim.Receipt.ID
 	row.Temporary, err = newTemporary()

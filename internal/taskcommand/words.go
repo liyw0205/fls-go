@@ -1,0 +1,73 @@
+package taskcommand
+
+import (
+	"errors"
+	"strings"
+)
+
+func IsTaskLine(line string) bool {
+	line = strings.TrimSpace(line)
+	return line == "task" || strings.HasPrefix(line, "task ") || strings.HasPrefix(line, "task\t")
+}
+
+// SplitWords preserves the execution parser's legacy shlex-compatible grammar.
+func SplitWords(value string) ([]string, error) {
+	words := make([]string, 0)
+	var word strings.Builder
+	var quote rune
+	started, escaped := false, false
+	for _, character := range value {
+		if escaped {
+			// In double quotes only a quote or backslash consumes the escape.
+			if quote == '"' && character != '"' && character != '\\' {
+				word.WriteRune('\\')
+			}
+			word.WriteRune(character)
+			started, escaped = true, false
+			continue
+		}
+		if quote == '\'' {
+			if character == '\'' {
+				quote = 0
+			} else {
+				word.WriteRune(character)
+			}
+			started = true
+			continue
+		}
+		if quote == '"' {
+			switch character {
+			case '"':
+				quote = 0
+			case '\\':
+				escaped = true
+			default:
+				word.WriteRune(character)
+			}
+			started = true
+			continue
+		}
+		switch {
+		case character == '\'' || character == '"':
+			quote, started = character, true
+		case character == '\\':
+			escaped, started = true, true
+		case character == ' ' || character == '\t':
+			if started {
+				words = append(words, word.String())
+				word.Reset()
+				started = false
+			}
+		default:
+			word.WriteRune(character)
+			started = true
+		}
+	}
+	if escaped || quote != 0 {
+		return nil, errors.New("unterminated escape or quote")
+	}
+	if started {
+		words = append(words, word.String())
+	}
+	return words, nil
+}

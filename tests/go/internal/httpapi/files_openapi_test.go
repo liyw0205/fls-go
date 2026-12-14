@@ -9,6 +9,7 @@ import (
 
 	"fls-go/internal/files"
 	"fls-go/internal/operations"
+	"fls-go/internal/tasks"
 )
 
 func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
@@ -28,10 +29,10 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("script browser capability description is stale")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 8 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 9 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")
 	}
-	for _, path := range []string{"/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
+	for _, path := range []string{"/scripts/change-preview", "/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
 		if path == "/scripts/file" {
@@ -49,7 +50,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		}
 	}
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	for name, value := range map[string]any{"Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "TaskConfigFile": struct {
+	for name, value := range map[string]any{"ChangePreview": scriptChangePreview{}, "ChangeSnapshot": files.ChangeSnapshot{}, "FileReferencePreview": tasks.FileReferencePreview{}, "FileReferenceImpact": tasks.FileReferenceImpact{}, "FileRunImpact": tasks.FileRunImpact{}, "Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "TaskConfigFile": struct {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`

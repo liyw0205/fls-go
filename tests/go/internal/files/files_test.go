@@ -3,6 +3,7 @@ package files
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -302,4 +303,89 @@ func TestScriptConcurrentCloseWaitsForReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	wg.Wait()
+}
+
+func TestChangeSnapshotCoversNestedContentIdentityAndReservedEvidence(t *testing.T) {
+	s, root := fileTest(t)
+	putFile(t, root, "jobs/nested/a.py", []byte("original"))
+	putFile(t, root, "jobs/empty", nil)
+	if err := os.Mkdir(filepath.Join(root, "scripts/jobs/empty-dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.InspectChange(t.Context(), "jobs")
+	if err != nil || first.Kind != "directory" || first.Files != 2 || first.Directories != 3 || first.Bytes != 8 || !validVersion(first.Version) {
+		t.Fatal("incomplete tree snapshot", first, err)
+	}
+	again, err := s.InspectChange(t.Context(), "jobs")
+	if err != nil || again != first {
+		t.Fatal("unchanged tree version drift", again, err)
+	}
+	encoded, _ := json.Marshal(first)
+	if bytes.Contains(encoded, []byte("original")) || bytes.Contains(encoded, []byte("identity")) {
+		t.Fatal("snapshot exposed raw contents or private identity")
+	}
+	file := filepath.Join(root, "scripts/jobs/nested/a.py")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, root, "jobs/nested/a.py", []byte("modified"))
+	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.InspectChange(t.Context(), "jobs")
+	if err != nil || changed.Version == first.Version || changed.Bytes != first.Bytes {
+		t.Fatal("same-size/time descendant content was ignored", changed, err)
+	}
+	beforeIdentity, err := s.InspectChange(t.Context(), "jobs/nested/a.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, root, "jobs/nested/a.py", []byte("modified"))
+	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	afterIdentity, err := s.InspectChange(t.Context(), "jobs/nested/a.py")
+	if err != nil || afterIdentity.Version == beforeIdentity.Version {
+		t.Fatal("replacement identity was ignored", afterIdentity, err)
+	}
+	stage := filepath.Join(root, "scripts/jobs", updateDirectory)
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	emptyStage, err := s.InspectChange(t.Context(), "jobs")
+	if err != nil || emptyStage.Files != 2 || emptyStage.Directories != 3 {
+		t.Fatal("empty private namespace broke a normal tree", emptyStage, err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "foreign-evidence"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := s.InspectChange(t.Context(), "jobs"); !errors.Is(err, ErrBusy) || result.Version != "" {
+		t.Fatal("nonempty evidence namespace returned a usable snapshot", result, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(stage, "foreign-evidence")); err != nil || string(data) != "private" {
+		t.Fatal("read-only scan touched foreign evidence", err)
+	}
+	for _, name := range []string{"", "../jobs", "jobs/../other", "jobs/.fls-write"} {
+		if _, err := s.InspectChange(t.Context(), name); !errors.Is(err, ErrInvalid) {
+			t.Fatal("invalid change root accepted", name, err)
+		}
+	}
+	if _, err := s.InspectDestination(t.Context(), "jobs/empty"); !errors.Is(err, ErrTargetExists) {
+		t.Fatal("existing destination accepted", err)
+	}
+	if version, err := s.InspectDestination(t.Context(), "jobs/new.py"); err != nil || !validVersion(version) {
+		t.Fatal("safe absent destination rejected", version, err)
+	}
+	if _, err := s.InspectDestination(t.Context(), "missing/new.py"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("missing parent was created or accepted", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.InspectChange(ctx, "jobs"); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled scan proceeded", err)
+	}
 }

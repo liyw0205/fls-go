@@ -483,6 +483,60 @@ func TestFileWriterPersistentCapacityAndUnknownPathsAreBounded(t *testing.T) {
 	}
 }
 
+func TestHierarchicalWriterClaimsShareCapacityAndRollback(t *testing.T) {
+	for _, journal := range []string{"update", "create"} {
+		t.Run(journal, func(t *testing.T) {
+			w, service, db, _ := fileWriter(t)
+			if journal == "update" {
+				claim, _, err := w.reserve(t.Context(), WriteRequest{Principal: "admin", RequestID: strings.Repeat("1", 32), Key: strings.Repeat("1", 32), Path: "jobs/entry", Content: "new", ExpectedVersion: strings.Repeat("a", 64)})
+				if err != nil || !claim.Owner {
+					t.Fatal(claim, err)
+				}
+			} else {
+				claim, _, err := w.reserveCreate(t.Context(), CreateFileRequest{Principal: "admin", RequestID: strings.Repeat("1", 32), Key: strings.Repeat("1", 32), Path: "jobs/entry", Content: "new"})
+				if err != nil || !claim.Owner {
+					t.Fatal(claim, err)
+				}
+			}
+			for i, name := range []string{"jobs", "jobs/entry/sub", "jobs/entry"} {
+				key := fmt.Sprintf("%032x", i+2)
+				if _, _, err := w.reserveCreate(t.Context(), CreateFileRequest{Principal: "other", RequestID: key, Key: key, Path: name}); !errors.Is(err, ErrBusy) {
+					t.Fatal("create bypassed occupied component", name, err)
+				}
+				if _, _, err := w.reserve(t.Context(), WriteRequest{Principal: "other", RequestID: key, Key: key, Path: name, Content: "new", ExpectedVersion: strings.Repeat("a", 64)}); !errors.Is(err, ErrBusy) {
+					t.Fatal("update bypassed occupied component", name, err)
+				}
+			}
+			var count int
+			if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 1 {
+				t.Fatal("rejected claims persisted receipts", count, err)
+			}
+			for i, name := range []string{"jobs/entry-other", "jobs-other/entry"} {
+				key := fmt.Sprintf("%032x", i+8)
+				if _, _, err := w.reserveCreate(t.Context(), CreateFileRequest{Principal: "admin", RequestID: key, Key: key, Path: name}); err != nil {
+					t.Fatal("literal prefix was treated as ancestor", name, err)
+				}
+			}
+			end, err := service.beginUpdate(t.Context(), "jobs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.beginUpdate(t.Context(), "jobs/nested/file"); !errors.Is(err, ErrBusy) {
+				t.Fatal("in-memory child bypassed parent", err)
+			}
+			end()
+			end, err = service.beginUpdate(t.Context(), "jobs/nested/file")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer end()
+			if _, err := service.beginUpdate(t.Context(), "jobs"); !errors.Is(err, ErrBusy) {
+				t.Fatal("in-memory parent bypassed child", err)
+			}
+		})
+	}
+}
+
 func TestFileWriterRecoveryRejectsCorruptIntentAndRetainsUnknownEvidence(t *testing.T) {
 	for _, tamper := range []string{"intent", "record", "file"} {
 		t.Run(tamper, func(t *testing.T) {

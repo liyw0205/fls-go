@@ -206,14 +206,8 @@ func (w *Writer) reserveCreate(ctx context.Context, request CreateFileRequest) (
 	if !claim.Owner {
 		return claim, row, tx.Commit()
 	}
-	var count, occupied int
-	if err := tx.QueryRowContext(ctx, `SELECT
-(SELECT count(*) FROM file_updates)+(SELECT count(*) FROM script_creates),
-(SELECT count(*) FROM file_updates WHERE path=?)+(SELECT count(*) FROM script_creates WHERE path=?)`, row.Path, row.Path).Scan(&count, &occupied); err != nil {
+	if err := w.pathCapacityTx(ctx, tx, row.Path); err != nil {
 		return operations.Claim{}, row, err
-	}
-	if occupied != 0 || count >= MaxUpdates {
-		return operations.Claim{}, row, ErrBusy
 	}
 	row.OperationID = claim.Receipt.ID
 	if _, err := tx.ExecContext(ctx, `INSERT INTO script_creates(operation_id,principal,path,content_sha256,size,phase)

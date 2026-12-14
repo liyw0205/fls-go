@@ -60,7 +60,11 @@ func (s *Service) beginUpdate(ctx context.Context, name string) (func(), error) 
 		return nil, err
 	}
 	s.updateMu.Lock()
-	if s.updates[name] || len(s.updates) >= MaxUpdates {
+	occupied := false
+	for existing := range s.updates {
+		occupied = occupied || PathsOverlap(existing, name)
+	}
+	if occupied || len(s.updates) >= MaxUpdates {
 		s.updateMu.Unlock()
 		s.mu.RUnlock()
 		return nil, ErrBusy

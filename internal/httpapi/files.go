@@ -117,6 +117,7 @@ func registerFiles(router chi.Router, service *files.Service, taskService *tasks
 	if service == nil || taskService == nil {
 		return
 	}
+	registerFileChangePreview(router, service, taskService)
 	router.Get("/api/v1/scripts/tree", func(w http.ResponseWriter, r *http.Request) {
 		if !fileReadSession(w, r) {
 			return

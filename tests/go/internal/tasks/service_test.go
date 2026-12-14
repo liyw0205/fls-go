@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/scheduler"
@@ -425,5 +428,86 @@ func TestBulkDeduplicatesPartiallyFailsCancelsAndReplays(t *testing.T) {
 		if _, err = BulkIntent(bad); err == nil {
 			t.Fatal("invalid bulk accepted", bad)
 		}
+	}
+}
+
+func TestFileReferencePreviewCoversTaskGrammarOpaqueCommandsAndRunSnapshots(t *testing.T) {
+	s, db := fixture(t)
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := files.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	fixtures := []struct{ id, command, config string }{
+		{"config", "printf private-command-marker", "jobs/nested/config.json"},
+		{"literal", "task './jobs/nested/space name.py' 'private-command-marker'", ""},
+		{"absolute", "task '" + filepath.ToSlash(filepath.Join(root, "scripts/jobs/absolute.py")) + "'", ""},
+		{"shell", "python jobs/a.py; printf private-command-marker", ""},
+		{"opaque", "python \"$SCRIPT\"", ""},
+		{"malformed", "task 'jobs/b.py", ""},
+		{"unrelated", "task jobs-other/a.py", "jobs-other/config.json"},
+		{"normalized", "task jobs/../jobs/normal.py", ""},
+	}
+	for _, item := range fixtures {
+		var config any
+		if item.config != "" {
+			config = item.config
+		}
+		if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES(?,?,?,?, '2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`, item.id, item.id, item.command, config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.DB.Exec(`INSERT INTO runs(id,task_id,task_name,command,source,status,created_at) VALUES('old-run','unrelated','old snapshot','task jobs/old.py','manual','queued','2026-12-14T00:00:00Z'),('debug-run',NULL,'debug snapshot','task jobs/debug.py','debug','starting','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewFileReferences(t.Context(), service, "jobs", "renamed")
+	if err != nil || len(preview.Items) != 6 || preview.OpaqueTasks != 4 || len(preview.ActiveRuns) != 2 || preview.Scope != "config_path_and_literal_task_lines" || len(preview.Version) != 64 {
+		t.Fatal("incomplete reference preview", preview, err)
+	}
+	items := map[string]FileReferenceImpact{}
+	for _, item := range preview.Items {
+		items[item.TaskID] = item
+	}
+	if item := items["config"]; item.SuggestedConfigPath == nil || *item.SuggestedConfigPath != "renamed/nested/config.json" || !item.Manual || len(item.Fields) != 1 || item.Fields[0] != "config_path" {
+		t.Fatal("config mapping lost subtree or opaque warning", item)
+	}
+	for _, id := range []string{"literal", "absolute", "normalized"} {
+		if item := items[id]; item.TaskID == "" || item.Manual || len(item.Fields) != 1 || item.Fields[0] != "command" {
+			t.Fatal("execution grammar reference drift", id, item)
+		}
+	}
+	if items["unrelated"].TaskID != "" || !items["malformed"].Manual || !items["shell"].Manual {
+		t.Fatal("prefix false positive or uncertain command declared safe", items)
+	}
+	encoded, _ := json.Marshal(preview)
+	if bytes.Contains(encoded, []byte("private-command-marker")) || bytes.Contains(encoded, []byte("$SCRIPT")) || bytes.Contains(encoded, []byte(filepath.ToSlash(root))) {
+		t.Fatal("reference preview exposed raw command or absolute root")
+	}
+	again, err := s.PreviewFileReferences(t.Context(), service, "jobs", "renamed")
+	if err != nil || again.Version != preview.Version {
+		t.Fatal("read-only preview drift", again, err)
+	}
+	if _, err := db.DB.Exec("UPDATE tasks SET command='task jobs-other/new.py' WHERE id='unrelated'"); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.PreviewFileReferences(t.Context(), service, "jobs", "renamed")
+	if err != nil || changed.Version == preview.Version || len(changed.ActiveRuns) != 2 {
+		t.Fatal("task edit erased original active Run or version evidence", changed, err)
+	}
+	for i := 0; i < MaxFileReferences; i++ {
+		if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES(?, 'reference','task unrelated.py','jobs/config.json','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`, fmt.Sprintf("extra-%03d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result, err := s.PreviewFileReferences(t.Context(), service, "jobs", "renamed"); !errors.Is(err, operations.ErrCapacity) || result.Version != "" {
+		t.Fatal("reference overflow returned partial usable preview", result, err)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 0 {
+		t.Fatal("reference observation created operations", count, err)
 	}
 }

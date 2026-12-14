@@ -75,6 +75,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 | --- | --- |
 | GET `/api/v1/scripts/tree` | `path` 默认空即根目录，`q` 为文件名的大小写不敏感字面子串；默认第1页、每页20项，最多100项；返回面包屑、目录版本与真实总数 |
 | GET `/api/v1/scripts/file` | 必填相对 `path`；返回文件元数据、内容版本、editable/content、references/reference_scope |
+| GET `/api/v1/scripts/change-preview` | 必填 `action=rename/delete` 与 `path`；rename 必填 `destination`，delete 禁止该字段；仅观察目标全树、任务引用和未释放 Run，不执行变更或提供确认令牌 |
 | POST `/api/v1/scripts/file` | 必填 `path/content`，可选 `confirmation_token`；在已有父目录创建文本，绝不覆盖已存在目标，返回原创建回执 |
 | GET `/api/v1/scripts/file/download` | 必填 `path` 和读取所得 `expected_version`；先校验快照，再返回 attachment/octet-stream，支持原生 Range 与条件请求 |
 | GET `/api/v1/tasks/{id}/config-file` | 不接受查询参数，使用任务存储的 config_path；附带 task_id/task_revision；未设置配置路径返回404 config_file_not_set |
@@ -84,6 +85,10 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 文件检查和下载最大512 MiB，文本内容最大2 MiB；合法 UTF-8 且无禁用控制字符才返回 `editable:true` 和字符串 `content`，空文件内容为空字符串。二进制或大文件返回 `editable:false/content:null`，可按版本下载。版本绑定实际内容摘要与元数据；读取观察到文件或路径身份变化返回409 `stale_file`，过期版本不返回替代字节。下载先复制到运行根私有 `.file-read/` 独占快照，再验证版本，传输不重新打开同名脚本。关闭、取消或失败删除本请求快照；启动在持实例锁、监听前只清理合法命名的私有中断快照。GET 不写原脚本或数据库。
 
 4个共享读取占位覆盖目录、文件检查及正在传输的下载，容量不足返回429 `read_capacity`，`Retry-After: 5`；超限返回413 `read_too_large`，不安全路径返回403 `unsafe_path`，不存在返回404，读取不可用返回503。响应使用 `Cache-Control: no-store`，不泄露绝对路径或原始文件错误；下载的304/412/416遵循原生 HTTP 条件/范围语义，不是 JSON 成功响应。数据库引用查询失败不返回部分成功。
+
+`GET /api/v1/scripts/change-preview` 是 D03.2 开发中的只读变更检查，尚无相应执行或界面入口。目标不能是根目录；rename 源/目标不能相等或互相包含，目标必须不存在、父目录须已存在。检查整个文件/目录树，最多10000项（含目标及空内部暂存目录），常规文件总字节最多512 MiB；摘要包含内容、元数据及身份，不返回正文或私有身份。非空 `.fls-write` 保留原证据并返回429 `read_capacity`，链接及特殊项拒绝；不把暂存或第一页文件当成完整目录。公开目录数量不含内部暂存目录。
+
+引用检查在单个独立读事务扫描最多10000任务、最多200受影响引用及200未释放 Run；超限返回503 `maintenance_required`，不截断成可用预览。`scope=config_path_and_literal_task_lines` 只确认配置路径的精确/子路径关系和既有执行解析器识别的字面 `task` 路径；可映射当前运行根内的字面绝对路径，不跟随别名、不展开 Shell 变量。其他 Shell 行和非法 `task` 行计入 `opaque_tasks`，文本匹配仅作 `manual` 提示，不证明其余命令没有引用。`active_runs` 保留相关或不透明的原 Run 快照，包括任务命令后来变化和无任务的 debug；不停止或重跑执行。`version` 绑定本次文件、目标父目录和任务/Run 观察，不是未来写入授权或跨系统原子快照。原 `GET /scripts/file` 的精确 `config_path` 计数协议不变。创建/更新的持久与内存占用已按父子路径互斥，但目录变更账本、引用显式更新及恢复尚待实现。
 
 `POST /api/v1/scripts/file` 创建文本，必填 `path/content`，可选 `confirmation_token`；父目录必须已存在，新文件使用私有权限0600。在目录页面展开“新建文本文件”，输入文件名和文本，先预览完整路径、UTF-8 字节数与摘要，再确认创建；成功后进入新文件详情。空文本有效。预览使用 `kind:scripts.create/options:{path,content_sha256,size}`，不传目标、修订、版本或正文，不检查当前文件；提供的确认令牌绑定精确路径、摘要及字节数，不能换文本后使用。
 
