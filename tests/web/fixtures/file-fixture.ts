@@ -1,4 +1,4 @@
-import type { FileChange, FilePreview, ScriptFile, ScriptTree } from '../../../web/src/scripts'
+import type { FileChange, FileCreate, FileCreatePreview, FilePreview, ScriptFile, ScriptTree } from '../../../web/src/scripts'
 import { fileContentSHA256, scriptBreadcrumbs } from '../../../web/src/scripts'
 import { operationFixture } from './operation-fixture'
 
@@ -17,6 +17,16 @@ export async function previewFixture(change: FileChange): Promise<FilePreview> {
     effects: { path: change.file.path, expected_version: change.file.version, content_sha256: await fileContentSHA256(change.content), evidence_checked: false,
       ...(change.file.task_id ? { task_id: change.file.task_id, task_revision: change.file.task_revision } : {}) },
     intent_hash: '2'.repeat(64), confirmation_token: `${'3'.repeat(32)}.${'4'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() }
+}
+export async function createPreviewFixture(change: FileCreate): Promise<FileCreatePreview> {
+  return { kind: 'scripts.create', items: [], effects: { path: change.path, content_sha256: await fileContentSHA256(change.content),
+    size: new TextEncoder().encode(change.content).byteLength, evidence_checked: false }, intent_hash: '2'.repeat(64),
+    confirmation_token: `${'3'.repeat(32)}.${'4'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() }
+}
+export function createOperation(state: 'succeeded' | 'failed' | 'unknown' = 'succeeded', patch: Parameters<typeof operationFixture>[0] = {}) {
+  return operationFixture({ kind: 'scripts.create', resource_type: 'file', resource_id: null, state,
+    result: state === 'unknown' ? {} : { path: 'example/new.py', kind: 'file', outcome: state === 'succeeded' ? 'applied' : 'not_applied',
+      ...(state === 'succeeded' ? { version: '5'.repeat(64) } : {}) }, ...patch })
 }
 export function fileOperation(state: 'succeeded' | 'failed' | 'unknown' = 'succeeded', patch: Parameters<typeof operationFixture>[0] = {}) {
   const file = fileFixture()

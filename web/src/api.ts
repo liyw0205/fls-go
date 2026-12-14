@@ -129,7 +129,7 @@ export class ApiClient {
     const method = options.method ?? 'GET'
     if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
       || method === 'PUT' && (path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
-      || method === 'POST' && /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path))) throw new ApiError('invalid_request')
+      || method === 'POST' && (path === 'scripts/file' || /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path)))) throw new ApiError('invalid_request')
     return this.transport(path, validate, options, true)
   }
 
@@ -147,7 +147,7 @@ export class ApiClient {
     let body: string | undefined
     if (options.body !== undefined) {
       try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }
-      if (body === undefined || new TextEncoder().encode(body).byteLength > (file && method === 'PUT' ? maxFileJSONBytes : maxRequestBytes)) throw new ApiError('invalid_request')
+      if (body === undefined || new TextEncoder().encode(body).byteLength > (file && (method === 'PUT' || method === 'POST' && path === 'scripts/file') ? maxFileJSONBytes : maxRequestBytes)) throw new ApiError('invalid_request')
       headers.set('Content-Type', 'application/json')
     }
     if (write && (options.csrf ?? this.csrf)) headers.set('X-CSRF-Token', options.csrf ?? this.csrf!)
@@ -178,7 +178,8 @@ export class ApiClient {
         throw new ApiError(kind, status, options.reference, retryAfter(response), code)
       }
       const pending = file && write && status === 202
-      if (pending ? payload.ok !== false || !isObject(payload.error) || payload.error.code !== 'file_update_unknown' || typeof payload.error.message !== 'string'
+      const pendingCode = path === 'scripts/file' && method === 'POST' ? 'file_create_unknown' : 'file_update_unknown'
+      if (pending ? payload.ok !== false || !isObject(payload.error) || payload.error.code !== pendingCode || typeof payload.error.message !== 'string'
         : payload.ok !== true) throw new Error('invalid success envelope')
       if (!Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success data')
       if (file && write && (status !== 200 && !pending || payload.request_id !== options.reference?.request_id

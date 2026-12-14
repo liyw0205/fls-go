@@ -28,6 +28,8 @@ func fileWriteError(w http.ResponseWriter, err error) {
 	case errors.Is(err, files.ErrBusy):
 		w.Header().Set("Retry-After", "5")
 		apiError(w, 429, "write_capacity", "File update capacity or path is occupied")
+	case errors.Is(err, files.ErrTargetExists):
+		apiError(w, 409, "target_exists", "Script target already exists")
 	case errors.Is(err, files.ErrClosed):
 		w.Header().Set("Retry-After", "5")
 		apiError(w, 503, "service_stopping", "File writer is not accepting work")
@@ -37,6 +39,10 @@ func fileWriteError(w http.ResponseWriter, err error) {
 }
 
 func fileWriteResponse(w http.ResponseWriter, requestID string, receipt operations.Receipt, err error) {
+	fileOperationResponse(w, requestID, receipt, err, "file_update_unknown", "Query the original request before any further update")
+}
+
+func fileOperationResponse(w http.ResponseWriter, requestID string, receipt operations.Receipt, err error, code, message string) {
 	if receipt.ID == "" {
 		fileWriteError(w, err)
 		return
@@ -46,13 +52,42 @@ func fileWriteResponse(w http.ResponseWriter, requestID string, receipt operatio
 		writeJSON(w, 200, map[string]any{"ok": true, "request_id": requestID, "data": receipt, "cleanup_pending": err != nil})
 		return
 	}
-	writeJSON(w, 202, map[string]any{"ok": false, "request_id": requestID, "data": receipt, "error": map[string]string{"code": "file_update_unknown", "message": "Query the original request before any further update"}})
+	writeJSON(w, 202, map[string]any{"ok": false, "request_id": requestID, "data": receipt, "error": map[string]string{"code": code, "message": message}})
 }
 
 func registerFileWrites(router chi.Router, writer *files.Writer, taskService *tasks.Service) {
 	if writer == nil {
 		return
 	}
+	router.Post("/api/v1/scripts/file", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		var input map[string]*string
+		if !decodeBusinessLimit(w, r, &input, maxFileWriteJSON) {
+			return
+		}
+		for name, value := range input {
+			if value == nil || name != "path" && name != "content" && name != "confirmation_token" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		if input["path"] == nil || input["content"] == nil {
+			apiError(w, 400, "invalid_request", "Path and content are required")
+			return
+		}
+		confirmation := ""
+		if input["confirmation_token"] != nil {
+			confirmation = *input["confirmation_token"]
+		}
+		receipt, err := writer.CreateFile(r.Context(), files.CreateFileRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Confirmation: confirmation, Path: *input["path"], Content: *input["content"]})
+		fileOperationResponse(w, request.RequestID, receipt, err, "file_create_unknown", "Query the original request before retrying file creation")
+	})
 	router.Put("/api/v1/scripts/file", func(w http.ResponseWriter, r *http.Request) {
 		request, ok := businessRequest(w, r)
 		if !ok {

@@ -12,7 +12,10 @@ func (w *Writer) RegisterPreview() error {
 	if err := w.registerScriptPreview(); err != nil {
 		return err
 	}
-	return w.ops.RegisterPreview("tasks.config.update", w.configPreview)
+	if err := w.ops.RegisterPreview("tasks.config.update", w.configPreview); err != nil {
+		return err
+	}
+	return w.registerCreatePreview()
 }
 
 func (w *Writer) registerScriptPreview() error {

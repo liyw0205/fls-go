@@ -90,6 +90,84 @@ func fileWritePayload(t *testing.T, r *httptest.ResponseRecorder) (operations.Re
 	return payload.Data, payload.CleanupPending
 }
 
+func TestScriptCreateHTTPStrictPreviewOriginalReceiptAndVerify(t *testing.T) {
+	h, _, db, root := fileWriteRouter(t)
+	url := "http://example.test/api/v1/scripts/file"
+	body := `{"path":"created.py","content":"private creation"}`
+	assertAuthCode(t, authRequest(t, h, "POST", url, body, nil), 401, "unauthenticated")
+	cookie, _, csrf := apiLoginTest(t, h, "cookie")
+	headers := map[string]string{"Cookie": cookie.String(), "X-Request-ID": strings.Repeat("1", 32), "Idempotency-Key": strings.Repeat("1", 32)}
+	assertAuthCode(t, authRequest(t, h, "POST", url, body, headers), 403, "csrf_failed")
+	headers["Origin"], headers["X-CSRF-Token"] = "http://example.test", csrf.CSRFToken
+	for _, input := range []string{`{}`, `{"path":"created.py"}`, `{"path":"created.py","content":null}`, `{"path":"created.py","content":"a","path":"other"}`, `{"path":"created.py","content":"a","expected_version":"x"}`, `{"path":"../outside","content":"a"}`} {
+		assertAuthCode(t, authRequest(t, h, "POST", url, input, headers), 400, "invalid_request")
+	}
+	assertAuthCode(t, authRequest(t, h, "POST", url+"?", body, headers), 400, "invalid_request")
+	hash := sha256.Sum256([]byte("private creation"))
+	options := fmt.Sprintf(`{"path":"created.py","content_sha256":"%s","size":16}`, hex.EncodeToString(hash[:]))
+	for _, invalid := range []string{strings.Replace(options, `,"size":16`, "", 1), strings.Replace(options, `"size":16`, `"size":null`, 1), strings.Replace(options, `"size":16`, `"size":16,"extra":true`, 1)} {
+		assertAuthCode(t, authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", `{"kind":"scripts.create","options":`+invalid+`}`, headers), 400, "invalid_request")
+	}
+	r := authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", `{"kind":"scripts.create","options":`+options+`}`, headers)
+	assertAuthCode(t, r, 200, "")
+	var preview struct {
+		Data operations.Preview `json:"data"`
+	}
+	if json.Unmarshal(r.Body.Bytes(), &preview) != nil || preview.Data.ConfirmationToken == "" || strings.Contains(r.Body.String(), "private creation") {
+		t.Fatal("creation preview leaked text or omitted confirmation", r.Body.String())
+	}
+	input := map[string]string{"path": "created.py", "content": "changed", "confirmation_token": preview.Data.ConfirmationToken}
+	encoded, _ := json.Marshal(input)
+	assertAuthCode(t, authRequest(t, h, "POST", url, string(encoded), headers), 409, "confirmation_required")
+	input["content"] = "private creation"
+	encoded, _ = json.Marshal(input)
+	r = authRequest(t, h, "POST", url, string(encoded), headers)
+	assertAuthCode(t, r, 200, "")
+	receipt, cleanup := fileWritePayload(t, r)
+	if receipt.Kind != "scripts.create" || receipt.State != "succeeded" || receipt.IntentHash != preview.Data.IntentHash || cleanup || strings.Contains(r.Body.String(), input["content"]) {
+		t.Fatal("creation receipt drift", r.Body.String())
+	}
+	if err := os.Remove(filepath.Join(root, "scripts", "created.py")); err != nil {
+		t.Fatal(err)
+	}
+	r = authRequest(t, h, "POST", url, string(encoded), headers)
+	replay, _ := fileWritePayload(t, r)
+	if replay.ID != receipt.ID || replay.Version != receipt.Version {
+		t.Fatal("creation replay changed the original", replay)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", "created.py")); !os.IsNotExist(err) {
+		t.Fatal("creation replay recreated the missing file", err)
+	}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("2", 32), strings.Repeat("2", 32)
+	r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/"+receipt.ID+"/reconcile", fmt.Sprintf(`{"expected_version":"%s","action":"verify"}`, receipt.Version), headers)
+	assertAuthCode(t, r, 200, "")
+	audit, _ := fileWritePayload(t, r)
+	var verified files.ReconcileResult
+	if audit.Kind != "operations.reconcile" || json.Unmarshal(audit.Result, &verified) != nil || verified.Operation.ID != receipt.ID || verified.Operation.Version != receipt.Version || verified.CleanupPending {
+		t.Fatal("terminal creation audit rewrote the original", audit)
+	}
+	if _, err := db.DB.Exec(`CREATE TRIGGER reject_create_success BEFORE UPDATE ON operations WHEN NEW.kind='scripts.create' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("3", 32), strings.Repeat("3", 32)
+	r = authRequest(t, h, "POST", url, `{"path":"unknown.py","content":""}`, headers)
+	assertAuthCode(t, r, 202, "file_create_unknown")
+	unknown, _ := fileWritePayload(t, r)
+	if unknown.State != "unknown" || unknown.Kind != "scripts.create" {
+		t.Fatal(unknown)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_create_success"); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("4", 32), strings.Repeat("4", 32)
+	r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/"+unknown.ID+"/reconcile", fmt.Sprintf(`{"expected_version":"%s","action":"verify"}`, unknown.Version), headers)
+	assertAuthCode(t, r, 200, "")
+	audit, _ = fileWritePayload(t, r)
+	if json.Unmarshal(audit.Result, &verified) != nil || verified.Operation.State != "succeeded" || verified.CleanupPending {
+		t.Fatal("creation HTTP verification was not routed to the file writer", audit)
+	}
+}
+
 func TestFileWriteHTTPAuthenticationStrictJSONAndLimits(t *testing.T) {
 	h, s, db, root := fileWriteRouter(t)
 	body := fileWriteBody(t, s, root, "replacement")

@@ -2,14 +2,50 @@ import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, newRequestRef } from '../../../web/src/api'
 import { safeReturnPath } from '../../../web/src/router'
-import { fileContentSHA256, isFileAudit, isFilePreview, isScriptFile, isScriptTree, listScriptTree, maxFileContent, parseScriptsSearch,
-  previewFileChange, readScriptFile, scriptDownloadURL, validFileContent, validScriptPath, verifyFileOperation, writeFileChange } from '../../../web/src/scripts'
-import { fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
+import { createScriptFile, fileContentSHA256, isFileAudit, isFileCreateOperation, isFileCreatePreview, isFilePreview, isScriptFile, isScriptTree, listScriptTree, maxFileContent, parseScriptsSearch,
+  previewFileChange, previewFileCreate, readScriptFile, scriptDownloadURL, validFileContent, validScriptPath, verifyFileOperation, writeFileChange } from '../../../web/src/scripts'
+import { createOperation, createPreviewFixture, fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
 import { operationFixture, operationId } from '../fixtures/operation-fixture'
 
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); api.csrf = 'a'.repeat(64) })
 afterEach(() => vi.unstubAllGlobals())
 const ok = (data: unknown) => Response.json({ ok: true, data })
+
+it('creates UTF-8 text with exact digest/size, rejects unrelated receipts and verifies the original without resending', async () => {
+  const change = { path: 'example/new.py', content: '合成文本\n' }
+  const preview = await createPreviewFixture(change)
+  const reference = newRequestRef()
+  const unknown = createOperation('unknown', { request_id: reference.request_id })
+  const fetcher = vi.fn().mockResolvedValueOnce(ok(preview)).mockResolvedValueOnce(Response.json({ ok: false, request_id: reference.request_id, data: unknown,
+    error: { code: 'file_create_unknown', message: 'private' } }, { status: 202 }))
+  vi.stubGlobal('fetch', fetcher)
+  expect(await previewFileCreate(change)).toEqual(preview)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({ kind: 'scripts.create', options: { path: change.path, content_sha256: preview.effects.content_sha256, size: 13 } })
+  expect(fetcher.mock.calls[0]![1].body).not.toContain(change.content)
+  expect(isFileCreatePreview({ ...preview, effects: { ...preview.effects, size: 5 } }, change, preview.effects.content_sha256)).toBe(false)
+  expect(isFileCreatePreview({ ...preview, effects: { ...preview.effects, content: 'private' } }, change, preview.effects.content_sha256)).toBe(false)
+  await expect(createScriptFile({ ...change, content: 'other' }, preview, reference)).rejects.toMatchObject({ kind: 'invalid_request' })
+  await expect(createScriptFile(change, { ...preview, expires_at: '2000-01-01T00:00:00Z' }, reference)).rejects.toMatchObject({ kind: 'invalid_request' })
+  expect(fetcher).toHaveBeenCalledOnce()
+  const response = await createScriptFile(change, preview, reference)
+  expect(response).toMatchObject({ pending: true, cleanupPending: null, data: unknown })
+  expect(fetcher.mock.calls[1]![1].method).toBe('POST')
+  expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toEqual({ ...change, confirmation_token: preview.confirmation_token })
+  expect(isFileCreateOperation(createOperation())).toBe(true)
+  expect(isFileCreateOperation(createOperation('failed'))).toBe(true)
+  expect(isFileCreateOperation(createOperation('succeeded', { result: { path: change.path, kind: 'file', outcome: 'applied' } }))).toBe(false)
+  expect(isFileCreateOperation(createOperation('succeeded', { result: { path: change.path, kind: 'file', outcome: 'applied', version: '5'.repeat(64), content: 'private' } }))).toBe(false)
+  fetcher.mockResolvedValueOnce(Response.json({ ok: false, request_id: reference.request_id, data: unknown, error: { code: 'file_update_unknown', message: 'private' } }, { status: 202 }))
+  await expect(createScriptFile(change, preview, reference)).rejects.toMatchObject({ kind: 'unknown' })
+  const auditRef = newRequestRef()
+  const audit = operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: auditRef.request_id, kind: 'operations.reconcile', resource_type: 'operation', resource_id: unknown.id,
+    state: 'failed', code: 'file_create_unknown', result: { operation: unknown, cleanup_pending: true } })
+  expect(isFileAudit(audit)).toBe(true)
+  expect(isFileAudit({ ...audit, code: 'file_update_unknown' })).toBe(false)
+  fetcher.mockResolvedValueOnce(Response.json({ ok: true, request_id: auditRef.request_id, data: audit, cleanup_pending: false }))
+  expect((await verifyFileOperation(unknown, auditRef)).data).toEqual(audit)
+  expect(fetcher.mock.calls[3]![0]).toBe(`/api/v1/operations/${unknown.id}/reconcile`)
+})
 
 it.each(['../a', '/a', 'a//b', 'a/./b', 'a/../b', 'a\\b', 'a:b', 'a\u0000b', 'a\u0085b', 'CON.txt', 'nul', 'COM1', 'a/.FLS-WRITE/b', 'a.', 'a ', 'a?', '\uD800', '中'.repeat(334)])('rejects unsafe script path %s', path => {
   expect(validScriptPath(path)).toBe(false)

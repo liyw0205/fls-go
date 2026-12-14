@@ -63,6 +63,8 @@ export function scriptDownloadURL(file: ScriptFile): string {
   return `/api/v1/scripts/file/download?${new URLSearchParams({ path: file.path, expected_version: file.version })}`
 }
 export interface FileChange { file: ScriptFile; content: string }
+export interface FileCreate { path: string; content: string }
+export interface FileCreatePreview { kind: 'scripts.create'; items: []; effects: { path: string; content_sha256: string; size: number; evidence_checked: false }; intent_hash: string; confirmation_token: string; expires_at: string }
 export interface FilePreview { kind: 'scripts.update' | 'tasks.config.update'; items: []; effects: { path: string; expected_version: string; content_sha256: string; evidence_checked: false; task_id?: string; task_revision?: number }; intent_hash: string; confirmation_token: string; expires_at: string }
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}\.[0-9a-f]{32,480}$/.test(value)
 const kind = (file: ScriptFile) => file.task_id ? 'tasks.config.update' : 'scripts.update'
@@ -74,6 +76,37 @@ export async function fileContentSHA256(content: string): Promise<string> {
   if (!validFileContent(content)) throw new ApiError('invalid_request')
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+export function isFileCreatePreview(value: unknown, change: FileCreate, hash: string): value is FileCreatePreview {
+  return validScriptPath(change.path) && validFileContent(change.content) && version(hash) && isObject(value) && value.kind === 'scripts.create'
+    && Array.isArray(value.items) && value.items.length === 0 && isObject(value.effects)
+    && Object.keys(value.effects).length === 4 && value.effects.path === change.path && value.effects.content_sha256 === hash
+    && value.effects.size === bytes(change.content) && value.effects.evidence_checked === false
+    && version(value.intent_hash) && token(value.confirmation_token) && date(value.expires_at)
+}
+export async function previewFileCreate(change: FileCreate, signal?: AbortSignal): Promise<FileCreatePreview> {
+  if (!validScriptPath(change.path) || !validFileContent(change.content)) throw new ApiError('invalid_request')
+  const hash = await fileContentSHA256(change.content)
+  return api.request('operations/preview', (value, status): value is FileCreatePreview => status === 200 && isFileCreatePreview(value, change, hash), {
+    method: 'POST', signal, body: { kind: 'scripts.create', options: { path: change.path, content_sha256: hash, size: bytes(change.content) } },
+  })
+}
+export function isFileCreateOperation(value: unknown): value is Operation {
+  if (!isOperation(value) || value.kind !== 'scripts.create' || value.resource_type !== 'file' || value.resource_id !== null
+    || !['running', 'unknown', 'succeeded', 'failed'].includes(value.state)) return false
+  if (value.state === 'running' || value.state === 'unknown') return isObject(value.result) && Object.keys(value.result).length === 0
+  return isObject(value.result) && validScriptPath(value.result.path) && value.result.kind === 'file'
+    && Object.keys(value.result).every(key => ['path', 'kind', 'outcome', 'version'].includes(key))
+    && (value.state === 'succeeded' ? value.result.outcome === 'applied' && version(value.result.version)
+      : value.result.outcome === 'not_applied' && value.result.version === undefined)
+}
+export async function createScriptFile(change: FileCreate, confirmation: FileCreatePreview, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isFileCreatePreview(confirmation, change, await fileContentSHA256(change.content)) || Date.parse(confirmation.expires_at) <= Date.now()) throw new ApiError('invalid_request')
+  return api.fileRequest('scripts/file', (value, status): value is Operation => isFileCreateOperation(value) && value.request_id === reference.request_id
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && ['succeeded', 'failed'].includes(value.state)
+      && isObject(value.result) && value.result.path === change.path), {
+    method: 'POST', reference, signal, body: { path: change.path, content: change.content, confirmation_token: confirmation.confirmation_token },
+  })
 }
 export function isFilePreview(value: unknown, change: FileChange, hash: string): value is FilePreview {
   if (!validChange(change) || !version(hash) || !isObject(value) || value.kind !== kind(change.file) || !Array.isArray(value.items) || value.items.length
@@ -92,6 +125,7 @@ export async function previewFileChange(change: FileChange, signal?: AbortSignal
   })
 }
 export function isFileOperation(value: unknown): value is Operation {
+  if (isFileCreateOperation(value)) return true
   if (!(isOperation(value) && (value.kind === 'scripts.update' && value.resource_type === 'file' && value.resource_id === null
     || value.kind === 'tasks.config.update' && value.resource_type === 'task' && isTaskID(value.resource_id))
     && ['running', 'unknown', 'succeeded', 'failed'].includes(value.state))) return false
@@ -116,7 +150,8 @@ export async function writeFileChange(change: FileChange, confirmation: FilePrev
 export function isFileAudit(value: unknown): value is Operation & { result: { operation: Operation; cleanup_pending: boolean } } {
   return isOperation(value) && value.kind === 'operations.reconcile' && value.resource_type === 'operation'
     && isObject(value.result) && isFileOperation(value.result.operation) && value.resource_id === value.result.operation.id && typeof value.result.cleanup_pending === 'boolean'
-    && (value.state === 'succeeded' ? ['succeeded', 'failed'].includes(value.result.operation.state) : value.state === 'failed' && value.code === 'file_update_unknown' && ['running', 'unknown'].includes(value.result.operation.state))
+    && (value.state === 'succeeded' ? ['succeeded', 'failed'].includes(value.result.operation.state) : value.state === 'failed'
+      && value.code === (value.result.operation.kind === 'scripts.create' ? 'file_create_unknown' : 'file_update_unknown') && ['running', 'unknown'].includes(value.result.operation.state))
 }
 export async function readFileRequest(ref: RequestRef & { operation_id?: string }, signal?: AbortSignal): Promise<Operation> {
   if (!/^[0-9a-f]{32}$/.test(ref.request_id) || ref.operation_id !== undefined && !/^op_[0-9a-f]{32}$/.test(ref.operation_id)) throw new ApiError('invalid_request')

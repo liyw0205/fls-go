@@ -54,6 +54,10 @@ function searchFiles() {
   else void router.replace(next)
 }
 function refreshPage() { void refresh(); void editor.value?.refresh() }
+function fileSaved(path?: string) {
+  if (path) void router.replace(target(path.split('/').slice(0, -1).join('/'), 1, '', path))
+  else void refresh()
+}
 watch(() => route.fullPath, refresh, { immediate: true })
 watch([() => session.instanceId, () => session.session], refresh, { flush: 'sync' })
 onBeforeUnmount(() => { generation++; controller?.abort() })
@@ -77,7 +81,7 @@ defineExpose({ refresh: refreshPage })
       </li></ul>
       <nav class="script-pagination" aria-label="脚本分页"><button type="button" class="icon-button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.path, selection.page - 1, selection.q, selection.file))"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="body-6">{{ selection.page }} / {{ pages }}</span><button type="button" class="icon-button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.path, selection.page + 1, selection.q, selection.file))"><ChevronRight :size="18" aria-hidden="true" /></button></nav>
     </template>
-    <FileEditor ref="editor" :path="selection.file || undefined" @saved="refresh" />
+    <FileEditor ref="editor" :path="selection.file || undefined" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
   </section>
 </template>
 

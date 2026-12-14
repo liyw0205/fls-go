@@ -44,6 +44,198 @@ func fileWriteRequest(t *testing.T, s *Service, root, key string) WriteRequest {
 	return WriteRequest{Principal: "admin", RequestID: key, Key: key, Path: "content", Content: "replacement", ExpectedVersion: original.Version}
 }
 
+func scriptCreateRequest(t *testing.T, w *Writer, path, content, key string) CreateFileRequest {
+	t.Helper()
+	hash := createHash(content)
+	options, _ := json.Marshal(map[string]any{"path": path, "content_sha256": hash, "size": len(content)})
+	preview, err := w.ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "scripts.create", Options: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return CreateFileRequest{Principal: "admin", RequestID: key, Key: key, Confirmation: preview.ConfirmationToken, Path: path, Content: content}
+}
+
+func TestScriptCreateCommitsOriginalFileWithoutReplacingTargets(t *testing.T) {
+	w, _, _, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	request := scriptCreateRequest(t, w, "created/first.py", "print('first')\n", strings.Repeat("1", 32))
+	if err := os.Mkdir(filepath.Join(root, "scripts", "created"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := w.CreateFile(t.Context(), request)
+	if err != nil || receipt.State != "succeeded" || receipt.Kind != "scripts.create" {
+		t.Fatal(receipt, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts", request.Path)); err != nil || string(data) != request.Content {
+		t.Fatal("created file content mismatch", err)
+	}
+	var result CreateFileResult
+	if json.Unmarshal(receipt.Result, &result) != nil || result.Path != request.Path || result.Outcome != UpdateApplied || !validVersion(result.Version) {
+		t.Fatal("create receipt does not bind the published file", result)
+	}
+	if err := os.Remove(filepath.Join(root, "scripts", request.Path)); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := w.CreateFile(t.Context(), request)
+	if err != nil || replayed.ID != receipt.ID || replayed.Version != receipt.Version {
+		t.Fatal("replay recreated or rewrote the original result", replayed, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", request.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("replay recreated a removed target", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", request.Path), []byte("external"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request = scriptCreateRequest(t, w, "created/first.py", "replacement", strings.Repeat("2", 32))
+	conflict, err := w.CreateFile(t.Context(), request)
+	if err != nil || conflict.State != "failed" || conflict.Code != "target_exists" {
+		t.Fatal("existing target was not rejected with an original failure", conflict, err)
+	}
+	var active int
+	if err := w.database.DB.QueryRow("SELECT count(*) FROM script_creates").Scan(&active); err != nil || active != 0 {
+		t.Fatal("terminal create retained a path reservation", active, err)
+	}
+}
+
+func TestScriptCreatePreparedEvidenceNeverPublishesAfterRestart(t *testing.T) {
+	w, s, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	request := scriptCreateRequest(t, w, "created.py", "from staged evidence\n", strings.Repeat("3", 32))
+	claim, row, err := w.reserveCreate(t.Context(), request)
+	if err != nil || !claim.Owner {
+		t.Fatal("create intent was not claimed", err)
+	}
+	item := ImportFile{Path: row.Path, Version: row.ContentSHA256, ContentSHA256: row.ContentSHA256, Size: row.Size, Mode: 0600}
+	record, err := s.reserveCreate(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Record, row.Phase = record, "reserved"
+	if err := w.saveCreateRecord(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	record, err = s.prepareCreate(t.Context(), record, request.Content, func(record ImportRecord, phase string) error {
+		row.Record, row.Phase = record, phase
+		return w.saveCreateRecord(t.Context(), row)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Record, row.Phase = record, "prepared"
+	if err := errors.Join(w.Close(), s.Close(), db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err = Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ops := operations.New(db)
+	if err := ops.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w = NewWriter(db, ops, s)
+	defer w.Close()
+	if err := w.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := ops.ByRequest(t.Context(), request.Principal, request.RequestID)
+	if err != nil || receipt.ID != claim.Receipt.ID || receipt.State != "failed" {
+		t.Fatal("unpublished creation did not recover to its original failure", receipt, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", request.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovery published a staging file", err)
+	}
+	replay, err := w.CreateFile(t.Context(), request)
+	if err != nil || replay.ID != receipt.ID || replay.Version != receipt.Version {
+		t.Fatal("recovery replay changed original result", replay, err)
+	}
+}
+
+func TestScriptCreatePublicationRollbackAndForeignEvidenceRequireExplicitVerify(t *testing.T) {
+	w, s, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	request := scriptCreateRequest(t, w, "durable.py", "original creation\n", strings.Repeat("4", 32))
+	if _, err := db.DB.Exec(`CREATE TRIGGER reject_create_success BEFORE UPDATE ON operations
+WHEN NEW.kind='scripts.create' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic commit failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := w.CreateFile(t.Context(), request)
+	if !errors.Is(err, ErrUpdateUnknown) || receipt.State != "unknown" {
+		t.Fatal("publication without the terminal transaction was not retained", receipt, err)
+	}
+	row, err := loadCreateRow(t.Context(), db.DB, request.Principal, receipt.ID)
+	if err != nil || row.Phase != "prepared" {
+		t.Fatal("terminal transaction did not roll back the ledger", row, err)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_create_success"); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(root, "scripts", updateDirectory, row.Record.Temporary)
+	if err := os.WriteFile(stage, []byte("foreign evidence"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auditRequest := operations.Request{Principal: request.Principal, RequestID: strings.Repeat("5", 32), Key: strings.Repeat("5", 32)}
+	audit, err := w.Reconcile(t.Context(), auditRequest, receipt.ID, receipt.Version, "verify")
+	var result ReconcileResult
+	if err != nil || audit.State != "failed" || audit.Code != "file_create_unknown" || json.Unmarshal(audit.Result, &result) != nil || result.Operation.State != "unknown" || !result.CleanupPending {
+		t.Fatal("foreign evidence was treated as original publication", audit, result, err)
+	}
+	if data, err := os.ReadFile(stage); err != nil || string(data) != "foreign evidence" {
+		t.Fatal("verification removed unowned staging", err)
+	}
+	blocked := request
+	blocked.RequestID, blocked.Key, blocked.Confirmation = strings.Repeat("6", 32), strings.Repeat("6", 32), ""
+	if value, err := w.CreateFile(t.Context(), blocked); !errors.Is(err, ErrBusy) || value.ID != "" {
+		t.Fatal("new create bypassed the original path reservation", value, err)
+	}
+	snapshot, err := s.Inspect(t.Context(), request.Path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := WriteRequest{Principal: "admin", RequestID: strings.Repeat("7", 32), Key: strings.Repeat("7", 32), Path: request.Path, Content: "overwrite", ExpectedVersion: snapshot.Version}
+	if value, err := w.Write(t.Context(), write); !errors.Is(err, ErrBusy) || value.ID != "" {
+		t.Fatal("text update bypassed a create reservation", value, err)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM operation_requests WHERE request_id IN (?,?)", blocked.RequestID, write.RequestID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("capacity rejection left a claimed request", count, err)
+	}
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	auditRequest.RequestID, auditRequest.Key = strings.Repeat("8", 32), strings.Repeat("8", 32)
+	audit, err = w.Reconcile(t.Context(), auditRequest, receipt.ID, result.Operation.Version, "verify")
+	if err != nil || audit.State != "succeeded" || json.Unmarshal(audit.Result, &result) != nil || result.Operation.State != "succeeded" || result.CleanupPending {
+		t.Fatal("owned publication did not recover through explicit verification", audit, result, err)
+	}
+	var created CreateFileResult
+	if json.Unmarshal(result.Operation.Result, &created) != nil || created.Version != snapshot.Version {
+		t.Fatal("create version is not the actual bound file version", created)
+	}
+	replay, err := w.CreateFile(t.Context(), request)
+	if err != nil || replay.ID != receipt.ID || replay.Version != result.Operation.Version {
+		t.Fatal("verified creation replayed the publication", replay, err)
+	}
+	if err := db.DB.QueryRow("SELECT count(*) FROM script_creates").Scan(&count); err != nil || count != 0 {
+		t.Fatal("verified create reservation was not released", count, err)
+	}
+	if _, err := w.Reconcile(t.Context(), operations.Request{Principal: "other", RequestID: strings.Repeat("9", 32), Key: strings.Repeat("9", 32)}, receipt.ID, replay.Version, "verify"); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatal("another principal could inspect the create", err)
+	}
+}
+
 func TestFileWriterPersistsOriginalResultAndNeverReplaysContent(t *testing.T) {
 	w, s, db, root := fileWriter(t)
 	request := fileWriteRequest(t, s, root, strings.Repeat("a", 32))

@@ -65,7 +65,9 @@ func (w *Writer) reserve(ctx context.Context, request WriteRequest) (operations.
 		return claim, row, tx.Commit()
 	}
 	var occupied, count int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*),coalesce(sum(path=?),0) FROM file_updates", row.Path).Scan(&count, &occupied); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT
+(SELECT count(*) FROM file_updates)+(SELECT count(*) FROM script_creates),
+(SELECT count(*) FROM file_updates WHERE path=?)+(SELECT count(*) FROM script_creates WHERE path=?)`, row.Path, row.Path).Scan(&count, &occupied); err != nil {
 		return operations.Claim{}, row, err
 	}
 	if occupied != 0 || count >= MaxUpdates {

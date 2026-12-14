@@ -193,6 +193,9 @@ func (w *Writer) Recover(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := w.recoverCreates(ctx); err != nil {
+		return err
+	}
 	w.ready = true
 	return nil
 }

@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -17,7 +18,8 @@ type ReconcileResult struct {
 // CleanupPending is a SQL-only status read; it never touches file evidence.
 func (w *Writer) CleanupPending(ctx context.Context, principal, id string) (bool, error) {
 	var pending bool
-	err := w.database.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM file_updates WHERE principal=? AND operation_id=? AND phase='terminal')", principal, id).Scan(&pending)
+	err := w.database.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_updates WHERE principal=? AND operation_id=? AND phase='terminal')
+OR EXISTS(SELECT 1 FROM script_creates WHERE principal=? AND operation_id=? AND phase='terminal')`, principal, id, principal, id).Scan(&pending)
 	return pending, err
 }
 
@@ -50,21 +52,44 @@ func (w *Writer) Reconcile(ctx context.Context, request operations.Request, id, 
 	if err != nil {
 		return operations.Receipt{}, err
 	}
-	if original.Kind != "scripts.update" && original.Kind != "tasks.config.update" || original.Kind == "scripts.update" && (original.ResourceType != "file" || original.ResourceID != nil) || original.Kind == "tasks.config.update" && (original.ResourceType != "task" || original.ResourceID == nil) {
-		return operations.Receipt{}, operations.ErrUnsupported
-	}
 	if original.Version != version {
 		return operations.Receipt{}, operations.ErrStale
 	}
-	rows, err := readUpdates(ctx, tx, "WHERE f.operation_id=? AND f.principal=?", id, request.Principal, 2)
-	if err != nil {
-		return operations.Receipt{}, err
-	}
-	if len(rows) == 0 && original.State != "succeeded" && original.State != "failed" || len(rows) > 1 {
-		return operations.Receipt{}, operations.ErrCorrupt
-	}
-	if len(rows) == 1 && (!rows[0].matches(original) || rows[0].Phase == "terminal" && !rows[0].matchesResult(original) || rows[0].Phase != "terminal" && original.State != "running" && original.State != "unknown") {
-		return operations.Receipt{}, operations.ErrCorrupt
+	isCreate := original.Kind == "scripts.create"
+	var create createRow
+	createFound := false
+	var rows []updateRow
+	if isCreate {
+		if original.ResourceType != "file" || original.ResourceID != nil {
+			return operations.Receipt{}, operations.ErrCorrupt
+		}
+		create, err = loadCreateRow(ctx, tx, request.Principal, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			if original.State != "succeeded" && original.State != "failed" {
+				return operations.Receipt{}, operations.ErrCorrupt
+			}
+		} else if err != nil {
+			return operations.Receipt{}, err
+		} else {
+			createFound = true
+			if !create.matches(original) || create.Phase == "terminal" && !createMatchesResult(create, original) || create.Phase != "terminal" && original.State != "running" && original.State != "unknown" {
+				return operations.Receipt{}, operations.ErrCorrupt
+			}
+		}
+	} else {
+		if original.Kind != "scripts.update" && original.Kind != "tasks.config.update" || original.Kind == "scripts.update" && (original.ResourceType != "file" || original.ResourceID != nil) || original.Kind == "tasks.config.update" && (original.ResourceType != "task" || original.ResourceID == nil) {
+			return operations.Receipt{}, operations.ErrUnsupported
+		}
+		rows, err = readUpdates(ctx, tx, "WHERE f.operation_id=? AND f.principal=?", id, request.Principal, 2)
+		if err != nil {
+			return operations.Receipt{}, err
+		}
+		if len(rows) == 0 && original.State != "succeeded" && original.State != "failed" || len(rows) > 1 {
+			return operations.Receipt{}, operations.ErrCorrupt
+		}
+		if len(rows) == 1 && (!rows[0].matches(original) || rows[0].Phase == "terminal" && !rows[0].matchesResult(original) || rows[0].Phase != "terminal" && original.State != "running" && original.State != "unknown") {
+			return operations.Receipt{}, operations.ErrCorrupt
+		}
 	}
 	claim.Receipt, err = w.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "running", Phase: "file_verify"})
 	if err != nil {
@@ -76,14 +101,20 @@ func (w *Writer) Reconcile(ctx context.Context, request operations.Request, id, 
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	var verifyErr error
-	if len(rows) == 1 {
+	if isCreate && createFound {
+		original, verifyErr = w.verifyCreate(durable, create, original)
+	} else if !isCreate && len(rows) == 1 {
 		original, verifyErr = w.verifyRow(durable, rows[0], original)
 	}
 	state, code := "succeeded", ""
 	if original.State != "succeeded" && original.State != "failed" {
 		state, code = "failed", "file_update_unknown"
+		if isCreate {
+			code = "file_create_unknown"
+		}
 	}
-	result, _ := json.Marshal(ReconcileResult{Operation: original, CleanupPending: verifyErr != nil && (original.State == "succeeded" || original.State == "failed")})
+	cleanupPending := verifyErr != nil && (original.State == "succeeded" || original.State == "failed" || isCreate && createFound)
+	result, _ := json.Marshal(ReconcileResult{Operation: original, CleanupPending: cleanupPending})
 	audit, err := w.ops.Advance(durable, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: state, Phase: "file_verified", Code: code, Result: result})
 	if err != nil {
 		audit, readErr := w.ops.Get(durable, request.Principal, claim.Receipt.ID)

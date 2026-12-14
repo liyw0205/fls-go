@@ -67,7 +67,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 脚本文件 API
 
-以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。既有文本更新和任务配置原绑定写入见下方 PUT。`/scripts` 支持真实分页、面包屑、文件名搜索、只读/编辑详情和按已读版本下载；任务列表和编辑页可进入 `/tasks/{id}/config`。没有创建/重命名/删除/导入/调试接口。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
+以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。文本创建、既有文本更新和任务配置原绑定写入见下方 POST/PUT。`/scripts` 支持真实分页、面包屑、文件名搜索、新建文本、只读/编辑详情和按已读版本下载；任务列表和编辑页可进入 `/tasks/{id}/config`。重命名、删除、通用导入及调试仍未开放。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
 
 界面文本修改先绑定原文件版本和新文本 SHA256 摘要预览，再显式确认；配置修改绑定读取所得 task_revision，不自行传路径。请求标识必须先存入当前实例/主体的浏览器记录，存储失败不发送；脚本和配置文本仅留在内存，切换页面/会话/实例会清除。200 failed 不当成功，202 或清理未决保持新写入锁；刷新/重挂载后仅查询原请求或显式 verify 指定原 Operation，不能换键重写。原回执 GET 不提供清理状态，丢响应的终态原请求仍须显式核对。文件/任务绑定冲突保留内存草稿，显式重读后可采用新版本继续预览，也可确认替换草稿。成功或核对后必须重读文件才能继续编辑，保存不等于执行任务或重载调度。离开不能证明服务器已停止写入。
 
@@ -75,6 +75,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 | --- | --- |
 | GET `/api/v1/scripts/tree` | `path` 默认空即根目录，`q` 为文件名的大小写不敏感字面子串；默认第1页、每页20项，最多100项；返回面包屑、目录版本与真实总数 |
 | GET `/api/v1/scripts/file` | 必填相对 `path`；返回文件元数据、内容版本、editable/content、references/reference_scope |
+| POST `/api/v1/scripts/file` | 必填 `path/content`，可选 `confirmation_token`；在已有父目录创建文本，绝不覆盖已存在目标，返回原创建回执 |
 | GET `/api/v1/scripts/file/download` | 必填 `path` 和读取所得 `expected_version`；先校验快照，再返回 attachment/octet-stream，支持原生 Range 与条件请求 |
 | GET `/api/v1/tasks/{id}/config-file` | 不接受查询参数，使用任务存储的 config_path；附带 task_id/task_revision；未设置配置路径返回404 config_file_not_set |
 
@@ -84,7 +85,13 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 4个共享读取占位覆盖目录、文件检查及正在传输的下载，容量不足返回429 `read_capacity`，`Retry-After: 5`；超限返回413 `read_too_large`，不安全路径返回403 `unsafe_path`，不存在返回404，读取不可用返回503。响应使用 `Cache-Control: no-store`，不泄露绝对路径或原始文件错误；下载的304/412/416遵循原生 HTTP 条件/范围语义，不是 JSON 成功响应。数据库引用查询失败不返回部分成功。
 
-`PUT /api/v1/scripts/file` 只更新既有合法文本，必填 `path/content/expected_version`，可选 `confirmation_token`。不接受任何查询参数或裸 `?`；JSON 字段名精确匹配，拒绝未知/重复字段、null、多余值及无效 UTF-8。解码后的文本最多2097152字节，允许空字符串和 Tab/CR/LF，JSON 请求体最多12591104字节以覆盖最坏转义。带必填的32位小写十六进制 `X-Request-ID/Idempotency-Key`；Cookie 写入还需同源 Origin/CSRF，Bearer 不回退 Cookie。
+`POST /api/v1/scripts/file` 创建文本，必填 `path/content`，可选 `confirmation_token`；父目录必须已存在，新文件使用私有权限0600。在目录页面展开“新建文本文件”，输入文件名和文本，先预览完整路径、UTF-8 字节数与摘要，再确认创建；成功后进入新文件详情。空文本有效。预览使用 `kind:scripts.create/options:{path,content_sha256,size}`，不传目标、修订、版本或正文，不检查当前文件；提供的确认令牌绑定精确路径、摘要及字节数，不能换文本后使用。
+
+schema31 的 `script_creates` 账本与原 `scripts.create` 回执在首次 SQL 事务中认领，共用更新/配置写入的4个路径占用；暂存和发布在事务外。Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`；现有文件、目录、链接或特殊目标均不替换，不自动创建父目录。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；成功结果只有原 `path/kind/outcome/version`，不含正文或暂存身份。202 `ok:false/error.code=file_create_unknown` 不是成功，应查询原请求，不能重发；同键重放不重建后来删除的文件。
+
+启动恢复及显式 `action:verify` 只核对原账本证据，绝不发布暂存文件。完整、归属匹配的暂存仍在且目标缺失时证明未发布；目标身份、内容与原记录匹配时证明已发布；发布证据缺失或被替换时保持 unknown。原终态与账本终态同事务提交后才能清理；只能删除已证明归属的暂存，失败/未知或清理未决继续占用路径。创建审计未决的结果代码是 `file_create_unknown`；审计本身未提交的202响应仍使用 `file_update_unknown`，查询的是该审计原请求。浏览器复用同一文件原请求列表，未知创建跨页面/重挂载阻止新创建和更新，不保存路径、正文或预览令牌。
+
+`PUT /api/v1/scripts/file` 只更新既有合法文本，必填 `path/content/expected_version`，可选 `confirmation_token`。POST/PUT 均不接受任何查询参数或裸 `?`；JSON 字段名精确匹配，拒绝未知/重复字段、null、多余值及无效 UTF-8。解码后的文本最多2097152字节，允许空字符串和 Tab/CR/LF，JSON 请求体最多12591104字节以覆盖最坏转义。带必填的32位小写十六进制 `X-Request-ID/Idempotency-Key`；Cookie 写入还需同源 Origin/CSRF，Bearer 不回退 Cookie。
 
 已知终态返回200及原 `data` 回执，`ok:true` 仅表示取得终态，须检查 `data.state`；旧版本或不可读文件会形成 `failed` 原回执，不重新发布。`cleanup_pending:true` 表示清理/占用释放尚未确认，不把已提交成功改成失败。未决请求返回202、`ok:false/error.code=file_update_unknown` 及原回执。同键及同键别名只返回历史结果，不读取、重写或清理当前文件；换内容/版本返回409幂等冲突。响应丢失后只 GET `/api/v1/operations/by-request/{request_id}` 或 `/api/v1/operations/{id}`，这些读取不会触发恢复，不自动换键重写。
 
@@ -463,7 +470,7 @@ CLI 默认输出 `inventory`，只检查固定已知路径，不递归搜寻其�
 
 ### 操作预览
 
-`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前任务类注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；文件类 `scripts.update/tasks.config.update` 见上方摘要预览，合集类见上方五种写入，未注册动作返回409，不会产生令牌。
+`POST /api/v1/operations/preview` 使用现有 Cookie 或 Bearer 会话，Cookie 写请求还须通过同源与 CSRF 校验。请求包含 `kind`、`targets`、`revisions`、`versions` 和 `options`。当前任务类注册 `tasks.create`、`tasks.update`、`tasks.delete`、`tasks.copy`、`tasks.enabled`、`tasks.pinned` 与 `tasks.bulk`；文件类 `scripts.create/scripts.update/tasks.config.update` 见上方摘要预览，合集类见上方五种写入，未注册动作返回409，不会产生令牌。
 
 返回预览项、脱敏影响、精确意图摘要、一次性确认令牌和两分钟过期时间。批量输入按真实执行器规则合并重复目标，逐项提供 `can_apply` 和失败码；不可执行项不会产生对应业务变更，但会由有界作业留下分项失败记录，令牌仍绑定完整批量意图。令牌认证绑定认证主体和当前实例密钥，SQLite 仅保存意图摘要与消费映射，最多4096条；只清理未消费过期项，已消费证据不可变更或删除。
 

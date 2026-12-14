@@ -487,3 +487,83 @@ func (s *Service) ResolveImport(ctx context.Context, record ImportRecord) (strin
 	err = errors.Join(file.Sync(), file.Close())
 	return UpdateApplied, err
 }
+
+// VerifyImport reports only outcomes proven by the persisted file identities.
+// Unlike ResolveImport it never publishes a staged file.
+func (s *Service) VerifyImport(ctx context.Context, record ImportRecord) (string, error) {
+	parent, stage, err := s.importRoots(record)
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	defer stage.Close()
+	targetID, targetHash, targetSize, targetErr := importEvidence(ctx, parent, path.Base(record.Path))
+	stageID, stageHash, stageSize, stageErr := importEvidence(ctx, stage, record.Temporary)
+	if targetErr != nil && !errors.Is(targetErr, os.ErrNotExist) {
+		return "", targetErr
+	}
+	if stageErr != nil && !errors.Is(stageErr, os.ErrNotExist) {
+		return "", stageErr
+	}
+	stageExists := stageErr == nil
+	if stageExists && (record.Identity == "" || stageID != record.Identity) {
+		return "", ErrUpdateUnknown
+	}
+	if targetErr == nil {
+		if targetID == record.Identity && targetHash == record.ContentSHA256 && targetSize == record.Size {
+			return UpdateApplied, nil
+		}
+		if targetID != record.Identity && stageExists {
+			return "conflict", nil
+		}
+		return "", ErrUpdateUnknown
+	}
+	if !stageExists || stageHash != record.ContentSHA256 || stageSize != record.Size {
+		return "", ErrUpdateUnknown
+	}
+	info, err := stage.Stat(record.Temporary)
+	if err != nil || !importModeMatches(info, record.Mode) {
+		return "", errors.Join(ErrUpdateUnknown, err)
+	}
+	return UpdateNotApplied, nil
+}
+
+func (s *Service) PublishCreate(ctx context.Context, record ImportRecord) (string, error) {
+	outcome, err := s.VerifyImport(ctx, record)
+	if err != nil || outcome != UpdateNotApplied {
+		return outcome, err
+	}
+	parent, stage, err := s.importRoots(record)
+	if err != nil {
+		return "", err
+	}
+	defer parent.Close()
+	defer stage.Close()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := publishImport(parent, stage, record); err != nil {
+		outcome, verifyErr := s.VerifyImport(ctx, record)
+		if verifyErr == nil {
+			return outcome, nil
+		}
+		return "", errors.Join(err, verifyErr)
+	}
+	if err := platform.SyncDirectory(parent); err != nil {
+		return "", err
+	}
+	return s.VerifyImport(ctx, record)
+}
+
+func (s *Service) SyncImport(ctx context.Context, record ImportRecord) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	parent, stage, err := s.importRoots(record)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	defer stage.Close()
+	return errors.Join(platform.SyncDirectory(parent), platform.SyncDirectory(stage))
+}

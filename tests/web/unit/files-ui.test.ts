@@ -9,14 +9,14 @@ import { api } from '../../../web/src/api'
 import { listReferences, saveReference } from '../../../web/src/references'
 import { useSessionStore } from '../../../web/src/session'
 import { fileContentSHA256 } from '../../../web/src/scripts'
-import { fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
+import { createOperation, createPreviewFixture, fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
 import { operationFixture, operationId, requestId } from '../fixtures/operation-fixture'
 
 const apps: App[] = []
 const button = (label: string, root: ParentNode = document) => Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent?.trim() === label)!
 const ok = (data: unknown) => Response.json({ ok: true, data })
 const original = { request_id: requestId, idempotency_key: '7'.repeat(32), target: 'scripts.update', status: 'unknown' as const }
-async function mount(props: { path?: string; taskId?: string } = { path: fileFixture().path }, scripts = false) {
+async function mount(props: { path?: string; taskId?: string; createDirectory?: string } = { path: fileFixture().path }, scripts = false) {
   const pinia = createPinia()
   const session = useSessionStore(pinia)
   session.instanceId = 'files-instance'
@@ -58,6 +58,80 @@ function fetcherForWrite(state: 'succeeded' | 'failed' | 'unknown', cleanup = fa
 }
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('crypto', webcrypto); api.csrf = null })
 afterEach(() => { apps.splice(0).forEach(app => app.unmount()); document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('creates in the current directory, recovers a lost response across remount without resending, then opens a confirmed empty file', async () => {
+  let originalId = ''
+  let posts = 0
+  const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (path.endsWith('/preview')) {
+      const input = JSON.parse(options.body as string)
+      expect(input.kind).toBe('scripts.create')
+      expect(input.options.path).toBe(posts ? 'example/empty.py' : 'example/new.py')
+      expect(input.options.size).toBe(posts ? 0 : 4)
+      return ok(await createPreviewFixture({ path: input.options.path, content: posts ? '' : 'new\n' }))
+    }
+    if (path === '/api/v1/scripts/file' && options.method === 'POST') {
+      posts++
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      expect(listReferences('files-instance', 'admin').some(item => item.request_id === id && item.status === 'unknown')).toBe(true)
+      if (posts === 1) { originalId = id; throw new Error('lost response') }
+      expect(JSON.parse(options.body as string).content).toBe('')
+      return Response.json({ ok: true, request_id: id, cleanup_pending: false, data: createOperation('succeeded', { request_id: id,
+        result: { path: 'example/empty.py', kind: 'file', outcome: 'applied', version: '5'.repeat(64) } }) })
+    }
+    if (path.endsWith('/reconcile')) {
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      return Response.json({ ok: true, request_id: id, cleanup_pending: false, data: operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: id,
+        kind: 'operations.reconcile', resource_type: 'operation', resource_id: operationId,
+        result: { operation: createOperation('succeeded', { request_id: originalId }), cleanup_pending: false } }) })
+    }
+    if (path.includes('/operations/')) return ok(createOperation('unknown', { request_id: originalId }))
+    return ok(path.includes('/tree') ? treeFixture() : fileFixture({ path: 'example/empty.py', name: 'empty.py', size: 0, content: '' }))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount({}, true)
+  await vi.waitFor(() => expect(view.root.querySelector('[aria-label="新建文本文件"]')).not.toBeNull())
+  view.root.querySelector<HTMLButtonElement>('[aria-label="新建文本文件"]')!.click()
+  await nextTick()
+  const name = view.root.querySelector<HTMLInputElement>('#new-file-name')!
+  name.value = 'new.py'; name.dispatchEvent(new Event('input', { bubbles: true }))
+  edit(view.root)
+  await nextTick()
+  button('预览文件创建', view.root).click()
+  await vi.waitFor(() => expect(button('确认文件创建', view.root)?.disabled).toBe(false))
+  button('确认文件创建', view.root).click()
+  await nextTick()
+  const confirm = button('确认创建文件')
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('example/new.py')
+  confirm.click(); confirm.click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('写入结果不确定'))
+  expect(posts).toBe(1)
+  expect(view.root.querySelector<HTMLTextAreaElement>('textarea')?.disabled).toBe(true)
+  expect(localStorage.getItem('fls-go.references.v1:files-instance:admin')).not.toContain('new.py')
+  expect(localStorage.getItem('fls-go.references.v1:files-instance:admin')).not.toContain('new\\n')
+  view.app.unmount(); apps.splice(apps.indexOf(view.app), 1)
+  const restored = await mount({}, true)
+  await vi.waitFor(() => expect(restored.root.querySelector<HTMLButtonElement>('[aria-label="新建文本文件"]')?.disabled).toBe(true))
+  restored.root.querySelector<HTMLButtonElement>('[title="查询原文件请求"]')!.click()
+  await vi.waitFor(() => expect(button('核对原文件证据', restored.root)?.disabled).toBe(false))
+  expect(posts).toBe(1)
+  button('核对原文件证据', restored.root).click()
+  await vi.waitFor(() => expect(listReferences('files-instance', 'admin').find(item => item.request_id === originalId)?.status).toBe('succeeded'))
+  expect(posts).toBe(1)
+  restored.root.querySelector<HTMLButtonElement>('[aria-label="新建文本文件"]')!.click()
+  await nextTick()
+  const emptyName = restored.root.querySelector<HTMLInputElement>('#new-file-name')!
+  emptyName.value = 'empty.py'; emptyName.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('预览文件创建', restored.root).click()
+  await vi.waitFor(() => expect(button('确认文件创建', restored.root)?.disabled).toBe(false))
+  button('确认文件创建', restored.root).click()
+  await nextTick()
+  button('确认创建文件').click()
+  await vi.waitFor(() => expect(restored.router.currentRoute.value.query.file).toBe('example/empty.py'))
+  await vi.waitFor(() => expect(restored.root.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  expect(posts).toBe(2)
+})
 
 it('reads editable text and precise version download without submitting a write', async () => {
   const fetcher = vi.fn().mockResolvedValue(ok(fileFixture()))

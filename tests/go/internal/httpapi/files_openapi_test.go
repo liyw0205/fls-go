@@ -34,7 +34,9 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	for _, path := range []string{"/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
-		if path == "/scripts/file" || path == "/tasks/{id}/config-file" {
+		if path == "/scripts/file" {
+			expected = 3
+		} else if path == "/tasks/{id}/config-file" {
 			expected = 2
 		}
 		if len(methods) != expected || methods["get"] == nil {
@@ -51,7 +53,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
-	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "ConfigPreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
+	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "FileCreatePreview": operations.Preview{}, "ConfigPreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -105,6 +107,17 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	write := paths["/scripts/file"].(map[string]any)["put"].(map[string]any)
 	if len(write["parameters"].([]any)) != 3 || write["responses"].(map[string]any)["202"] == nil {
 		t.Fatal("write identity or unknown contract omitted")
+	}
+	create := paths["/scripts/file"].(map[string]any)["post"].(map[string]any)
+	createInput := schemas["FileCreate"].(map[string]any)
+	if len(create["parameters"].([]any)) != 3 || create["responses"].(map[string]any)["202"] == nil || createInput["additionalProperties"] != false || len(createInput["required"].([]any)) != 2 || len(createInput["properties"].(map[string]any)) != 3 {
+		t.Fatal("strict creation identity/input/unknown contract drift")
+	}
+	encodedCreate, _ := json.Marshal(files.CreateFileResult{Path: "created.py", Kind: "file", Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
+	var createFields map[string]any
+	json.Unmarshal(encodedCreate, &createFields)
+	if len(createFields) != len(schemas["CreateFileResult"].(map[string]any)["properties"].(map[string]any)) {
+		t.Fatal("creation result fields drift")
 	}
 	configWrite := paths["/tasks/{id}/config-file"].(map[string]any)["put"].(map[string]any)
 	configInput := schemas["ConfigUpdate"].(map[string]any)
