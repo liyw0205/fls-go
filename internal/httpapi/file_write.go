@@ -30,6 +30,12 @@ func fileWriteError(w http.ResponseWriter, err error) {
 		apiError(w, 429, "write_capacity", "File update capacity or path is occupied")
 	case errors.Is(err, files.ErrTargetExists):
 		apiError(w, 409, "target_exists", "Script target already exists")
+	case errors.Is(err, files.ErrReferenced):
+		apiError(w, 409, "referenced_path", "Update task references before changing this path")
+	case errors.Is(err, files.ErrReviewRequired):
+		apiError(w, 409, "manual_review_required", "Review opaque task commands before changing this path")
+	case errors.Is(err, files.ErrReferenceChanged):
+		apiError(w, 409, "stale_references", "Task references changed after preview")
 	case errors.Is(err, files.ErrClosed):
 		w.Header().Set("Retry-After", "5")
 		apiError(w, 503, "service_stopping", "File writer is not accepting work")
@@ -59,6 +65,45 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 	if writer == nil {
 		return
 	}
+	router.Post("/api/v1/scripts/change", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		var fields map[string]json.RawMessage
+		if !decodeBusinessLimit(w, r, &fields, 8192) {
+			return
+		}
+		allowed := map[string]bool{"action": true, "path": true, "destination": true, "snapshot_version": true, "destination_version": true, "references_version": true, "manual_reviewed": true, "confirmation_token": true}
+		for name, value := range fields {
+			if !allowed[name] || string(value) == "null" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		var input struct {
+			Action             string `json:"action"`
+			Path               string `json:"path"`
+			Destination        string `json:"destination"`
+			SnapshotVersion    string `json:"snapshot_version"`
+			DestinationVersion string `json:"destination_version"`
+			ReferencesVersion  string `json:"references_version"`
+			ManualReviewed     *bool  `json:"manual_reviewed"`
+			Confirmation       string `json:"confirmation_token"`
+		}
+		encoded, _ := json.Marshal(fields)
+		if json.Unmarshal(encoded, &input) != nil || input.Action == "" || input.Path == "" || input.SnapshotVersion == "" || input.ReferencesVersion == "" || input.ManualReviewed == nil {
+			apiError(w, 400, "invalid_request", "Change intent is incomplete")
+			return
+		}
+		receipt, err := writer.Change(r.Context(), files.ChangeRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Confirmation: input.Confirmation,
+			Action: input.Action, SourcePath: input.Path, DestinationPath: input.Destination, SnapshotVersion: input.SnapshotVersion, DestinationVersion: input.DestinationVersion,
+			ReferencesVersion: input.ReferencesVersion, ManualReviewed: *input.ManualReviewed})
+		fileOperationResponse(w, request.RequestID, receipt, err, "script_change_unknown", "Query the original request before retrying this change")
+	})
 	router.Post("/api/v1/scripts/directory", func(w http.ResponseWriter, r *http.Request) {
 		request, ok := businessRequest(w, r)
 		if !ok {

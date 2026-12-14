@@ -84,7 +84,7 @@ func registerOperations(router chi.Router, service *operations.Service, jobServi
 				operationError(w, err)
 				return
 			}
-			if (original.Kind == "scripts.create" || original.Kind == "scripts.directory.create" || original.Kind == "scripts.update" || original.Kind == "tasks.config.update") && fileWriter != nil {
+			if (original.Kind == "scripts.create" || original.Kind == "scripts.directory.create" || original.Kind == "scripts.change" || original.Kind == "scripts.update" || original.Kind == "tasks.config.update") && fileWriter != nil {
 				receipt, err := fileWriter.Reconcile(r.Context(), request, original.ID, input.ExpectedVersion, input.Action)
 				fileWriteResponse(w, request.RequestID, receipt, err)
 				return

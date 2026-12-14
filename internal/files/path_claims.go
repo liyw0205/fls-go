@@ -31,7 +31,12 @@ func PathsOverlap(a, b string) bool { return PathContains(a, b) || PathContains(
 // The bounded journals are the authority for occupancy, including unresolved
 // terminal cleanup. Check them in the same transaction as the operation claim.
 func (w *Writer) pathCapacityTx(ctx context.Context, tx *sql.Tx, name string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT path FROM file_updates UNION ALL SELECT path FROM script_creates UNION ALL SELECT path FROM script_directories LIMIT ?`, MaxUpdates+1)
+	return w.pathCapacityManyTx(ctx, tx, []string{name})
+}
+
+func (w *Writer) pathCapacityManyTx(ctx context.Context, tx *sql.Tx, names []string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT path FROM file_updates UNION ALL SELECT path FROM script_creates UNION ALL SELECT path FROM script_directories
+UNION ALL SELECT source_path FROM script_changes UNION ALL SELECT destination_path FROM script_changes WHERE destination_path<>'' LIMIT ?`, MaxUpdates+1)
 	if err != nil {
 		return err
 	}
@@ -46,12 +51,14 @@ func (w *Writer) pathCapacityTx(ctx context.Context, tx *sql.Tx, name string) er
 			return operations.ErrCorrupt
 		}
 		count++
-		occupied = occupied || PathsOverlap(existing, name)
+		for _, name := range names {
+			occupied = occupied || PathsOverlap(existing, name)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if occupied || count >= MaxUpdates {
+	if occupied || count+len(names) > MaxUpdates {
 		return ErrBusy
 	}
 	return nil

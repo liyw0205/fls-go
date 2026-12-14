@@ -45,6 +45,14 @@ func (s *Service) WithTaskChange(apply func(func(context.Context, *sql.Tx, strin
 	return receipt, nil
 }
 
+// WithFileChange serializes destructive script operations with task updates
+// and process admission, so their last reference check stays authoritative.
+func (s *Service) WithFileChange(apply func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return apply()
+}
+
 func (s *Service) cancelPendingTx(ctx context.Context, tx *sql.Tx, active *activeRun, reason string) (func(), error) {
 	run, err := s.loadRun(ctx, tx, active.principal, active.run.ID)
 	if err != nil {

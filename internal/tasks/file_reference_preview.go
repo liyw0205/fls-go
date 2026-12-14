@@ -27,6 +27,7 @@ type FileReferenceImpact struct {
 	Fields              []string `json:"fields"`
 	SuggestedConfigPath *string  `json:"suggested_config_path"`
 	Manual              bool     `json:"manual"`
+	Matched             bool     `json:"matched"`
 	Active              bool     `json:"active"`
 }
 
@@ -115,7 +116,7 @@ FROM tasks t ORDER BY t.id LIMIT ?`, maxReferenceTasks+1)
 		if opaque {
 			result.OpaqueTasks++
 		}
-		impact := FileReferenceImpact{TaskID: task.ID, TaskName: task.Name, Revision: task.Revision, Fields: []string{}, Manual: opaque || hinted && !matched, Active: task.Active}
+		impact := FileReferenceImpact{TaskID: task.ID, TaskName: task.Name, Revision: task.Revision, Fields: []string{}, Manual: opaque || hinted && !matched, Matched: matched, Active: task.Active}
 		if task.Config != nil && files.PathContains(source, *task.Config) {
 			impact.Fields = append(impact.Fields, "config_path")
 			if destination != "" {
@@ -144,7 +145,8 @@ FROM tasks t ORDER BY t.id LIMIT ?`, maxReferenceTasks+1)
 		return FileReferencePreview{}, err
 	}
 	runs, err := tx.QueryContext(ctx, `SELECT id,task_id,source,status,
-CASE WHEN length(CAST(command AS BLOB))<=65536 THEN command ELSE NULL END
+CASE WHEN length(CAST(command AS BLOB))<=65536 THEN command ELSE '' END,
+CASE WHEN length(CAST(command AS BLOB))<=65536 THEN 0 ELSE 1 END
 FROM runs WHERE slot_released=0 ORDER BY id LIMIT ?`, MaxFileReferences+1)
 	if err != nil {
 		return FileReferencePreview{}, err
@@ -158,13 +160,17 @@ FROM runs WHERE slot_released=0 ORDER BY id LIMIT ?`, MaxFileReferences+1)
 		}
 		var run FileRunImpact
 		var command string
-		if err := runs.Scan(&run.RunID, &run.TaskID, &run.Source, &run.Status, &command); err != nil {
+		var oversized bool
+		if err := runs.Scan(&run.RunID, &run.TaskID, &run.Source, &run.Status, &command, &oversized); err != nil {
 			return FileReferencePreview{}, err
 		}
 		if !validID(run.RunID) || run.TaskID != nil && !validID(*run.TaskID) || !text(command, 65536, false) {
 			return FileReferencePreview{}, operations.ErrCorrupt
 		}
-		matched, opaque, hinted := commandFileReference(service, command, source, mention)
+		matched, opaque, hinted := false, oversized, false
+		if !oversized {
+			matched, opaque, hinted = commandFileReference(service, command, source, mention)
+		}
 		run.Matched, run.Opaque = matched || hinted, opaque
 		if err := encoder.Encode(struct {
 			Run     FileRunImpact
@@ -187,4 +193,27 @@ FROM runs WHERE slot_released=0 ORDER BY id LIMIT ?`, MaxFileReferences+1)
 		return FileReferencePreview{}, err
 	}
 	return result, nil
+}
+
+// InspectFileChangeReferences produces the same stable reference snapshot used
+// by the preview endpoint and blocks references that cannot be safely rewritten.
+func (s *Service) InspectFileChangeReferences(ctx context.Context, service *files.Service, source, destination string) (string, bool, bool, error) {
+	preview, err := s.PreviewFileReferences(ctx, service, source, destination)
+	if err != nil {
+		return "", false, false, err
+	}
+	referenced, review := false, preview.OpaqueTasks > 0
+	for _, item := range preview.Items {
+		for _, field := range item.Fields {
+			if field == "config_path" || field == "command" && item.Matched {
+				referenced = true
+			}
+		}
+		review = review || item.Manual
+	}
+	for _, run := range preview.ActiveRuns {
+		referenced = referenced || run.Matched || run.Opaque
+		review = review || run.Opaque
+	}
+	return preview.Version, referenced, review, nil
 }

@@ -100,11 +100,17 @@ func loadSecrets(ctx context.Context, runtimeRoot string, db *sql.DB) (cipher.AE
 			return nil, err
 		}
 		if hasJobs != 0 {
-			var drafts int
-			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE kind IN ('proxies.check','notifications.event') AND json_type(input_json,'$.cipher') IS NOT NULL").Scan(&drafts); err != nil {
+			var hasInput int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('jobs') WHERE name='input_json'").Scan(&hasInput); err != nil {
 				return nil, err
 			}
-			encrypted += drafts
+			if hasInput != 0 {
+				var drafts int
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE kind IN ('proxies.check','notifications.event') AND json_type(input_json,'$.cipher') IS NOT NULL").Scan(&drafts); err != nil {
+					return nil, err
+				}
+				encrypted += drafts
+			}
 		}
 		var hasBots int
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='bots'").Scan(&hasBots); err != nil {

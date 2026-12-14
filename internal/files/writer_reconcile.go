@@ -20,7 +20,8 @@ func (w *Writer) CleanupPending(ctx context.Context, principal, id string) (bool
 	var pending bool
 	err := w.database.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_updates WHERE principal=? AND operation_id=? AND phase='terminal')
 OR EXISTS(SELECT 1 FROM script_creates WHERE principal=? AND operation_id=? AND phase='terminal')
-OR EXISTS(SELECT 1 FROM script_directories WHERE principal=? AND operation_id=? AND phase='terminal')`, principal, id, principal, id, principal, id).Scan(&pending)
+OR EXISTS(SELECT 1 FROM script_directories WHERE principal=? AND operation_id=? AND phase='terminal')
+OR EXISTS(SELECT 1 FROM script_changes WHERE principal=? AND operation_id=? AND phase='terminal')`, principal, id, principal, id, principal, id, principal, id).Scan(&pending)
 	return pending, err
 }
 
@@ -58,6 +59,9 @@ func (w *Writer) Reconcile(ctx context.Context, request operations.Request, id, 
 	}
 	if original.Kind == "scripts.directory.create" {
 		return w.reconcileDirectoryTx(ctx, tx, request, claim, original)
+	}
+	if original.Kind == "scripts.change" {
+		return w.reconcileChangeTx(ctx, tx, request, claim, original)
 	}
 	isCreate := original.Kind == "scripts.create"
 	var create createRow
@@ -120,6 +124,48 @@ func (w *Writer) Reconcile(ctx context.Context, request operations.Request, id, 
 	cleanupPending := verifyErr != nil && (original.State == "succeeded" || original.State == "failed" || isCreate && createFound)
 	result, _ := json.Marshal(ReconcileResult{Operation: original, CleanupPending: cleanupPending})
 	audit, err := w.ops.Advance(durable, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: state, Phase: "file_verified", Code: code, Result: result})
+	if err != nil {
+		audit, readErr := w.ops.Get(durable, request.Principal, claim.Receipt.ID)
+		return audit, errors.Join(ErrUpdateUnknown, err, readErr)
+	}
+	return audit, nil
+}
+
+func (w *Writer) reconcileChangeTx(ctx context.Context, tx *sql.Tx, request operations.Request, claim operations.Claim, original operations.Receipt) (operations.Receipt, error) {
+	if original.ResourceType != "file_tree" || original.ResourceID != nil {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	row, err := loadChangeRow(ctx, tx, request.Principal, original.ID)
+	found := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		if original.State != "succeeded" && original.State != "failed" {
+			return operations.Receipt{}, operations.ErrCorrupt
+		}
+	} else if err != nil {
+		return operations.Receipt{}, err
+	} else if !row.matches(original) || row.Phase == "terminal" && !changeMatchesResult(row, original) || row.Phase != "terminal" && original.State != "running" && original.State != "unknown" {
+		return operations.Receipt{}, operations.ErrCorrupt
+	}
+	claim.Receipt, err = w.ops.AdvanceTx(ctx, tx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "running", Phase: "change_verify"})
+	if err != nil {
+		return operations.Receipt{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return operations.Receipt{}, err
+	}
+	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var verifyErr error
+	if found {
+		original, verifyErr = w.verifyChange(durable, row, original)
+	}
+	state, code := "succeeded", ""
+	if original.State != "succeeded" && original.State != "failed" {
+		state, code = "failed", "script_change_unknown"
+	}
+	cleanupPending := verifyErr != nil && (original.State == "succeeded" || original.State == "failed" || found)
+	result, _ := json.Marshal(ReconcileResult{Operation: original, CleanupPending: cleanupPending})
+	audit, err := w.ops.Advance(durable, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: state, Phase: "change_verified", Code: code, Result: result})
 	if err != nil {
 		audit, readErr := w.ops.Get(durable, request.Principal, claim.Receipt.ID)
 		return audit, errors.Join(ErrUpdateUnknown, err, readErr)

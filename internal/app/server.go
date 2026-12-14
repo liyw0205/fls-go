@@ -148,6 +148,10 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return err
 	}
 	fileWriter := files.NewWriter(database, receipts, fileService)
+	fileWriter.SetChangeCoordinator(runnerService.WithFileChange)
+	fileWriter.SetChangeReferenceInspector(func(ctx context.Context, source, destination string) (string, bool, bool, error) {
+		return taskService.InspectFileChangeReferences(ctx, fileService, source, destination)
+	})
 	defer func() { runErr = errors.Join(runErr, fileWriter.Close()) }()
 	if err := fileWriter.Recover(ctx); err != nil {
 		return err

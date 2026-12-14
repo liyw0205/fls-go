@@ -62,11 +62,12 @@ type Tree struct {
 
 type Snapshot struct {
 	Entry
-	Version  string
-	Editable bool
-	Data     []byte
-	identity string
-	mode     os.FileMode
+	Version       string
+	Editable      bool
+	Data          []byte
+	identity      string
+	contentSHA256 string
+	mode          os.FileMode
 }
 
 type Service struct {
@@ -408,7 +409,7 @@ func readHandle(ctx context.Context, file *os.File, info os.FileInfo, name strin
 	editable := n <= MaxContent && utf8.Valid(data) && !bytes.ContainsFunc(data, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
 	})
-	return Snapshot{Entry: item, Version: version, Editable: editable, Data: data, identity: key, mode: actual.Mode()}, nil
+	return Snapshot{Entry: item, Version: version, Editable: editable, Data: data, identity: key, contentSHA256: hex.EncodeToString(hash.Sum(nil)), mode: actual.Mode()}, nil
 }
 
 func (s *Service) List(ctx context.Context, name, query string, page, pageSize int) (Tree, error) {

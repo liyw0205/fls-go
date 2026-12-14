@@ -65,6 +65,103 @@ func scriptDirectoryCreateRequest(t *testing.T, w *Writer, name, key string) Dir
 	return DirectoryCreateRequest{Principal: "admin", RequestID: key, Key: key, Confirmation: preview.ConfirmationToken, Path: name}
 }
 
+func scriptChangeRequest(t *testing.T, w *Writer, s *Service, action, source, destination, key string) ChangeRequest {
+	t.Helper()
+	snapshot, err := s.InspectChange(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := strings.Repeat("a", 64)
+	request := ChangeRequest{Principal: "admin", RequestID: key, Key: key, Action: action, SourcePath: source, SnapshotVersion: snapshot.Version, ReferencesVersion: refs, ManualReviewed: true}
+	if action == "rename" {
+		request.DestinationPath = destination
+		request.DestinationVersion, err = s.InspectDestination(t.Context(), destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	options, _ := json.Marshal(map[string]any{"action": action, "path": source, "destination": destination, "snapshot_version": request.SnapshotVersion, "destination_version": request.DestinationVersion, "references_version": refs, "manual_reviewed": true})
+	preview, err := w.ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "scripts.change", Options: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Confirmation = preview.ConfirmationToken
+	return request
+}
+
+func TestScriptChangeRenameDeleteAndPathReservation(t *testing.T) {
+	w, files, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	const refs = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, false, false, nil
+	})
+	putFile(t, root, "referenced.py", []byte("print('referenced')\n"))
+	referenced := scriptChangeRequest(t, w, files, "delete", "referenced.py", "", strings.Repeat("0", 32))
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, true, false, nil
+	})
+	failed, err := w.Change(t.Context(), referenced)
+	if err != nil || failed.State != "failed" || failed.Code != "referenced_path" {
+		t.Fatal("referenced change did not fail cleanly", failed, err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("failed preflight retained path claim", count)
+	}
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, false, false, nil
+	})
+	putFile(t, root, "stale.py", []byte("print('stale')\n"))
+	staleDestination := scriptChangeRequest(t, w, files, "rename", "stale.py", "occupied.py", strings.Repeat("3", 32))
+	putFile(t, root, "occupied.py", []byte("external\n"))
+	failed, err = w.Change(t.Context(), staleDestination)
+	if err != nil || failed.State != "failed" || failed.Code != "stale_destination" {
+		t.Fatal("stale destination did not fail cleanly", failed, err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("stale destination retained path claim", count)
+	}
+	putFile(t, root, "old.py", []byte("print('old')\n"))
+	rename := scriptChangeRequest(t, w, files, "rename", "old.py", "new.py", strings.Repeat("1", 32))
+	receipt, err := w.Change(t.Context(), rename)
+	if err != nil || receipt.State != "succeeded" {
+		var phase, record, outcome string
+		_ = db.DB.QueryRow("SELECT phase,record_json,outcome FROM script_changes WHERE operation_id=?", receipt.ID).Scan(&phase, &record, &outcome)
+		t.Fatal("rename did not publish", receipt, err, phase, record, outcome)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", "old.py")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rename retained source", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts", "new.py")); err != nil || string(data) != "print('old')\n" {
+		t.Fatal("rename lost content", err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("rename retained terminal path claim", count)
+	}
+	remove := scriptChangeRequest(t, w, files, "delete", "new.py", "", strings.Repeat("2", 32))
+	deleted, err := w.Change(t.Context(), remove)
+	if err != nil || deleted.State != "succeeded" {
+		t.Fatal("delete did not publish", deleted, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", "new.py")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("delete retained source", err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("delete retained terminal path claim", count)
+	}
+}
+
+func changeLedgerCount(t *testing.T, db *store.Store) int {
+	t.Helper()
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM script_changes").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
 func TestScriptDirectoryCreateReceiptAndPublishedRecovery(t *testing.T) {
 	w, files, db, root := fileWriter(t)
 	if err := w.RegisterPreview(); err != nil {

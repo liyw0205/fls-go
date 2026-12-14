@@ -57,7 +57,7 @@ function apiPath(path: string, query?: RequestOptions['query'], file = false): s
   if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) throw new ApiError('invalid_request')
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query ?? {})) {
-    const longPath = file && (path === 'scripts/tree' || path === 'scripts/file') && key === 'path'
+    const longPath = file && (path === 'scripts/tree' || path === 'scripts/file' || path === 'scripts/change-preview') && (key === 'path' || key === 'destination')
     if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || (longPath ? new TextEncoder().encode(String(value)).byteLength > 1000 : String(value).length > 256) || typeof value === 'number' && !Number.isFinite(value)) throw new ApiError('invalid_request')
     params.set(key, String(value))
   }
@@ -127,9 +127,9 @@ export class ApiClient {
 
   async fileRequest<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<FileResponse<T>> {
     const method = options.method ?? 'GET'
-    if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
+    if (!(method === 'GET' && (path === 'scripts/tree' || path === 'scripts/file' || path === 'scripts/change-preview' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
       || method === 'PUT' && (path === 'scripts/file' || /^tasks\/(?:task_)?[0-9a-f]{32}\/config-file$/.test(path))
-      || method === 'POST' && (path === 'scripts/file' || path === 'scripts/directory' || /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path)))) throw new ApiError('invalid_request')
+      || method === 'POST' && (path === 'scripts/file' || path === 'scripts/directory' || path === 'scripts/change' || /^operations\/op_[0-9a-f]{32}\/reconcile$/.test(path)))) throw new ApiError('invalid_request')
     return this.transport(path, validate, options, true)
   }
 
@@ -179,7 +179,8 @@ export class ApiClient {
       }
       const pending = file && write && status === 202
       const pendingCode = path === 'scripts/file' && method === 'POST' ? 'file_create_unknown'
-        : path === 'scripts/directory' && method === 'POST' ? 'directory_create_unknown' : 'file_update_unknown'
+        : path === 'scripts/directory' && method === 'POST' ? 'directory_create_unknown'
+          : path === 'scripts/change' && method === 'POST' ? 'script_change_unknown' : 'file_update_unknown'
       if (pending ? payload.ok !== false || !isObject(payload.error) || payload.error.code !== pendingCode || typeof payload.error.message !== 'string'
         : payload.ok !== true) throw new Error('invalid success envelope')
       if (!Object.hasOwn(payload, 'data') || !validate(payload.data, status)) throw new Error('invalid success data')

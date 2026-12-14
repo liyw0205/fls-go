@@ -30,15 +30,23 @@ type WriteResult struct {
 }
 
 type Writer struct {
-	mu            sync.RWMutex
-	database      *store.Store
-	ops           *operations.Service
-	files         *Service
-	ready, closed bool
+	mu                sync.RWMutex
+	database          *store.Store
+	ops               *operations.Service
+	files             *Service
+	referenceCheck    ChangeReferenceInspector
+	changeCoordinator func(func() error) error
+	ready, closed     bool
 }
 
 func NewWriter(database *store.Store, ops *operations.Service, files *Service) *Writer {
 	return &Writer{database: database, ops: ops, files: files}
+}
+
+func (w *Writer) SetChangeCoordinator(coordinator func(func() error) error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.changeCoordinator = coordinator
 }
 
 func updateIntent(name, version, contentHash string) operations.Intent {
@@ -197,6 +205,9 @@ func (w *Writer) Recover(ctx context.Context) error {
 		return err
 	}
 	if err := w.recoverDirectories(ctx); err != nil {
+		return err
+	}
+	if err := w.recoverChanges(ctx); err != nil {
 		return err
 	}
 	w.ready = true

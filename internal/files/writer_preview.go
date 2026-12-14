@@ -18,7 +18,10 @@ func (w *Writer) RegisterPreview() error {
 	if err := w.registerCreatePreview(); err != nil {
 		return err
 	}
-	return w.registerDirectoryCreatePreview()
+	if err := w.registerDirectoryCreatePreview(); err != nil {
+		return err
+	}
+	return w.registerChangePreview()
 }
 
 func (w *Writer) registerScriptPreview() error {

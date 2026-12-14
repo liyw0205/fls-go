@@ -22,6 +22,14 @@ export function validFileContent(value: unknown): value is string {
 export interface ScriptEntry { path: string; name: string; kind: 'directory' | 'file' | 'symlink' | 'other'; size: number; modified_at: string }
 export interface ScriptTree { path: string; breadcrumbs: Array<{ path: string; name: string }>; version: string; items: ScriptEntry[]; page: number; page_size: number; total: number }
 export interface ScriptFile extends ScriptEntry { kind: 'file'; version: string; editable: boolean; content: string | null; references: { config_tasks: number }; reference_scope: 'config_path'; task_id?: string; task_revision?: number }
+export interface FileReferenceImpact { task_id: string; task_name: string; revision: number; fields: string[]; suggested_config_path: string | null; manual: boolean; matched: boolean; active: boolean }
+export interface FileRunImpact { run_id: string; task_id: string | null; source: string; status: string; matched: boolean; opaque: boolean }
+export interface FileReferencePreview { items: FileReferenceImpact[]; active_runs: FileRunImpact[]; opaque_tasks: number; scope: 'config_path_and_literal_task_lines'; version: string }
+export interface ChangeSnapshot { path: string; kind: 'file' | 'directory'; version: string; files: number; directories: number; bytes: number }
+export interface ScriptChangePreview { action: 'rename' | 'delete'; destination: string; destination_version: string; snapshot: ChangeSnapshot; references: FileReferencePreview; version: string }
+export interface ChangePreview { kind: 'scripts.change'; items: []; effects: { action: 'rename' | 'delete'; path: string; destination?: string; snapshot_version: string; destination_version?: string; references_version: string; manual_reviewed: boolean; evidence_checked: false }; intent_hash: string; confirmation_token: string; expires_at: string }
+export interface ChangeRequest { action: 'rename' | 'delete'; path: string; destination?: string; snapshot_version: string; destination_version?: string; references_version: string; manual_reviewed: boolean }
+export interface ChangeResult { action: 'rename' | 'delete'; path: string; destination?: string; outcome: 'applied' | 'not_applied'; version?: string }
 export interface ScriptQuery { path: string; q: string; page: number; pageSize: number }
 export function scriptBreadcrumbs(path: string) {
   return [{ path: '', name: 'scripts' }, ...path.split('/').filter(Boolean).map((name, index, parts) => ({ path: parts.slice(0, index + 1).join('/'), name }))]
@@ -50,6 +58,75 @@ export async function listScriptTree(query: ScriptQuery, signal?: AbortSignal): 
   return (await api.fileRequest('scripts/tree', (value, status): value is ScriptTree => status === 200 && isScriptTree(value, query), {
     query: { path: query.path, q: query.q, page: query.page, page_size: query.pageSize }, signal,
   })).data
+}
+function isFileReferencePreview(value: unknown): value is FileReferencePreview {
+  return isObject(value) && Array.isArray(value.items) && Array.isArray(value.active_runs) && integer(value.opaque_tasks)
+    && value.scope === 'config_path_and_literal_task_lines' && version(value.version) && value.items.length <= 200 && value.active_runs.length <= 200
+    && value.items.every(item => isObject(item) && isTaskID(item.task_id) && typeof item.task_name === 'string' && integer(item.revision, 1)
+      && Array.isArray(item.fields) && item.fields.every(field => field === 'config_path' || field === 'command') && (item.suggested_config_path === null || validScriptPath(item.suggested_config_path))
+      && typeof item.manual === 'boolean' && typeof item.matched === 'boolean' && typeof item.active === 'boolean')
+    && value.active_runs.every(run => isObject(run) && typeof run.run_id === 'string' && (run.task_id === null || isTaskID(run.task_id))
+      && typeof run.source === 'string' && typeof run.status === 'string' && typeof run.matched === 'boolean' && typeof run.opaque === 'boolean')
+}
+function isChangeSnapshot(value: unknown): value is ChangeSnapshot {
+  return isObject(value) && validScriptPath(value.path) && (value.kind === 'file' || value.kind === 'directory') && version(value.version)
+    && integer(value.files) && integer(value.directories) && integer(value.bytes)
+}
+function isScriptChangePreview(value: unknown, action: 'rename' | 'delete', path: string, destination: string): value is ScriptChangePreview {
+  return isObject(value) && value.action === action && value.destination === destination && isChangeSnapshot(value.snapshot)
+    && value.snapshot.path === path && isFileReferencePreview(value.references) && version(value.version)
+}
+export async function previewScriptChange(action: 'rename' | 'delete', path: string, destination = '', signal?: AbortSignal): Promise<ScriptChangePreview> {
+  if (!validScriptPath(path) || action !== 'rename' && action !== 'delete' || action === 'rename' && !validScriptPath(destination) || action === 'delete' && destination) throw new ApiError('invalid_request')
+  return api.fileRequest('scripts/change-preview', (value, status): value is ScriptChangePreview => status === 200 && isScriptChangePreview(value, action, path, destination), {
+    query: { action, path, ...(action === 'rename' ? { destination } : {}) }, signal,
+  }).then(response => response.data)
+}
+function isChangePreview(value: unknown, change: ChangeRequest): value is ChangePreview {
+  if (!isObject(value) || value.kind !== 'scripts.change' || !Array.isArray(value.items) || value.items.length !== 0 || !isObject(value.effects)
+    || !version(value.intent_hash) || !token(value.confirmation_token) || !date(value.expires_at)) return false
+  const effects = value.effects
+  return effects.action === change.action && effects.path === change.path
+    && (change.action === 'rename' ? effects.destination === change.destination : effects.destination === undefined || effects.destination === '')
+    && effects.snapshot_version === change.snapshot_version
+    && (change.action === 'rename' ? effects.destination_version === change.destination_version : effects.destination_version === undefined || effects.destination_version === '')
+    && effects.references_version === change.references_version && effects.manual_reviewed === change.manual_reviewed && effects.evidence_checked === false
+}
+export async function prepareScriptChange(change: ChangeRequest, signal?: AbortSignal): Promise<ChangePreview> {
+  if (!validScriptPath(change.path) || change.action === 'rename' && (!validScriptPath(change.destination) || !change.destination)
+    || change.action === 'delete' && change.destination !== undefined || !version(change.snapshot_version) || !version(change.references_version)
+    || change.action === 'rename' && !version(change.destination_version ?? '')) throw new ApiError('invalid_request')
+  return api.request('operations/preview', (value, status): value is ChangePreview => status === 200 && isChangePreview(value, change), {
+    method: 'POST', signal, body: { kind: 'scripts.change', options: { action: change.action, path: change.path, ...(change.destination ? { destination: change.destination } : {}), snapshot_version: change.snapshot_version, ...(change.destination_version ? { destination_version: change.destination_version } : {}), references_version: change.references_version, manual_reviewed: change.manual_reviewed } },
+  })
+}
+export function isChangeOperation(value: unknown): value is Operation {
+  if (!isOperation(value) || value.kind !== 'scripts.change' || value.resource_type !== 'file_tree' || value.resource_id !== null || !['running', 'unknown', 'succeeded', 'failed'].includes(value.state)) return false
+  if (value.state === 'running' || value.state === 'unknown') return isObject(value.result) && Object.keys(value.result).length === 0
+  return isObject(value.result) && (value.result.action === 'rename' || value.result.action === 'delete') && validScriptPath(value.result.path)
+    && (value.result.destination === undefined || validScriptPath(value.result.destination)) && (value.result.outcome === 'applied' || value.result.outcome === 'not_applied')
+}
+export async function executeScriptChange(change: ChangeRequest, confirmation: ChangePreview, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isChangePreview(confirmation, change) || Date.parse(confirmation.expires_at) <= Date.now()) throw new ApiError('invalid_request')
+  return api.fileRequest('scripts/change', (value, status): value is Operation => isChangeOperation(value) && value.request_id === reference.request_id
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && ['succeeded', 'failed'].includes(value.state)), {
+    method: 'POST', reference, signal, body: { ...change, ...(change.destination ? { destination: change.destination } : {}), confirmation_token: confirmation.confirmation_token },
+  })
+}
+export function isChangeAudit(value: unknown): value is Operation & { result: { operation: Operation; cleanup_pending: boolean } } {
+  return isOperation(value) && value.kind === 'operations.reconcile' && value.resource_type === 'operation' && isObject(value.result)
+    && isChangeOperation(value.result.operation) && value.resource_id === value.result.operation.id && typeof value.result.cleanup_pending === 'boolean'
+}
+export async function readChangeRequest(reference: RequestRef & { operation_id?: string }, signal?: AbortSignal): Promise<Operation> {
+  if (!/^[0-9a-f]{32}$/.test(reference.request_id) || reference.operation_id !== undefined && !/^op_[0-9a-f]{32}$/.test(reference.operation_id)) throw new ApiError('invalid_request')
+  return api.request(reference.operation_id ? `operations/${reference.operation_id}` : `operations/by-request/${reference.request_id}`,
+    (value, status): value is Operation => status === 200 && (isChangeOperation(value) || isChangeAudit(value)) && (!reference.operation_id || value.id === reference.operation_id), { signal })
+}
+export async function verifyScriptChange(original: Operation, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isChangeOperation(original)) throw new ApiError('invalid_request')
+  return api.fileRequest(`operations/${original.id}/reconcile`, (value, status): value is Operation => status === 200 && isChangeAudit(value) && value.request_id === reference.request_id, {
+    method: 'POST', reference, signal, body: { expected_version: original.version, action: 'verify' },
+  })
 }
 export async function readScriptFile(path: string, taskId?: string, signal?: AbortSignal): Promise<ScriptFile> {
   if (taskId ? !isTaskID(taskId) : !validScriptPath(path)) throw new ApiError('invalid_request')

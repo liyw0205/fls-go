@@ -18,13 +18,14 @@ type ChangeSnapshot struct {
 	Files       int    `json:"files"`
 	Directories int    `json:"directories"`
 	Bytes       int64  `json:"bytes"`
+	identity    string
 }
 
 type changeEntry struct {
 	Entry
-	Mode     os.FileMode `json:"mode"`
-	Identity string      `json:"identity"`
-	Version  string      `json:"version"`
+	Mode          os.FileMode `json:"mode"`
+	Identity      string      `json:"identity"`
+	ContentSHA256 string      `json:"content_sha256,omitempty"`
 }
 
 // ReferencePath resolves only lexical paths in this pinned root. It does not
@@ -49,13 +50,22 @@ func (s *Service) InspectChange(ctx context.Context, name string) (ChangeSnapsho
 	if !ValidPath(name) {
 		return ChangeSnapshot{}, ErrInvalid
 	}
+	return s.inspectChange(ctx, name, name)
+}
+
+func (s *Service) inspectChange(ctx context.Context, physical, logical string) (ChangeSnapshot, error) {
 	end, err := s.begin(ctx)
 	if err != nil {
 		return ChangeSnapshot{}, err
 	}
 	defer end()
-	result := ChangeSnapshot{Path: name}
-	queue := []string{name}
+	return s.inspectChangeRoot(ctx, s.scripts, physical, logical, true)
+}
+
+func (s *Service) inspectChangeRoot(ctx context.Context, root *os.Root, physical, logical string, anchored bool) (ChangeSnapshot, error) {
+	result := ChangeSnapshot{Path: logical}
+	var err error
+	queue := []string{physical}
 	records := []changeEntry{}
 	observed := map[string]os.FileInfo{}
 	for len(queue) != 0 {
@@ -71,33 +81,58 @@ func (s *Service) InspectChange(ctx context.Context, name string) (ChangeSnapsho
 		if parent == "." {
 			parent = ""
 		}
-		if _, err := s.inspect(parent, true); err != nil {
+		before, err := inspectChangePath(root, parent, true)
+		if err != nil {
 			return ChangeSnapshot{}, err
 		}
-		info, err := s.scripts.Lstat(current)
+		info, err := root.Lstat(current)
 		if err != nil {
 			return ChangeSnapshot{}, err
 		}
 		if info.Mode().IsRegular() {
-			snapshot, before, err := s.readFile(ctx, current, "", MaxSnapshot-result.Bytes, nil)
+			file, err := root.Open(current)
 			if err != nil {
 				return ChangeSnapshot{}, err
 			}
-			records = append(records, changeEntry{Entry: snapshot.Entry, Mode: snapshot.mode, Identity: snapshot.identity, Version: snapshot.Version})
+			actual, err := file.Stat()
+			if err == nil {
+				err = singleLink(file, actual)
+			}
+			if err != nil || !sameMetadata(info, actual) {
+				file.Close()
+				return ChangeSnapshot{}, errors.Join(ErrStale, err)
+			}
+			snapshot, err := readHandle(ctx, file, actual, current, MaxSnapshot-result.Bytes, nil)
+			closeErr := file.Close()
+			if err != nil || closeErr != nil {
+				return ChangeSnapshot{}, errors.Join(err, closeErr)
+			}
+			currentInfo, statErr := root.Lstat(current)
+			if statErr != nil || !sameMetadata(actual, currentInfo) {
+				return ChangeSnapshot{}, errors.Join(ErrStale, statErr)
+			}
+			records = append(records, changeEntry{Entry: normalizedChangeEntry(snapshot.Entry, physical, current), Mode: snapshot.mode, Identity: snapshot.identity, ContentSHA256: snapshot.contentSHA256})
+			if current == physical {
+				result.identity = snapshot.identity
+			}
 			result.Files++
 			result.Bytes += snapshot.Size
-			for _, item := range before {
-				if previous, ok := observed[item.name]; ok && !sameMetadata(previous, item.info) {
-					return ChangeSnapshot{}, ErrStale
-				}
-				observed[item.name] = item.info
-			}
+			addObserved(observed, before)
+			observed[current] = actual
 		} else if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-			file, before, err := s.open(current, true)
+			before, err := inspectChangePath(root, current, true)
 			if err != nil {
 				return ChangeSnapshot{}, err
 			}
-			actual := before[len(before)-1].info
+			file, err := root.Open(current)
+			if err != nil {
+				return ChangeSnapshot{}, err
+			}
+			actual, err := file.Stat()
+			if err != nil || !sameMetadata(before[len(before)-1].info, actual) || !actual.IsDir() {
+				file.Close()
+				return ChangeSnapshot{}, errors.Join(ErrStale, err)
+			}
 			id, identityErr := fileIdentity(file, actual)
 			children, readErr := file.ReadDir(MaxEntries + 1)
 			closeErr := file.Close()
@@ -107,21 +142,21 @@ func (s *Service) InspectChange(ctx context.Context, name string) (ChangeSnapsho
 			if len(children)+len(queue)+len(records)+1 > MaxEntries {
 				return ChangeSnapshot{}, ErrTooLarge
 			}
-			records = append(records, changeEntry{Entry: entry(current, actual), Mode: actual.Mode(), Identity: id})
-			result.Directories++
-			for _, item := range before {
-				if previous, ok := observed[item.name]; ok && !sameMetadata(previous, item.info) {
-					return ChangeSnapshot{}, ErrStale
-				}
-				observed[item.name] = item.info
+			records = append(records, changeEntry{Entry: normalizedChangeEntry(entry(current, actual), physical, current), Mode: actual.Mode(), Identity: id})
+			if current == physical {
+				result.identity = id
 			}
+			result.Directories++
+			addObserved(observed, before)
+			observed[current] = actual
 			for _, child := range children {
 				childPath := path.Join(current, child.Name())
 				if strings.EqualFold(child.Name(), updateDirectory) {
-					internal, metadata, err := s.emptyChangeStage(current, child.Name())
+					internal, metadata, err := emptyChangeStageAt(root, current, child.Name())
 					if err != nil {
 						return ChangeSnapshot{}, err
 					}
+					internal.Entry = normalizedChangeEntry(internal.Entry, physical, childPath)
 					records = append(records, internal)
 					observed[childPath] = metadata
 					continue
@@ -135,16 +170,21 @@ func (s *Service) InspectChange(ctx context.Context, name string) (ChangeSnapsho
 			return ChangeSnapshot{}, ErrUnsafe
 		}
 	}
-	if err := s.anchor(); err != nil {
-		return ChangeSnapshot{}, err
+	if anchored {
+		if err := s.anchor(); err != nil {
+			return ChangeSnapshot{}, err
+		}
 	}
 	for name, before := range observed {
-		current, err := s.scripts.Lstat(name)
+		current, err := root.Lstat(name)
 		if err != nil || !sameMetadata(before, current) {
 			return ChangeSnapshot{}, errors.Join(ErrStale, err)
 		}
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Path < records[j].Path })
+	if len(records) == 0 {
+		return ChangeSnapshot{}, ErrUnsafe
+	}
 	result.Kind = records[0].Kind
 	result.Version, err = digest(records)
 	if err != nil {
@@ -153,18 +193,44 @@ func (s *Service) InspectChange(ctx context.Context, name string) (ChangeSnapsho
 	return result, ctx.Err()
 }
 
-func (s *Service) emptyChangeStage(parent, base string) (changeEntry, os.FileInfo, error) {
-	root, err := s.scripts.OpenRoot(parent)
+func inspectChangePath(root *os.Root, name string, directory bool) ([]identity, error) {
+	names := []string{"."}
+	if name != "" && name != "." {
+		parts := strings.Split(name, "/")
+		for i := range parts {
+			names = append(names, strings.Join(parts[:i+1], "/"))
+		}
+	}
+	result := make([]identity, 0, len(names))
+	for i, item := range names {
+		info, err := root.Lstat(item)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || (i < len(names)-1 || directory) && !info.IsDir() || i == len(names)-1 && !directory && !info.Mode().IsRegular() {
+			return nil, ErrUnsafe
+		}
+		result = append(result, identity{item, info})
+	}
+	return result, nil
+}
+
+func addObserved(observed map[string]os.FileInfo, before []identity) {
+	for _, item := range before {
+		observed[item.name] = item.info
+	}
+}
+
+func emptyChangeStageAt(root *os.Root, parent, base string) (changeEntry, os.FileInfo, error) {
+	parentRoot, err := root.OpenRoot(parent)
 	if err != nil {
 		return changeEntry{}, nil, err
 	}
-	defer root.Close()
-	// The canonical helper also checks the staging permissions/DACL. Case aliases
-	// are not accepted as a second private namespace on case-sensitive platforms.
+	defer parentRoot.Close()
 	if base != updateDirectory {
 		return changeEntry{}, nil, ErrUnsafe
 	}
-	stage, err := privateUpdateRoot(root, false)
+	stage, err := privateUpdateRoot(parentRoot, false)
 	if err != nil {
 		return changeEntry{}, nil, err
 	}
@@ -186,7 +252,16 @@ func (s *Service) emptyChangeStage(parent, base string) (changeEntry, os.FileInf
 		return changeEntry{}, nil, ErrBusy
 	}
 	id, err := fileIdentity(file, info)
-	return changeEntry{Entry: entry(path.Join(parent, base), info), Mode: info.Mode(), Identity: id}, info, err
+	return changeEntry{Entry: entry(base, info), Mode: info.Mode(), Identity: id}, info, err
+}
+
+func normalizedChangeEntry(item Entry, root, current string) Entry {
+	relative := strings.TrimPrefix(strings.TrimPrefix(current, root), "/")
+	item.Path, item.Name = relative, path.Base(relative)
+	if relative == "" {
+		item.Name = ""
+	}
+	return item
 }
 
 // InspectDestination verifies an existing parent and an absent target without
