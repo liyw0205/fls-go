@@ -3,6 +3,7 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -150,6 +151,177 @@ func TestScriptChangeRenameDeleteAndPathReservation(t *testing.T) {
 	}
 	if count := changeLedgerCount(t, db); count != 0 {
 		t.Fatal("delete retained terminal path claim", count)
+	}
+}
+
+func TestScriptChangeRecoveryRestoresUnpublishedStage(t *testing.T) {
+	w, service, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	const refs = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, false, false, nil
+	})
+	putFile(t, root, "interrupted.py", []byte("original\n"))
+	request := scriptChangeRequest(t, w, service, "rename", "interrupted.py", "published.py", strings.Repeat("4", 32))
+	snapshot, err := service.InspectChange(t.Context(), request.SourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, row, err := w.reserveChange(t.Context(), request)
+	if err != nil || !claim.Owner {
+		t.Fatal("could not reserve interruption fixture", claim, err)
+	}
+	row.Record, err = service.prepareChange(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.saveChangeRecord(t.Context(), row, "reserved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.stageAndVerifyChange(t.Context(), row.Record, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	row.Phase = "staged"
+	if err := w.saveChangeRecord(t.Context(), row, "staged"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ops.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	original, err := w.ops.ByRequest(t.Context(), request.Principal, request.RequestID)
+	if err != nil || original.ID != claim.Receipt.ID || original.State != "failed" || original.Code != "interrupted_change" {
+		t.Fatal("unpublished stage did not recover as not applied", original, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts", request.SourcePath)); err != nil || string(data) != "original\n" {
+		t.Fatal("recovery did not restore the source", string(data), err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "scripts", request.DestinationPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovery published an uncommitted rename", err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("recovered path claim was not released", count)
+	}
+	replay, err := w.Change(t.Context(), request)
+	if err != nil || replay.ID != original.ID || replay.Version != original.Version || replay.State != "failed" {
+		t.Fatal("replay changed the recovered original result", replay, err)
+	}
+}
+
+func TestScriptChangeExplicitVerifyRecoversPublishedUnknown(t *testing.T) {
+	w, service, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	const refs = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, false, false, nil
+	})
+	putFile(t, root, "before.py", []byte("preserve me\n"))
+	request := scriptChangeRequest(t, w, service, "rename", "before.py", "after.py", strings.Repeat("5", 32))
+	if _, err := db.DB.Exec(`CREATE TRIGGER reject_change_success BEFORE UPDATE ON operations
+WHEN NEW.kind='scripts.change' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := w.Change(t.Context(), request)
+	if !errors.Is(err, ErrUpdateUnknown) || unknown.State != "unknown" {
+		t.Fatal("failed terminal commit did not preserve unknown", unknown, err)
+	}
+	row, err := loadChangeRow(t.Context(), db.DB, request.Principal, unknown.ID)
+	if err != nil || row.Phase != "published" {
+		t.Fatal("published evidence was not retained", row, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts", request.DestinationPath)); err != nil || string(data) != "preserve me\n" {
+		t.Fatal("published source was lost", string(data), err)
+	}
+	replay, err := w.Change(t.Context(), request)
+	if err != nil || replay.ID != unknown.ID || replay.Version != unknown.Version || replay.State != "unknown" {
+		t.Fatal("unknown replay attempted to change the filesystem", replay, err)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_change_success"); err != nil {
+		t.Fatal(err)
+	}
+	auditRequest := operations.Request{Principal: request.Principal, RequestID: strings.Repeat("6", 32), Key: strings.Repeat("6", 32)}
+	audit, err := w.Reconcile(t.Context(), auditRequest, unknown.ID, unknown.Version, "verify")
+	var result ReconcileResult
+	if err != nil || audit.State != "succeeded" || json.Unmarshal(audit.Result, &result) != nil || result.Operation.State != "succeeded" || result.CleanupPending {
+		t.Fatal("explicit verification did not classify published evidence", audit, result, err)
+	}
+	original, err := w.ops.ByRequest(t.Context(), request.Principal, request.RequestID)
+	if err != nil || original.ID != unknown.ID || original.State != "succeeded" || original.Version != result.Operation.Version || !bytes.Equal(original.Result, result.Operation.Result) {
+		t.Fatal("verification did not preserve the original terminal receipt", original, result.Operation, err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("verified path claim was not released", count)
+	}
+	replay, err = w.Change(t.Context(), request)
+	if err != nil || replay.ID != original.ID || replay.Version != original.Version || !bytes.Equal(replay.Result, original.Result) {
+		t.Fatal("verified replay changed the original result", replay, err)
+	}
+}
+
+func TestScriptChangeRecoveryCleansLegacyTerminalReceipt(t *testing.T) {
+	w, service, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	const refs = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	w.SetChangeReferenceInspector(func(context.Context, string, string) (string, bool, bool, error) {
+		return refs, false, false, nil
+	})
+	putFile(t, root, "legacy.py", []byte("legacy result\n"))
+	request := scriptChangeRequest(t, w, service, "rename", "legacy.py", "legacy-new.py", strings.Repeat("7", 32))
+	if _, err := db.DB.Exec("CREATE TRIGGER retain_change_ledger BEFORE DELETE ON script_changes BEGIN SELECT RAISE(ABORT,'synthetic cleanup failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := w.Change(t.Context(), request)
+	if err == nil || receipt.State != "succeeded" {
+		t.Fatal("cleanup failure did not retain terminal success", receipt, err)
+	}
+	row, err := loadChangeRow(t.Context(), db.DB, request.Principal, receipt.ID)
+	if err != nil || row.Phase != "terminal" || row.Outcome != UpdateApplied {
+		t.Fatal("terminal cleanup evidence was not retained", row, err)
+	}
+	legacyResult := struct {
+		Action      string `json:"action"`
+		Path        string `json:"path"`
+		Destination string `json:"destination,omitempty"`
+		Outcome     string `json:"outcome"`
+		Version     string `json:"version,omitempty"`
+	}{Action: row.Action, Path: row.SourcePath, Destination: row.DestinationPath, Outcome: row.Outcome, Version: row.Record.SnapshotVersion}
+	legacyJSON, err := json.Marshal(legacyResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec("UPDATE operations SET result_json=? WHERE id=?", string(legacyJSON), receipt.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER retain_change_ledger"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ops.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Recover(t.Context()); err != nil {
+		t.Fatal("legacy terminal result prevented startup recovery", err)
+	}
+	original, err := w.ops.ByRequest(t.Context(), request.Principal, request.RequestID)
+	if err != nil || original.State != "succeeded" || original.Version != receipt.Version || !bytes.Equal(original.Result, legacyJSON) {
+		t.Fatal("legacy receipt was rewritten during cleanup recovery", original, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "scripts", request.DestinationPath)); err != nil || string(data) != "legacy result\n" {
+		t.Fatal("legacy recovery changed the published target", string(data), err)
+	}
+	if count := changeLedgerCount(t, db); count != 0 {
+		t.Fatal("legacy terminal reservation was not released", count)
+	}
+	replay, err := w.Change(t.Context(), request)
+	if err != nil || replay.ID != original.ID || replay.Version != original.Version || !bytes.Equal(replay.Result, original.Result) {
+		t.Fatal("legacy receipt replay changed historical result", replay, err)
 	}
 }
 

@@ -395,29 +395,57 @@ func (w *Writer) cleanupChange(ctx context.Context, row changeRow) error {
 	if row.Record.Temporary == "" {
 		return affected(w.database.DB.ExecContext(ctx, `DELETE FROM script_changes WHERE operation_id=? AND principal=? AND phase='terminal' AND outcome=?`, row.OperationID, row.Principal, row.Outcome))
 	}
-	source, stage, destination, err := w.files.changeRoots(row.Record)
+	source, err := w.files.importParent(row.Record.SourcePath, false)
 	if err != nil {
 		return err
 	}
 	defer source.Close()
-	defer stage.Close()
-	if destination != nil {
-		defer destination.Close()
+	sourceID, sourceErr := rootIdentity(source)
+	if sourceErr != nil || sourceID != row.Record.SourceParentIdentity {
+		return errors.Join(ErrUpdateUnknown, sourceErr, directoryIdentityMismatch("source parent", sourceID, row.Record.SourceParentIdentity))
 	}
-	tempID, tempErr := pathIdentity(stage, row.Record.Temporary)
-	if tempErr != nil && !errors.Is(tempErr, os.ErrNotExist) {
-		return tempErr
+	stage, stageErr := privateUpdateRoot(source, false)
+	if errors.Is(stageErr, os.ErrNotExist) {
+		stage = nil
+	} else if stageErr != nil {
+		return stageErr
 	}
-	if tempErr == nil {
-		if tempID != row.Record.SourceIdentity || row.Action != "delete" || row.Outcome != UpdateApplied {
-			return ErrUpdateUnknown
+	if stage != nil {
+		stageID, err := rootIdentity(stage)
+		if err != nil || stageID != row.Record.StageIdentity {
+			stage.Close()
+			return errors.Join(ErrUpdateUnknown, err, directoryIdentityMismatch("stage", stageID, row.Record.StageIdentity))
 		}
-		staged, err := w.files.stagedChangeSnapshot(ctx, row.Record)
-		if err != nil || staged.Version != row.Record.SnapshotVersion {
-			return errors.Join(ErrUpdateUnknown, err)
-		}
-		if err := stage.RemoveAll(row.Record.Temporary); err != nil {
+		defer stage.Close()
+	}
+	var destination *os.Root
+	if row.Action == "rename" {
+		destination, err = w.files.importParent(row.Record.DestinationPath, false)
+		if err != nil {
 			return err
+		}
+		defer destination.Close()
+		destinationID, err := rootIdentity(destination)
+		if err != nil || destinationID != row.Record.DestinationParentIdentity {
+			return errors.Join(ErrUpdateUnknown, err, directoryIdentityMismatch("destination parent", destinationID, row.Record.DestinationParentIdentity))
+		}
+	}
+	if stage != nil {
+		tempID, tempErr := pathIdentity(stage, row.Record.Temporary)
+		if tempErr != nil && !errors.Is(tempErr, os.ErrNotExist) {
+			return tempErr
+		}
+		if tempErr == nil {
+			if tempID != row.Record.SourceIdentity || row.Action != "delete" || row.Outcome != UpdateApplied {
+				return ErrUpdateUnknown
+			}
+			staged, err := w.files.stagedChangeSnapshot(ctx, row.Record)
+			if err != nil || staged.Version != row.Record.SnapshotVersion {
+				return errors.Join(ErrUpdateUnknown, err)
+			}
+			if err := stage.RemoveAll(row.Record.Temporary); err != nil {
+				return err
+			}
 		}
 	}
 	if row.Outcome == UpdateApplied && row.Action == "rename" {
@@ -426,9 +454,11 @@ func (w *Writer) cleanupChange(ctx context.Context, row changeRow) error {
 			return errors.Join(ErrUpdateUnknown, err)
 		}
 	}
-	stage.Close()
-	if err := source.Remove(updateDirectory); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrExist) {
-		return err
+	if stage != nil {
+		stage.Close()
+		if err := source.Remove(updateDirectory); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrExist) {
+			return err
+		}
 	}
 	if err := platform.SyncDirectory(source); err != nil {
 		return err
@@ -742,7 +772,30 @@ func (s *Service) InspectDestinationAbsence(ctx context.Context, name string) er
 }
 
 func changeMatchesResult(row changeRow, receipt operations.Receipt) bool {
-	return (receipt.State == "succeeded" || receipt.State == "failed") && bytes.Equal(receipt.Result, changeResult(row, row.Outcome)) && (receipt.State == "succeeded") == (row.Outcome == UpdateApplied)
+	if receipt.State != "succeeded" && receipt.State != "failed" || (receipt.State == "succeeded") != (row.Outcome == UpdateApplied) {
+		return false
+	}
+	if bytes.Equal(receipt.Result, changeResult(row, row.Outcome)) {
+		return true
+	}
+	// Schema33 receipts created before references_version was added are
+	// immutable. Accept their original shape so pending cleanup can recover.
+	return bytes.Equal(receipt.Result, legacyChangeResult(row, row.Outcome))
+}
+
+func legacyChangeResult(row changeRow, outcome string) []byte {
+	value := struct {
+		Action      string `json:"action"`
+		Path        string `json:"path"`
+		Destination string `json:"destination,omitempty"`
+		Outcome     string `json:"outcome"`
+		Version     string `json:"version,omitempty"`
+	}{Action: row.Action, Path: row.SourcePath, Destination: row.DestinationPath, Outcome: outcome}
+	if outcome == UpdateApplied {
+		value.Version = row.Record.SnapshotVersion
+	}
+	encoded, _ := json.Marshal(value)
+	return encoded
 }
 
 func (w *Writer) verifyChange(ctx context.Context, row changeRow, original operations.Receipt) (operations.Receipt, error) {

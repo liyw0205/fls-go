@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func changeWindowsMove(source, sourceIdentity, destination, destinationIdentity, oldName, newName string) error {
+func changeWindowsMove(source *os.Root, sourceIdentity string, destination *os.Root, destinationIdentity, oldName, newName string) error {
 	locks := &updatePathLocks{}
 	defer locks.close()
 	from, err := locks.pin(source, sourceIdentity)
