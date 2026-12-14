@@ -133,6 +133,64 @@ it('creates in the current directory, recovers a lost response across remount wi
   expect(posts).toBe(2)
 })
 
+it('creates a directory only after confirmation and recovers a lost response through explicit verification', async () => {
+  let originalId = ''
+  let posts = 0
+  let original: ReturnType<typeof operationFixture>
+  const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (path === '/api/v1/operations/preview') {
+      expect(JSON.parse(options.body as string)).toEqual({ kind: 'scripts.directory.create', options: { path: 'example/new-folder' } })
+      return ok({ kind: 'scripts.directory.create', items: [], effects: { path: 'example/new-folder', kind: 'directory', evidence_checked: false },
+        intent_hash: '2'.repeat(64), confirmation_token: `${'3'.repeat(32)}.${'4'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() })
+    }
+    if (path === '/api/v1/scripts/directory' && options.method === 'POST') {
+      posts++
+      originalId = (options.headers as Headers).get('X-Request-ID')!
+      original = operationFixture({ ...original, request_id: originalId })
+      expect(listReferences('files-instance', 'admin').some(ref => ref.request_id === originalId && ref.status === 'unknown')).toBe(true)
+      expect(JSON.parse(options.body as string)).toMatchObject({ path: 'example/new-folder', confirmation_token: expect.any(String) })
+      throw new Error('lost response')
+    }
+    if (path === `/api/v1/operations/by-request/${originalId}`) return ok(original)
+    if (path === `/api/v1/operations/${original.id}/reconcile`) {
+      const auditId = (options.headers as Headers).get('X-Request-ID')!
+      const applied = operationFixture({ ...original, state: 'succeeded', result: { path: 'example/new-folder', kind: 'directory', outcome: 'applied' } })
+      const audit = operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: auditId, kind: 'operations.reconcile', resource_type: 'operation', resource_id: original.id,
+        result: { operation: applied, cleanup_pending: false } })
+      return Response.json({ ok: true, request_id: auditId, cleanup_pending: false, data: audit })
+    }
+    if (path.startsWith('/api/v1/scripts/tree')) return ok(treeFixture())
+    throw new Error(`Unexpected request ${path}`)
+  })
+  original = operationFixture({ kind: 'scripts.directory.create', resource_type: 'directory', resource_id: null, state: 'unknown', result: {} })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount({}, true)
+  await vi.waitFor(() => expect(view.root.querySelector('[aria-label="新建目录"]')).not.toBeNull())
+  view.root.querySelector<HTMLButtonElement>('[aria-label="新建目录"]')!.click()
+  await nextTick()
+  const name = view.root.querySelector<HTMLInputElement>('#new-directory-name')!
+  name.value = 'new-folder'; name.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('预览目录创建', view.root).click()
+  await vi.waitFor(() => expect(button('确认目录创建', view.root)?.disabled).toBe(false))
+  button('确认目录创建', view.root).click()
+  await nextTick()
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('example/new-folder')
+  button('确认创建目录').click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('目录创建原请求结果待核对'))
+  expect(posts).toBe(1)
+  expect(localStorage.getItem('fls-go.references.v1:files-instance:admin')).not.toContain('new-folder')
+  view.app.unmount(); apps.splice(apps.indexOf(view.app), 1)
+
+  const restored = await mount({}, true)
+  await vi.waitFor(() => expect(restored.root.querySelector('[title="查询目录创建请求"]')).not.toBeNull())
+  restored.root.querySelector<HTMLButtonElement>('[title="查询目录创建请求"]')!.click()
+  await vi.waitFor(() => expect(button('核对原目录证据', restored.root)?.disabled).toBe(false))
+  button('核对原目录证据', restored.root).click()
+  await vi.waitFor(() => expect(listReferences('files-instance', 'admin').find(ref => ref.request_id === originalId)?.status).toBe('succeeded'))
+  expect(posts).toBe(1)
+})
+
 it('reads editable text and precise version download without submitting a write', async () => {
   const fetcher = vi.fn().mockResolvedValue(ok(fileFixture()))
   vi.stubGlobal('fetch', fetcher)

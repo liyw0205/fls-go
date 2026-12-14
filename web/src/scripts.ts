@@ -108,6 +108,62 @@ export async function createScriptFile(change: FileCreate, confirmation: FileCre
     method: 'POST', reference, signal, body: { path: change.path, content: change.content, confirmation_token: confirmation.confirmation_token },
   })
 }
+export interface DirectoryCreate { path: string }
+export interface DirectoryCreatePreview { kind: 'scripts.directory.create'; items: []; effects: { path: string; kind: 'directory'; evidence_checked: false }; intent_hash: string; confirmation_token: string; expires_at: string }
+export function isDirectoryCreatePreview(value: unknown, change: DirectoryCreate): value is DirectoryCreatePreview {
+  return validScriptPath(change.path) && isObject(value) && value.kind === 'scripts.directory.create'
+    && Array.isArray(value.items) && value.items.length === 0 && isObject(value.effects) && Object.keys(value.effects).length === 3
+    && value.effects.path === change.path && value.effects.kind === 'directory' && value.effects.evidence_checked === false
+    && version(value.intent_hash) && token(value.confirmation_token) && date(value.expires_at)
+}
+export async function previewDirectoryCreate(change: DirectoryCreate, signal?: AbortSignal): Promise<DirectoryCreatePreview> {
+  if (!validScriptPath(change.path)) throw new ApiError('invalid_request')
+  return api.request('operations/preview', (value, status): value is DirectoryCreatePreview => status === 200 && isDirectoryCreatePreview(value, change), {
+    method: 'POST', signal, body: { kind: 'scripts.directory.create', options: { path: change.path } },
+  })
+}
+export function isDirectoryCreateOperation(value: unknown): value is Operation {
+  if (!isOperation(value) || value.kind !== 'scripts.directory.create' || value.resource_type !== 'directory' || value.resource_id !== null
+    || !['running', 'unknown', 'succeeded', 'failed'].includes(value.state)) return false
+  if (value.state === 'running' || value.state === 'unknown') return isObject(value.result) && Object.keys(value.result).length === 0
+  return isObject(value.result) && validScriptPath(value.result.path) && value.result.kind === 'directory'
+    && Object.keys(value.result).length === 3 && Object.hasOwn(value.result, 'outcome')
+    && (value.state === 'succeeded' ? value.result.outcome === 'applied' : value.result.outcome === 'not_applied')
+}
+export async function createScriptDirectory(change: DirectoryCreate, confirmation: DirectoryCreatePreview, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isDirectoryCreatePreview(confirmation, change) || Date.parse(confirmation.expires_at) <= Date.now()) throw new ApiError('invalid_request')
+  return api.fileRequest('scripts/directory', (value, status): value is Operation => isDirectoryCreateOperation(value) && value.request_id === reference.request_id
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && ['succeeded', 'failed'].includes(value.state)
+      && isObject(value.result) && value.result.path === change.path), {
+    method: 'POST', reference, signal, body: { path: change.path, confirmation_token: confirmation.confirmation_token },
+  })
+}
+export function isDirectoryCreateAudit(value: unknown): value is Operation & { result: { operation: Operation; cleanup_pending: boolean } } {
+  return isOperation(value) && value.kind === 'operations.reconcile' && value.resource_type === 'operation'
+    && isObject(value.result) && isDirectoryCreateOperation(value.result.operation) && value.resource_id === value.result.operation.id
+    && typeof value.result.cleanup_pending === 'boolean' && (value.state === 'succeeded'
+      ? ['succeeded', 'failed'].includes(value.result.operation.state) : value.state === 'failed'
+        && value.code === 'directory_create_unknown' && ['running', 'unknown'].includes(value.result.operation.state))
+}
+export async function readDirectoryRequest(reference: RequestRef & { operation_id?: string; target?: string }, signal?: AbortSignal): Promise<Operation> {
+  if (!/^[0-9a-f]{32}$/.test(reference.request_id) || reference.operation_id !== undefined && !/^op_[0-9a-f]{32}$/.test(reference.operation_id)) throw new ApiError('invalid_request')
+  return api.request(reference.operation_id ? `operations/${reference.operation_id}` : `operations/by-request/${reference.request_id}`,
+    (value, status): value is Operation => {
+      if (status !== 200 || !isOperation(value) || reference.operation_id && value.id !== reference.operation_id) return false
+      const pendingAudit = value.kind === 'operations.reconcile' && value.resource_type === 'operation' && ['running', 'unknown'].includes(value.state)
+      if (reference.target === 'scripts.directory.create') return isDirectoryCreateOperation(value)
+      if (reference.target === 'scripts.directory.create.verify') return isDirectoryCreateAudit(value) || pendingAudit
+      return false
+    }, { signal })
+}
+export async function verifyDirectoryCreate(original: Operation, reference: RequestRef, signal?: AbortSignal): Promise<FileResponse<Operation>> {
+  if (!isDirectoryCreateOperation(original)) throw new ApiError('invalid_request')
+  return api.fileRequest(`operations/${original.id}/reconcile`, (value, status): value is Operation => isOperation(value)
+    && value.kind === 'operations.reconcile' && value.request_id === reference.request_id && value.resource_type === 'operation' && value.resource_id === original.id
+    && (status === 202 ? ['running', 'unknown'].includes(value.state) : status === 200 && isDirectoryCreateAudit(value)), {
+    method: 'POST', reference, signal, body: { expected_version: original.version, action: 'verify' },
+  })
+}
 export function isFilePreview(value: unknown, change: FileChange, hash: string): value is FilePreview {
   if (!validChange(change) || !version(hash) || !isObject(value) || value.kind !== kind(change.file) || !Array.isArray(value.items) || value.items.length
     || !isObject(value.effects) || !version(value.intent_hash) || !token(value.confirmation_token) || !date(value.expires_at)) return false

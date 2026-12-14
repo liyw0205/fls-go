@@ -67,7 +67,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 脚本文件 API
 
-以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。文本创建、空目录创建 API、既有文本更新和任务配置原绑定写入见下方 POST/PUT。`/scripts` 支持真实分页、面包屑、文件名搜索、新建文本、只读/编辑详情和按已读版本下载；任务列表和编辑页可进入 `/tasks/{id}/config`。目录创建尚无浏览器入口，重命名、删除、通用导入及调试仍未开放。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
+以下 GET 只读取当前独立运行根的 `scripts/`，要求有效 Cookie 或 Bearer 会话；不创建 Operation、作业或 Run，不执行脚本或重载调度。文本创建、空目录创建、既有文本更新和任务配置原绑定写入见下方 POST/PUT。`/scripts` 支持真实分页、面包屑、文件名搜索、新建文本和空目录、只读/编辑详情及按已读版本下载；任务列表和编辑页可进入 `/tasks/{id}/config`。文件/目录重命名、删除、通用导入及调试仍未开放。契约见[脚本文件 OpenAPI 3.1](scripts-openapi.json)。
 
 界面文本修改先绑定原文件版本和新文本 SHA256 摘要预览，再显式确认；配置修改绑定读取所得 task_revision，不自行传路径。请求标识必须先存入当前实例/主体的浏览器记录，存储失败不发送；脚本和配置文本仅留在内存，切换页面/会话/实例会清除。200 failed 不当成功，202 或清理未决保持新写入锁；刷新/重挂载后仅查询原请求或显式 verify 指定原 Operation，不能换键重写。原回执 GET 不提供清理状态，丢响应的终态原请求仍须显式核对。文件/任务绑定冲突保留内存草稿，显式重读后可采用新版本继续预览，也可确认替换草稿。成功或核对后必须重读文件才能继续编辑，保存不等于执行任务或重载调度。离开不能证明服务器已停止写入。
 
@@ -89,15 +89,15 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 `GET /api/v1/scripts/change-preview` 是 D03.2 的只读重命名/删除预检，尚无相应执行或界面入口。目标不能是根目录；rename 源/目标不能相等或互相包含，目标必须不存在、父目录须已存在。检查整个文件/目录树，最多10000项（含目标及空内部暂存目录），常规文件总字节最多512 MiB；摘要包含内容、元数据及身份，不返回正文或私有身份。非空 `.fls-write` 保留原证据并返回429 `read_capacity`，链接及特殊项拒绝；不把暂存或第一页文件当成完整目录。公开目录数量不含内部暂存目录。
 
-引用检查在单个独立读事务扫描最多10000任务、最多200受影响引用及200未释放 Run；超限返回503 `maintenance_required`，不截断成可用预览。`scope=config_path_and_literal_task_lines` 只确认配置路径的精确/子路径关系和既有执行解析器识别的字面 `task` 路径；可映射当前运行根内的字面绝对路径，不跟随别名、不展开 Shell 变量。其他 Shell 行和非法 `task` 行计入 `opaque_tasks`，文本匹配仅作 `manual` 提示，不证明其余命令没有引用。`active_runs` 保留相关或不透明的原 Run 快照，包括任务命令后来变化和无任务的 debug；不停止或重跑执行。`version` 绑定本次文件、目标父目录和任务/Run 观察，不是未来写入授权或跨系统原子快照。原 `GET /scripts/file` 的精确 `config_path` 计数协议不变。创建、更新和目录创建的持久路径占用已按父子关系互斥；目录创建有后端 API 但尚无界面，文件/目录变更账本、引用显式更新及恢复尚待实现。
+引用检查在单个独立读事务扫描最多10000任务、最多200受影响引用及200未释放 Run；超限返回503 `maintenance_required`，不截断成可用预览。`scope=config_path_and_literal_task_lines` 只确认配置路径的精确/子路径关系和既有执行解析器识别的字面 `task` 路径；可映射当前运行根内的字面绝对路径，不跟随别名、不展开 Shell 变量。其他 Shell 行和非法 `task` 行计入 `opaque_tasks`，文本匹配仅作 `manual` 提示，不证明其余命令没有引用。`active_runs` 保留相关或不透明的原 Run 快照，包括任务命令后来变化和无任务的 debug；不停止或重跑执行。`version` 绑定本次文件、目标父目录和任务/Run 观察，不是未来写入授权或跨系统原子快照。原 `GET /scripts/file` 的精确 `config_path` 计数协议不变。创建、更新和目录创建的持久路径占用已按父子关系互斥；目录创建已有 API、预览确认和 Web 原请求恢复入口，文件/目录变更账本、引用显式更新及完整恢复尚待实现。
 
 `POST /api/v1/scripts/file` 创建文本，必填 `path/content`，可选 `confirmation_token`；父目录必须已存在，新文件使用私有权限0600。在目录页面展开“新建文本文件”，输入文件名和文本，先预览完整路径、UTF-8 字节数与摘要，再确认创建；成功后进入新文件详情。空文本有效。预览使用 `kind:scripts.create/options:{path,content_sha256,size}`，不传目标、修订、版本或正文，不检查当前文件；提供的确认令牌绑定精确路径、摘要及字节数，不能换文本后使用。
 
 schema31 的 `script_creates` 账本与原 `scripts.create` 回执在首次 SQL 事务中认领，共用更新/配置写入的4个路径占用；暂存和发布在事务外。Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`；现有文件、目录、链接或特殊目标均不替换，不自动创建父目录。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；成功结果只有原 `path/kind/outcome/version`，不含正文或暂存身份。202 `ok:false/error.code=file_create_unknown` 不是成功，应查询原请求，不能重发；同键重放不重建后来删除的文件。
 
-schema32 的 `script_directories` 账本与原 `scripts.directory.create` 回执同事务认领，共享4个分层互斥路径槽；路径父目录必须存在，只创建单层空目录，Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；原结果只有 `path/kind/outcome`。202 `ok:false/error.code=directory_create_unknown` 不是创建成功，应查询原请求并显式 verify；启动与核验只检查目录身份，不发布暂存内容。当前没有 Web 创建目录入口。
+schema32 的 `script_directories` 账本与原 `scripts.directory.create` 回执同事务认领，共享4个分层互斥路径槽；路径父目录必须存在，只创建单层空目录，Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；原结果只有 `path/kind/outcome`。202 `ok:false/error.code=directory_create_unknown` 不是创建成功，应查询原请求并显式 verify；启动与核验只检查目录身份，不发布暂存内容。`/scripts` 已提供预览、确认创建和跨重挂载查询/核对原请求的入口；路径和确认令牌不持久化。
 
-启动恢复及显式 `action:verify` 只核对原账本证据，绝不发布暂存文件。完整、归属匹配的暂存仍在且目标缺失时证明未发布；目标身份、内容与原记录匹配时证明已发布；发布证据缺失或被替换时保持 unknown。原终态与账本终态同事务提交后才能清理；只能删除已证明归属的暂存，失败/未知或清理未决继续占用路径。创建审计未决的结果代码是 `file_create_unknown`；审计本身未提交的202响应仍使用 `file_update_unknown`，查询的是该审计原请求。浏览器复用同一文件原请求列表，未知创建跨页面/重挂载阻止新创建和更新，不保存路径、正文或预览令牌。
+启动恢复及显式 `action:verify` 只核对原账本证据，绝不发布暂存文件。完整、归属匹配的暂存仍在且目标缺失时证明未发布；目标身份、内容与原记录匹配时证明已发布；发布证据缺失或被替换时保持 unknown。原终态与账本终态同事务提交后才能清理；只能删除已证明归属的暂存，失败/未知或清理未决继续占用路径。创建审计未决的结果代码是 `file_create_unknown`；审计本身未提交的202响应仍使用 `file_update_unknown`，查询的是该审计原请求。文本创建/变更复用文件编辑器的原请求列表，未知创建跨页面/重挂载阻止新文件创建和更新；目录创建在脚本页面独立显示其原请求及核验结果。两者都不持久化路径或预览令牌，文本正文也只留在内存。
 
 `PUT /api/v1/scripts/file` 只更新既有合法文本，必填 `path/content/expected_version`，可选 `confirmation_token`。POST/PUT 均不接受任何查询参数或裸 `?`；JSON 字段名精确匹配，拒绝未知/重复字段、null、多余值及无效 UTF-8。解码后的文本最多2097152字节，允许空字符串和 Tab/CR/LF，JSON 请求体最多12591104字节以覆盖最坏转义。带必填的32位小写十六进制 `X-Request-ID/Idempotency-Key`；Cookie 写入还需同源 Origin/CSRF，Bearer 不回退 Cookie。
 

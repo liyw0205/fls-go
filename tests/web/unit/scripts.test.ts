@@ -2,8 +2,8 @@ import { webcrypto } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, newRequestRef } from '../../../web/src/api'
 import { safeReturnPath } from '../../../web/src/router'
-import { createScriptFile, fileContentSHA256, isFileAudit, isFileCreateOperation, isFileCreatePreview, isFilePreview, isScriptFile, isScriptTree, listScriptTree, maxFileContent, parseScriptsSearch,
-  previewFileChange, previewFileCreate, readScriptFile, scriptDownloadURL, validFileContent, validScriptPath, verifyFileOperation, writeFileChange } from '../../../web/src/scripts'
+import { createScriptDirectory, createScriptFile, fileContentSHA256, isDirectoryCreateAudit, isDirectoryCreateOperation, isDirectoryCreatePreview, isFileAudit, isFileCreateOperation, isFileCreatePreview, isFilePreview, isScriptFile, isScriptTree, listScriptTree, maxFileContent, parseScriptsSearch,
+  previewDirectoryCreate, previewFileChange, previewFileCreate, readScriptFile, scriptDownloadURL, validFileContent, validScriptPath, verifyDirectoryCreate, verifyFileOperation, writeFileChange } from '../../../web/src/scripts'
 import { createOperation, createPreviewFixture, fileFixture, fileOperation, fileTaskId, previewFixture, treeFixture } from '../fixtures/file-fixture'
 import { operationFixture, operationId } from '../fixtures/operation-fixture'
 
@@ -45,6 +45,39 @@ it('creates UTF-8 text with exact digest/size, rejects unrelated receipts and ve
   fetcher.mockResolvedValueOnce(Response.json({ ok: true, request_id: auditRef.request_id, data: audit, cleanup_pending: false }))
   expect((await verifyFileOperation(unknown, auditRef)).data).toEqual(audit)
   expect(fetcher.mock.calls[3]![0]).toBe(`/api/v1/operations/${unknown.id}/reconcile`)
+})
+
+it('creates an empty directory from an intent-bound preview and verifies an unknown receipt without resending', async () => {
+  const change = { path: 'example/new-folder' }
+  const preview = { kind: 'scripts.directory.create' as const, items: [] as [], effects: { ...change, kind: 'directory' as const, evidence_checked: false as const },
+    intent_hash: '2'.repeat(64), confirmation_token: `${'3'.repeat(32)}.${'4'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() }
+  const reference = newRequestRef()
+  const pending = operationFixture({ kind: 'scripts.directory.create', resource_type: 'directory', resource_id: null, state: 'unknown', result: {}, request_id: reference.request_id })
+  const original = operationFixture({ kind: 'scripts.directory.create', resource_type: 'directory', resource_id: null, state: 'succeeded', request_id: reference.request_id,
+    result: { path: change.path, kind: 'directory', outcome: 'applied' } })
+  const auditRef = newRequestRef()
+  const audit = operationFixture({ id: `op_${'6'.repeat(32)}`, request_id: auditRef.request_id, kind: 'operations.reconcile', resource_type: 'operation',
+    resource_id: original.id, result: { operation: original, cleanup_pending: false } })
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(ok(preview))
+    .mockResolvedValueOnce(Response.json({ ok: false, request_id: reference.request_id, data: pending,
+      error: { code: 'directory_create_unknown', message: 'private' } }, { status: 202 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, request_id: auditRef.request_id, cleanup_pending: false, data: audit }))
+  vi.stubGlobal('fetch', fetcher)
+  expect(await previewDirectoryCreate(change)).toEqual(preview)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body)).toEqual({ kind: 'scripts.directory.create', options: change })
+  expect(isDirectoryCreatePreview({ ...preview, effects: { ...preview.effects, path: 'other' } }, change)).toBe(false)
+  await expect(createScriptDirectory({ path: 'example/other' }, preview, reference)).rejects.toMatchObject({ kind: 'invalid_request' })
+  const response = await createScriptDirectory(change, preview, reference)
+  expect(response).toMatchObject({ pending: true, data: pending })
+  expect(fetcher.mock.calls[1]![0]).toBe('/api/v1/scripts/directory')
+  expect(JSON.parse(fetcher.mock.calls[1]![1].body)).toEqual({ ...change, confirmation_token: preview.confirmation_token })
+  expect(isDirectoryCreateOperation(original)).toBe(true)
+  expect(isDirectoryCreateOperation({ ...original, result: { path: change.path, kind: 'directory', outcome: 'applied', private: true } })).toBe(false)
+  expect(isDirectoryCreateAudit(audit)).toBe(true)
+  expect((await verifyDirectoryCreate(pending, auditRef)).data).toEqual(audit)
+  expect(fetcher.mock.calls[2]![0]).toBe(`/api/v1/operations/${pending.id}/reconcile`)
+  expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({ expected_version: pending.version, action: 'verify' })
 })
 
 it.each(['../a', '/a', 'a//b', 'a/./b', 'a/../b', 'a\\b', 'a:b', 'a\u0000b', 'a\u0085b', 'CON.txt', 'nul', 'COM1', 'a/.FLS-WRITE/b', 'a.', 'a ', 'a?', '\uD800', '中'.repeat(334)])('rejects unsafe script path %s', path => {

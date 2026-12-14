@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, FileText, Folder, RefreshCw, Search } from '@lucide/vue'
 import { ApiError } from '../api'
+import DirectoryCreator from '../components/DirectoryCreator.vue'
 import FileEditor from '../components/FileEditor.vue'
 import { listScriptTree, parseScriptsSearch, type ScriptTree } from '../scripts'
 import { useSessionStore } from '../session'
@@ -68,6 +69,7 @@ defineExpose({ refresh: refreshPage })
   <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading">
     <div class="section-heading"><h1 id="scripts-title" class="heading-6">脚本文件</h1><button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
     <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径"><template v-for="(crumb, index) in result.breadcrumbs" :key="crumb.path"><span v-if="index" aria-hidden="true">/</span><RouterLink :to="target(crumb.path)" :aria-current="crumb.path === result.path ? 'location' : undefined">{{ crumb.name }}</RouterLink></template></nav>
+    <DirectoryCreator v-if="result && !error" :directory="selection.path" @created="refresh" />
     <form class="script-search" role="search" @submit.prevent="searchFiles"><div class="field"><label for="script-search">搜索文件</label><input id="script-search" v-model="search" type="search" autocomplete="off" /></div><button type="submit" class="button-sm" :disabled="loading"><Search :size="18" aria-hidden="true" />搜索</button></form>
     <p v-if="loading" class="body-6" role="status">正在读取目录</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
