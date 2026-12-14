@@ -314,6 +314,26 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	router.Post("/api/v1/tasks/{id}/copy", write("copy"))
 	router.Post("/api/v1/tasks/{id}/enabled", write("enabled"))
 	router.Post("/api/v1/tasks/{id}/pinned", write("pinned"))
+	router.Post("/api/v1/tasks/file-references", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		var input struct {
+			tasks.FileReferenceUpdateRequest
+			Confirmation string `json:"confirmation_token"`
+		}
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		request.Confirmation = input.Confirmation
+		receipt, err := service.UpdateFileReferences(r.Context(), request, input.FileReferenceUpdateRequest)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
+	})
 	if jobService == nil {
 		return
 	}

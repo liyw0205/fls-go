@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,6 +103,57 @@ func TestCRUDReplayRevisionAndSecretRedaction(t *testing.T) {
 	current, err = s.Get(context.Background(), task.ID)
 	if err != nil || len(current.EnvSet) != 0 {
 		t.Fatal(current, err)
+	}
+}
+
+func TestExplicitFileReferenceUpdateBindsRenameAndTaskRevision(t *testing.T) {
+	s, db := fixture(t)
+	if err := s.RegisterPreviews(false); err != nil {
+		t.Fatal(err)
+	}
+	config := "jobs/config.json"
+	taskInput := input()
+	taskInput.ConfigPath = &config
+	task, _ := created(t, s, 1, taskInput)
+	changeResult, _ := json.Marshal(files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
+	changeRequest := operations.Request{Principal: "admin", RequestID: strings.Repeat("b", 32), Key: strings.Repeat("b", 32), Intent: operations.Intent{Kind: "scripts.change", ResourceType: "file_tree", Options: json.RawMessage(`{}`)}}
+	change, err := s.ops.Execute(t.Context(), changeRequest, func(context.Context, *sql.Tx) (operations.Change, error) {
+		return operations.Change{Result: changeResult}, nil
+	})
+	if err != nil || change.State != "succeeded" {
+		t.Fatal(change, err)
+	}
+	if _, err := db.DB.Exec(`INSERT INTO script_changes(operation_id,principal,action,source_path,destination_path,snapshot_version,destination_version,references_version,manual_reviewed,phase,outcome) VALUES(?,?,?,?,?,?,?,?,?,'terminal',?)`, change.ID, "admin", "rename", "jobs", "renamed", strings.Repeat("a", 64), strings.Repeat("d", 64), strings.Repeat("c", 64), true, files.UpdateApplied); err != nil {
+		t.Fatal(err)
+	}
+	updatedPath := "renamed/config.json"
+	input := FileReferenceUpdateRequest{ChangeOperationID: change.ID, ChangeOperationVersion: change.Version, SourcePath: "jobs", DestinationPath: "renamed", ReferencesVersion: strings.Repeat("c", 64), Items: []FileReferenceUpdateItem{{TaskID: task.ID, Revision: task.Revision, CurrentPath: config, ConfigPath: &updatedPath}}}
+	options, _ := json.Marshal(input)
+	if _, err := s.ops.Preview(t.Context(), "other", operations.PreviewRequest{Kind: "tasks.file-references.update", Options: options}); !errors.Is(err, operations.ErrNotFound) {
+		t.Fatalf("foreign rename operation was visible in preview: %v", err)
+	}
+	preview, err := s.ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "tasks.file-references.update", Options: options})
+	if err != nil || len(preview.Items) != 1 {
+		t.Fatal(preview, err)
+	}
+	req := request(2)
+	req.Confirmation = preview.ConfirmationToken
+	receipt, err := s.UpdateFileReferences(t.Context(), req, input)
+	if err != nil || receipt.State != "succeeded" {
+		t.Fatal(receipt, err)
+	}
+	current, err := s.Get(t.Context(), task.ID)
+	if err != nil || current.ConfigPath == nil || *current.ConfigPath != updatedPath || current.Revision != task.Revision+1 {
+		t.Fatal(current, err)
+	}
+	staleReference := input
+	staleOptions, _ := json.Marshal(staleReference)
+	if _, err := s.ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "tasks.file-references.update", Options: staleOptions}); !errors.Is(err, ErrStale) {
+		t.Fatalf("stale reference intent was accepted: %v", err)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT count(*) FROM tasks WHERE config_path=?", updatedPath).Scan(&count); err != nil || count != 1 {
+		t.Fatal("explicit reference update did not persist", count, err)
 	}
 }
 

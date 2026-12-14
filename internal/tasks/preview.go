@@ -22,9 +22,11 @@ func (s *Service) RegisterPreviews(bulk bool) error {
 		return err
 	}
 	if bulk {
-		return s.ops.RegisterPreview("tasks.bulk", s.previewBulk)
+		if err := s.ops.RegisterPreview("tasks.bulk", s.previewBulk); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.ops.RegisterPreview("tasks.file-references.update", s.previewFileReferenceUpdate)
 }
 
 func taskIntent(kind, id string, revision int64, options any) (operations.Intent, error) {

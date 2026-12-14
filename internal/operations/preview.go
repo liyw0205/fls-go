@@ -24,6 +24,9 @@ type PreviewRequest struct {
 	Revisions map[string]int64  `json:"revisions"`
 	Versions  map[string]string `json:"versions"`
 	Options   json.RawMessage   `json:"options"`
+	// Principal is populated by Service.Preview and is not accepted from JSON.
+	// Handlers that inspect durable records can use it for subject isolation.
+	Principal string `json:"-"`
 }
 
 type PreviewItem struct {
@@ -70,6 +73,7 @@ func (s *Service) Preview(ctx context.Context, principal string, request Preview
 	if !cleanText(principal, 200, false) || !namePattern.MatchString(request.Kind) || len(request.Targets) > 100 || len(request.Revisions) > 100 || len(request.Versions) > 100 {
 		return Preview{}, ErrInvalid
 	}
+	request.Principal = principal
 	s.previewMu.RLock()
 	handler := s.previews[request.Kind]
 	s.previewMu.RUnlock()
