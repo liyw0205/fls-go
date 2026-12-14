@@ -202,10 +202,13 @@ func (s *Service) InspectFileChangeReferences(ctx context.Context, service *file
 	if err != nil {
 		return "", false, false, err
 	}
-	referenced, review := false, preview.OpaqueTasks > 0
+	// Any opaque or command-text reference is a hard stop. Only a pure,
+	// structured config_path reference may proceed to explicit mapping after a
+	// successful rename.
+	referenced, review := preview.OpaqueTasks > 0, preview.OpaqueTasks > 0
 	for _, item := range preview.Items {
 		for _, field := range item.Fields {
-			if field == "config_path" || field == "command" && item.Matched {
+			if field == "command" || field == "config_path" && destination == "" {
 				referenced = true
 			}
 		}

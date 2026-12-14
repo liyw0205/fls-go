@@ -22,7 +22,8 @@ async function mount(props: { path?: string; taskId?: string; createDirectory?: 
   session.instanceId = 'files-instance'
   session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: '2099-01-01T00:00:00Z' }
   api.csrf = session.session.csrf_token
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/scripts', component: ScriptsView }, { path: '/operations', name: 'operations', component: { template: '<div />' } }] })
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/scripts', component: ScriptsView }, { path: '/operations', name: 'operations', component: { template: '<div />' } },
+    { path: '/tasks/:id/edit', name: 'task-edit', component: { template: '<div />' } }] })
   await router.push('/scripts?path=example')
   const root = document.createElement('div')
   document.body.append(root)
@@ -189,6 +190,80 @@ it('creates a directory only after confirmation and recovers a lost response thr
   button('核对原目录证据', restored.root).click()
   await vi.waitFor(() => expect(listReferences('files-instance', 'admin').find(ref => ref.request_id === originalId)?.status).toBe('succeeded'))
   expect(posts).toBe(1)
+})
+
+it('recovers a successful rename, then explicitly previews and updates only the selected task config path', async () => {
+  let renameRequestID = ''
+  let renamePosts = 0
+  let referencePosts = 0
+  const referencesVersion = 'c'.repeat(64)
+  const impacts = { items: [{ task_id: fileTaskId, task_name: 'Config task', revision: 1, fields: ['config_path'],
+    suggested_config_path: 'renamed/config.json', manual: false, matched: false, active: false }], active_runs: [], opaque_tasks: 0,
+    scope: 'config_path_and_literal_task_lines', version: referencesVersion }
+  const renamed = operationFixture({ kind: 'scripts.change', resource_type: 'file_tree', resource_id: null, state: 'succeeded',
+    result: { action: 'rename', path: 'jobs', destination: 'renamed', references_version: referencesVersion, outcome: 'applied', version: 'a'.repeat(64) } })
+  const fetcher = vi.fn().mockImplementation(async (path: string, options: RequestInit) => {
+    if (path.startsWith('/api/v1/scripts/tree')) return ok(treeFixture())
+    if (path.startsWith('/api/v1/scripts/change-preview')) return ok({ action: 'rename', destination: 'renamed', destination_version: 'd'.repeat(64),
+      snapshot: { path: 'jobs', kind: 'directory', version: 'a'.repeat(64), files: 1, directories: 1, bytes: 12 }, references: impacts, version: 'e'.repeat(64) })
+    if (path === '/api/v1/operations/preview') {
+      const input = JSON.parse(options.body as string)
+      if (input.kind === 'scripts.change') return ok({ kind: 'scripts.change', items: [], effects: { action: 'rename', path: 'jobs', destination: 'renamed',
+        snapshot_version: 'a'.repeat(64), destination_version: 'd'.repeat(64), references_version: referencesVersion, manual_reviewed: false, evidence_checked: false },
+        intent_hash: '2'.repeat(64), confirmation_token: `${'3'.repeat(32)}.${'4'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() })
+      expect(input).toMatchObject({ kind: 'tasks.file-references.update', options: { change_operation_id: renamed.id, source_path: 'jobs', destination_path: 'renamed',
+        references_version: referencesVersion, items: [{ task_id: fileTaskId, revision: 1, current_path: 'jobs/config.json', config_path: 'renamed/config.json' }] } })
+      return ok({ kind: 'tasks.file-references.update', items: [{ id: fileTaskId, name: 'Config task', revision: 1, can_apply: true }],
+        effects: { source_path: 'jobs', destination_path: 'renamed', updated: 1, commands_rewritten: false }, intent_hash: '4'.repeat(64),
+        confirmation_token: `${'5'.repeat(32)}.${'6'.repeat(64)}`, expires_at: new Date(Date.now() + 120000).toISOString() })
+    }
+    if (path === '/api/v1/scripts/change' && options.method === 'POST') {
+      renamePosts++
+      renameRequestID = (options.headers as Headers).get('X-Request-ID')!
+      expect(listReferences('files-instance', 'admin').some(ref => ref.request_id === renameRequestID && ref.status === 'unknown')).toBe(true)
+      throw new Error('lost rename response')
+    }
+    if (path === `/api/v1/operations/by-request/${renameRequestID}`) return ok({ ...renamed, request_id: renameRequestID })
+    if (path === '/api/v1/tasks/file-references/preview?source_path=jobs&destination_path=renamed') return ok(impacts)
+    if (path === '/api/v1/tasks/file-references' && options.method === 'POST') {
+      referencePosts++
+      const requestID = (options.headers as Headers).get('X-Request-ID')!
+      expect(listReferences('files-instance', 'admin').some(ref => ref.request_id === requestID && ref.status === 'unknown')).toBe(true)
+      expect(JSON.parse(options.body as string)).toMatchObject({ change_operation_id: renamed.id, references_version: referencesVersion,
+        items: [{ task_id: fileTaskId, current_path: 'jobs/config.json', config_path: 'renamed/config.json' }], confirmation_token: expect.any(String) })
+      return Response.json({ ok: true, request_id: requestID, data: operationFixture({ request_id: requestID, kind: 'tasks.file-references.update',
+        resource_type: 'task_set', resource_id: null, state: 'succeeded', result: { source_path: 'jobs', destination_path: 'renamed', updated: 1, change_operation_id: renamed.id } }) })
+    }
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = await mount({}, true)
+  await vi.waitFor(() => expect(view.root.querySelector('[aria-label="脚本重命名与删除"]')).not.toBeNull())
+  const changeEditor = view.root.querySelector('[aria-label="脚本重命名与删除"]')!
+  const inputs = changeEditor.querySelectorAll<HTMLInputElement>('.change-form input')
+  inputs[0]!.value = 'jobs'; inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }))
+  inputs[1]!.value = 'renamed'; inputs[1]!.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  button('预览变更', changeEditor).click()
+  await vi.waitFor(() => expect(button('确认变更', changeEditor)?.disabled).toBe(false))
+  button('确认变更', changeEditor).click()
+  await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).not.toBeNull())
+  button('执行变更').click()
+  await vi.waitFor(() => expect(changeEditor.textContent).toContain('原变更结果待核对'))
+  expect(renamePosts).toBe(1)
+  changeEditor.querySelector<HTMLButtonElement>('[aria-label^="查询变更请求"]')!.click()
+  await vi.waitFor(() => expect(changeEditor.querySelector('[aria-label="任务配置路径变更"]')).not.toBeNull())
+  expect(renamePosts).toBe(1)
+  const referencePanel = changeEditor.querySelector('[aria-label="任务配置路径变更"]')!
+  referencePanel.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+  await nextTick()
+  button('预览配置变更', referencePanel).click()
+  await vi.waitFor(() => expect(button('确认配置变更', referencePanel)?.disabled).toBe(false))
+  button('确认配置变更', referencePanel).click()
+  await vi.waitFor(() => expect(referencePosts).toBe(1))
+  await vi.waitFor(() => expect(referencePanel.textContent).toContain('配置路径变更：已成功'))
+  expect(localStorage.getItem('fls-go.references.v1:files-instance:admin')).not.toContain('renamed/config.json')
+  expect(renamePosts).toBe(1)
 })
 
 it('reads editable text and precise version download without submitting a write', async () => {

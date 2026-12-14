@@ -30,11 +30,12 @@ type ChangeRequest struct {
 }
 
 type ChangeResult struct {
-	Action      string `json:"action"`
-	Path        string `json:"path"`
-	Destination string `json:"destination,omitempty"`
-	Outcome     string `json:"outcome"`
-	Version     string `json:"version,omitempty"`
+	Action            string `json:"action"`
+	Path              string `json:"path"`
+	Destination       string `json:"destination,omitempty"`
+	ReferencesVersion string `json:"references_version,omitempty"`
+	Outcome           string `json:"outcome"`
+	Version           string `json:"version,omitempty"`
 }
 
 type changeRecord struct {
@@ -252,7 +253,7 @@ func (s *Service) stagedChangeSnapshot(ctx context.Context, record changeRecord)
 	return snapshot, nil
 }
 
-func (s *Service) stageAndVerifyChange(ctx context.Context, record changeRecord) error {
+func (s *Service) stageAndVerifyChange(ctx context.Context, record changeRecord, expected ChangeSnapshot) error {
 	source, stage, destination, err := s.changeRoots(record)
 	if err != nil {
 		return err
@@ -266,14 +267,14 @@ func (s *Service) stageAndVerifyChange(ctx context.Context, record changeRecord)
 		}
 	}
 	current, err := s.InspectChange(ctx, record.SourcePath)
-	if err != nil || current.Version != record.SnapshotVersion || current.identity != record.SourceIdentity {
+	if err != nil || !sameChangeContent(expected, current) || current.identity != record.SourceIdentity {
 		return errors.Join(ErrStale, err)
 	}
 	if err := stageChange(source, stage, record); err != nil {
 		return err
 	}
 	moved, err := s.stagedChangeSnapshot(ctx, record)
-	if err != nil || moved.Version != record.SnapshotVersion || moved.identity != record.SourceIdentity {
+	if err != nil || !sameChangeContent(expected, moved) {
 		return errors.Join(ErrUpdateUnknown, err)
 	}
 	return nil
@@ -325,7 +326,7 @@ WHERE operation_id=? AND principal=? AND source_path=? AND phase IN ('reserved',
 }
 
 func changeResult(row changeRow, outcome string) []byte {
-	value := ChangeResult{Action: row.Action, Path: row.SourcePath, Destination: row.DestinationPath, Outcome: outcome}
+	value := ChangeResult{Action: row.Action, Path: row.SourcePath, Destination: row.DestinationPath, ReferencesVersion: row.ReferencesVersion, Outcome: outcome}
 	if outcome == UpdateApplied {
 		value.Version = row.Record.SnapshotVersion
 	}
@@ -541,7 +542,7 @@ func (w *Writer) change(ctx context.Context, request ChangeRequest) (operations.
 	if err := w.saveChangeRecord(durable, row, "reserved"); err != nil {
 		return w.unknownChange(durable, row, err)
 	}
-	if err := w.files.stageAndVerifyChange(ctx, row.Record); err != nil {
+	if err := w.files.stageAndVerifyChange(ctx, row.Record, snapshot); err != nil {
 		// A failed stage may have moved the target before evidence was saved.
 		return w.unknownChange(durable, row, err)
 	}
@@ -564,7 +565,7 @@ func (w *Writer) change(ctx context.Context, request ChangeRequest) (operations.
 			return w.unknownChange(durable, row, err)
 		}
 		moved, err := w.files.InspectChange(ctx, request.DestinationPath)
-		if err != nil || moved.Version != request.SnapshotVersion || moved.identity != row.Record.SourceIdentity {
+		if err != nil || !sameChangeContent(snapshot, moved) {
 			return w.unknownChange(durable, row, errors.Join(ErrUpdateUnknown, err))
 		}
 	}

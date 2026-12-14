@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -43,7 +45,11 @@ func filesRouterTest(t *testing.T) (http.Handler, *files.Service, *store.Store, 
 	}
 	t.Cleanup(func() { service.Close() })
 	receipts := operations.New(db)
-	return NewRouter("file-test", time.Now(), authentication, receipts, Services{Files: service, Tasks: tasks.New(db, receipts)}), service, db, root
+	taskService := tasks.New(db, receipts)
+	if err := taskService.RegisterPreviews(false); err != nil {
+		t.Fatal(err)
+	}
+	return NewRouter("file-test", time.Now(), authentication, receipts, Services{Files: service, Tasks: taskService}), service, db, root
 }
 
 func fileFixture(t *testing.T, root, name string, data []byte) {
@@ -182,6 +188,171 @@ func TestFileChangePreviewHTTPObservesWholeTreeAndNeverMutates(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(root, "scripts/renamed")); !os.IsNotExist(err) {
 		t.Fatal("preview moved or created destination", err)
+	}
+}
+
+func TestTaskFileReferenceUpdateHTTPUsesSuccessfulRenameAndStrictMapping(t *testing.T) {
+	handler, service, db, _ := filesRouterTest(t)
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES('config-task','Config task','printf safe','jobs/config.json','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	receipts := operations.New(db)
+	taskService := tasks.New(db, receipts)
+	references, err := taskService.PreviewFileReferences(t.Context(), service, "jobs", "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	referencesVersion := references.Version
+	result, _ := json.Marshal(files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", ReferencesVersion: referencesVersion, Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
+	change, err := receipts.Execute(t.Context(), operations.Request{Principal: "admin", RequestID: strings.Repeat("b", 32), Key: strings.Repeat("b", 32), Intent: operations.Intent{Kind: "scripts.change", ResourceType: "file_tree", Options: json.RawMessage(`{}`)}}, func(context.Context, *sql.Tx) (operations.Change, error) {
+		return operations.Change{Result: result}, nil
+	})
+	if err != nil || change.State != "succeeded" {
+		t.Fatal(change, err)
+	}
+	input := tasks.FileReferenceUpdateRequest{ChangeOperationID: change.ID, ChangeOperationVersion: change.Version, SourcePath: "jobs", DestinationPath: "renamed", ReferencesVersion: referencesVersion}
+	updatedConfig := "renamed/config.json"
+	input.Items = []tasks.FileReferenceUpdateItem{{TaskID: "config-task", Revision: 1, CurrentPath: "jobs/config.json", ConfigPath: &updatedConfig}}
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	response := authRequest(t, handler, "GET", "http://example.test/api/v1/tasks/file-references/preview?source_path=jobs&destination_path=renamed", "", headers)
+	assertAuthCode(t, response, 200, "")
+	var impacts struct {
+		Data tasks.FileReferencePreview `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &impacts); err != nil || impacts.Data.Version != referencesVersion || len(impacts.Data.Items) != 1 || impacts.Data.Items[0].SuggestedConfigPath == nil || *impacts.Data.Items[0].SuggestedConfigPath != updatedConfig {
+		t.Fatal("post-rename reference recovery preview drift", response.Body.String(), err)
+	}
+	assertAuthCode(t, authRequest(t, handler, "GET", "http://example.test/api/v1/tasks/file-references/preview?source_path=jobs&source_path=other&destination_path=renamed", "", headers), 400, "invalid_request")
+	previewBody := map[string]any{"kind": "tasks.file-references.update", "options": input}
+	previewJSON, _ := json.Marshal(previewBody)
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/operations/preview", string(previewJSON), headers)
+	assertAuthCode(t, response, 200, "")
+	var preview struct {
+		Data operations.Preview `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &preview); err != nil || len(preview.Data.Items) != 1 {
+		t.Fatal("reference preview did not bind selected task", response.Body.String(), err)
+	}
+	inputBody := map[string]any{"change_operation_id": input.ChangeOperationID, "change_operation_version": input.ChangeOperationVersion, "source_path": input.SourcePath, "destination_path": input.DestinationPath, "references_version": input.ReferencesVersion, "items": input.Items, "confirmation_token": preview.Data.ConfirmationToken}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("d", 32), strings.Repeat("e", 32)
+	inputJSON, _ := json.Marshal(inputBody)
+	response = authRequest(t, handler, "POST", "http://example.test/api/v1/tasks/file-references", string(inputJSON), headers)
+	assertAuthCode(t, response, 200, "")
+	var updated string
+	var revision int
+	if err := db.DB.QueryRow("SELECT config_path,revision FROM tasks WHERE id='config-task'").Scan(&updated, &revision); err != nil || updated != "renamed/config.json" || revision != 2 {
+		t.Fatal("explicit config mapping was not committed", updated, revision, err)
+	}
+	response = authRequest(t, handler, "GET", "http://example.test/api/v1/tasks/file-references/preview?source_path=jobs&destination_path=renamed", "", headers)
+	assertAuthCode(t, response, 200, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &impacts); err != nil || impacts.Data.Version == referencesVersion || len(impacts.Data.Items) != 0 {
+		t.Fatal("reference preview did not advance after task mapping", response.Body.String(), err)
+	}
+}
+
+func TestConfigOnlyRenameProceedsButUnsafeReferencesAreRejected(t *testing.T) {
+	root := t.TempDir()
+	db, err := store.Open(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := files.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	ops := operations.New(db)
+	writer := files.NewWriter(db, ops, service)
+	defer writer.Close()
+	taskService := tasks.New(db, ops)
+	writer.SetChangeReferenceInspector(func(ctx context.Context, source, destination string) (string, bool, bool, error) {
+		return taskService.InspectFileChangeReferences(ctx, service, source, destination)
+	})
+	if err := writer.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"jobs", "cmd", "active", "opaque"} {
+		if err := os.Mkdir(filepath.Join(root, "scripts", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "scripts", name, "entry.py"), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := "jobs/config.json"
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES('config-only','Config only','task unrelated.py',?,'2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`, config); err != nil {
+		t.Fatal(err)
+	}
+	request := func(action, source, destination, key string) operations.Receipt {
+		t.Helper()
+		referencesVersion, referenced, review, err := taskService.InspectFileChangeReferences(t.Context(), service, source, destination)
+		if err != nil || referenced || review && action == "rename" && source == "jobs" {
+			t.Fatalf("unexpected preflight for %s: referenced=%v review=%v err=%v", source, referenced, review, err)
+		}
+		snapshot, err := service.InspectChange(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := files.ChangeRequest{Principal: "admin", RequestID: key, Key: key, Action: action, SourcePath: source, DestinationPath: destination, SnapshotVersion: snapshot.Version, ReferencesVersion: referencesVersion, ManualReviewed: true}
+		if action == "rename" {
+			change.DestinationVersion, err = service.InspectDestination(t.Context(), destination)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		options, _ := json.Marshal(map[string]any{"action": action, "path": source, "destination": destination, "snapshot_version": change.SnapshotVersion, "destination_version": change.DestinationVersion, "references_version": referencesVersion, "manual_reviewed": true})
+		preview, err := ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "scripts.change", Options: options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		change.Confirmation = preview.ConfirmationToken
+		receipt, err := writer.Change(t.Context(), change)
+		if err != nil {
+			t.Fatalf("change %s %s failed: receipt=%#v err=%v", action, source, receipt, err)
+		}
+		return receipt
+	}
+	if receipt := request("rename", "jobs", "renamed", strings.Repeat("1", 32)); receipt.State != "succeeded" {
+		t.Fatalf("config-only rename was blocked: %#v", receipt)
+	}
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,created_at,updated_at) VALUES('command-ref','Command ref','task cmd/entry.py','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z'),('opaque-ref','Opaque ref','python "$SCRIPT"','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec(`INSERT INTO runs(id,task_name,command,source,status,created_at) VALUES('active-ref','Active ref','task active/entry.py','manual','running','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	for i, source := range []string{"cmd", "active", "opaque"} {
+		referencesVersion, _, _, err := taskService.InspectFileChangeReferences(t.Context(), service, source, source+"-new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := service.InspectChange(t.Context(), source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		destination := source + "-new"
+		destinationVersion, err := service.InspectDestination(t.Context(), destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		options, _ := json.Marshal(map[string]any{"action": "rename", "path": source, "destination": destination, "snapshot_version": snapshot.Version, "destination_version": destinationVersion, "references_version": referencesVersion, "manual_reviewed": true})
+		preview, err := ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "scripts.change", Options: options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := files.ChangeRequest{Principal: "admin", RequestID: fmt.Sprintf("%032x", i+2), Key: fmt.Sprintf("%032x", i+2), Confirmation: preview.ConfirmationToken, Action: "rename", SourcePath: source, DestinationPath: destination, SnapshotVersion: snapshot.Version, DestinationVersion: destinationVersion, ReferencesVersion: referencesVersion, ManualReviewed: true}
+		receipt, err := writer.Change(t.Context(), request)
+		if err != nil || receipt.State != "failed" || receipt.Code != "referenced_path" {
+			t.Fatalf("unsafe reference %s was not rejected: %#v err=%v", source, receipt, err)
+		}
 	}
 }
 

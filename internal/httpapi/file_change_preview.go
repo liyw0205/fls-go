@@ -22,6 +22,26 @@ type scriptChangePreview struct {
 }
 
 func registerFileChangePreview(router chi.Router, service *files.Service, taskService *tasks.Service) {
+	router.Get("/api/v1/tasks/file-references/preview", func(w http.ResponseWriter, r *http.Request) {
+		if !fileReadSession(w, r) {
+			return
+		}
+		values, ok := fileQuery(w, r, "source_path", "destination_path")
+		if !ok {
+			return
+		}
+		source, destination := values.Get("source_path"), values.Get("destination_path")
+		if !files.ValidPath(source) || !files.ValidPath(destination) || files.PathsOverlap(source, destination) {
+			apiError(w, 400, "invalid_request", "Invalid file reference preview")
+			return
+		}
+		result, err := taskService.PreviewFileReferences(r.Context(), service, source, destination)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": result})
+	})
 	router.Get("/api/v1/scripts/change-preview", func(w http.ResponseWriter, r *http.Request) {
 		if !fileReadSession(w, r) {
 			return

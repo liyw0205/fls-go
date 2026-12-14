@@ -12,13 +12,14 @@ import (
 )
 
 type ChangeSnapshot struct {
-	Path        string `json:"path"`
-	Kind        string `json:"kind"`
-	Version     string `json:"version"`
-	Files       int    `json:"files"`
-	Directories int    `json:"directories"`
-	Bytes       int64  `json:"bytes"`
-	identity    string
+	Path               string `json:"path"`
+	Kind               string `json:"kind"`
+	Version            string `json:"version"`
+	Files              int    `json:"files"`
+	Directories        int    `json:"directories"`
+	Bytes              int64  `json:"bytes"`
+	identity           string
+	contentFingerprint string
 }
 
 type changeEntry struct {
@@ -190,7 +191,34 @@ func (s *Service) inspectChangeRoot(ctx context.Context, root *os.Root, physical
 	if err != nil {
 		return ChangeSnapshot{}, err
 	}
+	result.contentFingerprint, err = changeContentFingerprint(records)
+	if err != nil {
+		return ChangeSnapshot{}, err
+	}
 	return result, ctx.Err()
+}
+
+// sameChangeContent compares the bytes, identities and metadata that must
+// survive a rename. Directory mtime can legitimately change when its parent
+// entry is moved, so it is deliberately excluded from this post-stage check.
+func sameChangeContent(a, b ChangeSnapshot) bool {
+	if a.Kind != b.Kind || a.Files != b.Files || a.Directories != b.Directories || a.Bytes != b.Bytes || a.identity != b.identity || a.contentFingerprint == "" || a.contentFingerprint != b.contentFingerprint {
+		return false
+	}
+	return true
+}
+
+func changeContentFingerprint(records []changeEntry) (string, error) {
+	type stable struct {
+		Path, Name, Kind, Identity, ContentSHA256 string
+		Size                                      int64
+		Mode                                      os.FileMode
+	}
+	values := make([]stable, len(records))
+	for i, item := range records {
+		values[i] = stable{Path: item.Path, Name: item.Name, Kind: item.Kind, Identity: item.Identity, ContentSHA256: item.ContentSHA256, Size: item.Size, Mode: item.Mode}
+	}
+	return digest(values)
 }
 
 func inspectChangePath(root *os.Root, name string, directory bool) ([]identity, error) {

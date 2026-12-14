@@ -167,6 +167,32 @@ func TestScriptTreeDoesNotReturnPartialOversizedDirectory(t *testing.T) {
 	}
 }
 
+func TestChangeStagingRejectsContentChangedAfterOriginalSnapshot(t *testing.T) {
+	s, runtime := fileTest(t)
+	putFile(t, runtime, "content.py", []byte("original"))
+	expected, err := s.InspectChange(t.Context(), "content.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := s.prepareChange(t.Context(), ChangeRequest{Action: "rename", SourcePath: "content.py", DestinationPath: "moved.py", SnapshotVersion: expected.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(filepath.Join(runtime, "scripts", updateDirectory))
+	if err := os.WriteFile(filepath.Join(runtime, "scripts", "content.py"), []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.stageAndVerifyChange(t.Context(), record, expected); !errors.Is(err, ErrStale) {
+		t.Fatalf("changed source content was staged: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(runtime, "scripts", "content.py")); err != nil || string(data) != "modified" {
+		t.Fatal("stale source was moved or changed during rejection", string(data), err)
+	}
+	if _, err := os.Lstat(filepath.Join(runtime, "scripts", "moved.py")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale source created its destination", err)
+	}
+}
+
 func TestScriptCloseAndContextCancellation(t *testing.T) {
 	s, runtime := fileTest(t)
 	putFile(t, runtime, "content", []byte("original"))

@@ -25,7 +25,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("OpenAPI version drift")
 	}
 	info := document["info"].(map[string]any)
-	if info["version"] != "1.7.0" {
+	if info["version"] != "1.8.0" {
 		t.Fatal("script API contract version drift")
 	}
 	description := info["description"].(string)
@@ -33,10 +33,10 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("script browser capability description is stale")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 12 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 13 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")
 	}
-	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references"} {
+	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references", "/tasks/file-references/preview"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
 		if path == "/scripts/file" {
@@ -47,6 +47,8 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		readMethod := methods["get"] != nil
 		if path == "/scripts/directory" || path == "/scripts/change" || path == "/tasks/file-references" {
 			readMethod = methods["post"] != nil
+		} else if path == "/tasks/file-references/preview" {
+			readMethod = methods["get"] != nil
 		}
 		if len(methods) != expected || !readMethod {
 			t.Fatal("unimplemented write advertised", path)
@@ -67,7 +69,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 			t.Fatal("explicit task reference schema omitted", name)
 		}
 	}
-	for name, value := range map[string]any{"ChangePreview": scriptChangePreview{}, "ChangeSnapshot": files.ChangeSnapshot{}, "FileReferencePreview": tasks.FileReferencePreview{}, "FileReferenceImpact": tasks.FileReferenceImpact{}, "FileRunImpact": tasks.FileRunImpact{}, "Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "TaskConfigFile": struct {
+	for name, value := range map[string]any{"ChangePreview": scriptChangePreview{}, "ChangeSnapshot": files.ChangeSnapshot{}, "ChangeResult": files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", ReferencesVersion: strings.Repeat("c", 64), Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)}, "FileReferencePreview": tasks.FileReferencePreview{}, "FileReferenceImpact": tasks.FileReferenceImpact{}, "FileRunImpact": tasks.FileRunImpact{}, "Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "TaskConfigFile": struct {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
@@ -82,7 +84,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		}
 		schema := schemas[name].(map[string]any)
 		properties := schema["properties"].(map[string]any)
-		if schema["additionalProperties"] != false || len(fields) != len(properties) || len(fields) != len(schema["required"].([]any)) {
+		if schema["additionalProperties"] != false || len(fields) != len(properties) {
 			t.Fatal("actual schema shape differs", name, fields)
 		}
 		for _, field := range schema["required"].([]any) {

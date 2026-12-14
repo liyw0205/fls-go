@@ -115,16 +115,13 @@ func TestExplicitFileReferenceUpdateBindsRenameAndTaskRevision(t *testing.T) {
 	taskInput := input()
 	taskInput.ConfigPath = &config
 	task, _ := created(t, s, 1, taskInput)
-	changeResult, _ := json.Marshal(files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
+	changeResult, _ := json.Marshal(files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", ReferencesVersion: strings.Repeat("c", 64), Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
 	changeRequest := operations.Request{Principal: "admin", RequestID: strings.Repeat("b", 32), Key: strings.Repeat("b", 32), Intent: operations.Intent{Kind: "scripts.change", ResourceType: "file_tree", Options: json.RawMessage(`{}`)}}
 	change, err := s.ops.Execute(t.Context(), changeRequest, func(context.Context, *sql.Tx) (operations.Change, error) {
 		return operations.Change{Result: changeResult}, nil
 	})
 	if err != nil || change.State != "succeeded" {
 		t.Fatal(change, err)
-	}
-	if _, err := db.DB.Exec(`INSERT INTO script_changes(operation_id,principal,action,source_path,destination_path,snapshot_version,destination_version,references_version,manual_reviewed,phase,outcome) VALUES(?,?,?,?,?,?,?,?,?,'terminal',?)`, change.ID, "admin", "rename", "jobs", "renamed", strings.Repeat("a", 64), strings.Repeat("d", 64), strings.Repeat("c", 64), true, files.UpdateApplied); err != nil {
-		t.Fatal(err)
 	}
 	updatedPath := "renamed/config.json"
 	input := FileReferenceUpdateRequest{ChangeOperationID: change.ID, ChangeOperationVersion: change.Version, SourcePath: "jobs", DestinationPath: "renamed", ReferencesVersion: strings.Repeat("c", 64), Items: []FileReferenceUpdateItem{{TaskID: task.ID, Revision: task.Revision, CurrentPath: config, ConfigPath: &updatedPath}}}
@@ -535,6 +532,9 @@ func TestFileReferencePreviewCoversTaskGrammarOpaqueCommandsAndRunSnapshots(t *t
 	if items["unrelated"].TaskID != "" || !items["malformed"].Manual || !items["shell"].Manual {
 		t.Fatal("prefix false positive or uncertain command declared safe", items)
 	}
+	if _, referenced, _, err := s.InspectFileChangeReferences(t.Context(), service, "jobs", "renamed"); err != nil || !referenced {
+		t.Fatalf("opaque or command references must still block rename: referenced=%v err=%v", referenced, err)
+	}
 	encoded, _ := json.Marshal(preview)
 	if bytes.Contains(encoded, []byte("private-command-marker")) || bytes.Contains(encoded, []byte("$SCRIPT")) || bytes.Contains(encoded, []byte(filepath.ToSlash(root))) {
 		t.Fatal("reference preview exposed raw command or absolute root")
@@ -561,5 +561,29 @@ func TestFileReferencePreviewCoversTaskGrammarOpaqueCommandsAndRunSnapshots(t *t
 	var count int
 	if err := db.DB.QueryRow("SELECT count(*) FROM operations").Scan(&count); err != nil || count != 0 {
 		t.Fatal("reference observation created operations", count, err)
+	}
+}
+
+func TestConfigOnlyReferenceIsSafeForExplicitRenameMapping(t *testing.T) {
+	s, db := fixture(t)
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := files.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if _, err := db.DB.Exec(`INSERT INTO tasks(id,name,command,config_path,created_at,updated_at) VALUES('config-only','Config only','task unrelated.py','jobs/config.json','2026-12-14T00:00:00Z','2026-12-14T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	version, referenced, review, err := s.InspectFileChangeReferences(t.Context(), service, "jobs", "renamed")
+	if err != nil || len(version) != 64 || referenced || review {
+		t.Fatalf("config-only reference must enter explicit mapping flow: version=%q referenced=%v review=%v err=%v", version, referenced, review, err)
+	}
+	_, referenced, review, err = s.InspectFileChangeReferences(t.Context(), service, "jobs", "")
+	if err != nil || !referenced || review {
+		t.Fatalf("delete must still reject an unmappable config reference: referenced=%v review=%v err=%v", referenced, review, err)
 	}
 }

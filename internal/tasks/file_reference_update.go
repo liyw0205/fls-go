@@ -111,18 +111,8 @@ func (s *Service) validateFileReferenceOperation(ctx context.Context, tx *sql.Tx
 		return ErrStale
 	}
 	var result files.ChangeResult
-	if json.Unmarshal(original.Result, &result) != nil || result.Action != "rename" || result.Outcome != files.UpdateApplied || result.Path != request.SourcePath || result.Destination != request.DestinationPath {
+	if json.Unmarshal(original.Result, &result) != nil || result.Action != "rename" || result.Outcome != files.UpdateApplied || result.Path != request.SourcePath || result.Destination != request.DestinationPath || result.ReferencesVersion != request.ReferencesVersion {
 		return ErrInvalid
-	}
-	var action, source, destination, referencesVersion, phase, outcome string
-	if err := tx.QueryRowContext(ctx, `SELECT action,source_path,destination_path,references_version,phase,outcome FROM script_changes WHERE operation_id=? AND principal=?`, request.ChangeOperationID, principal).Scan(&action, &source, &destination, &referencesVersion, &phase, &outcome); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrStale
-		}
-		return err
-	}
-	if action != "rename" || source != request.SourcePath || destination != request.DestinationPath || referencesVersion != request.ReferencesVersion || phase != "terminal" || outcome != files.UpdateApplied {
-		return ErrStale
 	}
 	return nil
 }
