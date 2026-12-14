@@ -24,15 +24,19 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	if document["openapi"] != "3.1.0" {
 		t.Fatal("OpenAPI version drift")
 	}
-	description := document["info"].(map[string]any)["description"].(string)
+	info := document["info"].(map[string]any)
+	if info["version"] != "1.5.0" {
+		t.Fatal("script API contract version drift")
+	}
+	description := info["description"].(string)
 	if !strings.Contains(description, "browser page") || strings.Contains(description, "No script Web page") {
 		t.Fatal("script browser capability description is stale")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 9 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 10 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")
 	}
-	for _, path := range []string{"/scripts/change-preview", "/scripts/tree", "/scripts/file", "/scripts/file/download", "/tasks/{id}/config-file"} {
+	for _, path := range []string{"/scripts/change-preview", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
 		if path == "/scripts/file" {
@@ -40,7 +44,11 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		} else if path == "/tasks/{id}/config-file" {
 			expected = 2
 		}
-		if len(methods) != expected || methods["get"] == nil {
+		readMethod := methods["get"] != nil
+		if path == "/scripts/directory" {
+			readMethod = methods["post"] != nil
+		}
+		if len(methods) != expected || !readMethod {
 			t.Fatal("unimplemented write advertised", path)
 		}
 	}
@@ -54,7 +62,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
-	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "FileCreatePreview": operations.Preview{}, "ConfigPreview": operations.Preview{}, "ReconcileResult": files.ReconcileResult{}} {
+	}{}, "Operation": operations.Receipt{}, "Event": operations.Event{}, "FilePreview": operations.Preview{}, "FileCreatePreview": operations.Preview{}, "DirectoryCreatePreview": operations.Preview{}, "ConfigPreview": operations.Preview{}, "DirectoryCreateResult": files.DirectoryCreateResult{}, "ReconcileResult": files.ReconcileResult{}} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
@@ -113,6 +121,11 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	createInput := schemas["FileCreate"].(map[string]any)
 	if len(create["parameters"].([]any)) != 3 || create["responses"].(map[string]any)["202"] == nil || createInput["additionalProperties"] != false || len(createInput["required"].([]any)) != 2 || len(createInput["properties"].(map[string]any)) != 3 {
 		t.Fatal("strict creation identity/input/unknown contract drift")
+	}
+	directory := paths["/scripts/directory"].(map[string]any)["post"].(map[string]any)
+	directoryInput := schemas["DirectoryCreate"].(map[string]any)
+	if len(directory["parameters"].([]any)) != 3 || directory["responses"].(map[string]any)["202"] == nil || directoryInput["additionalProperties"] != false || len(directoryInput["required"].([]any)) != 1 || len(directoryInput["properties"].(map[string]any)) != 2 {
+		t.Fatal("strict directory creation identity/input/unknown contract drift")
 	}
 	encodedCreate, _ := json.Marshal(files.CreateFileResult{Path: "created.py", Kind: "file", Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)})
 	var createFields map[string]any

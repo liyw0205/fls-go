@@ -31,7 +31,7 @@ func PathsOverlap(a, b string) bool { return PathContains(a, b) || PathContains(
 // The bounded journals are the authority for occupancy, including unresolved
 // terminal cleanup. Check them in the same transaction as the operation claim.
 func (w *Writer) pathCapacityTx(ctx context.Context, tx *sql.Tx, name string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT path FROM file_updates UNION ALL SELECT path FROM script_creates LIMIT ?`, MaxUpdates+1)
+	rows, err := tx.QueryContext(ctx, `SELECT path FROM file_updates UNION ALL SELECT path FROM script_creates UNION ALL SELECT path FROM script_directories LIMIT ?`, MaxUpdates+1)
 	if err != nil {
 		return err
 	}

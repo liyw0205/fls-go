@@ -114,13 +114,15 @@ func TestSchemaThirtyPreservesOnboardingEvidenceAndBotData(t *testing.T) {
 	}
 }
 
-func TestSchemaThirtyOnePreservesFileUpdateAndConstrainsCreates(t *testing.T) {
+func TestSchemaThirtyTwoPreservesFileUpdateAndConstrainsCreatesAndDirectories(t *testing.T) {
 	root := t.TempDir()
 	old := versionStoreTest(t, root, 30)
 	version := strings.Repeat("a", 64)
 	key := strings.Repeat("b", 32)
 	execTest(t, old.DB, `INSERT INTO operations(id,principal,idempotency_key,kind,resource_type,intent_hash,state,result_json,version,created_at,updated_at)
 VALUES('original','admin',?,'scripts.update','file',?,'unknown','{}',?,?,?)`, key, version, version, testTime, testTime)
+	execTest(t, old.DB, `INSERT INTO operations(id,principal,idempotency_key,kind,resource_type,intent_hash,state,result_json,version,created_at,updated_at)
+VALUES('directory','admin',?,'scripts.directory.create','directory',?,'unknown','{}',?,?,?)`, strings.Repeat("c", 32), version, version, testTime, testTime)
 	execTest(t, old.DB, `INSERT INTO file_updates(operation_id,principal,path,temporary,expected_version,content_sha256,phase)
 VALUES('original','admin','old.py',?,?,?,'reserved')`, "tmp_"+version, version, version)
 	if err := old.Close(); err != nil {
@@ -133,6 +135,13 @@ VALUES('original','admin','old.py',?,?,?,'reserved')`, "tmp_"+version, version, 
 	}
 	execTest(t, s.DB, `INSERT INTO script_creates(operation_id,principal,path,content_sha256,size,phase)
 VALUES('original','admin','new.py',?,0,'reserved')`, version)
+	execTest(t, s.DB, `INSERT INTO script_directories(operation_id,principal,path,phase)
+VALUES('directory','admin','new-directory','reserved')`)
+	for _, query := range []string{"UPDATE script_directories SET phase='terminal'", "UPDATE script_directories SET outcome='invalid'", "DELETE FROM operations WHERE id='directory'"} {
+		if _, err := s.DB.Exec(query); err == nil {
+			t.Fatal("invalid directory ledger accepted", query)
+		}
+	}
 	for _, query := range []string{"UPDATE script_creates SET size=2097153", "UPDATE script_creates SET phase='terminal'", "UPDATE script_creates SET outcome='applied'", "DELETE FROM operations WHERE id='original'"} {
 		if _, err := s.DB.Exec(query); err == nil {
 			t.Fatal("invalid creation ledger accepted", query)
@@ -147,6 +156,9 @@ VALUES('original','admin','new.py',?,0,'reserved')`, version)
 	s = openTest(t, root)
 	if err := s.DB.QueryRow("SELECT count(*) FROM script_creates WHERE operation_id='original' AND size=0 AND phase='reserved'").Scan(&count); err != nil || count != 1 {
 		t.Fatal("creation intent lost on reopen", count, err)
+	}
+	if err := s.DB.QueryRow("SELECT count(*) FROM script_directories WHERE operation_id='directory' AND path='new-directory' AND phase='reserved'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("directory reservation lost on reopen", count, err)
 	}
 }
 

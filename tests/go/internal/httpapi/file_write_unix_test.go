@@ -168,6 +168,104 @@ func TestScriptCreateHTTPStrictPreviewOriginalReceiptAndVerify(t *testing.T) {
 	}
 }
 
+func TestScriptDirectoryCreateHTTPPreviewReplayConflictAndVerify(t *testing.T) {
+	h, _, db, root := fileWriteRouter(t)
+	base := "http://example.test/api/v1/scripts/directory"
+	body := `{"path":"created"}`
+	assertAuthCode(t, authRequest(t, h, "POST", base, body, nil), 401, "unauthenticated")
+	cookie, _, csrf := apiLoginTest(t, h, "cookie")
+	headers := map[string]string{"Cookie": cookie.String(), "X-Request-ID": strings.Repeat("5", 32), "Idempotency-Key": strings.Repeat("5", 32)}
+	assertAuthCode(t, authRequest(t, h, "POST", base, body, headers), 403, "csrf_failed")
+	headers["Origin"], headers["X-CSRF-Token"] = "http://example.test", csrf.CSRFToken
+	for _, invalid := range []string{`{}`, `{"path":null}`, `{"path":"../outside"}`, `{"path":"created","unexpected":true}`, `{"path":"created","path":"other"}`, `{"path":"created","confirmation_token":null}`} {
+		assertAuthCode(t, authRequest(t, h, "POST", base, invalid, headers), 400, "invalid_request")
+	}
+	assertAuthCode(t, authRequest(t, h, "POST", base+"?", body, headers), 400, "invalid_request")
+
+	r := authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", `{"kind":"scripts.directory.create","options":{"path":"created"}}`, headers)
+	assertAuthCode(t, r, 200, "")
+	var preview struct {
+		Data operations.Preview `json:"data"`
+	}
+	if json.Unmarshal(r.Body.Bytes(), &preview) != nil || preview.Data.ConfirmationToken == "" || preview.Data.Kind != "scripts.directory.create" {
+		t.Fatal("directory preview omitted confirmation", r.Body.String())
+	}
+	for _, invalidPreview := range []string{
+		`{"kind":"scripts.directory.create","options":{"path":"created","extra":true}}`,
+		`{"kind":"scripts.directory.create","targets":["task-1"],"options":{"path":"created"}}`,
+	} {
+		assertAuthCode(t, authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", invalidPreview, headers), 400, "invalid_request")
+	}
+	requestBody, _ := json.Marshal(map[string]string{"path": "created", "confirmation_token": preview.Data.ConfirmationToken})
+	assertAuthCode(t, authRequest(t, h, "POST", base, `{"path":"other","confirmation_token":"`+preview.Data.ConfirmationToken+`"}`, headers), 409, "confirmation_required")
+	r = authRequest(t, h, "POST", base, string(requestBody), headers)
+	assertAuthCode(t, r, 200, "")
+	receipt, cleanup := fileWritePayload(t, r)
+	if receipt.Kind != "scripts.directory.create" || receipt.State != "succeeded" || cleanup || strings.Contains(r.Body.String(), root) {
+		t.Fatal("directory create receipt drift or leaked filesystem root", r.Body.String())
+	}
+	created := filepath.Join(root, "scripts", "created")
+	info, err := os.Stat(created)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("directory was not created privately", info, err)
+	}
+	if err := os.Remove(created); err != nil {
+		t.Fatal(err)
+	}
+	r = authRequest(t, h, "POST", base, string(requestBody), headers)
+	replay, _ := fileWritePayload(t, r)
+	if replay.ID != receipt.ID || replay.Version != receipt.Version {
+		t.Fatal("directory replay changed original receipt", replay)
+	}
+	if _, err := os.Stat(created); !os.IsNotExist(err) {
+		t.Fatal("replay recreated the removed directory", err)
+	}
+
+	if _, err := db.DB.Exec(`CREATE TRIGGER reject_directory_success BEFORE UPDATE ON operations WHEN NEW.kind='scripts.directory.create' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	unknownID := strings.Repeat("6", 32)
+	headers["X-Request-ID"], headers["Idempotency-Key"] = unknownID, unknownID
+	unknownBody := `{"path":"published-before-commit"}`
+	r = authRequest(t, h, "POST", base, unknownBody, headers)
+	assertAuthCode(t, r, 202, "directory_create_unknown")
+	unknown, _ := fileWritePayload(t, r)
+	if unknown.State != "unknown" || unknown.Kind != "scripts.directory.create" {
+		t.Fatal("directory did not retain unknown original", unknown)
+	}
+	if _, err := db.DB.Exec("DROP TRIGGER reject_directory_success"); err != nil {
+		t.Fatal(err)
+	}
+	headers["X-Request-ID"], headers["Idempotency-Key"] = strings.Repeat("7", 32), strings.Repeat("7", 32)
+	r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/"+unknown.ID+"/reconcile", fmt.Sprintf(`{"expected_version":"%s","action":"verify"}`, unknown.Version), headers)
+	assertAuthCode(t, r, 200, "")
+	audit, pending := fileWritePayload(t, r)
+	var verified files.ReconcileResult
+	if pending || json.Unmarshal(audit.Result, &verified) != nil || verified.Operation.ID != unknown.ID || verified.Operation.State != "succeeded" || verified.CleanupPending {
+		t.Fatal("directory verification did not return original evidence", audit, pending)
+	}
+	var occupied int
+	if err := db.DB.QueryRow("SELECT count(*) FROM script_directories WHERE operation_id=?", unknown.ID).Scan(&occupied); err != nil || occupied != 0 {
+		t.Fatal("verified directory path claim was not released", occupied, err)
+	}
+
+	conflictID := strings.Repeat("8", 32)
+	headers["X-Request-ID"], headers["Idempotency-Key"] = conflictID, conflictID
+	previewBody := `{"kind":"scripts.directory.create","options":{"path":"published-before-commit"}}`
+	r = authRequest(t, h, "POST", "http://example.test/api/v1/operations/preview", previewBody, headers)
+	assertAuthCode(t, r, 200, "")
+	if json.Unmarshal(r.Body.Bytes(), &preview) != nil {
+		t.Fatal(r.Body.String())
+	}
+	conflictBody, _ := json.Marshal(map[string]string{"path": "published-before-commit", "confirmation_token": preview.Data.ConfirmationToken})
+	r = authRequest(t, h, "POST", base, string(conflictBody), headers)
+	assertAuthCode(t, r, 200, "")
+	conflict, _ := fileWritePayload(t, r)
+	if conflict.State != "failed" || conflict.Code != "target_exists" {
+		t.Fatal("existing directory was not rejected", conflict)
+	}
+}
+
 func TestFileWriteHTTPAuthenticationStrictJSONAndLimits(t *testing.T) {
 	h, s, db, root := fileWriteRouter(t)
 	body := fileWriteBody(t, s, root, "replacement")

@@ -55,6 +55,93 @@ func scriptCreateRequest(t *testing.T, w *Writer, path, content, key string) Cre
 	return CreateFileRequest{Principal: "admin", RequestID: key, Key: key, Confirmation: preview.ConfirmationToken, Path: path, Content: content}
 }
 
+func scriptDirectoryCreateRequest(t *testing.T, w *Writer, name, key string) DirectoryCreateRequest {
+	t.Helper()
+	options, _ := json.Marshal(map[string]any{"path": name})
+	preview, err := w.ops.Preview(t.Context(), "admin", operations.PreviewRequest{Kind: "scripts.directory.create", Options: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return DirectoryCreateRequest{Principal: "admin", RequestID: key, Key: key, Confirmation: preview.ConfirmationToken, Path: name}
+}
+
+func TestScriptDirectoryCreateReceiptAndPublishedRecovery(t *testing.T) {
+	w, files, db, root := fileWriter(t)
+	if err := w.RegisterPreview(); err != nil {
+		t.Fatal(err)
+	}
+	request := scriptDirectoryCreateRequest(t, w, "created", strings.Repeat("7", 32))
+	receipt, err := w.CreateDirectory(t.Context(), request)
+	if err != nil || receipt.State != "succeeded" || receipt.Kind != "scripts.directory.create" {
+		row, rowErr := loadDirectoryRow(t.Context(), db.DB, "admin", receipt.ID)
+		state, stateErr := files.inspectDirectory(t.Context(), row.Record)
+		t.Fatal("directory create did not finish", receipt, err, row, rowErr, state, stateErr)
+	}
+	info, err := os.Stat(filepath.Join(root, "scripts", request.Path))
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		t.Fatal("created directory is missing or has unsafe mode", info, err)
+	}
+	replay, err := w.CreateDirectory(t.Context(), request)
+	if err != nil || replay.ID != receipt.ID || replay.Version != receipt.Version {
+		t.Fatal("replay changed the original directory result", replay, err)
+	}
+	conflict := scriptDirectoryCreateRequest(t, w, request.Path, strings.Repeat("8", 32))
+	failed, err := w.CreateDirectory(t.Context(), conflict)
+	if err != nil || failed.State != "failed" || failed.Code != "target_exists" {
+		t.Fatal("existing directory was not rejected", failed, err)
+	}
+
+	interrupted := scriptDirectoryCreateRequest(t, w, "interrupted", strings.Repeat("9", 32))
+	claim, row, err := w.reserveDirectoryCreate(t.Context(), interrupted)
+	if err != nil || !claim.Owner {
+		t.Fatal("could not reserve recovery fixture", claim, err)
+	}
+	record, err := files.reserveDirectory(t.Context(), interrupted.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Record = record
+	if err := w.saveDirectoryRecord(t.Context(), row, "reserved"); err != nil {
+		t.Fatal(err)
+	}
+	row.Record, err = files.prepareDirectory(t.Context(), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.saveDirectoryRecord(t.Context(), row, "staged"); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.publishDirectory(t.Context(), row.Record); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recoveredWriter := NewWriter(db, operations.New(db), reopened)
+	if err := recoveredWriter.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { recoveredWriter.Close(); reopened.Close() })
+	original, err := recoveredWriter.ops.Get(t.Context(), "admin", claim.Receipt.ID)
+	if err != nil || original.State != "succeeded" {
+		t.Fatal("restart did not reconcile the published directory", original, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", interrupted.Path)); err != nil {
+		t.Fatal("recovery removed the published directory", err)
+	}
+	var occupied int
+	if err := db.DB.QueryRow("SELECT count(*) FROM script_directories").Scan(&occupied); err != nil || occupied != 0 {
+		t.Fatal("terminal directory operation retained its path claim", occupied, err)
+	}
+}
+
 func TestScriptCreateCommitsOriginalFileWithoutReplacingTargets(t *testing.T) {
 	w, _, _, root := fileWriter(t)
 	if err := w.RegisterPreview(); err != nil {

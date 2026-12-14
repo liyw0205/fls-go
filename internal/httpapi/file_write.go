@@ -16,7 +16,7 @@ const maxFileWriteJSON = 6*files.MaxContent + 8192
 func fileWriteError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, files.ErrInvalid):
-		apiError(w, 400, "invalid_request", "Invalid script path, text or version")
+		apiError(w, 400, "invalid_request", "Invalid script file or directory path, text or version")
 	case errors.Is(err, files.ErrTooLarge):
 		apiError(w, 413, "write_too_large", "Script text exceeds the write limit")
 	case errors.Is(err, files.ErrTaskStale):
@@ -59,6 +59,35 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 	if writer == nil {
 		return
 	}
+	router.Post("/api/v1/scripts/directory", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		var input map[string]*string
+		if !decodeBusinessLimit(w, r, &input, 8192) {
+			return
+		}
+		for name, value := range input {
+			if value == nil || name != "path" && name != "confirmation_token" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		if input["path"] == nil {
+			apiError(w, 400, "invalid_request", "Path is required")
+			return
+		}
+		confirmation := ""
+		if input["confirmation_token"] != nil {
+			confirmation = *input["confirmation_token"]
+		}
+		receipt, err := writer.CreateDirectory(r.Context(), files.DirectoryCreateRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Confirmation: confirmation, Path: *input["path"]})
+		fileOperationResponse(w, request.RequestID, receipt, err, "directory_create_unknown", "Query the original request before retrying directory creation")
+	})
 	router.Post("/api/v1/scripts/file", func(w http.ResponseWriter, r *http.Request) {
 		request, ok := businessRequest(w, r)
 		if !ok {

@@ -196,6 +196,9 @@ func (w *Writer) Recover(ctx context.Context) error {
 	if err := w.recoverCreates(ctx); err != nil {
 		return err
 	}
+	if err := w.recoverDirectories(ctx); err != nil {
+		return err
+	}
 	w.ready = true
 	return nil
 }
