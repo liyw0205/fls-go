@@ -28,6 +28,7 @@ import (
 type Services struct {
 	Files      *files.Service
 	Writer     *files.Writer
+	Import     *files.ImportService
 	Tasks      *tasks.Service
 	Runner     *runner.Service
 	Jobs       *jobs.Service

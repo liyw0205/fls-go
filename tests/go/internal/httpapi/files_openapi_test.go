@@ -25,7 +25,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("OpenAPI version drift")
 	}
 	info := document["info"].(map[string]any)
-	if info["version"] != "1.8.0" {
+	if info["version"] != "1.9.0" {
 		t.Fatal("script API contract version drift")
 	}
 	description := info["description"].(string)
@@ -33,10 +33,10 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("script browser capability description is stale")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 13 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 14 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")
 	}
-	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references", "/tasks/file-references/preview"} {
+	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/import", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references", "/tasks/file-references/preview"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
 		if path == "/scripts/file" {
@@ -45,7 +45,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 			expected = 2
 		}
 		readMethod := methods["get"] != nil
-		if path == "/scripts/directory" || path == "/scripts/change" || path == "/tasks/file-references" {
+		if path == "/scripts/directory" || path == "/scripts/change" || path == "/scripts/import" || path == "/tasks/file-references" {
 			readMethod = methods["post"] != nil
 		} else if path == "/tasks/file-references/preview" {
 			readMethod = methods["get"] != nil

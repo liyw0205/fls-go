@@ -53,6 +53,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerCollections(router, services[0].Tasks)
 		registerFiles(router, services[0].Files, services[0].Tasks)
 		registerFileWrites(router, fileWriter, services[0].Tasks)
+		registerScriptImport(router, services[0].Import, services[0].Jobs)
 		registerRuns(router, services[0].Runner)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)

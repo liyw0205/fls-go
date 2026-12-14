@@ -111,6 +111,24 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err = taskService.RegisterPreviews(true); err != nil {
 		return err
 	}
+	fileService, err := files.Open(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, fileService.Close()) }()
+	if err := fileService.RecoverReadSnapshots(ctx); err != nil {
+		return err
+	}
+	importService, err := files.NewImportService(database, receipts, fileService, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	if err = jobService.Register(files.ImportKind, importService.Handler); err != nil {
+		return err
+	}
+	if err = jobService.RegisterReconciler(files.ImportKind, importService.Reconcile); err != nil {
+		return err
+	}
 	schedulerRuntime, err := scheduler.NewRuntime(taskService.SchedulerTasks, time.Local, 0)
 	if err != nil {
 		return err
@@ -139,14 +157,6 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		runnerService.Wait()
 		runErr = errors.Join(runErr, stopErr)
 	}()
-	fileService, err := files.Open(cfg.DataDir)
-	if err != nil {
-		return err
-	}
-	defer func() { runErr = errors.Join(runErr, fileService.Close()) }()
-	if err := fileService.RecoverReadSnapshots(ctx); err != nil {
-		return err
-	}
 	fileWriter := files.NewWriter(database, receipts, fileService)
 	fileWriter.SetChangeCoordinator(runnerService.WithFileChange)
 	fileWriter.SetChangeReferenceInspector(func(ctx context.Context, source, destination string) (string, bool, bool, error) {
@@ -232,7 +242,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

@@ -305,6 +305,63 @@ func (s *Service) PrepareImport(ctx context.Context, source *Service, record Imp
 	return s.PrepareImportFrom(ctx, source, record.Path, record, save)
 }
 
+// PrepareImportReader stages bytes that do not originate in the scripts tree
+// (for example an authenticated multipart upload). The caller supplies the
+// expected digest and size in record and persists each phase transition.
+func (s *Service) PrepareImportReader(ctx context.Context, record ImportRecord, reader io.Reader, save func(ImportRecord, string) error) (ImportRecord, error) {
+	if reader == nil || !validImportFile(record.ImportFile) || !validTemporary(record.Temporary) || !validVersion(record.ParentIdentity) || !validVersion(record.StageIdentity) || record.Identity != "" {
+		return record, ErrInvalid
+	}
+	parent, stage, err := s.importRoots(record)
+	if err != nil {
+		return record, err
+	}
+	defer parent.Close()
+	defer stage.Close()
+	file, err := stage.OpenFile(record.Temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return record, err
+	}
+	info, err := file.Stat()
+	if err == nil {
+		record.Identity, err = fileIdentity(file, info)
+	}
+	if err == nil {
+		err = save(record, "staging")
+	}
+	if err == nil {
+		hash := sha256.New()
+		limited := io.LimitReader(contextReader{ctx, reader}, record.Size+1)
+		var size int64
+		size, err = io.Copy(io.MultiWriter(file, hash), limited)
+		if err == nil && (size != record.Size || hex.EncodeToString(hash.Sum(nil)) != record.ContentSHA256) {
+			err = ErrStale
+		}
+	}
+	if err == nil {
+		err = file.Chmod(os.FileMode(record.Mode))
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	err = errors.Join(err, file.Close())
+	if err == nil {
+		var id, hash string
+		var size int64
+		id, hash, size, err = importEvidence(ctx, stage, record.Temporary)
+		if err == nil && (id != record.Identity || hash != record.ContentSHA256 || size != record.Size) {
+			err = ErrUpdateUnknown
+		}
+	}
+	if err == nil {
+		err = platform.SyncDirectory(stage)
+	}
+	if err == nil {
+		err = save(record, "prepared")
+	}
+	return record, err
+}
+
 // PrepareImportFrom supports a source name distinct from the stable destination.
 func (s *Service) PrepareImportFrom(ctx context.Context, source *Service, sourcePath string, record ImportRecord, save func(ImportRecord) error) (ImportRecord, error) {
 	if source == nil || !ValidPath(sourcePath) {
@@ -566,4 +623,26 @@ func (s *Service) SyncImport(ctx context.Context, record ImportRecord) error {
 	defer parent.Close()
 	defer stage.Close()
 	return errors.Join(platform.SyncDirectory(parent), platform.SyncDirectory(stage))
+}
+
+// CleanupImport removes only a staged file whose recorded identity still
+// matches. It never touches a published target.
+func (s *Service) CleanupImport(ctx context.Context, record ImportRecord) error {
+	parent, stage, err := s.importRoots(record)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	defer stage.Close()
+	id, _, _, err := importEvidence(ctx, stage, record.Temporary)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || record.Identity == "" || id != record.Identity {
+		return errors.Join(ErrUpdateUnknown, err)
+	}
+	if err := stage.Remove(record.Temporary); err != nil {
+		return err
+	}
+	return platform.SyncDirectory(stage)
 }

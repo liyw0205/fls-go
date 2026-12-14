@@ -21,7 +21,8 @@ func (w *Writer) CleanupPending(ctx context.Context, principal, id string) (bool
 	err := w.database.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_updates WHERE principal=? AND operation_id=? AND phase='terminal')
 OR EXISTS(SELECT 1 FROM script_creates WHERE principal=? AND operation_id=? AND phase='terminal')
 OR EXISTS(SELECT 1 FROM script_directories WHERE principal=? AND operation_id=? AND phase='terminal')
-OR EXISTS(SELECT 1 FROM script_changes WHERE principal=? AND operation_id=? AND phase='terminal')`, principal, id, principal, id, principal, id, principal, id).Scan(&pending)
+OR EXISTS(SELECT 1 FROM script_changes WHERE principal=? AND operation_id=? AND phase='terminal')
+OR EXISTS(SELECT 1 FROM script_import_items WHERE principal=? AND operation_id=? AND phase='terminal')`, principal, id, principal, id, principal, id, principal, id, principal, id).Scan(&pending)
 	return pending, err
 }
 

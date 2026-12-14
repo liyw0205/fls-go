@@ -36,7 +36,7 @@ const canCancel = computed(() => actionReady.value && job.value !== null && ['qu
 const summary = computed(() => {
   const result = operation.value?.result
   if (!isObject(result)) return []
-  return Object.entries({ total: '总数', changed: '已变更', succeeded: '成功数', failed: '失败数', skipped: '跳过数' })
+  return Object.entries({ total: '总数', changed: '已变更', succeeded: '成功数', applied: '已导入', failed: '失败数', skipped: '跳过数' })
     .flatMap(([key, label]) => typeof result[key] === 'number' && Number.isSafeInteger(result[key]) && result[key] >= 0 ? [{ label, value: result[key] as number }] : [])
 })
 const bulkResult = computed(() => job.value?.kind === 'tasks.bulk' && job.value.resource_type === 'task_batch' && isTaskBulkResult(job.value.result)

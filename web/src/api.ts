@@ -145,11 +145,15 @@ export class ApiClient {
     const timeout = options.timeout ?? 8000
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 120000) throw new ApiError('invalid_request')
     const headers = new Headers({ Accept: 'application/json' })
-    let body: string | undefined
+    let body: BodyInit | undefined
     if (options.body !== undefined) {
-      try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }
-      if (body === undefined || new TextEncoder().encode(body).byteLength > (file && (method === 'PUT' || method === 'POST' && path === 'scripts/file') ? maxFileJSONBytes : maxRequestBytes)) throw new ApiError('invalid_request')
-      headers.set('Content-Type', 'application/json')
+      if (typeof FormData !== 'undefined' && options.body instanceof FormData) {
+        body = options.body
+      } else {
+        try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }
+        if (body === undefined || new TextEncoder().encode(body).byteLength > (file && (method === 'PUT' || method === 'POST' && path === 'scripts/file') ? maxFileJSONBytes : maxRequestBytes)) throw new ApiError('invalid_request')
+        headers.set('Content-Type', 'application/json')
+      }
     }
     if (write && (options.csrf ?? this.csrf)) headers.set('X-CSRF-Token', options.csrf ?? this.csrf!)
     if (options.reference) {

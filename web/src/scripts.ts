@@ -1,5 +1,5 @@
 import { api, ApiError, type FileResponse, type RequestRef } from './api'
-import { isObject, isOperation, isTaskID, type Operation } from './models'
+import { isJob, isObject, isOperation, isTaskID, type Job, type Operation } from './models'
 
 export const maxFileContent = 2 * 1024 * 1024
 const bytes = (value: string) => new TextEncoder().encode(value).byteLength
@@ -21,6 +21,7 @@ export function validFileContent(value: unknown): value is string {
 }
 export interface ScriptEntry { path: string; name: string; kind: 'directory' | 'file' | 'symlink' | 'other'; size: number; modified_at: string }
 export interface ScriptTree { path: string; breadcrumbs: Array<{ path: string; name: string }>; version: string; items: ScriptEntry[]; page: number; page_size: number; total: number }
+export interface ScriptImportSubmission { operation: Operation; job: Job }
 export interface ScriptFile extends ScriptEntry { kind: 'file'; version: string; editable: boolean; content: string | null; references: { config_tasks: number }; reference_scope: 'config_path'; task_id?: string; task_revision?: number }
 export interface FileReferenceImpact { task_id: string; task_name: string; revision: number; fields: string[]; suggested_config_path: string | null; manual: boolean; matched: boolean; active: boolean }
 export interface FileRunImpact { run_id: string; task_id: string | null; source: string; status: string; matched: boolean; opaque: boolean }
@@ -75,6 +76,19 @@ export async function listScriptTree(query: ScriptQuery, signal?: AbortSignal): 
   return (await api.fileRequest('scripts/tree', (value, status): value is ScriptTree => status === 200 && isScriptTree(value, query), {
     query: { path: query.path, q: query.q, page: query.page, page_size: query.pageSize }, signal,
   })).data
+}
+const importJob = (value: unknown): value is Job => isJob(value) && Object.keys(value).length === 14 && value.kind === 'scripts.import' && value.resource_type === 'script_tree'
+export async function importScript(file: File, target: string, reference: RequestRef, signal?: AbortSignal): Promise<ScriptImportSubmission> {
+  if (typeof File === 'undefined' || !(file instanceof File) || !validScriptPath(target, true)) throw new ApiError('invalid_request')
+  const form = new FormData()
+  form.append('path', target)
+  form.append('file', file, file.name)
+  return api.request('scripts/import', (value, status): value is ScriptImportSubmission => status === 202 && isObject(value)
+    && Object.keys(value).length === 2 && isOperation(value.operation) && importJob(value.job)
+    && value.operation.kind === 'scripts.import' && value.operation.resource_type === 'script_tree'
+    && value.operation.request_id === reference.request_id && value.operation.id === value.job.operation_id
+    && value.operation.resource_id === value.job.id && value.operation.state === 'accepted' && value.job.status === 'queued',
+  { method: 'POST', body: form, reference, signal, timeout: 120000 })
 }
 function isFileReferencePreview(value: unknown): value is FileReferencePreview {
   return isObject(value) && Array.isArray(value.items) && Array.isArray(value.active_runs) && integer(value.opaque_tasks)
