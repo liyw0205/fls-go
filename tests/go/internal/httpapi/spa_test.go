@@ -10,7 +10,7 @@ import (
 
 func TestRegisteredSPARoutesServeEmbeddedIndexOnly(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
-	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit", "/tasks/" + strings.Repeat("b", 32) + "/edit"} {
+	for _, path := range []string{"/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit", "/tasks/" + strings.Repeat("b", 32) + "/edit", "/logs"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != 200 || !strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Header().Get("Content-Type"), "text/html") {
@@ -63,7 +63,7 @@ func TestFLSIconAndLicenseAreEmbeddedAndPublic(t *testing.T) {
 
 func TestSPARoutesRespectHEADAndMethod(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/service", "/operations", "/operations/op_" + strings.Repeat("a", 32), "/tasks", "/tasks/new", "/tasks/task_" + strings.Repeat("b", 32) + "/edit", "/logs"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodHead, path, nil))
 		if response.Code != 200 || response.Body.Len() != 0 || !strings.Contains(response.Header().Get("Content-Type"), "text/html") || response.Header().Get("Cache-Control") != "no-cache" {

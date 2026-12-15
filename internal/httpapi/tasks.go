@@ -15,6 +15,7 @@ import (
 	"fls-go/internal/dependencies"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
+	"fls-go/internal/logmanage"
 	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/onlinescripts"
@@ -43,6 +44,7 @@ type Services struct {
 	Bots          *bots.Service
 	OnlineScripts *onlinescripts.Service
 	Dependencies  *dependencies.Service
+	Logs          *logmanage.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

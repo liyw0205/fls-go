@@ -1,0 +1,116 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Log Management API",
+    "version": "1.0.0",
+    "description": "Authenticated, principal-scoped log search, bounded tail reads, version-checked deletion and automatic retention. Retention is disabled by default. Startup and hourly cleanup preserve active, unknown and imported legacy logs, and retain Run/Job history."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/logs": {
+      "get": {
+        "operationId": "listManagedLogs",
+        "description": "Returns only logs owned by the authenticated principal. q is a literal, ASCII case-insensitive substring over log ID, source, task name or job kind. Results are not cached. Each item includes an identity-bound version for deletion.",
+        "parameters": [
+          {"name": "page", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 1000000, "default": 1}},
+          {"name": "page_size", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}},
+          {"name": "q", "in": "query", "description": "At most 200 UTF-8 bytes.", "schema": {"type": "string", "maxLength": 200}}
+        ],
+        "responses": {
+          "200": {"description": "Principal-scoped log page.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LogPageResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/logs/{id}/tail": {
+      "get": {
+        "operationId": "readManagedLogTail",
+        "description": "Reads a bounded tail from an available log after verifying its stored file identity. The response is limited to 256 KiB and at most 1200 lines; it does not change Run or Job state.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/LogID"}},
+          {"name": "lines", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 1200, "default": 200}}
+        ],
+        "responses": {
+          "200": {"description": "Authenticated log tail.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LogTailResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/logs/{id}": {
+      "delete": {
+        "operationId": "deleteManagedLog",
+        "description": "Deletes a non-legacy log only when the submitted version matches the current file identity and metadata. Active or unknown work is protected. The operation is idempotent; deleting a log detaches it from its Run/Job but preserves the history record. Use the original request IDs to recover a lost response.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/LogID"}},
+          {"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteLogRequest"}}}},
+        "responses": {
+          "200": {"description": "Deletion receipt or original receipt on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteLogResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/logs/policy": {
+      "get": {
+        "operationId": "getLogRetentionPolicy",
+        "description": "Reads the authenticated principal's retention policy. Query parameters are rejected. retention_days=0 means disabled; a missing policy returns revision 0 and updated_at null.",
+        "responses": {
+          "200": {"description": "Current retention policy.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LogPolicyResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      },
+      "put": {
+        "operationId": "updateLogRetentionPolicy",
+        "description": "Updates this principal's retention policy using optimistic revision and an idempotent operation receipt. Query parameters are rejected. Accepted range is 0..3650 days. Cookie writes also require same-origin Origin and CSRF validation.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SetLogPolicyRequest"}}}},
+        "responses": {
+          "200": {"description": "Updated policy and operation receipt.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SetLogPolicyResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "parameters": {
+      "RequestID": {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "CSRFToken": {"name": "X-CSRF-Token", "in": "header", "description": "Required with CookieSession writes; not used for BearerSession.", "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+    },
+    "responses": {
+      "Error": {"description": "Request, authentication, state or conflict error.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+      "Unavailable": {"description": "Temporary service or evidence failure.", "headers": {"Retry-After": {"schema": {"type": "string"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+    },
+    "schemas": {
+      "RequestID": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+      "Version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+      "LogID": {"type": "string", "pattern": "^log_[0-9a-f]{32}$"},
+      "LogEntry": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "source", "resource_type", "name", "status", "created_at", "size", "version", "available", "deletable"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/LogID"}, "source": {"type": "string"}, "resource_type": {"type": "string"},
+          "name": {"type": "string"}, "status": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"},
+          "size": {"type": "integer", "minimum": 0}, "version": {"$ref": "#/components/schemas/Version"},
+          "available": {"type": "boolean"}, "deletable": {"type": "boolean"}
+        }
+      },
+      "LogPage": {"type": "object", "additionalProperties": false, "required": ["items", "page", "page_size", "total"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/LogEntry"}}, "page": {"type": "integer", "minimum": 1}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}, "total": {"type": "integer", "minimum": 0}}},
+      "LogTail": {"type": "object", "additionalProperties": false, "required": ["id", "text", "truncated"], "properties": {"id": {"$ref": "#/components/schemas/LogID"}, "text": {"type": "string", "description": "At most 256 KiB encoded as UTF-8."}, "truncated": {"type": "boolean"}}},
+      "LogPolicy": {"type": "object", "additionalProperties": false, "required": ["retention_days", "revision", "updated_at"], "properties": {"retention_days": {"type": "integer", "minimum": 0, "maximum": 3650}, "revision": {"type": "integer", "minimum": 0}, "updated_at": {"type": ["string", "null"], "format": "date-time"}}},
+      "DeleteLogRequest": {"type": "object", "additionalProperties": false, "required": ["version"], "properties": {"version": {"$ref": "#/components/schemas/Version"}}},
+      "SetLogPolicyRequest": {"type": "object", "additionalProperties": false, "required": ["retention_days", "revision"], "properties": {"retention_days": {"type": "integer", "minimum": 0, "maximum": 3650}, "revision": {"type": "integer", "minimum": 0, "maximum": 4611686018427387904}}},
+      "OperationEvent": {"type": "object", "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}},
+      "Operation": {"type": "object", "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "kind": {"type": "string"}, "resource_type": {"type": "string"}, "resource_id": {"type": ["string", "null"]}, "intent_hash": {"$ref": "#/components/schemas/Version"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"type": "object"}, "version": {"$ref": "#/components/schemas/Version"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "items": {"$ref": "#/components/schemas/OperationEvent"}}}, "additionalProperties": false},
+      "LogPageResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/LogPage"}}},
+      "LogTailResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/LogTail"}}},
+      "LogPolicyResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/LogPolicy"}}},
+      "DeleteLogResponse": {"type": "object", "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"$ref": "#/components/schemas/Operation"}}},
+      "SetLogPolicyResponse": {"type": "object", "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"type": "object", "required": ["operation", "policy"], "properties": {"operation": {"$ref": "#/components/schemas/Operation"}, "policy": {"$ref": "#/components/schemas/LogPolicy"}}}}},
+      "ErrorResponse": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}
+    }
+  }
+}

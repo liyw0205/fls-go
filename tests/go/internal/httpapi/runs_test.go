@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/logmanage"
 	"fls-go/internal/operations"
 	"fls-go/internal/runner"
 	"fls-go/internal/store"
@@ -46,6 +47,15 @@ func runsRouterFixtureOptions(t *testing.T, options runner.Options) (http.Handle
 	if err := service.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	logs, err := logmanage.New(db, ops, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := logs.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -54,7 +64,7 @@ func runsRouterFixtureOptions(t *testing.T, options runner.Options) (http.Handle
 		}
 		service.Wait()
 	})
-	return NewRouter("run-test", time.Now(), authentication, ops, Services{Tasks: tasks.New(db, ops), Runner: service}), service
+	return NewRouter("run-test", time.Now(), authentication, ops, Services{Tasks: tasks.New(db, ops), Runner: service, Logs: logs}), service
 }
 
 func TestRunHTTPQueueAdmissionRejectionAndCancellation(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"fls-go/internal/httpapi"
 	"fls-go/internal/jobs"
 	"fls-go/internal/legacyimport"
+	"fls-go/internal/logmanage"
 	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
 	"fls-go/internal/onlinescripts"
@@ -193,6 +194,12 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
+	logService, err := logmanage.New(database, receipts, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer logService.Close()
+	logService.Start(ctx)
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -288,7 +295,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

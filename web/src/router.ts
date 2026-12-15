@@ -87,9 +87,9 @@ export function safeReturnPath(value: unknown): string {
       return taskPath
     return '/tasks'
   }
-  if (!/^(?:\/service|\/videos|\/proxies|\/notifications|\/bots|\/dependencies|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!/^(?:\/service|\/videos|\/proxies|\/notifications|\/bots|\/dependencies|\/logs|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
-  if (url.pathname === '/videos' || url.pathname === '/proxies' || url.pathname === '/notifications') return url.pathname
+  if (url.pathname === '/videos' || url.pathname === '/proxies' || url.pathname === '/notifications' || url.pathname === '/logs') return url.pathname
   const entries = Array.from(url.searchParams.entries())
   if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
   const entry = entries[0]!
@@ -120,6 +120,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
       { path: '/online-scripts', name: 'online-scripts', component: () => import('./views/OnlineScriptsView.vue'), meta: { title: '在线脚本', requiresAuth: true } },
       { path: '/dependencies', name: 'dependencies', component: () => import('./views/DependenciesView.vue'), meta: { title: '依赖与运行器', requiresAuth: true } },
+      { path: '/logs', name: 'logs', component: () => import('./views/LogsView.vue'), meta: { title: '日志管理', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
       { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
       { path: '/notifications', name: 'notifications', component: () => import('./views/NotificationsView.vue'), meta: { title: '通知', requiresAuth: true } },
