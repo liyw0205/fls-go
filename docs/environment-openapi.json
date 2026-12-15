@@ -1,0 +1,78 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Global Environment API",
+    "version": "1.0.0",
+    "description": "Authenticated global environment variable management. Values are encrypted at rest and are never returned by these endpoints or operation receipts. Writes use optimistic revisions and idempotent operation receipts."
+  },
+  "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
+  "security": [{"CookieSession": []}, {"BearerSession": []}],
+  "paths": {
+    "/environment": {
+      "get": {
+        "operationId": "listGlobalEnvironment",
+        "description": "Lists variable names and metadata only. Values are never readable through this API. Query parameters are rejected and responses are not cached.",
+        "responses": {
+          "200": {"description": "At most 200 variable metadata entries.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EnvironmentListResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/environment/{key}": {
+      "parameters": [{"name": "key", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/EnvironmentKey"}}],
+      "put": {
+        "operationId": "writeGlobalEnvironment",
+        "description": "Creates when revision is 0 or replaces the value when it matches the current revision. Values may be empty, are limited to 16 KiB of valid UTF-8, and may not contain NUL. Receipts contain metadata only. Cookie writes require same-origin Origin and CSRF validation.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WriteEnvironmentRequest"}}}},
+        "responses": {
+          "200": {"description": "Write receipt or original receipt on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WriteEnvironmentResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      },
+      "delete": {
+        "operationId": "deleteGlobalEnvironment",
+        "description": "Deletes only when the submitted revision matches. Receipts contain the key and deleted flag only. Cookie writes require same-origin Origin and CSRF validation.",
+        "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteEnvironmentRequest"}}}},
+        "responses": {
+          "200": {"description": "Deletion receipt or original receipt on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteEnvironmentResponse"}}}},
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"CookieSession": {"type": "apiKey", "in": "cookie", "name": "fls_session"}, "BearerSession": {"type": "http", "scheme": "bearer"}},
+    "parameters": {
+      "RequestID": {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "IdempotencyKey": {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"$ref": "#/components/schemas/RequestID"}},
+      "CSRFToken": {"name": "X-CSRF-Token", "in": "header", "description": "Required with CookieSession writes; not used for BearerSession.", "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+    },
+    "responses": {
+      "Error": {"description": "Request, authentication, state or conflict error.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}},
+      "Unavailable": {"description": "Temporary service or evidence failure.", "headers": {"Retry-After": {"schema": {"type": "string"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}}
+    },
+    "schemas": {
+      "RequestID": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+      "EnvironmentKey": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+      "EnvironmentVariable": {
+        "type": "object", "additionalProperties": false,
+        "required": ["key", "value_set", "revision", "updated_at"],
+        "properties": {"key": {"$ref": "#/components/schemas/EnvironmentKey"}, "value_set": {"const": true}, "revision": {"type": "integer", "minimum": 1}, "updated_at": {"type": "string", "format": "date-time"}}
+      },
+      "OperationEvent": {"type": "object", "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}},
+      "EnvironmentListResponse": {"type": "object", "additionalProperties": false, "required": ["items"], "properties": {"items": {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/EnvironmentVariable"}}}},
+      "WriteEnvironmentRequest": {"type": "object", "additionalProperties": false, "required": ["value", "revision"], "properties": {"value": {"type": "string", "maxLength": 16384, "description": "At most 16 KiB UTF-8 bytes; empty strings are allowed; NUL and invalid UTF-8 are rejected."}, "revision": {"type": "integer", "minimum": 0}}},
+      "DeleteEnvironmentRequest": {"type": "object", "additionalProperties": false, "required": ["revision"], "properties": {"revision": {"type": "integer", "minimum": 1}}},
+      "CreateResult": {"type": "object", "additionalProperties": false, "required": ["variable"], "properties": {"variable": {"$ref": "#/components/schemas/EnvironmentVariable"}}},
+      "DeleteResult": {"type": "object", "additionalProperties": false, "required": ["key", "deleted"], "properties": {"key": {"$ref": "#/components/schemas/EnvironmentKey"}, "deleted": {"const": true}}},
+      "Operation": {"type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[0-9a-f]{32}$"}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "kind": {"type": "string", "enum": ["environment.create", "environment.update", "environment.delete"]}, "resource_type": {"const": "environment"}, "resource_id": {"$ref": "#/components/schemas/EnvironmentKey"}, "intent_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "state": {"type": "string", "enum": ["prepared", "accepted", "running", "succeeded", "failed", "cancelled", "partial", "unknown", "rejected"]}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"oneOf": [{"$ref": "#/components/schemas/CreateResult"}, {"$ref": "#/components/schemas/DeleteResult"}]}, "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "maxItems": 128, "items": {"$ref": "#/components/schemas/OperationEvent"}}}},
+      "EnvironmentOperation": {"allOf": [{"$ref": "#/components/schemas/Operation"}, {"type": "object", "properties": {"result": {"$ref": "#/components/schemas/CreateResult"}}}]},
+      "EnvironmentDeleteOperation": {"allOf": [{"$ref": "#/components/schemas/Operation"}, {"type": "object", "properties": {"kind": {"const": "environment.delete"}, "result": {"$ref": "#/components/schemas/DeleteResult"}}}]},
+      "WriteEnvironmentResponse": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"$ref": "#/components/schemas/EnvironmentOperation"}}},
+      "DeleteEnvironmentResponse": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"$ref": "#/components/schemas/RequestID"}, "data": {"$ref": "#/components/schemas/EnvironmentDeleteOperation"}}},
+      "ErrorResponse": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}
+    }
+  }
+}

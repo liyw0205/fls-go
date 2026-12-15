@@ -1,0 +1,118 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"fls-go/internal/auth"
+	"fls-go/internal/envmanage"
+	"fls-go/internal/operations"
+	"fls-go/internal/store"
+)
+
+func environmentRouterFixture(t *testing.T) (http.Handler, *store.Store) {
+	t.Helper()
+	db, err := store.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	authentication, err := auth.New(context.Background(), db, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authentication.SetupAccount(context.Background(), "admin", apiCredential); err != nil {
+		t.Fatal(err)
+	}
+	return NewRouter("environment-test", time.Now(), authentication, operations.New(db), Services{Environment: envmanage.New(db, operations.New(db))}), db
+}
+
+func TestEnvironmentManagementDoesNotExposeValuesAndUsesRevisions(t *testing.T) {
+	handler, db := environmentRouterFixture(t)
+	assertAuthCode(t, authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", nil), 401, "")
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	response := authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if !strings.Contains(response.Body.String(), `"items":[]`) {
+		t.Fatalf("unexpected empty environment response: %s", response.Body.String())
+	}
+	secret := "synthetic-environment-secret"
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"`+secret+`","revision":0}`, writeHeaders(token, 901))
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), secret) || !strings.Contains(response.Body.String(), `"kind":"environment.create"`) {
+		t.Fatal("environment value leaked or create receipt missing", response.Body.String())
+	}
+	original := response.Body.String()
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"`+secret+`","revision":0}`, writeHeaders(token, 901))
+	assertAuthCode(t, response, 200, "")
+	if response.Body.String() != original {
+		t.Fatal("create replay changed original receipt")
+	}
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"different","revision":0}`, writeHeaders(token, 901))
+	assertAuthCode(t, response, 409, "idempotency_conflict")
+	var cipher []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM environment WHERE key='FLAVOR'").Scan(&cipher); err != nil || strings.Contains(string(cipher), secret) {
+		t.Fatal("environment value was not encrypted", err)
+	}
+	plain, err := db.OpenSecret("environment", "FLAVOR", "value", cipher)
+	if err != nil || string(plain) != secret {
+		t.Fatal("new ciphertext cannot be read by the runner context", err)
+	}
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), secret) || !strings.Contains(response.Body.String(), `"key":"FLAVOR"`) {
+		t.Fatal("environment list leaked value or omitted key", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"changed","revision":0}`, writeHeaders(token, 902))
+	assertAuthCode(t, response, 409, "variable_exists")
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR?x=1", `{"value":"changed","revision":1}`, writeHeaders(token, 903))
+	assertAuthCode(t, response, 400, "invalid_request")
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"changed"}`, writeHeaders(token, 904))
+	assertAuthCode(t, response, 400, "invalid_request")
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment/FLAVOR", `{"value":"changed","revision":1}`, writeHeaders(token, 905))
+	assertAuthCode(t, response, 200, "")
+	var updated struct {
+		Data operations.Receipt `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &updated); err != nil || updated.Data.Kind != "environment.update" || updated.Data.ResourceID == nil || *updated.Data.ResourceID != "FLAVOR" {
+		t.Fatal("environment update receipt invalid", response.Body.String(), err)
+	}
+	response = authRequest(t, handler, http.MethodDelete, "http://example.test/api/v1/environment/FLAVOR", `{"revision":1}`, writeHeaders(token, 906))
+	assertAuthCode(t, response, 409, "stale_revision")
+	response = authRequest(t, handler, http.MethodDelete, "http://example.test/api/v1/environment/FLAVOR", `{"revision":2}`, writeHeaders(token, 907))
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), secret) || strings.Contains(response.Body.String(), "changed") {
+		t.Fatal("environment delete receipt leaked value", response.Body.String())
+	}
+	original = response.Body.String()
+	response = authRequest(t, handler, http.MethodDelete, "http://example.test/api/v1/environment/FLAVOR", `{"revision":2}`, writeHeaders(token, 907))
+	assertAuthCode(t, response, 200, "")
+	if response.Body.String() != original {
+		t.Fatal("delete replay changed original receipt")
+	}
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/operations/by-request/"+writeHeaders(token, 901)["X-Request-ID"], "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), secret) {
+		t.Fatal("original request lookup exposed environment value")
+	}
+	assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/environment/FLAVOR", `{"value":"recreated","revision":0}`, writeHeaders(token, 908)), 200, "")
+	assertAuthCode(t, authRequest(t, handler, "DELETE", "http://example.test/api/v1/environment/FLAVOR", `{"revision":1}`, writeHeaders(token, 909)), 409, "stale_revision")
+}
+
+func TestEnvironmentRejectsMalformedWritesWithoutCreatingVariables(t *testing.T) {
+	handler, _ := environmentRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	for i, body := range []string{`{}`, `{"revision":0}`, `{"value":null,"revision":0}`, `{"value":"","revision":null}`, `{"value":"","revision":-1}`, `{"value":"\u0000","revision":0}`, `{"value":"","revision":0,"extra":1}`, `{"value":"a","value":"b","revision":0}`, `{"value":"` + strings.Repeat("x", 16385) + `","revision":0}`} {
+		assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/environment/KEY", body, writeHeaders(token, 920+i)), 400, "invalid_request")
+	}
+	for i, suffix := range []string{"?", "?x=1"} {
+		assertAuthCode(t, authRequest(t, handler, "GET", "http://example.test/api/v1/environment"+suffix, "", map[string]string{"Authorization": "Bearer " + token}), 400, "invalid_request")
+		assertAuthCode(t, authRequest(t, handler, "DELETE", "http://example.test/api/v1/environment/KEY"+suffix, `{"revision":1}`, writeHeaders(token, 940+i)), 400, "invalid_request")
+	}
+	longKey := strings.Repeat("K", 200)
+	assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/environment/"+longKey, `{"value":"","revision":0}`, writeHeaders(token, 950)), 200, "")
+}

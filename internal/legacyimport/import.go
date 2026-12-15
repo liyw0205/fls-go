@@ -185,7 +185,7 @@ func Apply(ctx context.Context, target *store.Store, sourceRoot string) (Report,
 		if err != nil {
 			return Report{}, err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO environment(key,value_cipher,updated_at) VALUES(?,?,?)", key, ciphertext, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO environment(key,value_cipher,revision,updated_at) VALUES(?,?,coalesce((SELECT revision FROM environment_retired_revisions WHERE key=?),0)+1,?)", key, ciphertext, key, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return Report{}, err
 		}
 	}

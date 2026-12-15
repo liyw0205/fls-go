@@ -62,6 +62,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerDependencies(router, services[0].Dependencies, services[0].Jobs)
 		registerRuns(router, services[0].Runner)
 		registerLogManagement(router, logService)
+		registerEnvironment(router, services[0].Environment)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)
 		registerVideo(router, services[0].Video)
@@ -98,7 +99,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/videos", "/proxies", "/notifications", "/bots"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/videos", "/proxies", "/notifications", "/bots"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -117,7 +118,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/videos", "/proxies", "/notifications", "/bots":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/videos", "/proxies", "/notifications", "/bots":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {

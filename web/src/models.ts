@@ -89,7 +89,7 @@ export const validTaskConfigPath = (value: string): boolean =>
     && (value === '.' || value.split('/').every(part => part !== '' && part !== '.' && part !== '..'))
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
 const id = (value: unknown, prefix: string) => typeof value === 'string' && new RegExp(`^${prefix}_[0-9a-f]{32}$`).test(value)
-const resource = (value: unknown) => value === null || text(value, 128, false)
+const resource = (value: unknown, maxBytes = 128) => value === null || text(value, maxBytes, false) && utf8Length(value as string) <= maxBytes
 const operationStates: readonly unknown[] = ['prepared', 'accepted', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown', 'rejected']
 const jobStatuses: readonly unknown[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown']
 
@@ -143,7 +143,8 @@ export function isLogin(value: unknown): value is LoginResult {
 }
 
 export function isOperation(value: unknown): value is Operation {
-  return isObject(value) && id(value.id, 'op') && hex(value.request_id, 32) && name(value.kind) && name(value.resource_type) && resource(value.resource_id)
+  return isObject(value) && id(value.id, 'op') && hex(value.request_id, 32) && name(value.kind) && name(value.resource_type)
+    && resource(value.resource_id, value.resource_type === 'environment' ? 200 : 128)
     && hex(value.intent_hash, 64) && operationStates.includes(value.state) && name(value.code, true) && text(value.message, 2048)
     && Object.hasOwn(value, 'result') && hex(value.version, 64) && date(value.created_at) && date(value.updated_at)
     && Array.isArray(value.events) && value.events.length <= 128 && value.events.every((event, index) => isObject(event) && event.seq === index + 1 && name(event.phase) && operationStates.includes(event.state) && name(event.code, true) && text(event.message, 2048) && date(event.created_at))
@@ -151,7 +152,7 @@ export function isOperation(value: unknown): value is Operation {
 
 export function isJob(value: unknown): value is Job {
   return isObject(value) && id(value.id, 'job') && id(value.operation_id, 'op') && name(value.kind) && jobStatuses.includes(value.status) && name(value.resource_type)
-    && resource(value.resource_id) && Object.hasOwn(value, 'progress') && Object.hasOwn(value, 'result') && name(value.code, true) && text(value.message, 2048)
+    && resource(value.resource_id, value.resource_type === 'environment' ? 200 : 128) && Object.hasOwn(value, 'progress') && Object.hasOwn(value, 'result') && name(value.code, true) && text(value.message, 2048)
     && typeof value.cancel_requested === 'boolean' && hex(value.version, 64) && date(value.created_at) && date(value.updated_at)
 }
 

@@ -96,6 +96,20 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 读取响应不缓存。Cookie 写入另需同源 Origin 与 CSRF；响应丢失时查询原请求，不换键重发。版本变化返回409，刷新列表后再显式确认删除。
 
+## 全局环境变量管理
+
+认证页面 `/environment` 管理实例级全局变量。API 契约见[环境变量 OpenAPI 3.1](environment-openapi.json)。列表只返回键名、是否已设置、revision 和更新时间，不提供读取变量值的接口；变量值使用实例密钥加密保存。创建/替换值请求的 `value` 最多16 KiB UTF-8、可为空、不得含 NUL。键名限 ASCII 字母、数字和下划线并以字母或下划线开头，最多200字节；最多保存200项。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/environment` | 仅列出变量元数据；拒绝所有查询参数，响应不缓存 |
+| PUT `/api/v1/environment/{key}` | `{value,revision}`；revision=0 创建，正数必须匹配当前 revision 后替换 |
+| DELETE `/api/v1/environment/{key}` | `{revision}`；仅匹配当前版本时删除，保留修订代数以阻止删除后同名重建时旧确认误删新值 |
+
+所有写入需要原请求 ID 和幂等键；Cookie 写入另需同源 Origin 与 CSRF。回执摘要绑定写入意图，但回执结果、原请求查询与浏览器持久化仅保留键名/版本或原请求标识，不存变量值。响应丢失后查询原请求，不自动重发；版本过期时刷新并显式重新操作。新建后替换生成新 revision，删除并重建同名键继续使用更高 revision。执行时环境覆盖顺序为操作系统环境、全局变量、任务变量，再由代理注入项覆盖；Windows 键名按大小写不敏感处理。
+
+旧导入数据使用 `environment/global/<key>` 密文上下文。执行器兼容读取该旧格式，并优先尝试当前 `environment/<key>/value` 上下文；新写入始终使用当前格式，绑定不匹配或认证失败仍拒绝执行。
+
 ## 在线脚本 API
 
 认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。

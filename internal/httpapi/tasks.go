@@ -13,6 +13,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/bots"
 	"fls-go/internal/dependencies"
+	"fls-go/internal/envmanage"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/logmanage"
@@ -45,6 +46,7 @@ type Services struct {
 	OnlineScripts *onlinescripts.Service
 	Dependencies  *dependencies.Service
 	Logs          *logmanage.Service
+	Environment   *envmanage.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -141,6 +143,12 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "resource_busy", "Task execution has not released its slot")
 	case errors.Is(err, tasks.ErrCollectionConflict):
 		apiError(w, 409, "collection_conflict", "Task belongs to another collection")
+	case errors.Is(err, envmanage.ErrInvalid):
+		apiError(w, 400, "invalid_request", "Invalid environment variable")
+	case errors.Is(err, envmanage.ErrStale):
+		apiError(w, 409, "stale_revision", "Environment variable revision changed")
+	case errors.Is(err, envmanage.ErrExists):
+		apiError(w, 409, "variable_exists", "Environment variable already exists")
 	case errors.Is(err, tasks.ErrUnsupported), errors.Is(err, jobs.ErrUnsupported):
 		apiError(w, 409, "unsupported_operation", "Requested action is not available")
 	case errors.Is(err, jobs.ErrQueue):

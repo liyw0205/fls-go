@@ -230,6 +230,10 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 				field = "value"
 			}
 			plain, err := s.database.OpenSecret(source.table, resourceID, field, cipher)
+			if err != nil && source.table == "environment" {
+				// Older imports authenticated globals with a shared legacy identity.
+				plain, err = s.database.OpenSecret("environment", "global", key, cipher)
+			}
 			if err != nil || !utf8.Valid(plain) || strings.ContainsRune(string(plain), 0) {
 				rows.Close()
 				return nil, operations.ErrCorrupt

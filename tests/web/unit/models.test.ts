@@ -28,6 +28,9 @@ it('does not accept bearer secrets or ambiguous session/challenge responses', ()
 
 it('requires receipt identity, version, timestamps and ordered bounded events', () => {
   expect(isOperation(operation)).toBe(true)
+  expect(isOperation({ ...operation, resource_type: 'environment', resource_id: 'K'.repeat(200) })).toBe(true)
+  expect(isOperation({ ...operation, resource_type: 'environment', resource_id: 'K'.repeat(201) })).toBe(false)
+  expect(isOperation({ ...operation, resource_id: 'K'.repeat(129) })).toBe(false)
   expect(isOperation({ ...operation, id: 'op_fake' })).toBe(false)
   expect(isOperation({ ...operation, request_id: 'not-original' })).toBe(false)
   expect(isOperation({ ...operation, version: 'old' })).toBe(false)
@@ -38,6 +41,8 @@ it('requires receipt identity, version, timestamps and ordered bounded events', 
 
 it('validates job snapshots rather than asserting TypeScript types', () => {
   expect(isJob(job)).toBe(true)
+  expect(isJob({ ...job, resource_type: 'environment', resource_id: 'K'.repeat(200) })).toBe(true)
+  expect(isJob({ ...job, resource_id: 'K'.repeat(129) })).toBe(false)
   expect(isJob({ ...job, status: 'queued' })).toBe(true)
   expect(isJob({ ...job, operation_id: 'op_invalid' })).toBe(false)
   expect(isJob({ ...job, cancel_requested: 'false' })).toBe(false)
