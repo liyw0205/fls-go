@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"fls-go/internal/platform"
@@ -76,10 +77,10 @@ func controlNativeService(result ServiceResult) (ServiceResult, int) {
 	}
 	runner := systemctlRunner(runSystemctl)
 	if result.Action == "install" {
-		return installSystemdService(result, runner, systemdUnitDirectory, installation)
+		return installSystemdService(result, runner, systemdUnitDirectory, installation, 0)
 	}
 	if result.Action == "uninstall" {
-		return uninstallSystemdService(result, runner, systemdUnitDirectory, installation)
+		return uninstallSystemdService(result, runner, systemdUnitDirectory, installation, 0)
 	}
 	executable := filepath.Join(paths.Root, "current", "fls-go")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -90,7 +91,7 @@ func controlNativeService(result ServiceResult) (ServiceResult, int) {
 		result.Error = "could not verify the effective systemd unit"
 		return result, 6
 	}
-	unitMatches, unitErr := systemdUnitFileMatches(systemdUnitDirectory, installation)
+	unitMatches, unitErr := systemdUnitFileMatches(systemdUnitDirectory, installation, 0)
 	if state["LoadState"] != "loaded" {
 		if errors.Is(unitErr, os.ErrNotExist) {
 			result.State = "not_installed"
@@ -115,8 +116,8 @@ func controlNativeService(result ServiceResult) (ServiceResult, int) {
 	return controlSystemd(result, runner, executable, installation.Data)
 }
 
-func systemdUnitFileMatches(directory string, installation *Installation) (bool, error) {
-	root, err := openSystemdUnitRoot(directory)
+func systemdUnitFileMatches(directory string, installation *Installation, ownerUID uint32) (bool, error) {
+	root, err := openSystemdUnitRoot(directory, ownerUID)
 	if err != nil {
 		return false, err
 	}
@@ -125,7 +126,7 @@ func systemdUnitFileMatches(directory string, installation *Installation) (bool,
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 {
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 || !ownedBy(info, ownerUID) {
 		return false, nil
 	}
 	data, err := readRootFile(root, systemdUnit, 32<<10)
@@ -170,7 +171,7 @@ WantedBy=multi-user.target
 		filepath.Join(installation.Root, "current", "fls-go"), installation.Data, installation.Data)
 }
 
-func installSystemdService(result ServiceResult, run systemctlRunner, directory string, installation *Installation) (ServiceResult, int) {
+func installSystemdService(result ServiceResult, run systemctlRunner, directory string, installation *Installation, ownerUID uint32) (ServiceResult, int) {
 	result.Service = "systemd:" + systemdUnit
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -181,7 +182,7 @@ func installSystemdService(result ServiceResult, run systemctlRunner, directory 
 		return result, 6
 	}
 	defer lock.Close()
-	root, err := openSystemdUnitRoot(directory)
+	root, err := openSystemdUnitRoot(directory, ownerUID)
 	if err != nil {
 		result.State = "failed"
 		result.Error = "could not open the systemd unit directory"
@@ -218,7 +219,7 @@ func installSystemdService(result ServiceResult, run systemctlRunner, directory 
 		result.Error = "could not inspect the existing systemd unit"
 		return result, 5
 	} else {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 || !ownedBy(info, ownerUID) {
 			result.State = "not_managed"
 			result.Error = "existing systemd unit is not a regular file"
 			return result, 4
@@ -275,7 +276,7 @@ func publishSystemdUnit(root *os.Root, directory, temporary string) error {
 	return unix.Renameat2(int(dir.Fd()), temporary, int(dir.Fd()), systemdUnit, unix.RENAME_NOREPLACE)
 }
 
-func uninstallSystemdService(result ServiceResult, run systemctlRunner, directory string, installation *Installation) (ServiceResult, int) {
+func uninstallSystemdService(result ServiceResult, run systemctlRunner, directory string, installation *Installation, ownerUID uint32) (ServiceResult, int) {
 	result.Service = "systemd:" + systemdUnit
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -286,7 +287,7 @@ func uninstallSystemdService(result ServiceResult, run systemctlRunner, director
 		return result, 6
 	}
 	defer lock.Close()
-	root, err := openSystemdUnitRoot(directory)
+	root, err := openSystemdUnitRoot(directory, ownerUID)
 	if err != nil {
 		result.State = "failed"
 		result.Error = "could not open the systemd unit directory"
@@ -345,7 +346,7 @@ func uninstallSystemdService(result ServiceResult, run systemctlRunner, director
 		result.Enabled = false
 		return result, 0
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0022 != 0 || !ownedBy(info, ownerUID) {
 		result.State = "not_managed"
 		result.Error = "existing systemd unit is not a regular file"
 		return result, 4
@@ -408,7 +409,7 @@ func uninstallSystemdService(result ServiceResult, run systemctlRunner, director
 	return result, 0
 }
 
-func openSystemdUnitRoot(directory string) (*os.Root, error) {
+func openSystemdUnitRoot(directory string, ownerUID uint32) (*os.Root, error) {
 	path, err := safePath(directory)
 	if err != nil {
 		return nil, err
@@ -418,9 +419,14 @@ func openSystemdUnitRoot(directory string) (*os.Root, error) {
 		return nil, err
 	}
 	info, err := root.Stat(".")
-	if err != nil || info.Mode().Perm()&0022 != 0 {
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || !ownedBy(info, ownerUID) {
 		root.Close()
-		return nil, errors.New("systemd unit directory is writable by untrusted users")
+		return nil, errors.New("systemd unit directory ownership or permissions are unsafe")
 	}
 	return root, nil
+}
+
+func ownedBy(info os.FileInfo, uid uint32) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == uid
 }

@@ -470,7 +470,7 @@ sudo ./fls-goctl service uninstall
 sudo ./fls-goctl uninstall --system --yes --json
 ```
 
-`service status` 只读取 systemd 状态；变更动作需要 root，并会核对 unit 文件、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的 unit；系统程序卸载会先卸载服务再移除程序入口，保留 `/var/lib/fls-go`。当前不会通过面板控制服务，也不会在更新时停止或重启正在运行的实例；活动实例锁会拒绝更新。Windows 仍只支持 user 离线管理，不安装 SCM 服务。
+`service status` 只读取 systemd 状态；变更动作需要 root，并会核对 unit 目录与文件归 root 所有、权限安全、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的 unit；系统程序卸载会先卸载服务再移除程序入口，保留 `/var/lib/fls-go`。当前不会通过面板控制服务，也不会在更新时停止或重启正在运行的实例；活动实例锁会拒绝更新。Windows 仍只支持 user 离线管理，不安装 SCM 服务。
 
 示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。Windows 使用 `.exe` 和 `.zip`；更新、卸载须从安装根外执行已核验的 `fls-goctl.exe`，当前不会覆盖活动自身 exe，也不安装 SCM 服务或修改 PATH。Linux 管理器默认入口为 `$HOME/.local/bin`，Termux 为 `$PREFIX/bin`；脚本可按权限选择 Linux PATH 目录，通过 `FLS_GO_BIN_DIR` 传给管理器。旧安装自动保留入口及数据绑定，不静默更改数据目录。一键脚本仅在需要时为新 Shell 幂等补充 PATH，不自动启动服务。
 

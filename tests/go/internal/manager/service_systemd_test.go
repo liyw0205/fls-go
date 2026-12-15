@@ -80,7 +80,8 @@ func systemdFixtureRunner(t *testing.T, installation *Installation, unitDir stri
 func TestSystemdServiceInstallAndUninstallAreBoundToTheInstallation(t *testing.T) {
 	installation, unitDir := systemdFixture(t)
 	runner, calls, state := systemdFixtureRunner(t, installation, unitDir)
-	result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation)
+	ownerUID := uint32(os.Getuid())
+	result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation, ownerUID)
 	if code != 0 || !result.Installed || !result.Enabled || result.State != "inactive" {
 		t.Fatal(result, code)
 	}
@@ -96,7 +97,7 @@ func TestSystemdServiceInstallAndUninstallAreBoundToTheInstallation(t *testing.T
 	}
 	*calls = nil
 	state.active = true
-	result, code = uninstallSystemdService(ServiceResult{Action: "uninstall"}, runner, unitDir, installation)
+	result, code = uninstallSystemdService(ServiceResult{Action: "uninstall"}, runner, unitDir, installation, ownerUID)
 	if code != 0 || result.Installed || result.Enabled || result.State != "not_installed" {
 		t.Fatal(result, code)
 	}
@@ -115,7 +116,7 @@ func TestSystemdServiceRegistrationRefusesAnUnownedUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner, calls, _ := systemdFixtureRunner(t, installation, unitDir)
-	result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation)
+	result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation, uint32(os.Getuid()))
 	if code != 4 || result.State != "not_managed" || result.Error == "" || len(*calls) != 0 {
 		t.Fatal(result, code, *calls)
 	}
@@ -152,7 +153,8 @@ func TestSystemdIdentityRejectsDropInsAndPrivilegeChanges(t *testing.T) {
 func TestSystemdServiceUninstallFinishesRemovalAfterUnitFileWasDeleted(t *testing.T) {
 	installation, unitDir := systemdFixture(t)
 	runner, calls, state := systemdFixtureRunner(t, installation, unitDir)
-	if result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation); code != 0 || !result.Enabled {
+	ownerUID := uint32(os.Getuid())
+	if result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation, ownerUID); code != 0 || !result.Enabled {
 		t.Fatal(result, code)
 	}
 	state.active = true
@@ -160,12 +162,21 @@ func TestSystemdServiceUninstallFinishesRemovalAfterUnitFileWasDeleted(t *testin
 		t.Fatal(err)
 	}
 	*calls = nil
-	result, code := uninstallSystemdService(ServiceResult{Action: "uninstall"}, runner, unitDir, installation)
+	result, code := uninstallSystemdService(ServiceResult{Action: "uninstall"}, runner, unitDir, installation, ownerUID)
 	if code != 0 || result.Installed || result.Enabled || result.State != "not_installed" {
 		t.Fatal(result, code)
 	}
 	if !reflect.DeepEqual(*calls, []string{"show", "show", "stop", "show", "disable", "daemon-reload", "show"}) {
 		t.Fatal(*calls)
+	}
+}
+
+func TestSystemdUnitDirectoryMustHaveExpectedOwner(t *testing.T) {
+	installation, unitDir := systemdFixture(t)
+	runner, calls, _ := systemdFixtureRunner(t, installation, unitDir)
+	result, code := installSystemdService(ServiceResult{Action: "install"}, runner, unitDir, installation, ^uint32(0))
+	if code != 5 || result.Error == "" || len(*calls) != 0 {
+		t.Fatal(result, code, *calls)
 	}
 }
 
