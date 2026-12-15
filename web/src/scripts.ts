@@ -12,7 +12,7 @@ const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2
 export function validScriptPath(value: unknown, root = false): value is string {
   return typeof value === 'string' && (value === '' ? root : bytes(value) <= 1000 && scalar(value) && !controls.test(value)
     && !/[:\\<>"|?*]/.test(value) && value.split('/').every(part => part !== '' && part !== '.' && part !== '..'
-      && !/[. ]$/.test(part) && part.toLowerCase() !== '.fls-write'
+      && !/[. ]$/.test(part) && part.toLowerCase() !== '.fls-write' && !part.toLowerCase().startsWith('.fls-repo-')
       && !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(part)))
 }
 export function validFileContent(value: unknown): value is string {
@@ -22,6 +22,8 @@ export function validFileContent(value: unknown): value is string {
 export interface ScriptEntry { path: string; name: string; kind: 'directory' | 'file' | 'symlink' | 'other'; size: number; modified_at: string }
 export interface ScriptTree { path: string; breadcrumbs: Array<{ path: string; name: string }>; version: string; items: ScriptEntry[]; page: number; page_size: number; total: number }
 export interface ScriptImportSubmission { operation: Operation; job: Job }
+export interface ScriptRepoResult { path: string; source_host: string; ref?: string; head?: string; outcome: 'applied' | 'not_applied' }
+export interface ScriptRepoProgress { phase: string; path: string; completed: number; total: number; percent?: number }
 export interface ScriptFile extends ScriptEntry { kind: 'file'; version: string; editable: boolean; content: string | null; references: { config_tasks: number }; reference_scope: 'config_path'; task_id?: string; task_revision?: number }
 export interface FileReferenceImpact { task_id: string; task_name: string; revision: number; fields: string[]; suggested_config_path: string | null; manual: boolean; matched: boolean; active: boolean }
 export interface FileRunImpact { run_id: string; task_id: string | null; source: string; status: string; matched: boolean; opaque: boolean }
@@ -89,6 +91,30 @@ export async function importScript(file: File, target: string, reference: Reques
     && value.operation.request_id === reference.request_id && value.operation.id === value.job.operation_id
     && value.operation.resource_id === value.job.id && value.operation.state === 'accepted' && value.job.status === 'queued',
   { method: 'POST', body: form, reference, signal, timeout: 120000 })
+}
+const repoJob = (value: unknown): value is Job => isJob(value) && Object.keys(value).length === 14 && value.kind === 'scripts.repo_pull' && value.resource_type === 'script_directory'
+export function validRepositoryURL(value: string): boolean {
+  if (value.length === 0 || bytes(value) > 2048 || value.trim() !== value || controls.test(value) || value.includes('?') || value.includes('#')) return false
+  try {
+    const parsed = new URL(value)
+    return ['http:', 'https:'].includes(parsed.protocol) && !!parsed.hostname && !parsed.username && !parsed.password && !parsed.search && !parsed.hash
+  } catch { return false }
+}
+export function validRepositoryRef(value: string): boolean {
+  if (value === '') return true
+  return bytes(value) <= 255 && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/.test(value) && !value.includes('..') && !value.includes('//')
+    && !value.includes('@{') && !value.endsWith('.') && !value.endsWith('/') && !value.includes('/.')
+    && !value.split('/').some(part => part.endsWith('.lock'))
+}
+export async function pullScriptRepository(repositoryURL: string, path: string, ref: string, proxyID: string, reference: RequestRef, signal?: AbortSignal): Promise<ScriptImportSubmission> {
+  if (!validRepositoryURL(repositoryURL) || !validScriptPath(path) || !validRepositoryRef(ref)
+    || proxyID !== '' && !/^[A-Za-z0-9_-]{1,200}$/.test(proxyID)) throw new ApiError('invalid_request')
+  return api.request('scripts/repo-pull', (value, status): value is ScriptImportSubmission => status === 202 && isObject(value)
+    && Object.keys(value).length === 2 && isOperation(value.operation) && repoJob(value.job)
+    && value.operation.kind === 'scripts.repo_pull' && value.operation.resource_type === 'script_directory'
+    && value.operation.request_id === reference.request_id && value.operation.id === value.job.operation_id
+    && value.operation.resource_id === value.job.id && value.operation.state === (value.job.status === 'queued' ? 'accepted' : value.job.status),
+  { method: 'POST', body: { repository_url: repositoryURL, path, ref, proxy_id: proxyID }, reference, signal })
 }
 function isFileReferencePreview(value: unknown): value is FileReferencePreview {
   return isObject(value) && Array.isArray(value.items) && Array.isArray(value.active_runs) && integer(value.opaque_tasks)

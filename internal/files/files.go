@@ -159,7 +159,7 @@ func validPath(value string, root bool) bool {
 		}
 	}
 	for _, part := range strings.Split(value, "/") {
-		if strings.EqualFold(part, updateDirectory) {
+		if reservedPathPart(part) {
 			return false
 		}
 		if part == "." || part == ".." || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
@@ -175,6 +175,11 @@ func validPath(value string, root bool) bool {
 
 // ValidPath reports whether name is a supported path relative to the scripts root.
 func ValidPath(name string) bool { return validPath(name, false) }
+
+func reservedPathPart(part string) bool {
+	name := strings.ToLower(part)
+	return name == strings.ToLower(updateDirectory) || strings.HasPrefix(name, ".fls-repo-")
+}
 
 func validVersion(value string) bool {
 	if len(value) != 64 {
@@ -435,7 +440,7 @@ func (s *Service) List(ctx context.Context, name, query string, page, pageSize i
 	}
 	visible := children[:0]
 	for _, child := range children {
-		if !strings.EqualFold(child.Name(), updateDirectory) {
+		if !reservedPathPart(child.Name()) {
 			visible = append(visible, child)
 		}
 	}

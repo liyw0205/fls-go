@@ -29,6 +29,7 @@ type Services struct {
 	Files      *files.Service
 	Writer     *files.Writer
 	Import     *files.ImportService
+	Repo       *files.RepoService
 	Tasks      *tasks.Service
 	Runner     *runner.Service
 	Jobs       *jobs.Service

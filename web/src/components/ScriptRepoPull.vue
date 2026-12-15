@@ -1,0 +1,113 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { Download } from '@lucide/vue'
+import { ApiError, newRequestRef } from '../api'
+import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
+import { pullScriptRepository, validRepositoryRef, validRepositoryURL, validScriptPath } from '../scripts'
+import { useSessionStore } from '../session'
+import OperationPanel from './OperationPanel.vue'
+import ProxyPicker from './ProxyPicker.vue'
+
+const props = defineProps<{ directory: string }>()
+const session = useSessionStore()
+const repositoryURL = ref('')
+const targetName = ref('')
+const refName = ref('')
+const proxyID = ref('')
+const busy = ref(false)
+const error = ref('')
+const storageError = ref('')
+const reference = ref<StoredReference | null>(null)
+const generation = ref(0)
+let controller: AbortController | null = null
+
+const targetPath = computed(() => props.directory ? `${props.directory}/${targetName.value}` : targetName.value)
+const locked = computed(() => !!reference.value && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(reference.value.status ?? 'unknown'))
+const canSubmit = computed(() => !busy.value && !locked.value && !!session.instanceId && !!session.session
+  && validRepositoryURL(repositoryURL.value) && validScriptPath(targetPath.value) && validRepositoryRef(refName.value))
+
+function safeMessage(cause: unknown) {
+  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '仓库拉取结果未确认，请查询原请求。'
+}
+
+function loadPending() {
+  if (!session.instanceId || !session.session) { reference.value = null; return }
+  try {
+    reference.value = listReferences(session.instanceId, session.session.subject).find(item => item.target === 'scripts.repo_pull'
+      && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown')) ?? null
+    storageError.value = ''
+  } catch (cause) {
+    storageError.value = safeMessage(cause)
+  }
+}
+
+function wasRejected(cause: unknown): cause is ApiError {
+  return cause instanceof ApiError && ['invalid_request', 'target_exists', 'path_changed', 'proxy_disabled', 'stale_revision', 'repo_capacity', 'queue_full', 'service_stopping'].includes(cause.code ?? '')
+}
+
+async function submit() {
+  if (!canSubmit.value || !session.instanceId || !session.session) return
+  const current = ++generation.value
+  const context = { instance: session.instanceId, subject: session.session.subject, session: session.session }
+  const next: StoredReference = { ...newRequestRef(), target: 'scripts.repo_pull', status: 'unknown' }
+  try { saveReference(context.instance, context.subject, next) }
+  catch (cause) { storageError.value = safeMessage(cause); return }
+  reference.value = next
+  error.value = ''
+  storageError.value = ''
+  busy.value = true
+  controller?.abort()
+  controller = new AbortController()
+  try {
+    const value = await pullScriptRepository(repositoryURL.value, targetPath.value, refName.value, proxyID.value, next, controller.signal)
+    if (current !== generation.value) return
+    try { updateReference(context.instance, context.subject, next.request_id, { operation_id: value.operation.id, status: value.operation.state }) }
+    catch (cause) { storageError.value = safeMessage(cause) }
+    reference.value = { ...next, operation_id: value.operation.id, status: value.operation.state }
+    repositoryURL.value = ''
+  } catch (cause) {
+    if (current !== generation.value) return
+    if (wasRejected(cause)) {
+      try { updateReference(context.instance, context.subject, next.request_id, { status: 'rejected' }) }
+      catch (storageCause) { storageError.value = safeMessage(storageCause) }
+      reference.value = null
+    }
+    error.value = safeMessage(cause)
+  } finally {
+    if (current === generation.value) busy.value = false
+  }
+}
+
+watch([() => session.instanceId, () => session.session], () => {
+  generation.value++
+  controller?.abort()
+  busy.value = false
+  reference.value = null
+  loadPending()
+}, { immediate: true, flush: 'sync' })
+watch(() => props.directory, () => { targetName.value = '' })
+onBeforeUnmount(() => { generation.value++; controller?.abort() })
+</script>
+
+<template>
+  <section class="repo-pull" aria-labelledby="repo-pull-title" :aria-busy="busy">
+    <div class="section-heading"><h2 id="repo-pull-title" class="title-2">从 Git 仓库拉取</h2></div>
+    <form class="repo-form" @submit.prevent="submit">
+      <label class="field"><span>仓库 HTTPS 或 HTTP 地址</span><input v-model="repositoryURL" type="url" autocomplete="url" spellcheck="false" :disabled="busy || locked" /></label>
+      <label class="field"><span>目标目录名</span><input v-model="targetName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
+      <label class="field"><span>分支或标签</span><input v-model="refName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
+      <ProxyPicker v-model="proxyID" label="仓库拉取代理" :disabled="busy || locked" />
+      <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? '正在提交' : '开始拉取' }}</button>
+    </form>
+    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
+    <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadPending" />
+  </section>
+</template>
+
+<style scoped>
+.repo-pull { border-top: 1px solid #dfe2e7; margin-top: 24px; padding-top: 24px; }
+.repo-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
+.repo-form > .field:first-child { grid-column: 1 / -1; }
+.repo-form :deep(.proxy-picker) { grid-column: 1 / -1; margin-bottom: 0; }
+@media (max-width: 640px) { .repo-form { grid-template-columns: minmax(0, 1fr); } .repo-form > .field:first-child, .repo-form :deep(.proxy-picker) { grid-column: auto; } }
+</style>

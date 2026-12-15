@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import { listProxies, type ProxyPage } from '../proxies'
 import { useSessionStore } from '../session'
 
-const props = defineProps<{ modelValue: string; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean; label?: string }>(), { label: '任务代理' })
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const session = useSessionStore()
 const id = useId()
@@ -46,7 +46,7 @@ onBeforeUnmount(stop)
 
 <template>
   <details class="proxy-picker" :open="opened" @toggle="toggle">
-    <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">任务代理：{{ modelValue || '未设置' }}</summary>
+    <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">{{ label }}：{{ modelValue || '未设置' }}</summary>
     <fieldset class="picker-content" :disabled="disabled">
       <div class="field"><label :for="`${id}-search`">搜索代理</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索代理" aria-label="搜索代理" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
       <p v-if="loading" class="body-6" role="status">正在读取代理</p>

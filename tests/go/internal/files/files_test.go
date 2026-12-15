@@ -395,7 +395,7 @@ func TestChangeSnapshotCoversNestedContentIdentityAndReservedEvidence(t *testing
 	if data, err := os.ReadFile(filepath.Join(stage, "foreign-evidence")); err != nil || string(data) != "private" {
 		t.Fatal("read-only scan touched foreign evidence", err)
 	}
-	for _, name := range []string{"", "../jobs", "jobs/../other", "jobs/.fls-write"} {
+	for _, name := range []string{"", "../jobs", "jobs/../other", "jobs/.fls-write", ".fls-repo-0123456789abcdef0123456789abcdef.tmp", "jobs/.FLS-REPO-private"} {
 		if _, err := s.InspectChange(t.Context(), name); !errors.Is(err, ErrInvalid) {
 			t.Fatal("invalid change root accepted", name, err)
 		}

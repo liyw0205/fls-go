@@ -41,7 +41,7 @@ func (w *Writer) pathCapacityManyTx(ctx context.Context, tx *sql.Tx, names []str
 func pathCapacityManyTx(ctx context.Context, tx *sql.Tx, names []string) error {
 	rows, err := tx.QueryContext(ctx, `SELECT path FROM file_updates UNION ALL SELECT path FROM script_creates UNION ALL SELECT path FROM script_directories
 UNION ALL SELECT source_path FROM script_changes UNION ALL SELECT destination_path FROM script_changes WHERE destination_path<>''
-UNION ALL SELECT path FROM script_import_items LIMIT ?`, MaxImportEntries+MaxUpdates+1)
+UNION ALL SELECT path FROM script_import_items UNION ALL SELECT path FROM script_repo_pulls WHERE phase<>'terminal' LIMIT ?`, MaxImportEntries+MaxUpdates+1)
 	if err != nil {
 		return err
 	}

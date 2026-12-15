@@ -80,7 +80,7 @@ it('creates an empty directory from an intent-bound preview and verifies an unkn
   expect(JSON.parse(fetcher.mock.calls[2]![1].body)).toEqual({ expected_version: pending.version, action: 'verify' })
 })
 
-it.each(['../a', '/a', 'a//b', 'a/./b', 'a/../b', 'a\\b', 'a:b', 'a\u0000b', 'a\u0085b', 'CON.txt', 'nul', 'COM1', 'a/.FLS-WRITE/b', 'a.', 'a ', 'a?', '\uD800', '中'.repeat(334)])('rejects unsafe script path %s', path => {
+it.each(['../a', '/a', 'a//b', 'a/./b', 'a/../b', 'a\\b', 'a:b', 'a\u0000b', 'a\u0085b', 'CON.txt', 'nul', 'COM1', 'a/.FLS-WRITE/b', '.fls-repo-user', 'a/.FLS-REPO-user/b', 'a.', 'a ', 'a?', '\uD800', '中'.repeat(334)])('rejects unsafe script path %s', path => {
   expect(validScriptPath(path)).toBe(false)
 })
 it('uses UTF-8 limits and root-only empty paths without truncation', () => {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"fls-go/internal/files"
+	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/tasks"
 )
@@ -25,18 +26,18 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 		t.Fatal("OpenAPI version drift")
 	}
 	info := document["info"].(map[string]any)
-	if info["version"] != "1.9.0" {
+	if info["version"] != "2.0.0" {
 		t.Fatal("script API contract version drift")
 	}
 	description := info["description"].(string)
-	if !strings.Contains(description, "browser page") || strings.Contains(description, "No script Web page") {
-		t.Fatal("script browser capability description is stale")
+	if !strings.Contains(description, "asynchronous Git repository pull") || !strings.Contains(description, "multipart import") {
+		t.Fatal("script import or repository contract description is stale")
 	}
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 14 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 15 || len(document["security"].([]any)) != 2 {
 		t.Fatal("file route or authentication drift")
 	}
-	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/import", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references", "/tasks/file-references/preview"} {
+	for _, path := range []string{"/scripts/change-preview", "/scripts/change", "/scripts/import", "/scripts/repo-pull", "/scripts/tree", "/scripts/file", "/scripts/directory", "/scripts/file/download", "/tasks/{id}/config-file", "/tasks/file-references", "/tasks/file-references/preview"} {
 		methods := paths[path].(map[string]any)
 		expected := 1
 		if path == "/scripts/file" {
@@ -45,7 +46,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 			expected = 2
 		}
 		readMethod := methods["get"] != nil
-		if path == "/scripts/directory" || path == "/scripts/change" || path == "/scripts/import" || path == "/tasks/file-references" {
+		if path == "/scripts/directory" || path == "/scripts/change" || path == "/scripts/import" || path == "/scripts/repo-pull" || path == "/tasks/file-references" {
 			readMethod = methods["post"] != nil
 		} else if path == "/tasks/file-references/preview" {
 			readMethod = methods["get"] != nil
@@ -69,7 +70,7 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 			t.Fatal("explicit task reference schema omitted", name)
 		}
 	}
-	for name, value := range map[string]any{"ChangePreview": scriptChangePreview{}, "ChangeSnapshot": files.ChangeSnapshot{}, "ChangeResult": files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", ReferencesVersion: strings.Repeat("c", 64), Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)}, "FileReferencePreview": tasks.FileReferencePreview{}, "FileReferenceImpact": tasks.FileReferenceImpact{}, "FileRunImpact": tasks.FileRunImpact{}, "Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "TaskConfigFile": struct {
+	for name, value := range map[string]any{"ChangePreview": scriptChangePreview{}, "ChangeSnapshot": files.ChangeSnapshot{}, "ChangeResult": files.ChangeResult{Action: "rename", Path: "jobs", Destination: "renamed", ReferencesVersion: strings.Repeat("c", 64), Outcome: files.UpdateApplied, Version: strings.Repeat("a", 64)}, "FileReferencePreview": tasks.FileReferencePreview{}, "FileReferenceImpact": tasks.FileReferenceImpact{}, "FileRunImpact": tasks.FileRunImpact{}, "Entry": files.Entry{}, "Tree": files.Tree{}, "File": scriptFile{}, "RepoProgress": map[string]any{"phase": "cloning", "path": "jobs/repo", "completed": 0, "total": 1, "percent": 25}, "RepoResult": files.RepoResult{Path: "jobs/repo", SourceHost: "git.example.test", Ref: "main", Head: strings.Repeat("a", 40), Outcome: files.UpdateApplied}, "JobSubmission": jobs.Submission{Operation: operations.Receipt{}, Job: jobs.Job{}}, "TaskConfigFile": struct {
 		scriptFile
 		TaskID       string `json:"task_id"`
 		TaskRevision int64  `json:"task_revision"`
@@ -123,6 +124,15 @@ func TestScriptFileOpenAPIContractAndActualFields(t *testing.T) {
 	update := schemas["FileUpdate"].(map[string]any)
 	if update["additionalProperties"] != false || len(update["required"].([]any)) != 3 || len(update["properties"].(map[string]any)) != 4 {
 		t.Fatal("strict update input shape drift")
+	}
+	jobProperties := schemas["JobSubmission"].(map[string]any)["properties"].(map[string]any)["job"].(map[string]any)["properties"].(map[string]any)
+	progress := jobProperties["progress"].(map[string]any)
+	result := jobProperties["result"].(map[string]any)
+	if progress["oneOf"] != nil || progress["anyOf"] == nil || result["oneOf"] != nil || result["anyOf"] == nil {
+		t.Fatal("job data schema alternatives overlap or omit repository shapes")
+	}
+	if !strings.Contains(schemas["Path"].(map[string]any)["description"].(string), ".fls-repo-") {
+		t.Fatal("internal repository staging paths are not documented as reserved")
 	}
 	write := paths["/scripts/file"].(map[string]any)["put"].(map[string]any)
 	if len(write["parameters"].([]any)) != 3 || write["responses"].(map[string]any)["202"] == nil {
