@@ -12,10 +12,12 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/bots"
+	"fls-go/internal/dependencies"
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
+	"fls-go/internal/onlinescripts"
 	"fls-go/internal/operations"
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
@@ -26,19 +28,21 @@ import (
 )
 
 type Services struct {
-	Files      *files.Service
-	Writer     *files.Writer
-	Import     *files.ImportService
-	Repo       *files.RepoService
-	Tasks      *tasks.Service
-	Runner     *runner.Service
-	Jobs       *jobs.Service
-	Scheduler  *scheduler.Runtime
-	Video      *video.Service
-	Onboarding *onboarding.Service
-	Proxies    *proxies.Service
-	Notify     *notify.Service
-	Bots       *bots.Service
+	Files         *files.Service
+	Writer        *files.Writer
+	Import        *files.ImportService
+	Repo          *files.RepoService
+	Tasks         *tasks.Service
+	Runner        *runner.Service
+	Jobs          *jobs.Service
+	Scheduler     *scheduler.Runtime
+	Video         *video.Service
+	Onboarding    *onboarding.Service
+	Proxies       *proxies.Service
+	Notify        *notify.Service
+	Bots          *bots.Service
+	OnlineScripts *onlinescripts.Service
+	Dependencies  *dependencies.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

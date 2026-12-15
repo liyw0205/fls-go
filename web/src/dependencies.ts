@@ -1,0 +1,105 @@
+import { api, ApiError, type RequestRef } from './api'
+import { isJob, isObject, isOperation, type Job, type Operation } from './models'
+
+export interface Runtime {
+  name: string
+  label: string
+  status: 'available' | 'missing' | 'error'
+  command: string
+  version: string
+  error: string
+  install_supported: boolean
+  manual_url: string
+}
+
+export interface Package { name: string; version: string }
+export interface PackagePage { items: Package[]; query: string; page: number; page_size: number; total: number }
+export interface DependencySubmission { operation: Operation; job: Job }
+export interface DependencyLog { job_id: string; status: Job['status']; text: string; truncated: boolean }
+export interface JobPage { items: Job[]; page: number; page_size: number; total: number }
+
+const safeText = (value: unknown, limit: number): value is string => typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value)
+const packageName = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)
+export const validPackageRequirement = (value: string): boolean => value.length <= 200
+  && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(\[[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*\])?((===|==|!=|~=|<=|>=|<|>)[A-Za-z0-9.*+!_-]+(,(===|==|!=|~=|<=|>=|<|>)[A-Za-z0-9.*+!_-]+)*)?$/.test(value)
+const runtimeNames = ['python', 'bash', 'node', 'typescript', 'php', 'ruby', 'perl', 'lua', 'java', 'powershell', 'cmd']
+
+function isRuntime(value: unknown): value is Runtime {
+  if (!isObject(value) || Object.keys(value).length !== 8 || !runtimeNames.includes(String(value.name)) || !safeText(value.label, 80)
+    || !['available', 'missing', 'error'].includes(String(value.status)) || !safeText(value.command, 2048) || !safeText(value.version, 200)
+    || !safeText(value.error, 300) || typeof value.install_supported !== 'boolean' || !safeText(value.manual_url, 2048)) return false
+  if (value.manual_url) {
+    try { if (new URL(value.manual_url).protocol !== 'https:') return false } catch { return false }
+  }
+  return true
+}
+
+function isPackage(value: unknown): value is Package {
+  return isObject(value) && Object.keys(value).length === 2 && packageName(value.name) && safeText(value.version, 200)
+}
+
+function isPackagePage(value: unknown): value is PackagePage {
+  return isObject(value) && Object.keys(value).length === 5 && Array.isArray(value.items) && value.items.length <= Number(value.page_size)
+    && value.items.every(isPackage) && safeText(value.query, 200) && Number.isSafeInteger(value.page) && Number(value.page) >= 1
+    && Number.isSafeInteger(value.page_size) && Number(value.page_size) >= 1 && Number(value.page_size) <= 100
+    && Number.isSafeInteger(value.total) && Number(value.total) >= 0
+}
+
+function isSubmission(value: unknown, status: number, reference: RequestRef, kind: string): value is DependencySubmission {
+  if (status !== 202 || !isObject(value) || Object.keys(value).length !== 2 || !isOperation(value.operation) || !isJob(value.job)) return false
+  const operation = value.operation
+  const job = value.job
+  const expectedType = kind === 'dependencies.install' ? 'python_package' : 'script_runtime'
+  const stateMatches = job.status === 'queued' ? operation.state === 'accepted' : operation.state === job.status
+  return job.kind === kind && job.resource_type === expectedType && operation.kind === job.kind
+    && operation.resource_type === job.resource_type && operation.resource_id === job.id && operation.request_id === reference.request_id
+    && operation.id === job.operation_id && stateMatches
+}
+
+export async function listRuntimes(signal?: AbortSignal): Promise<Runtime[]> {
+  return api.request('runners', (value, status): value is { items: Runtime[] } => status === 200 && isObject(value)
+    && Object.keys(value).length === 1 && Array.isArray(value.items) && value.items.every(isRuntime), { signal, timeout: 15000 })
+    .then(value => value.items)
+}
+
+export async function listPackages(page: number, pageSize: number, query: string, signal?: AbortSignal): Promise<PackagePage> {
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100
+    || new TextEncoder().encode(query).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(query)) throw new ApiError('invalid_request')
+  return api.request('dependencies/packages', (value, status): value is PackagePage => status === 200 && isPackagePage(value), {
+    query: { page, page_size: pageSize, q: query }, signal, timeout: 40000,
+  })
+}
+
+export async function listEnvironmentJobs(kind: string, page: number, signal?: AbortSignal): Promise<JobPage> {
+  if (!['dependencies.install', 'runners.install'].includes(kind) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new ApiError('invalid_request')
+  return api.request('jobs', (value, status): value is JobPage => status === 200 && isObject(value) && Object.keys(value).length === 4
+    && Array.isArray(value.items) && value.items.length <= 20 && value.items.every(isJob) && value.items.every(item => item.kind === kind)
+    && Number.isSafeInteger(value.page) && Number(value.page) >= 1 && Number(value.page) <= page
+    && value.page_size === 20 && Number.isSafeInteger(value.total) && Number(value.total) >= 0, {
+    query: { kind, page, page_size: 20 }, signal,
+  })
+}
+
+export async function installPackage(action: 'install' | 'uninstall', name: string, reference: RequestRef, signal?: AbortSignal): Promise<DependencySubmission> {
+  if (!['install', 'uninstall'].includes(action) || !(action === 'install' ? validPackageRequirement(name) : packageName(name))) throw new ApiError('invalid_request')
+  return api.request('dependencies/install', (value, status): value is DependencySubmission => isSubmission(value, status, reference, 'dependencies.install'), {
+    method: 'POST', body: { action, name }, reference, signal, timeout: 15000,
+  })
+}
+
+export async function installRuntime(name: string, reference: RequestRef, signal?: AbortSignal): Promise<DependencySubmission> {
+  if (!runtimeNames.includes(name) || name === 'cmd') throw new ApiError('invalid_request')
+  return api.request('runners/install', (value, status): value is DependencySubmission => isSubmission(value, status, reference, 'runners.install'), {
+    method: 'POST', body: { name }, reference, signal, timeout: 15000,
+  })
+}
+
+export async function tailDependencyInstallLog(jobID: string, lines = 200, signal?: AbortSignal): Promise<DependencyLog> {
+  if (!/^job_[0-9a-f]{32}$/.test(jobID) || !Number.isSafeInteger(lines) || lines < 1 || lines > 1200) throw new ApiError('invalid_request')
+  return api.request(`dependencies/jobs/${jobID}/log`, (value, status): value is DependencyLog => status === 200
+    && isObject(value) && Object.keys(value).length === 4 && value.job_id === jobID
+    && ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown'].includes(String(value.status))
+    && typeof value.text === 'string' && new TextEncoder().encode(value.text).byteLength <= 256 * 1024 && typeof value.truncated === 'boolean', {
+    query: { lines }, signal,
+  })
+}

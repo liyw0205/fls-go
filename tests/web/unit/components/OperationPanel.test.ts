@@ -8,7 +8,7 @@ import { jobFixture, jobId, operationFixture, operationId, requestId } from '../
 import OperationPanel from '../../../../web/src/components/OperationPanel.vue'
 
 const apps: App[] = []
-function mountPanel(props: { requestId?: string; operationId?: string; recordReference?: boolean } = { requestId }) {
+function mountPanel(props: { requestId?: string; operationId?: string; recordReference?: boolean; jobLog?: boolean } = { requestId }) {
   const root = document.createElement('div')
   document.body.append(root)
   const pinia = createPinia()
@@ -75,6 +75,18 @@ it('reads a cancellation receipt and identifies the original job owner', async (
   await vi.waitFor(() => expect(view.root.textContent).toContain('已请求取消'))
   expect(view.root.querySelector('[role="alert"]')).toBeNull()
   expect(button('查询原操作', view.root)).toBeDefined()
+})
+
+it('loads the retained dependency log for a cancelled install job', async () => {
+  const fetcher = vi.fn().mockImplementation((path: string) => {
+    if (path.includes('/dependencies/jobs/')) return envelope({ job_id: jobId, status: 'cancelled', text: 'cancel output', truncated: false })
+    if (path.includes('/jobs/')) return envelope(jobFixture({ kind: 'dependencies.install', status: 'cancelled', resource_type: 'python_package', resource_id: 'sample' }))
+    return envelope(operationFixture({ kind: 'dependencies.install', resource_type: 'python_package', resource_id: jobId, result: { job_id: jobId } }))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = mountPanel({ requestId, jobLog: true })
+  await vi.waitFor(() => expect(view.root.textContent).toContain('cancel output'))
+  expect(fetcher.mock.calls.some(call => String(call[0]).includes(`/api/v1/dependencies/jobs/${jobId}/log`))).toBe(true)
 })
 
 it('renders validated per-task receipts from a completed bulk job', async () => {

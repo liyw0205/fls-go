@@ -587,3 +587,60 @@ func TestConfigOnlyReferenceIsSafeForExplicitRenameMapping(t *testing.T) {
 		t.Fatalf("delete must still reject an unmappable config reference: referenced=%v review=%v err=%v", referenced, review, err)
 	}
 }
+
+func TestOnlineTaskImportPinsCatalogEncryptsDefaultsAndReplaysOnce(t *testing.T) {
+	s, db := fixture(t)
+	ctx := context.Background()
+	scriptID := "sample"
+	metadata := []byte(`{"id":"sample","name":"Sample","type":"raw","link":"https://example.test/sample.py","link_name":"sample.py","install":"","doc_link":"","task_link":""}`)
+	definitions, err := json.Marshal([]OnlineTask{{Name: "Sample task", Command: "task sample.py", Variables: map[string]string{"TOKEN": "source-secret"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := onlineDigest(metadata, definitions)
+	now := "2026-12-15T00:00:00Z"
+	if _, err := db.DB.Exec(`INSERT INTO online_sources(id,url,version,cache_json,sync_result_json,created_at,updated_at) VALUES('default','https://example.test/index.json',?,'{}','{}',?,?)`, strings.Repeat("0", 64), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB.Exec(`INSERT INTO online_scripts(id,source_id,version,cache_json,tasks_json,sync_result_json,created_at,updated_at) VALUES(?, 'default', ?, ?, ?, '{}', ?, ?)`, scriptID, version, string(metadata), string(definitions), now, now); err != nil {
+		t.Fatal(err)
+	}
+	firstRequest := request(100)
+	first, err := s.ImportOnline(ctx, firstRequest, scriptID, version, metadata, definitions, []int{1}, false)
+	if err != nil || first.State != "succeeded" {
+		t.Fatal("online task was not imported", first, err)
+	}
+	var result struct {
+		Imported int `json:"imported"`
+		Skipped  int `json:"skipped"`
+	}
+	if err := json.Unmarshal(first.Result, &result); err != nil || result.Imported != 1 || result.Skipped != 0 || bytes.Contains(first.Result, []byte("source-secret")) {
+		t.Fatal("unexpected import receipt", string(first.Result), err)
+	}
+	var id, storedScript, stableKey string
+	var enabled bool
+	if err := db.DB.QueryRow("SELECT id,online_script_id,online_task_key,enabled FROM tasks WHERE online_script_id=?", scriptID).Scan(&id, &storedScript, &stableKey, &enabled); err != nil || storedScript != scriptID || !strings.HasPrefix(stableKey, "sample:1:") || enabled {
+		t.Fatal("task import metadata mismatch", id, storedScript, stableKey, enabled, err)
+	}
+	var cipher []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", id).Scan(&cipher); err != nil || bytes.Contains(cipher, []byte("source-secret")) {
+		t.Fatal("source variable was not encrypted", err)
+	}
+	duplicate, err := s.ImportOnline(ctx, request(101), scriptID, version, metadata, definitions, []int{1}, false)
+	if err != nil || json.Unmarshal(duplicate.Result, &result) != nil || result.Imported != 0 || result.Skipped != 1 {
+		t.Fatal("stable online task key did not prevent duplicate import", duplicate, err)
+	}
+	updatedMetadata := []byte(`{"id":"sample","name":"Sample v2","type":"raw","link":"https://example.test/sample.py","link_name":"sample.py","install":"","doc_link":"","task_link":""}`)
+	updatedDefinitions, _ := json.Marshal([]OnlineTask{{Name: "Sample task", Command: "task sample-v2.py"}})
+	updatedVersion := onlineDigest(updatedMetadata, updatedDefinitions)
+	if _, err := db.DB.Exec("UPDATE online_scripts SET version=?,cache_json=?,tasks_json=? WHERE id=?", updatedVersion, string(updatedMetadata), string(updatedDefinitions), scriptID); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := s.ImportOnline(ctx, firstRequest, scriptID, version, updatedMetadata, updatedDefinitions, []int{1}, false)
+	if err != nil || replay.ID != first.ID || !bytes.Equal(replay.Result, first.Result) {
+		t.Fatal("original import replay changed after catalog refresh", replay, err)
+	}
+	if _, err := s.ImportOnline(ctx, request(102), scriptID, version, updatedMetadata, updatedDefinitions, []int{1}, false); !errors.Is(err, ErrOnlineVersion) {
+		t.Fatal("stale catalog version imported new tasks", err)
+	}
+}

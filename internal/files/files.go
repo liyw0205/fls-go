@@ -178,7 +178,7 @@ func ValidPath(name string) bool { return validPath(name, false) }
 
 func reservedPathPart(part string) bool {
 	name := strings.ToLower(part)
-	return name == strings.ToLower(updateDirectory) || strings.HasPrefix(name, ".fls-repo-")
+	return name == strings.ToLower(updateDirectory) || strings.HasPrefix(name, ".fls-repo-") || strings.HasPrefix(name, ".online-install-")
 }
 
 func validVersion(value string) bool {

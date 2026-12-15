@@ -7,13 +7,17 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { validScriptPath, type ScriptRepoProgress, type ScriptRepoResult } from '../scripts'
 import { useSessionStore } from '../session'
 import { isTaskBulkResult } from '../task-bulk'
+import { tailOnlineInstallLog, type OnlineInstallLog } from '../online-scripts'
+import { tailDependencyInstallLog } from '../dependencies'
 import ConfirmDialog from './ConfirmDialog.vue'
 
-const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean }>(), { recordReference: true })
+const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean; jobLog?: boolean }>(), { recordReference: true, jobLog: false })
 const emit = defineEmits<{ 'reference-change': []; 'inspect-request': [requestId: string]; 'inspect-operation': [operationId: string] }>()
 const session = useSessionStore()
 const operation = ref<Operation | null>(null)
 const job = ref<Job | null>(null)
+const installLog = ref<OnlineInstallLog | null>(null)
+const installLogError = ref('')
 const loading = ref(false)
 const writing = ref(false)
 const readError = ref('')
@@ -21,6 +25,7 @@ const actionError = ref('')
 const storageError = ref('')
 const actionReference = ref<StoredReference | null>(null)
 const confirmation = ref<{ id: string; version: string } | null>(null)
+const recoveryConfirmation = ref<{ id: string; version: string; jobID: string; action: 'confirm_applied' | 'confirm_not_applied' } | null>(null)
 let controller: AbortController | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 let generation = 0
@@ -33,8 +38,14 @@ const isJobResponse = (value: unknown, status: number): value is Job => status =
 const uncertainAction = computed(() => actionReference.value && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(actionReference.value.status ?? 'unknown'))
 const actionReady = computed(() => !loading.value && !writing.value && !readError.value && !uncertainAction.value && session.authenticated && Boolean(session.instanceId))
 const canReconcile = computed(() => actionReady.value && operation.value?.state === 'unknown' && job.value?.status === 'unknown'
-  && (operation.value.kind === 'tasks.bulk' && job.value.kind === 'tasks.bulk' || operation.value.kind === 'scripts.repo_pull' && job.value.kind === 'scripts.repo_pull'))
+  && (operation.value.kind === 'tasks.bulk' && job.value.kind === 'tasks.bulk'
+    || operation.value.kind === 'scripts.repo_pull' && job.value.kind === 'scripts.repo_pull'
+    || ['dependencies.install', 'runners.install'].includes(operation.value.kind) && operation.value.kind === job.value.kind))
+const canConfirmInstall = computed(() => canReconcile.value && operation.value !== null
+  && ['dependencies.install', 'runners.install'].includes(operation.value.kind))
 const canCancel = computed(() => actionReady.value && job.value !== null && ['queued', 'running'].includes(job.value.status) && !job.value.cancel_requested)
+const installReturnCode = computed(() => job.value && ['dependencies.install', 'runners.install'].includes(job.value.kind)
+  && isObject(job.value.result) && Number.isSafeInteger(job.value.result.return_code) ? Number(job.value.result.return_code) : null)
 const summary = computed(() => {
   const result = operation.value?.result
   if (!isObject(result)) return []
@@ -110,7 +121,10 @@ async function refresh() {
   readError.value = ''
   storageError.value = ''
   confirmation.value = null
+  recoveryConfirmation.value = null
   job.value = null
+  installLog.value = null
+  installLogError.value = ''
   const current = () => epoch === generation && sameContext(scope) && !signal.aborted
   try {
     const id = props.operationId ?? operation.value?.id
@@ -131,6 +145,19 @@ async function refresh() {
         if (value.resource_type !== 'operation' || value.resource_id !== value.result.operation_id || associated.operation_id !== value.result.operation_id) throw new ApiError('read_error')
       } else if (associated.operation_id !== value.id) throw new ApiError('read_error')
       job.value = associated
+      const hasInstallLog = ['dependencies.install', 'runners.install'].includes(associated.kind)
+        ? associated.status !== 'queued'
+        : associated.kind === 'scripts.online_install' && !['queued', 'cancelled'].includes(associated.status)
+      if (props.jobLog && hasInstallLog) {
+        try {
+          const value = associated.kind === 'scripts.online_install'
+            ? await tailOnlineInstallLog(associated.id, 200, signal)
+            : await tailDependencyInstallLog(associated.id, 200, signal)
+          if (current()) installLog.value = value
+        } catch (cause) {
+          if (current()) installLogError.value = safeMessage(cause)
+        }
+      }
     }
     if (current() && ['accepted', 'running'].includes(value.state) && !writing.value) timer = setTimeout(() => { void refresh() }, 3000)
   } catch (cause) {
@@ -138,7 +165,7 @@ async function refresh() {
   } finally { if (current()) loading.value = false }
 }
 
-async function writeAction(action: 'reconcile' | 'cancel', expected: { id: string; version: string }) {
+async function writeAction(action: 'reconcile' | 'cancel', expected: { id: string; version: string }, reconcileAction = 'verify') {
   const scope = context()
   const original = operation.value
   if (!scope || !original || !actionReady.value || action === 'reconcile' && !canReconcile.value || action === 'cancel' && !canCancel.value) return
@@ -156,7 +183,7 @@ async function writeAction(action: 'reconcile' | 'cancel', expected: { id: strin
     const isActionResponse = (candidate: unknown, status: number): candidate is Operation => status === (action === 'cancel' ? 202 : 200) && isOperation(candidate)
     const value = await api.request(action === 'reconcile' ? `operations/${expected.id}/reconcile` : `jobs/${expected.id}/cancel`, isActionResponse, {
       method: 'POST', reference,
-      body: { expected_version: expected.version, ...(action === 'reconcile' ? { action: 'verify' } : {}) },
+      body: { expected_version: expected.version, ...(action === 'reconcile' ? { action: reconcileAction } : {}) },
     })
     if (value.request_id !== reference.request_id) throw new ApiError('unknown', undefined, reference)
     updateReference(scope.instanceId, scope.subject, reference.request_id, { status: value.state, operation_id: value.id })
@@ -178,9 +205,26 @@ function reconcile() {
   if (canReconcile.value && operation.value) void writeAction('reconcile', { id: operation.value.id, version: operation.value.version })
 }
 
+function prepareInstallOutcome(action: 'confirm_applied' | 'confirm_not_applied') {
+  if (canConfirmInstall.value && operation.value && job.value) recoveryConfirmation.value = {
+    id: operation.value.id, version: operation.value.version, jobID: job.value.id, action,
+  }
+}
+
+function confirmInstallOutcome() {
+  const expected = recoveryConfirmation.value
+  recoveryConfirmation.value = null
+  if (!expected || !canConfirmInstall.value || operation.value?.id !== expected.id || operation.value.version !== expected.version || job.value?.id !== expected.jobID) {
+    actionError.value = '操作版本已变化，请刷新后重新确认。'
+    return
+  }
+  void writeAction('reconcile', expected, expected.action)
+}
+
 function confirmCancel() {
   const expected = confirmation.value
   confirmation.value = null
+  recoveryConfirmation.value = null
   if (!expected || !canCancel.value || job.value?.id !== expected.id || job.value.version !== expected.version) {
     actionError.value = '作业版本已变化，请刷新后重新确认。'
     return
@@ -188,11 +232,13 @@ function confirmCancel() {
   void writeAction('cancel', expected)
 }
 
-watch([() => props.requestId, () => props.operationId, () => session.instanceId, () => session.session], () => {
+watch([() => props.requestId, () => props.operationId, () => props.jobLog, () => session.instanceId, () => session.session], () => {
   stopReads()
   writeGeneration++
   operation.value = null
   job.value = null
+  installLog.value = null
+  installLogError.value = ''
   confirmation.value = null
   actionReference.value = null
   readError.value = ''
@@ -214,14 +260,17 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
       <dl><div><dt>操作 ID</dt><dd class="mono">{{ operation.id }}</dd></div><div><dt>请求 ID</dt><dd class="mono">{{ operation.request_id }}</dd></div><div><dt>类型</dt><dd>{{ operation.kind }}</dd></div><div><dt>版本</dt><dd class="mono">{{ operation.version }}</dd></div><div><dt>更新时间</dt><dd>{{ operation.updated_at }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div><div v-for="item in summary" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
       <div v-if="operation.events.length" class="event-list"><h3 class="title-3">操作事件</h3><ol><li v-for="event in operation.events" :key="event.seq"><span>{{ labels[event.state] }}</span><span>{{ event.phase }}</span><time>{{ event.created_at }}</time></li></ol></div>
       <div v-if="job" class="job-details"><h3 class="title-3">关联作业</h3><dl><div><dt>作业 ID</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>所属原操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div><div><dt>版本</dt><dd class="mono">{{ job.version }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查询原操作</button>
+        <dl v-if="['dependencies.install', 'runners.install'].includes(job.kind)"><div v-if="installReturnCode !== null"><dt>退出码</dt><dd>{{ installReturnCode }}</dd></div><div v-if="job.code"><dt>执行结果</dt><dd>{{ job.code }}<span v-if="job.message"> · {{ job.message }}</span></dd></div></dl>
+        <div v-if="props.jobLog && ['scripts.online_install', 'dependencies.install', 'runners.install'].includes(job.kind)" class="install-log"><h4 class="title-3">安装日志</h4><p v-if="installLogError" class="error body-6" role="status">{{ installLogError }}</p><pre v-else-if="installLog" class="task-command"><code>{{ installLog.text || '日志暂无内容' }}</code></pre></div>
         <div v-if="repoProgress" class="repo-progress"><p class="body-6">{{ repoPhases[repoProgress.phase as ScriptRepoProgress['phase']] }} · {{ repoProgress.path }}</p><progress v-if="repoProgress.percent !== undefined" max="100" :value="repoProgress.percent" :aria-label="`仓库拉取进度 ${repoProgress.percent}%`"></progress><span v-if="repoProgress.percent !== undefined" class="body-6">{{ repoProgress.percent }}%</span></div>
         <dl v-if="repoResult" class="repo-result"><div><dt>目标目录</dt><dd>{{ repoResult.path }}</dd></div><div><dt>来源主机</dt><dd>{{ repoResult.source_host }}</dd></div><div v-if="repoResult.ref"><dt>分支或标签</dt><dd>{{ repoResult.ref }}</dd></div><div v-if="repoResult.head"><dt>HEAD</dt><dd class="mono">{{ repoResult.head }}</dd></div><div><dt>结果</dt><dd>{{ repoResult.outcome === 'applied' ? '已发布' : '未发布' }}</dd></div></dl>
         <div v-if="bulkResult" class="bulk-results"><h4 class="title-3">逐项结果</h4><p class="body-6">成功 {{ bulkResult.applied }} 项，失败 {{ bulkResult.failed }} 项，未处理 {{ bulkResult.unprocessed }} 项</p><ol><li v-for="item in bulkResult.items" :key="item.id"><span>{{ item.id }}</span><span :data-state="item.state">{{ bulkStateLabels[item.state] }}{{ item.code ? ` · ${item.code}` : '' }}</span><button type="button" @click="emit('inspect-request', item.request_id)"><Search :size="18" aria-hidden="true" />查询该项回执</button></li></ol></div>
       </div>
-      <div class="operation-actions"><button v-if="operation.state === 'unknown' && ['tasks.bulk', 'scripts.repo_pull'].includes(operation.kind) && job" type="button" :disabled="!canReconcile" @click="reconcile"><ShieldCheck :size="18" aria-hidden="true" />{{ operation.kind === 'tasks.bulk' ? '核对原事务' : '核对仓库结果' }}</button><button v-if="job && ['queued', 'running'].includes(job.status) && !job.cancel_requested" type="button" :disabled="!canCancel" @click="confirmation = { id: job.id, version: job.version }"><CircleStop :size="18" aria-hidden="true" />取消作业</button></div>
+      <div class="operation-actions"><button v-if="operation.state === 'unknown' && ['tasks.bulk', 'scripts.repo_pull'].includes(operation.kind) && job" type="button" :disabled="!canReconcile" @click="reconcile"><ShieldCheck :size="18" aria-hidden="true" />{{ operation.kind === 'tasks.bulk' ? '核对原事务' : '核对仓库结果' }}</button><template v-if="canConfirmInstall"><p class="recovery-note body-6">先确认安装进程已停止并检查当前状态。结果未知期间，同一目标不会再次执行。</p><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认已完成</button><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_not_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认未完成</button></template><button v-if="job && ['queued', 'running'].includes(job.status) && !job.cancel_requested" type="button" :disabled="!canCancel" @click="confirmation = { id: job.id, version: job.version }"><CircleStop :size="18" aria-hidden="true" />取消作业</button></div>
     </template>
     <div v-if="actionReference" class="action-reference"><span class="body-5">{{ writing ? '正在提交' : labels[actionReference.status as OperationState] ?? '结果未知' }}</span><span class="mono body-6">{{ actionReference.request_id }}</span><button type="button" :disabled="writing" @click="emit('inspect-request', actionReference.request_id)"><Search :size="18" aria-hidden="true" />查询该请求</button></div>
     <ConfirmDialog v-if="confirmation" title="确认取消作业" :target="confirmation.id" :version="confirmation.version" confirm-label="确认取消" @cancel="confirmation = null" @confirm="confirmCancel" />
+    <ConfirmDialog v-if="recoveryConfirmation" title="确认操作最终状态" target-label="安装或卸载作业" :target="recoveryConfirmation.jobID" :version="recoveryConfirmation.version" :confirm-label="recoveryConfirmation.action === 'confirm_applied' ? '确认已完成' : '确认未完成'" @cancel="recoveryConfirmation = null" @confirm="confirmInstallOutcome"><p>请先在系统中确认进程已经退出，并检查包或运行器的最终状态。此确认会解除该目标的未知作业锁。</p></ConfirmDialog>
   </section>
 </template>
 
@@ -232,7 +281,10 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
 .operation-state[data-state="failed"], .operation-state[data-state="unknown"], .operation-state[data-state="partial"] { color: #a0263b; }
 .job-details, .event-list { border-top: 1px solid #dfe2e7; padding-top: 20px; margin-top: 20px; }
 .bulk-results { border-top: 1px solid #dfe2e7; padding-top: 16px; margin-top: 16px; }
+.recovery-note { flex-basis: 100%; margin: 0; }
 .repo-progress, .repo-result { border-top: 1px solid #dfe2e7; padding-top: 16px; margin-top: 16px; }
+.install-log { border-top: 1px solid #dfe2e7; padding-top: 16px; margin-top: 16px; }
+.install-log h4 { margin: 0 0 12px; }
 .repo-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px; }
 .repo-progress p { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
 .repo-progress progress { width: 100%; height: 8px; }

@@ -60,6 +60,13 @@ export function safeReturnPath(value: unknown): string {
   if (url.pathname === '/scripts') {
     try { parseScriptsSearch(url.search); return value } catch { return '/scripts' }
   }
+  if (url.pathname === '/online-scripts') {
+    const entries = Array.from(url.searchParams.entries())
+    if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
+      key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000')
+      || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000)) return value
+    return '/online-scripts'
+  }
   if (/^\/tasks\/(?:task_)?[a-f0-9]{32}\/config$/.test(url.pathname)) return url.pathname
   if (url.pathname === '/collections' || /^\/collections\/(?:collection_)?[a-f0-9]{32}$/.test(url.pathname)) {
     const entries = [...url.searchParams.entries()]
@@ -80,7 +87,7 @@ export function safeReturnPath(value: unknown): string {
       return taskPath
     return '/tasks'
   }
-  if (!/^(?:\/service|\/videos|\/proxies|\/notifications|\/bots|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!/^(?:\/service|\/videos|\/proxies|\/notifications|\/bots|\/dependencies|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
   if (url.pathname === '/videos' || url.pathname === '/proxies' || url.pathname === '/notifications') return url.pathname
   const entries = Array.from(url.searchParams.entries())
@@ -111,6 +118,8 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/edit', name: 'task-edit', component: () => import('./views/TaskFormView.vue'), meta: { title: '编辑任务', requiresAuth: true } },
       { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
       { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
+      { path: '/online-scripts', name: 'online-scripts', component: () => import('./views/OnlineScriptsView.vue'), meta: { title: '在线脚本', requiresAuth: true } },
+      { path: '/dependencies', name: 'dependencies', component: () => import('./views/DependenciesView.vue'), meta: { title: '依赖与运行器', requiresAuth: true } },
       { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
       { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
       { path: '/notifications', name: 'notifications', component: () => import('./views/NotificationsView.vue'), meta: { title: '通知', requiresAuth: true } },

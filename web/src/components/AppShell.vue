@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Bell, Bot, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, RefreshCw, Server, X } from '@lucide/vue'
+import { Activity, Bell, Bot, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, Package, RefreshCw, Server, X, Globe } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -67,6 +67,8 @@ async function logout() {
         <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
         <RouterLink to="/tasks" :class="{ 'router-link-active': route.name === 'task-config' }" :aria-current="route.name === 'task-config' ? 'page' : undefined"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
         <RouterLink to="/scripts"><FileCode :size="20" aria-hidden="true" /><span>脚本文件</span></RouterLink>
+        <RouterLink to="/online-scripts"><Globe :size="20" aria-hidden="true" /><span>在线脚本</span></RouterLink>
+        <RouterLink to="/dependencies"><Package :size="20" aria-hidden="true" /><span>依赖与运行器</span></RouterLink>
         <RouterLink to="/proxies"><Network :size="20" aria-hidden="true" /><span>代理</span></RouterLink>
         <RouterLink to="/notifications"><Bell :size="20" aria-hidden="true" /><span>通知</span></RouterLink>
         <RouterLink to="/bots"><Bot :size="20" aria-hidden="true" /><span>机器人</span></RouterLink>

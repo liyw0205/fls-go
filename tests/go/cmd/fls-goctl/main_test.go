@@ -73,6 +73,39 @@ func TestDatabaseArgumentFailuresAndBusy(t *testing.T) {
 	}
 }
 
+func TestBusinessBackupRequiresExplicitInputsAndStoppedInstance(t *testing.T) {
+	for _, args := range [][]string{{}, {"create"}, {"preview"}, {"restore", "--archive", "backup.zip", "--target-dir", "new-root"}} {
+		var out, stderr bytes.Buffer
+		arguments := append([]string{"backup"}, args...)
+		arguments = append(arguments, "--json")
+		if code := run(arguments, &out, &stderr); code != 2 {
+			t.Fatal(arguments, code, stderr.String())
+		}
+		var value backupResult
+		if err := json.Unmarshal(out.Bytes(), &value); err != nil || value.State != "failed" || value.Error == "" {
+			t.Fatal(out.String(), err)
+		}
+	}
+	root := t.TempDir()
+	lock, err := platform.AcquireLock(filepath.Join(root, "instance.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	archive := filepath.Join(t.TempDir(), "backup.zip")
+	var out, stderr bytes.Buffer
+	if code := run([]string{"backup", "create", "--data-dir", root, "--output", archive, "--json"}, &out, &stderr); code != 6 {
+		t.Fatal("backup ran while the instance lock was held", code, out.String(), stderr.String())
+	}
+	var value backupResult
+	if err := json.Unmarshal(out.Bytes(), &value); err != nil || value.State != "busy" {
+		t.Fatal(out.String(), err)
+	}
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatal("busy backup created an archive", err)
+	}
+}
+
 func TestManagementJSONFailures(t *testing.T) {
 	for _, item := range []struct {
 		args  []string

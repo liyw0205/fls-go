@@ -119,9 +119,6 @@ func (p *ManagedProcess) RetryRelease(ctx context.Context) (ProcessExit, error) 
 		}
 		p.exit, p.err = p.impl.release()
 		p.released = p.exit.TreeReleased
-		if !p.released {
-			p.signalErr = ErrProcessTree
-		}
 	}
 	result := p.exit
 	if result.ReturnCode != nil {
@@ -242,9 +239,6 @@ func (p *ManagedProcess) observe() {
 	if err == nil {
 		p.exit, err = p.impl.release()
 		p.released = p.exit.TreeReleased
-		if !p.released {
-			p.signalErr = ErrProcessTree
-		}
 	}
 	p.err = err
 	close(p.done)

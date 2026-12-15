@@ -14,12 +14,14 @@ import (
 
 	"fls-go/internal/auth"
 	"fls-go/internal/bots"
+	"fls-go/internal/dependencies"
 	"fls-go/internal/files"
 	"fls-go/internal/httpapi"
 	"fls-go/internal/jobs"
 	"fls-go/internal/legacyimport"
 	"fls-go/internal/notify"
 	"fls-go/internal/onboarding"
+	"fls-go/internal/onlinescripts"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/proxies"
@@ -73,6 +75,40 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	notifyService.SetBotSender(botService)
 	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations}})
 	if err != nil {
+		return err
+	}
+	onlineScriptService, err := onlinescripts.New(database, nil)
+	if err != nil {
+		return err
+	}
+	if err := onlineScriptService.SetRuntimeRoot(cfg.DataDir); err != nil {
+		return err
+	}
+	defer onlineScriptService.Close()
+	dependencyService, err := dependencies.New(database, receipts, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, dependencyService.Close()) }()
+	if err := onlineScriptService.EnsureDefault(ctx); err != nil {
+		return err
+	}
+	if err = jobService.Register(onlinescripts.RefreshKind, onlineScriptService.Handler); err != nil {
+		return err
+	}
+	if err = jobService.Register(onlinescripts.InstallKind, onlineScriptService.InstallHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(dependencies.PackageKind, dependencyService.PackageHandler); err != nil {
+		return err
+	}
+	if err = jobService.Register(dependencies.RuntimeKind, dependencyService.RuntimeHandler); err != nil {
+		return err
+	}
+	if err = jobService.RegisterReconciler(dependencies.PackageKind, dependencyService.Reconcile); err != nil {
+		return err
+	}
+	if err = jobService.RegisterReconciler(dependencies.RuntimeKind, dependencyService.Reconcile); err != nil {
 		return err
 	}
 	if err = jobService.Register("tasks.bulk", taskService.BulkHandler); err != nil {
@@ -252,7 +288,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}

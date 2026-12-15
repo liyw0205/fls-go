@@ -415,3 +415,25 @@ func TestChangeSnapshotCoversNestedContentIdentityAndReservedEvidence(t *testing
 		t.Fatal("cancelled scan proceeded", err)
 	}
 }
+
+func TestOnlineInstallTemporaryFilesStayOutOfScriptTree(t *testing.T) {
+	s, root := fileTest(t)
+	for _, name := range []string{
+		".online-install-job_0123456789abcdef0123456789abcdef.part",
+		".ONLINE-INSTALL-job_0123456789abcdef0123456789abcdef.part",
+	} {
+		putFile(t, root, name, []byte("partial download"))
+		if _, err := s.InspectChange(t.Context(), name); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("install staging path was accessible as a script: %q (%v)", name, err)
+		}
+	}
+	tree, err := s.List(t.Context(), "", "", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range tree.Items {
+		if strings.HasPrefix(strings.ToLower(item.Name), ".online-install-") {
+			t.Fatalf("private install artifact leaked into script listing: %+v", item)
+		}
+	}
+}

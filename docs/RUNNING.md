@@ -65,6 +65,42 @@ schema17 为任务插入、删除和真实归属变化增加触发器，更新�
 
 Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备注、预览删除并查看成员。成员页可选择当前页任务执行启停、置顶、复制、删除或移出；添加任务页选择任务后移动到当前合集，其他合集的成员会显式改变归属。两者使用逐项作业，保留部分成功及原操作回执，完成后显式刷新成员。删除合集只解除归属，成员页的“删除”动作则删除所选任务，两者不可混淆。任务页另有合集筛选和可分页搜索的归属选择器。合集 CRUD 写入前保存原请求引用，未知结果锁定后先查询原请求；版本冲突保留草稿并提供重读版本入口。
 
+## 依赖与运行器 API
+
+认证页面 `/dependencies` 显示任务实际使用的运行器状态、Python 包清单及安装/卸载作业历史。Python、Bash 和 Node.js 检测使用 `FLS_PYTHON/FLS_BASH/FLS_NODE`，其余运行器通过 PATH 查找；每项版本检测最多3秒、最多并发4项。缺失命令才显示安装入口，检测失败显示异常；Windows 和不支持自动安装的运行器提供官方安装链接。Python 包来自所选解释器的 `pip list --format=json`，stderr 警告不混入 JSON；清单读取最多10秒，失败不会冒充空环境。契约见[依赖与运行器 OpenAPI 3.1](dependencies-openapi.json)。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/runners` | 不接受查询参数；返回可用、缺失或检测异常及自动安装能力 |
+| GET `/api/v1/dependencies/packages` | `page/page_size/q`；按包名搜索、分页，默认20项 |
+| POST `/api/v1/dependencies/install` | `action=install/uninstall` 与 `name`；安装支持 `requests[socks]>=2,<3`，卸载只接受包名 |
+| POST `/api/v1/runners/install` | `name`；使用受支持的 Linux/Termux 包管理器，TypeScript 使用 npm |
+| GET `/api/v1/dependencies/jobs/{id}/log?lines=200` | 仅本人安装作业，最多1200行和256 KiB；尚未创建日志时返回空文本 |
+
+两条写接口要求原请求 ID 和幂等键，Cookie 写入另需同源 Origin 与 CSRF；只接受单个严格 JSON 对象，不接受查询参数。返回202只表示原作业已受理。包名按 Python 规范统一大小写和 `-_.`，同一规范化包或运行器存在 `queued/running/unknown` 作业时拒绝重复；同键重放始终返回原 Job，不依赖当前安装清单。安装命令以服务账户权限运行、最长30分钟，不自动提权；配置了自定义运行器命令时不提供对应系统运行器安装。
+
+安装输出最多保留4 MiB并继续排空后续输出；完成必须确认进程树释放、日志同步关闭和真实退出码。非零退出为失败，启动后的取消或超时为 `partial`，因为包状态可能已经改变；启动前取消为 `cancelled`。显式停止复用通用 Job 取消接口和版本检查。作业重启恢复为 `unknown`，不接管旧 PID、不自动安装；原回执、历史和日志仍可读取。检查进程停止及当前环境后，可对原 Operation 使用 `confirm_applied/confirm_not_applied`，绑定当前 Operation version，显式解除未知目标占位。当前进程若仍持有未释放安装句柄，确认和关闭只能通过该原句柄回收，不凭 PID 猜测。
+
+页面轮询只查询原回执和轻量历史；安装终结后重新检测环境，普通包搜索/翻页不重新运行全部版本检测。浏览器只持久保存原请求引用，不保存包名、安装命令或日志。真实浏览器与平台原生验收仍按路线图单列。
+
+## 在线脚本 API
+
+认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/online-scripts` | `page/page_size/q`；按 ID/名称搜索当前目录，返回内置源版本和模板摘要 |
+| POST `/api/v1/online-scripts/refresh` | 空 JSON、原请求身份；202 表示刷新 Job 已受理，不代表目录已发布 |
+| POST `/api/v1/online-scripts/tasks/import` | `script_id/expected_version/task_indexes/enabled`；选取1..100个唯一的一基模板序号 |
+| POST `/api/v1/online-scripts/install` | `script_id/catalog_version`；202 表示安装 Job 已受理 |
+| GET `/api/v1/online-scripts/installs/{job_id}/log?lines=200` | 仅本人安装 Job；默认200行、最多1200行及256 KiB |
+
+安装只在 `scripts/` 下创建目标，不覆盖已有文件；raw 下载最多32 MiB并原子无覆盖发布。仓库由 Git 克隆到隐藏暂存目录，克隆及可选安装命令成功后再原子无覆盖发布目录。源条目含安装命令时，只有用户确认后才通过平台 shell 执行，运行权限与服务进程相同；安装作业最长30分钟。使用通用 `POST /api/v1/jobs/{id}/cancel` 和当前 Job `version` 请求停止，202/取消回执只表示停止请求被接受，不保证进程已退出。停止发生在 raw 脚本发布或命令运行后可能留下已下载文件/部分副作用；仓库的中断或失败会保留私有暂存证据，不发布不完整目标。Job 会按实际副作用返回 `partial`，不会自动回滚外部命令效果。
+
+raw 下载先写入 `.online-install-<job-id>.part` 保留暂存路径，完整下载、大小检查和文件同步后才无覆盖发布；脚本文件 API 会隐藏并拒绝访问这类暂存路径。正常返回时会移除暂存文件；进程突然退出或清理失败留下的文件保留为 unknown 作业证据，不会作为脚本展示或自动安装。
+
+安装日志只归属作业提交主体，进程输出限制为约256 KiB；终态和重启后的 `unknown` 均可读取已登记日志。启动恢复不会重新下载、克隆或执行命令；刷新页面或重启后从原请求回执找回 Job，再读取该日志并人工检查目标。不存在安装日志不代表安装未发生，也不能据此自动换请求重试。真实浏览器联验和平台原生验收仍另列待验收。
+
 ## 脚本文件 API
 
 任务配置引用显式变更的 API、Web 选择/确认/恢复流程及账本生命周期专项已实现：`POST /api/v1/tasks/file-references` 只更新明确选择的结构化 `config_path`，绑定成功的 rename Operation、引用版本和任务 revision，并在同一事务中整体回滚；不改写任意 Shell command。剩余真实浏览器和平台原生核验单列待验收。
@@ -617,3 +653,19 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战，schema 5 包含通知验证状态与代码摘要，schema 6 包含原请求回执映射，schema 7 包含作业主体/输入和原操作映射，schema 8 还包含操作确认摘要及消费映射。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
 
 恢复失败的目标保留 `.fls-go-recovery.pending`，服务拒绝启动；不要删除标记来绕过校验，应保留该目录并恢复到另一个新目录。成功后生成 `.fls-go-recovery.json`。数据库命令退出码为 0 成功、2 参数或确认缺失、5 权限失败、6 源实例占用、7 校验或恢复失败。Windows 已同步数据库和密钥文件，但不宣称普通目录 fsync 或物理断电恢复已验。
+
+## 业务备份与恢复
+
+`fls-goctl backup` 创建包含 SQLite 数据库、匹配的 `secrets/instance.key`、脚本、日志及 `data/` 下业务数据的可移植归档。迁移检查点和 `.fls-go-data.json` 安装归属标记不进入归档。创建备份前必须停止源服务；命令也会取得 `instance.lock`，活动实例会被拒绝。归档带有逐文件 SHA256 清单，并在预览/恢复时验证 SQLite 完整性、schema 和密钥配对。
+
+备份包含实例密钥和业务内容，ZIP 本身没有加密。创建结果限制为 POSIX 私有文件权限或 Windows 当前用户专属 DACL；复制到其他介质时也要保持访问受限。不要将归档放在公开目录或与源运行根相同的位置。
+
+```sh
+./fls-goctl backup create --data-dir /path/to/source-runtime --output /path/to/private-backups/fls-backup.zip --json
+./fls-goctl backup preview --archive /path/to/private-backups/fls-backup.zip --json
+./fls-goctl backup restore --archive /path/to/private-backups/fls-backup.zip --target-dir /path/to/new-runtime --yes --json
+```
+
+`preview` 会校验归档内所有文件摘要，不写入运行根。恢复目标的父目录必须已存在，目标本身必须不存在；完整运行根先写入同父目录的私有暂存目录，再无覆盖发布。校验或写入失败时不会发布目标；如果清理暂存失败，保留该私有暂存目录以供检查，不要手工复用它。恢复实例使用源实例的凭证和密钥，不要同时启用源与恢复实例。
+
+创建/恢复若在发布后遇到目录同步错误，JSON 回执状态为 `unknown`，归档或目标可能已经存在。先检查回执中给出的路径和实际目录，再决定后续操作；命令不会覆盖已有路径。备份受数据库镜像 2 GiB、归档业务数据 8 GiB 和可用空间限制；Windows 交叉构建不替代原生平台验收。

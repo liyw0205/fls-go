@@ -75,3 +75,13 @@ type Bulk struct {
 	Items        []BulkItem `json:"items"`
 	CollectionID *string    `json:"collection_id,omitempty"`
 }
+
+type OnlineTask struct {
+	Name       string            `json:"name"`
+	Cron       string            `json:"cron"`
+	Command    string            `json:"command"`
+	Remark     string            `json:"remark"`
+	ConfigPath string            `json:"config_path"`
+	Variables  map[string]string `json:"var"`
+	Enabled    *bool             `json:"enabled,omitempty"`
+}
