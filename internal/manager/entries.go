@@ -58,7 +58,20 @@ func syncEntries(paths Paths, state *Installation, want bool) error {
 		return nil
 	}
 	if want {
-		if err := os.MkdirAll(paths.Bin, 0700); err != nil {
+		mode := os.FileMode(0700)
+		if paths.System {
+			mode = 0755
+		}
+		if _, err := os.Lstat(paths.Bin); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(paths.Bin, mode); err != nil {
+				return err
+			}
+			if paths.System {
+				if err := os.Chmod(paths.Bin, mode); err != nil {
+					return err
+				}
+			}
+		} else if err != nil {
 			return err
 		}
 	}

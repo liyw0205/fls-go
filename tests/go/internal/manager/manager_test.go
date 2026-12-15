@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -21,6 +22,70 @@ import (
 	"fls-go/internal/releasearchive"
 	"fls-go/internal/schema"
 )
+
+func TestControlSystemdConfirmsServiceLifecycleAndRejectsMissingUnit(t *testing.T) {
+	var calls []string
+	active := false
+	runner := func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, args[0])
+		if args[0] == "show" {
+			state, unitState := "inactive", "disabled"
+			if active {
+				state, unitState = "active", "enabled"
+			}
+			return []byte("LoadState=loaded\nActiveState=" + state + "\nUnitFileState=" + unitState + "\nExecStart={ path=/opt/fls-go/current/fls-go ; argv[]=/opt/fls-go/current/fls-go serve --data-dir /var/lib/fls-go ; ignore_errors=no }\n"), nil
+		}
+		if args[0] == "start" {
+			active = true
+			return nil, nil
+		}
+		t.Fatalf("unexpected systemctl command: %v", args)
+		return nil, nil
+	}
+	result, code := controlSystemd(ServiceResult{Action: "start"}, runner, "/opt/fls-go/current/fls-go", "/var/lib/fls-go")
+	if code != 0 || !result.Installed || !result.Enabled || result.State != "active" {
+		t.Fatal(result, code)
+	}
+	if !reflect.DeepEqual(calls, []string{"show", "start", "show"}) {
+		t.Fatal(calls)
+	}
+	called := false
+	missing := func(_ context.Context, args ...string) ([]byte, error) {
+		called = true
+		return []byte("LoadState=not-found\nActiveState=inactive\nUnitFileState=disabled\n"), nil
+	}
+	result, code = controlSystemd(ServiceResult{Action: "restart"}, missing, "/opt/fls-go/current/fls-go", "/var/lib/fls-go")
+	if code != 4 || result.State != "not_installed" || result.Error == "" || !called {
+		t.Fatal(result, code, called)
+	}
+}
+
+func TestMatchesSystemdCommandRequiresExactExecutableArguments(t *testing.T) {
+	executable := "/opt/fls-go/current/fls-go"
+	dataDir := "/var/lib/fls-go"
+	valid := "{ path=" + executable + " ; argv[]=" + executable + " serve --data-dir " + dataDir + " ; ignore_errors=no }"
+	if !matchesSystemdCommand(valid, executable, dataDir) {
+		t.Fatal("expected the exact managed service command to match")
+	}
+	for _, command := range []string{
+		strings.Replace(valid, "serve --data-dir", "serve --listen 0.0.0.0:5700 --data-dir", 1),
+		strings.Replace(valid, " --data-dir "+dataDir, " --data-dir "+dataDir+" --extra", 1),
+		strings.Replace(valid, "path="+executable, "path=/usr/bin/other", 1),
+		strings.Replace(valid, "path=", "path="+executable+"-other ; duplicate=1 ; path=", 1),
+	} {
+		if matchesSystemdCommand(command, executable, dataDir) {
+			t.Fatalf("accepted a non-identical or malformed service command: %q", command)
+		}
+	}
+	escaped := "{ path=/opt/fls\\x20go/current/fls-go ; argv[]=/opt/fls\\x20go/current/fls-go serve --data-dir /var/lib/fls\\x20go ; ignore_errors=no }"
+	if !matchesSystemdCommand(escaped, "/opt/fls go/current/fls-go", "/var/lib/fls go") {
+		t.Fatal("did not match a systemd-escaped installation path")
+	}
+	separators := `{ path=/opt/fls\x3bgo/\x7bbin\x7d/fls-go ; argv[]=/opt/fls\x3bgo/\x7bbin\x7d/fls-go serve --data-dir /var/lib/fls\x3bgo ; ignore_errors=no }`
+	if !matchesSystemdCommand(separators, "/opt/fls;go/{bin}/fls-go", "/var/lib/fls;go") {
+		t.Fatal("did not match systemd-escaped command separators")
+	}
+}
 
 func TestVersionOrder(t *testing.T) {
 	for _, pair := range [][2]string{{"1.0.0", "1.0.0-rc.9"}, {"1.0.0-rc.1", "1.0.0-dev.99"}, {"1.0.0-dev.11", "1.0.0-dev.2"}, {"1.0.1-dev.1", "1.0.0"}, {"100000000000000000000.0.0", "9.0.0"}} {
@@ -52,6 +117,10 @@ func TestParseManagementOptions(t *testing.T) {
 			t.Fatal(options, err)
 		}
 	}
+	options, err := Parse("install", []string{"--package-dir", "x", "--system"})
+	if runtime.GOOS == "linux" && (err != nil || !options.System) || runtime.GOOS != "linux" && (err == nil || failure(err).Code != 4) {
+		t.Fatal(options, err)
+	}
 	for _, item := range []struct {
 		action string
 		args   []string
@@ -60,7 +129,7 @@ func TestParseManagementOptions(t *testing.T) {
 		{"install", nil, 2}, {"install", []string{"--package-dir", "x", "--archive", "a"}, 2},
 		{"install", []string{"--user", "--system", "--package-dir", "x"}, 2},
 		{"install", []string{"--repo", "fixture/fls-go"}, 4}, {"install", []string{"--package-dir", "x", "--no-start=false"}, 4},
-		{"install", []string{"--package-dir", "x", "--system"}, 4}, {"install", []string{"--module", "magisk"}, 4},
+		{"install", []string{"--module", "magisk"}, 4},
 		{"uninstall", []string{"--purge-data", "--yes"}, 4}, {"update", []string{"--package-dir", "x"}, 2},
 		{"uninstall", nil, 2}, {"uninstall", []string{"--yes", "--package-dir", "x"}, 2}, {"install", []string{"--unknown"}, 2},
 	} {
@@ -68,6 +137,19 @@ func TestParseManagementOptions(t *testing.T) {
 		if err == nil || failure(err).Code != item.code {
 			t.Fatal(item, err)
 		}
+	}
+}
+
+func TestSystemPathsUseFixedLinuxLocations(t *testing.T) {
+	paths, err := SystemPaths()
+	if runtime.GOOS != "linux" {
+		if err == nil {
+			t.Fatal("system paths were exposed on a non-Linux platform", paths)
+		}
+		return
+	}
+	if err != nil || !paths.System || paths.Root != "/opt/fls-go" || paths.Data != "/var/lib/fls-go" || paths.Bin != "/usr/local/bin" {
+		t.Fatal(paths, err)
 	}
 }
 

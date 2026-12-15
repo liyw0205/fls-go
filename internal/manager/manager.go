@@ -23,13 +23,17 @@ type Snapshot struct {
 	Files   map[string]File `json:"files"`
 }
 type Installation struct {
-	Format  int       `json:"format_version"`
-	ID      string    `json:"instance_id"`
-	Root    string    `json:"program_root"`
-	Data    string    `json:"data_dir"`
-	Bin     string    `json:"bin_dir"`
-	Host    string    `json:"platform"`
-	Current *Snapshot `json:"current"`
+	Format      int       `json:"format_version"`
+	ID          string    `json:"instance_id"`
+	Root        string    `json:"program_root"`
+	Data        string    `json:"data_dir"`
+	Bin         string    `json:"bin_dir"`
+	Host        string    `json:"platform"`
+	System      bool      `json:"system_install"`
+	ServiceUID  uint32    `json:"service_uid,omitempty"`
+	ServiceGID  uint32    `json:"service_gid,omitempty"`
+	ServiceUser string    `json:"service_user,omitempty"`
+	Current     *Snapshot `json:"current"`
 }
 type Journal struct {
 	Format   int       `json:"format_version"`
@@ -40,9 +44,11 @@ type Journal struct {
 	Cleanup  bool      `json:"cleanup"`
 }
 type Manager struct {
-	Paths      Paths
-	Host       string
-	checkpoint func(string) error
+	Paths          Paths
+	Host           string
+	checkpoint     func(string) error
+	systemIdentity func() (uint32, uint32, string, error)
+	systemOwner    func(string, uint32, uint32) error
 }
 
 func New() (*Manager, error) {
@@ -52,6 +58,19 @@ func New() (*Manager, error) {
 	}
 	host := runtime.GOOS + "_" + runtime.GOARCH
 	paths, err = installedPaths(paths, host, os.Getenv("FLS_GO_BIN_DIR") != "")
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{Paths: paths, Host: host}, nil
+}
+
+func NewSystem() (*Manager, error) {
+	paths, err := SystemPaths()
+	if err != nil {
+		return nil, err
+	}
+	host := runtime.GOOS + "_" + runtime.GOARCH
+	paths, err = installedPaths(paths, host, true)
 	if err != nil {
 		return nil, err
 	}
@@ -114,14 +133,43 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		result.Error = "unknown management action"
 		return result, 2
 	}
-	if options.System || !options.NoStart {
+	if options.System != m.Paths.System {
+		result.Error = "management mode does not match the selected installation paths"
+		return result, 2
+	}
+	if options.System && !systemAdministrator() {
+		result.State = "failed"
+		result.Error = "Linux system installation requires root privileges"
+		return result, 5
+	}
+	if options.System && !options.DryRun && !systemdAvailable() {
 		result.State = "unsupported"
-		result.Error = "only offline user/no-start management is available"
+		result.Error = "Linux system installation requires systemd"
+		return result, 4
+	}
+	if !options.NoStart {
+		result.State = "unsupported"
+		result.Error = "offline management keeps the service stopped"
 		return result, 4
 	}
 	if options.Action != "install" && !options.Yes && !options.DryRun {
 		result.Error = "update and uninstall require --yes"
 		return result, 2
+	}
+	if options.System && options.Action == "uninstall" && !options.DryRun {
+		validation := result
+		preflight := options
+		preflight.DryRun = true
+		if err := m.execute(preflight, &validation); err != nil {
+			value := failure(err)
+			result.State, result.Error = value.State, value.Message
+			return result, value.Code
+		}
+		service, serviceCode := ControlService("uninstall")
+		if serviceCode != 0 {
+			result.State, result.Error = service.State, service.Error
+			return result, serviceCode
+		}
 	}
 	err := m.execute(options, &result)
 	if err != nil {
@@ -133,7 +181,18 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		result.Error = value.Message
 		return result, value.Code
 	}
+	if options.System && (options.Action == "install" || options.Action == "update") && !options.DryRun {
+		service, serviceCode := ControlService("install")
+		if serviceCode != 0 {
+			result.State = service.State
+			result.Error = "program operation completed but systemd service registration did not complete: " + service.Error
+			return result, serviceCode
+		}
+	}
 	result.State = "success"
+	if options.System && options.Action != "uninstall" {
+		result.Service = "systemd:" + systemdUnit
+	}
 	return result, 0
 }
 func (m *Manager) execute(options Options, result *Result) error {
@@ -153,7 +212,32 @@ func (m *Manager) execute(options Options, result *Result) error {
 	if err != nil {
 		return err
 	}
+	if state != nil && state.System != paths.System {
+		return errors.New("installation mode does not match the selected paths")
+	}
+	if paths.System {
+		if state == nil {
+			resolve := m.systemIdentity
+			if resolve == nil {
+				resolve = resolveSystemServiceIdentity
+			}
+			paths.ServiceUID, paths.ServiceGID, paths.ServiceUser, err = resolve()
+		} else if state.ServiceUID == 0 || state.ServiceGID == 0 || state.ServiceUser == "" {
+			err = errors.New("system installation has no valid unprivileged service identity")
+		} else {
+			paths.ServiceUID, paths.ServiceGID, paths.ServiceUser = state.ServiceUID, state.ServiceGID, state.ServiceUser
+			if err := validateSystemServiceIdentity(state.ServiceUser, state.ServiceUID, state.ServiceGID); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if options.DataDir != "" {
+		if paths.System && !samePath(options.DataDir, paths.Data) {
+			return errors.New("Linux system mode uses the fixed /var/lib/fls-go data directory")
+		}
 		paths.Data = options.DataDir
 	} else if state != nil {
 		paths.Data = state.Data
@@ -218,7 +302,19 @@ func (m *Manager) execute(options Options, result *Result) error {
 		result.State = "success"
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(paths.Root), 0700); err != nil {
+	parent := filepath.Dir(paths.Root)
+	if paths.System {
+		if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
+			if err := os.MkdirAll(parent, 0755); err != nil {
+				return err
+			}
+			if err := os.Chmod(parent, 0755); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	} else if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
 	if _, err := safePath(filepath.Dir(paths.Root)); err != nil {
@@ -250,15 +346,23 @@ func (m *Manager) execute(options Options, result *Result) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Mkdir(paths.Root, 0700); err != nil {
+		if err := os.Mkdir(paths.Root, installationRootMode(paths)); err != nil {
 			return err
 		}
-		state = &Installation{Format: 1, ID: id, Root: paths.Root, Data: paths.Data, Bin: paths.Bin, Host: m.Host}
+		if paths.System {
+			if err := os.Chmod(paths.Root, installationRootMode(paths)); err != nil {
+				return err
+			}
+		}
+		state = &Installation{
+			Format: 1, ID: id, Root: paths.Root, Data: paths.Data, Bin: paths.Bin, Host: m.Host,
+			System: paths.System, ServiceUID: paths.ServiceUID, ServiceGID: paths.ServiceGID, ServiceUser: paths.ServiceUser,
+		}
 		root, err := os.OpenRoot(paths.Root)
 		if err != nil {
 			return err
 		}
-		err = writeJSON(root, "installation.json", state)
+		err = writeInstallationJSON(root, state, paths.System)
 		root.Close()
 		if err != nil {
 			return err
@@ -275,11 +379,32 @@ func (m *Manager) execute(options Options, result *Result) error {
 	if _, err := safePath(paths.Data); err != nil {
 		return err
 	}
+	if paths.System {
+		setOwner := m.systemOwner
+		if setOwner == nil {
+			setOwner = setSystemOwner
+		}
+		if err := os.Chmod(paths.Data, 0700); err != nil {
+			return err
+		}
+		if err := setOwner(paths.Data, paths.ServiceUID, paths.ServiceGID); err != nil {
+			return err
+		}
+	}
 	instance, err := platform.AcquireLock(filepath.Join(paths.Data, "instance.lock"))
 	if err != nil {
 		return err
 	}
 	defer instance.Close()
+	if paths.System {
+		setOwner := m.systemOwner
+		if setOwner == nil {
+			setOwner = setSystemOwner
+		}
+		if err := setOwner(filepath.Join(paths.Data, "instance.lock"), paths.ServiceUID, paths.ServiceGID); err != nil {
+			return err
+		}
+	}
 	data, err := os.OpenRoot(paths.Data)
 	if err != nil {
 		return err
@@ -354,6 +479,14 @@ func (m *Manager) execute(options Options, result *Result) error {
 	}
 	return m.applyTransaction(options, state, pkg, paths, root, instance, data)
 }
+
+func installationRootMode(paths Paths) os.FileMode {
+	if paths.System {
+		return 0755
+	}
+	return 0700
+}
+
 func checkAction(action string, state *Installation, next string) error {
 	installed := state != nil && state.Current != nil
 	if action == "install" && installed {
@@ -444,6 +577,18 @@ func writeExclusive(root *os.Root, name string, data []byte, mode os.FileMode) e
 	return errors.Join(writeErr, modeErr, syncErr, closeErr)
 }
 func writeJSON(root *os.Root, name string, value any) error {
+	return writeJSONMode(root, name, value, 0600)
+}
+
+func writeInstallationJSON(root *os.Root, state *Installation, system bool) error {
+	mode := os.FileMode(0600)
+	if system {
+		mode = 0644
+	}
+	return writeJSONMode(root, "installation.json", state, mode)
+}
+
+func writeJSONMode(root *os.Root, name string, value any, mode os.FileMode) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -453,7 +598,7 @@ func writeJSON(root *os.Root, name string, value any) error {
 		return err
 	}
 	temporary := ".write-" + id
-	if err := writeExclusive(root, temporary, data, 0600); err != nil {
+	if err := writeExclusive(root, temporary, data, mode); err != nil {
 		return err
 	}
 	if err := root.Rename(temporary, name); err != nil {

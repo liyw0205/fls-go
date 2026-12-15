@@ -19,10 +19,8 @@ func TestVersionAndUnsupportedCommands(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &value); err != nil || value["version"] == "" {
 		t.Fatal(out.String(), err)
 	}
-	for _, action := range []string{"service"} {
-		if code := run([]string{action}, &out, &stderr); code != 4 {
-			t.Errorf("%s claimed availability: %d", action, code)
-		}
+	if code := run([]string{"service"}, &out, &stderr); code != 2 {
+		t.Fatalf("service accepted a missing action: %d", code)
 	}
 	for _, action := range []string{"install", "update", "uninstall"} {
 		if code := run([]string{action}, &out, &stderr); code != 2 {
@@ -108,21 +106,22 @@ func TestBusinessBackupRequiresExplicitInputsAndStoppedInstance(t *testing.T) {
 
 func TestManagementJSONFailures(t *testing.T) {
 	for _, item := range []struct {
-		args  []string
-		code  int
-		state string
+		args   []string
+		code   int
+		state  string
+		action string
 	}{
-		{[]string{"install", "--unknown", "--json"}, 2, "failed"},
-		{[]string{"install", "--package-dir", "synthetic", "--system", "--json"}, 4, "unsupported"},
-		{[]string{"update", "--package-dir", "synthetic", "--json"}, 2, "failed"},
-		{[]string{"service", "start", "--json"}, 4, "unsupported"},
+		{[]string{"install", "--unknown", "--json"}, 2, "failed", "install"},
+		{[]string{"install", "--package-dir", "synthetic", "--system", "--json"}, 4, "unsupported", "install"},
+		{[]string{"update", "--package-dir", "synthetic", "--json"}, 2, "failed", "update"},
+		{[]string{"service", "invalid", "--json"}, 2, "failed", "invalid"},
 	} {
 		var out, stderr bytes.Buffer
 		if code := run(item.args, &out, &stderr); code != item.code {
 			t.Fatal(item, code, stderr.String())
 		}
 		var value map[string]any
-		if err := json.Unmarshal(out.Bytes(), &value); err != nil || value["state"] != item.state || value["action"] != item.args[0] {
+		if err := json.Unmarshal(out.Bytes(), &value); err != nil || value["state"] != item.state || value["action"] != item.action {
 			t.Fatal(out.String(), err)
 		}
 	}

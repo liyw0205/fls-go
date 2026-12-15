@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"fls-go/internal/platform"
 )
@@ -23,13 +24,22 @@ func (m *Manager) applyTransaction(options Options, state *Installation, pkg Pac
 		if err != nil {
 			return err
 		}
-		files[platform.BindingName] = File{int64(len(binding)), digest(binding), 0600}
+		bindingMode := os.FileMode(0600)
+		if options.System {
+			bindingMode = 0644
+		}
+		files[platform.BindingName] = File{int64(len(binding)), digest(binding), uint32(bindingMode)}
 		journal.Next = &Snapshot{Version: pkg.Manifest.Version, Commit: pkg.Manifest.Commit, Files: files}
 		if err := writeJSON(root, "journal.json", journal); err != nil {
 			return err
 		}
-		if err := root.Mkdir(journal.Stage, 0700); err != nil {
+		if err := root.Mkdir(journal.Stage, installationRootMode(paths)); err != nil {
 			return transactionError(err)
+		}
+		if paths.System {
+			if err := os.Chmod(filepath.Join(paths.Root, journal.Stage), installationRootMode(paths)); err != nil {
+				return transactionError(err)
+			}
 		}
 		if err := m.point("preparing"); err != nil {
 			return transactionError(err)
@@ -44,7 +54,7 @@ func (m *Manager) applyTransaction(options Options, state *Installation, pkg Pac
 			}
 		}
 		if err == nil {
-			err = writeExclusive(stage, platform.BindingName, binding, 0600)
+			err = writeExclusive(stage, platform.BindingName, binding, bindingMode)
 		}
 		if err == nil {
 			err = platform.SyncDirectory(stage)
@@ -91,7 +101,7 @@ func (m *Manager) applyTransaction(options Options, state *Installation, pkg Pac
 		return transactionError(err)
 	}
 	state.Current = journal.Next
-	if err := writeJSON(root, "installation.json", state); err != nil {
+	if err := writeInstallationJSON(root, state, paths.System); err != nil {
 		return transactionError(err)
 	}
 	if err := m.point("committed"); err != nil {

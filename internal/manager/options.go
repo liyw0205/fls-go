@@ -73,8 +73,11 @@ func Parse(action string, args []string) (Options, error) {
 	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || *repo != "") || options.Archive != "" && *repo != "" {
 		return options, fail(2, "failed", "package inputs are mutually exclusive")
 	}
-	if options.System || *module != "" || *repo != "" || *version != "" || *channel != "" || *purge || !options.NoStart {
-		return options, fail(4, "unsupported", "only offline user/no-start management with retained data is available")
+	if options.System && runtime.GOOS != "linux" {
+		return options, fail(4, "unsupported", "system installation is currently supported on Linux only")
+	}
+	if *module != "" || *repo != "" || *version != "" || *channel != "" || *purge || !options.NoStart || options.System && options.DataDir != "" {
+		return options, fail(4, "unsupported", "only offline no-start management with retained data is available; Linux system mode uses /var/lib/fls-go")
 	}
 	if action == "uninstall" {
 		if options.PackageDir != "" || options.Archive != "" || options.Checksums != "" {
@@ -89,7 +92,12 @@ func Parse(action string, args []string) (Options, error) {
 	return options, nil
 }
 
-type Paths struct{ Root, Data, Bin, Home string }
+type Paths struct {
+	Root, Data, Bin, Home  string
+	System                 bool
+	ServiceUID, ServiceGID uint32
+	ServiceUser            string
+}
 
 func DefaultPaths() (Paths, error) {
 	home, err := os.UserHomeDir()
@@ -98,6 +106,14 @@ func DefaultPaths() (Paths, error) {
 	}
 	return defaultPaths(runtime.GOOS, home, os.Getenv("LOCALAPPDATA"), os.Getenv("PREFIX"), os.Getenv("FLS_GO_BIN_DIR"))
 }
+
+func SystemPaths() (Paths, error) {
+	if runtime.GOOS != "linux" {
+		return Paths{}, fail(4, "unsupported", "system installation is currently supported on Linux only")
+	}
+	return Paths{Root: "/opt/fls-go", Data: "/var/lib/fls-go", Bin: "/usr/local/bin", Home: "/root", System: true}, nil
+}
+
 func defaultPaths(goos, home, local, prefix, bin string) (Paths, error) {
 	if goos == "windows" {
 		if local == "" {

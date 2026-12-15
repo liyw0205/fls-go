@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"fls-go/internal/buildinfo"
 	"fls-go/internal/manager"
@@ -14,7 +15,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH [--data-dir PATH] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--data-dir PATH] [--dry-run] [--json]\nfls-goctl database verify --data-dir PATH --checkpoint ID [--json]\nfls-goctl database recover --data-dir PATH --checkpoint ID --target-dir NEW_PATH --yes [--json]\nfls-goctl backup create --data-dir PATH --output ARCHIVE [--json]\nfls-goctl backup preview --archive ARCHIVE [--json]\nfls-goctl backup restore --archive ARCHIVE --target-dir NEW_PATH --yes [--json]")
+		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH [--system] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--system] [--dry-run] [--json]\nfls-goctl service install|uninstall|status|start|stop|restart [--json]\nfls-goctl database verify --data-dir PATH --checkpoint ID [--json]\nfls-goctl database recover --data-dir PATH --checkpoint ID --target-dir NEW_PATH --yes [--json]\nfls-goctl backup create --data-dir PATH --output ARCHIVE [--json]\nfls-goctl backup preview --archive ARCHIVE [--json]\nfls-goctl backup restore --archive ARCHIVE --target-dir NEW_PATH --yes [--json]")
 		return 0
 	}
 	if args[0] == "version" {
@@ -49,7 +50,12 @@ func run(args []string, out, stderr io.Writer) int {
 			failure := err.(*manager.Failure)
 			return report(manager.Result{Action: args[0], State: failure.State, Platform: buildinfo.Current().Platform, Service: "none", Error: failure.Message}, failure.Code, options.JSON || jsonRequested, out, stderr)
 		}
-		controller, err := manager.New()
+		var controller *manager.Manager
+		if options.System {
+			controller, err = manager.NewSystem()
+		} else {
+			controller, err = manager.New()
+		}
 		if err != nil {
 			code, state := 3, "failed"
 			if value, ok := err.(*manager.Failure); ok {
@@ -67,10 +73,44 @@ func run(args []string, out, stderr io.Writer) int {
 				jsonOutput = true
 			}
 		}
-		return report(manager.Result{Action: "service", State: "unsupported", Platform: buildinfo.Current().Platform, Service: "none", Error: "service management is not available in this build"}, 4, jsonOutput, out, stderr)
+		return runService(args[1:], jsonOutput, out, stderr)
 	}
 	fmt.Fprintln(stderr, "unknown command")
 	return 2
+}
+
+func runService(args []string, jsonOutput bool, out, stderr io.Writer) int {
+	result := manager.ServiceResult{Action: "service", State: "failed", Platform: buildinfo.Current().Platform}
+	if len(args) == 0 {
+		result.Error = "service action is required"
+		return reportService(result, 2, jsonOutput, out, stderr)
+	}
+	action := args[0]
+	seenJSON := false
+	for _, arg := range args[1:] {
+		if arg != "--json" || seenJSON {
+			result.Error = "unexpected or duplicate service argument"
+			return reportService(result, 2, jsonOutput, out, stderr)
+		}
+		seenJSON = true
+	}
+	result, code := manager.ControlService(action)
+	return reportService(result, code, jsonOutput, out, stderr)
+}
+
+func reportService(result manager.ServiceResult, code int, jsonOutput bool, out, stderr io.Writer) int {
+	if jsonOutput {
+		if err := json.NewEncoder(out).Encode(result); err != nil {
+			return 1
+		}
+	} else if code != 0 {
+		fmt.Fprintln(stderr, result.State+": "+result.Error)
+	} else {
+		service := strings.TrimPrefix(result.Service, "systemd:")
+		service = strings.TrimPrefix(service, "windows:")
+		fmt.Fprintf(out, "service %s: %s; installed=%t; enabled=%t; name=%s\n", result.Action, result.State, result.Installed, result.Enabled, service)
+	}
+	return code
 }
 
 func report(result manager.Result, code int, jsonOutput bool, out, stderr io.Writer) int {
