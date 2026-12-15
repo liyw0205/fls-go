@@ -91,6 +91,12 @@ func (s *Service) SetRuntimeRoot(root string) error {
 	}
 	open := func(name string) (*os.Root, error) {
 		before, err := runtimeRoot.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			err = runtimeRoot.Mkdir(name, 0700)
+			if err == nil {
+				before, err = runtimeRoot.Lstat(name)
+			}
+		}
 		if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.Join(os.ErrInvalid, err)
 		}
