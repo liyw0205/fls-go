@@ -19,6 +19,8 @@ afterEach(() => localStorage.clear())
 it('validates server limits and accepts the settings recovery target', () => {
   expect(safeReturnPath('/settings')).toBe('/settings')
   expect(safeReturnPath('/settings?discard=1')).toBe('/settings')
+  expect(safeReturnPath('/security')).toBe('/security')
+  expect(safeReturnPath('/security?discard=1')).toBe('/security')
   expect(isPanelSettings(base)).toBe(true)
   expect(isPanelSettings({ ...base, random_delay_seconds: 121 })).toBe(false)
   expect(isPanelSettings({ ...base, max_active_runs: 0 })).toBe(false)

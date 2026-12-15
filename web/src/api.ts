@@ -49,6 +49,11 @@ export function newRequestRef(): RequestRef {
 const maxResponseBytes = 2 * 1024 * 1024
 const maxRequestBytes = 1024 * 1024
 const maxFileJSONBytes = 6 * 2 * 1024 * 1024 + 8192
+const authSettingsWrites = new Set([
+  'settings/password', 'settings/totp/enrollment', 'settings/totp/confirm', 'settings/totp/disable',
+  'settings/auth/notification', 'settings/auth/notification/enrollment',
+  'settings/auth/notification/confirm', 'settings/auth/notification/disable',
+])
 export interface FileResponse<T> { data: T; cleanupPending: boolean | null; pending: boolean }
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isRef = (value: RequestRef): boolean => /^[0-9a-f]{32}$/.test(value.request_id) && /^[0-9a-f]{32}$/.test(value.idempotency_key)
@@ -138,7 +143,7 @@ export class ApiClient {
     const url = apiPath(path, options.query, file)
     const method = options.method ?? 'GET'
     const write = method !== 'GET'
-    const business = write && !path.startsWith('auth/') && path !== 'operations/preview'
+    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && path !== 'operations/preview'
     if (business && !options.reference) throw new ApiError('invalid_request')
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !write && options.body !== undefined || options.reference && !isRef(options.reference)) throw new ApiError('invalid_request')
     if (options.signal?.aborted) throw new ApiError('cancelled', undefined, options.reference)

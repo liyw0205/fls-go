@@ -100,7 +100,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/videos", "/proxies", "/notifications", "/bots"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/security", "/videos", "/proxies", "/notifications", "/bots"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -119,7 +119,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/videos", "/proxies", "/notifications", "/bots":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/security", "/videos", "/proxies", "/notifications", "/bots":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {
