@@ -11,6 +11,7 @@ import (
 
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/tasks"
 )
@@ -24,8 +25,8 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 	if err := json.Unmarshal(data, &document); err != nil || document["openapi"] != "3.1.0" {
 		t.Fatal("invalid scheduler contract", err)
 	}
-	if document["info"].(map[string]any)["version"] != "1.1.0" {
-		t.Fatal("scheduler contract version must include the added read endpoint")
+	if document["info"].(map[string]any)["version"] != "1.2.0" {
+		t.Fatal("scheduler contract version must include panel settings")
 	}
 	var walk func(any)
 	walk = func(value any) {
@@ -55,7 +56,7 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 	}
 	walk(document)
 	paths := document["paths"].(map[string]any)
-	if len(paths) != 3 || len(document["security"].([]any)) != 2 {
+	if len(paths) != 4 || len(document["security"].([]any)) != 2 {
 		t.Fatal("scheduler routes or authentication drift")
 	}
 	for path, method := range map[string]string{"/settings/time": "get", "/scheduler": "get", "/scheduler/reload": "post"} {
@@ -63,6 +64,10 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 		if len(entry) != 1 || entry[method].(map[string]any)["operationId"] == "" {
 			t.Fatal("scheduler route drift", path)
 		}
+	}
+	panelPath := paths["/settings/panel"].(map[string]any)
+	if len(panelPath) != 2 || panelPath["get"].(map[string]any)["operationId"] != "readPanelSettings" || panelPath["put"].(map[string]any)["operationId"] != "writePanelSettings" {
+		t.Fatal("panel settings route contract drift")
 	}
 	if !reflect.DeepEqual(document["security"], []any{map[string]any{"CookieSession": []any{}}, map[string]any{"BearerSession": []any{}}}) {
 		t.Fatal("scheduler authentication transport contract drift")
@@ -85,6 +90,7 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 		"Snapshot": scheduler.Snapshot{}, "Entry": scheduler.Entry{}, "Dispatch": scheduler.Dispatch{},
 		"Failure": scheduler.Failure{TaskID: "id", TaskName: "name"}, "Submission": jobs.Submission{}, "Job": jobs.Job{}, "Operation": operations.Receipt{},
 		"TimeSettings": tasks.TimeSettings{},
+		"PanelSettings": panelsettings.Settings{}, "PanelSettingsInput": panelsettings.Input{},
 	} {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -95,6 +101,12 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		schema := schemas[name].(map[string]any)
+		if name == "PanelSettingsInput" {
+			if !reflect.DeepEqual(schema["allOf"], []any{map[string]any{"$ref": "#/components/schemas/PanelSettings"}}) {
+				t.Fatal("panel settings input must match the read model")
+			}
+			continue
+		}
 		properties := schema["properties"].(map[string]any)
 		if len(fields) != len(properties) || schema["additionalProperties"] != false {
 			t.Fatal("scheduler schema field drift", name)

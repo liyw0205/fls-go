@@ -116,7 +116,7 @@ func TestTaskSchedulerClockReadsDefaultsAndRejectsInvalidValues(t *testing.T) {
 	if err != nil || offset != 8*3600 || clock.Offset != 0 {
 		t.Fatal("clock defaults", clock, err)
 	}
-	for _, raw := range []string{`{"timezone_offset_hours":-23,"panel_time_offset_seconds":-90}`, `{"timezone_offset_hours":0,"panel_time_offset_seconds":9223372036}`} {
+	for _, raw := range []string{`{"timezone_offset_hours":-23,"panel_time_offset_seconds":-90,"task_timeout_seconds":null}`, `{"timezone_offset_hours":0,"panel_time_offset_seconds":9223372036}`} {
 		db.DB.Exec("UPDATE settings SET value_json=?", raw)
 		if _, err := s.SchedulerClock(context.Background()); err != nil {
 			t.Fatal("valid clock", raw, err)
@@ -138,7 +138,7 @@ func TestReadTimeSettingsDefaultsValidationAndRevision(t *testing.T) {
 	if err != nil || settings.Revision != 1 || settings.TimezoneOffsetHours != 8 || settings.PanelTimeOffsetSeconds != 0 {
 		t.Fatal("time settings defaults", settings, err)
 	}
-	if _, err := db.DB.Exec("UPDATE settings SET revision=7, value_json=?", `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic"}`); err != nil {
+	if _, err := db.DB.Exec("UPDATE settings SET revision=7, value_json=?", `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic","random_delay_seconds":null}`); err != nil {
 		t.Fatal(err)
 	}
 	settings, err = s.ReadTimeSettings(context.Background())
@@ -155,7 +155,7 @@ func TestReadTimeSettingsDefaultsValidationAndRevision(t *testing.T) {
 	}
 	var revision int64
 	var persisted string
-	if err := db.DB.QueryRow("SELECT revision, value_json FROM settings WHERE singleton=1").Scan(&revision, &persisted); err != nil || revision != 7 || persisted != `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic"}` || changes.count != 0 {
+	if err := db.DB.QueryRow("SELECT revision, value_json FROM settings WHERE singleton=1").Scan(&revision, &persisted); err != nil || revision != 7 || persisted != `{"timezone_offset_hours":-23,"panel_time_offset_seconds":9223372036,"secret":"synthetic","random_delay_seconds":null}` || changes.count != 0 {
 		t.Fatal("time settings read mutated saved state or requested reload", revision, persisted, changes.count, err)
 	}
 	for _, raw := range []string{

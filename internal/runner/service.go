@@ -17,6 +17,7 @@ import (
 	"fls-go/internal/files"
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 	"fls-go/internal/store"
 )
 
@@ -67,15 +68,15 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		return nil, ErrInvalid
 	}
 	if options.MaxActive == 0 {
-		options.MaxActive = 4
+		options.MaxActive = panelsettings.DefaultMaxActiveRuns
 	}
-	if options.MaxActive < 1 || options.MaxActive > 32 {
+	if options.MaxActive < 1 || options.MaxActive > panelsettings.MaxActiveRuns {
 		return nil, ErrInvalid
 	}
 	if options.MaxQueued == 0 {
-		options.MaxQueued = 100
+		options.MaxQueued = panelsettings.DefaultMaxQueuedRuns
 	}
-	if options.MaxQueued < 1 || options.MaxQueued > 100 {
+	if options.MaxQueued < 1 || options.MaxQueued > panelsettings.MaxQueuedRuns {
 		return nil, ErrInvalid
 	}
 	root, err := os.OpenRoot(options.RuntimeRoot)
@@ -107,6 +108,27 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		return nil, err
 	}
 	return &Service{database: database, ops: receipts, builder: builder, logs: logs, notifications: options.Notifications, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, retryWait: func(seconds int) time.Duration { return time.Duration(seconds) * time.Second }, done: make(chan struct{})}, nil
+}
+
+// SetCapacity changes admission limits without interrupting occupied Runs.
+func (s *Service) SetCapacity(maxActive, maxQueued int) error {
+	if maxActive < 1 || maxActive > panelsettings.MaxActiveRuns || maxQueued < 1 || maxQueued > panelsettings.MaxQueuedRuns {
+		return ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxActive, s.maxQueued = maxActive, maxQueued
+	if !s.started || s.closing {
+		return nil
+	}
+	if err := s.dispatchQueued(); err != nil {
+		if s.persistentFault == nil {
+			s.persistentFault = err
+		}
+		s.refreshFault()
+		return err
+	}
+	return nil
 }
 
 func randomID(prefix string) (string, error) {

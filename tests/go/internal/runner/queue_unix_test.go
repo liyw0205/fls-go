@@ -130,6 +130,89 @@ func TestRunQueueStartsInOrderOnlyAfterReleasedCommit(t *testing.T) {
 	}
 }
 
+func TestRunQueueCapacityChangesPreserveExistingClaims(t *testing.T) {
+	s, _, taskService, root := serviceFixtureLimits(t, 2, 2)
+	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
+	makeTask := func(id int, name string) (tasks.Task, map[string]string) {
+		ready := filepath.Join(root, name+".ready")
+		release := filepath.Join(root, name+".release")
+		env := map[string]string{"READY": ready, "RELEASE": release}
+		return runTask(t, taskService, id, tasks.Input{Name: name, Command: "task wait.sh", Env: &env}), map[string]string{"ready": ready, "release": release}
+	}
+	activeA, filesA := makeTask(1, "active-a")
+	activeB, filesB := makeTask(2, "active-b")
+	queuedC, filesC := makeTask(3, "queued-c")
+	queuedD, filesD := makeTask(4, "queued-d")
+	first, err := s.Submit(context.Background(), runRequest(5), activeA.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Submit(context.Background(), runRequest(6), activeB.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitFile(t, filesA["ready"])
+	awaitFile(t, filesB["ready"])
+	third, err := s.Submit(context.Background(), runRequest(7), queuedC.ID, 1)
+	if err != nil || third.Run.Status != "queued" {
+		t.Fatal("first queued claim was not admitted", third, err)
+	}
+	fourth, err := s.Submit(context.Background(), runRequest(8), queuedD.ID, 1)
+	if err != nil || fourth.Run.Status != "queued" {
+		t.Fatal("second queued claim was not admitted", fourth, err)
+	}
+
+	if err := s.SetCapacity(1, 1); err != nil {
+		t.Fatal("lowering queue capacity disturbed existing claims", err)
+	}
+	for _, id := range []string{third.Run.ID, fourth.Run.ID} {
+		current, err := s.Get(context.Background(), "admin", id)
+		if err != nil || current.Status != "queued" || current.SlotReleased {
+			t.Fatalf("existing queued claim was not preserved: %#v %v", current, err)
+		}
+	}
+	fullTask := runTask(t, taskService, 9, tasks.Input{Name: "Over-capacity", Command: "echo must-not-run"})
+	if _, err := s.Submit(context.Background(), runRequest(10), fullTask.ID, 1); !errors.Is(err, ErrQueue) {
+		t.Fatal("admission ignored the reduced queue cap while older claims remained", err)
+	}
+
+	if err := os.WriteFile(filesA["release"], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if finished := awaitRun(t, s, first.Run.ID); finished.Status != "success" {
+		t.Fatal("first active run did not finish", finished)
+	}
+	// Wait for completion to finish its synchronous queue dispatch before checking files.
+	s.mu.Lock()
+	s.mu.Unlock()
+	if _, err := os.Stat(filesC["ready"]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("lowering active capacity dispatched before an existing run released", err)
+	}
+	if err := os.WriteFile(filesB["release"], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if finished := awaitRun(t, s, second.Run.ID); finished.Status != "success" {
+		t.Fatal("second active run did not finish", finished)
+	}
+	awaitFile(t, filesC["ready"])
+	if _, err := os.Stat(filesD["ready"]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("queued run started before a slot was released", err)
+	}
+	if err := os.WriteFile(filesC["release"], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if finished := awaitRun(t, s, third.Run.ID); finished.Status != "success" {
+		t.Fatal("first queued run did not finish", finished)
+	}
+	awaitFile(t, filesD["ready"])
+	if err := os.WriteFile(filesD["release"], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if finished := awaitRun(t, s, fourth.Run.ID); finished.Status != "success" {
+		t.Fatal("second queued run did not finish", finished)
+	}
+}
+
 func TestRunQueueDoesNotStartAfterCompletionCommitFails(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")

@@ -216,6 +216,17 @@ func TestRunTimeoutRequestCommitFailurePreservesClaim(t *testing.T) {
 
 func TestRunTimeoutSettingsValidationAndReplay(t *testing.T) {
 	s, db, taskService, _ := serviceFixture(t, 1)
+	setTimeoutPolicy(t, db, `{"task_timeout_seconds":0,"random_delay_seconds":null}`)
+	tx, err := db.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if timeout, err := s.timeoutPolicy(context.Background(), tx); err != nil || timeout != 0 {
+		t.Fatal("timeout policy depended on an unrelated panel field", timeout, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Policy", Command: "echo policy"})
 	for _, raw := range []string{`{"task_timeout_seconds":-1}`, `{"task_timeout_seconds":null}`, `{"task_timeout_seconds":"1"}`, `{"task_timeout_seconds":1.5}`, `{"task_timeout_seconds":9223372037}`, `{"task_timeout_seconds":1,"task_timeout_seconds":0}`} {
 		setTimeoutPolicy(t, db, raw)

@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { createApp } from 'vue'
+import { createPinia } from 'pinia'
+import { createMemoryHistory } from 'vue-router'
+import { api } from '../../../web/src/api'
+import { createPanelRouter } from '../../../web/src/router'
+import { listReferences } from '../../../web/src/references'
+import { useSessionStore } from '../../../web/src/session'
+import PanelSettingsView from '../../../web/src/views/PanelSettingsView.vue'
+import { operationFixture } from '../fixtures/operation-fixture'
+
+const initial = {
+  revision: 1,
+  timezone_offset_hours: 8,
+  panel_time_offset_seconds: 0,
+  task_timeout_seconds: 1800,
+  random_delay_seconds: 0,
+  max_active_runs: 4,
+  max_queued_runs: 100,
+}
+const instance = 'panel-settings-instance'
+const ok = (data: unknown, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) })
+
+beforeEach(() => localStorage.clear())
+afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); api.invalidateSession() })
+
+function mount() {
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  session.initialized = true
+  session.instanceId = instance
+  session.status = 'ready'
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: 'a'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }
+  api.csrf = 'a'.repeat(64)
+  const router = createPanelRouter(pinia, createMemoryHistory())
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp(PanelSettingsView).use(pinia).use(router)
+  app.mount(root)
+  return {
+    root,
+    close: () => { app.unmount(); root.remove(); session.clear() },
+  }
+}
+
+it('keeps an uncertain write locked across remount and unlocks only after original receipt recovery', async () => {
+  let writes = 0
+  let recovered = false
+  let requestID = ''
+  vi.stubGlobal('fetch', vi.fn(async (input: string, options: RequestInit) => {
+    const url = new URL(input, 'http://panel.test')
+    if (url.pathname === '/api/v1/settings/panel' && options.method !== 'PUT') return ok(recovered ? { ...initial, revision: 2, max_active_runs: 5 } : initial)
+    if (url.pathname === '/api/v1/settings/panel' && options.method === 'PUT') {
+      writes++
+      requestID = (options.headers as Headers).get('X-Request-ID')!
+      expect(JSON.parse(options.body as string)).toMatchObject({ revision: 1, max_active_runs: 5 })
+      throw new Error('response lost')
+    }
+    if (url.pathname === `/api/v1/operations/by-request/${requestID}`) {
+      const operation = operationFixture({
+        request_id: requestID,
+        kind: 'settings.panel.update',
+        resource_type: 'settings',
+        resource_id: 'panel',
+        state: recovered ? 'succeeded' : 'unknown',
+        result: {},
+      })
+      return ok(operation, requestID)
+    }
+    throw new Error(`unexpected request ${url.pathname}`)
+  }))
+
+  const first = mount()
+  await vi.waitFor(() => expect(first.root.querySelector<HTMLInputElement>('#max-active-runs')?.value).toBe('4'))
+  const active = first.root.querySelector<HTMLInputElement>('#max-active-runs')!
+  active.value = '5'
+  active.dispatchEvent(new Event('input', { bubbles: true }))
+  const form = first.root.querySelector('form')!
+  await vi.waitFor(() => expect((first.root.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false))
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await vi.waitFor(() => expect(writes).toBe(1))
+  await vi.waitFor(() => expect(listReferences(instance, 'admin')[0]).toMatchObject({ target: 'settings.panel.update', status: 'unknown' }))
+  expect((first.root.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(true)
+  first.close()
+
+  recovered = true
+  const second = mount()
+  try {
+    await vi.waitFor(() => expect(second.root.textContent).toContain('原配置请求已结束'))
+    expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: requestID, status: 'succeeded' })
+    expect(second.root.querySelector<HTMLInputElement>('#max-active-runs')?.value).toBe('5')
+    const next = second.root.querySelector<HTMLInputElement>('#max-active-runs')!
+    next.value = '6'
+    next.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect((second.root.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false))
+    expect(writes).toBe(1)
+  } finally { second.close() }
+})

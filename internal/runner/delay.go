@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 )
 
 func randomDelay(max int) (int, error) {
@@ -36,22 +37,11 @@ func (s *Service) delayLimit(ctx context.Context, tx *sql.Tx, raw string) (int, 
 		return 0, nil
 	case "custom":
 	case "default":
-		var raw string
-		if err := tx.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE singleton=1").Scan(&raw); err != nil {
+		seconds, err := panelsettings.ReadRandomDelayTx(ctx, tx)
+		if err != nil {
 			return 0, err
 		}
-		var settings map[string]json.RawMessage
-		if operations.ValidateObject([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &settings) != nil {
-			return 0, operations.ErrCorrupt
-		}
-		max = 0
-		if value, exists := settings["random_delay_seconds"]; exists {
-			var seconds *int
-			if json.Unmarshal(value, &seconds) != nil || seconds == nil || *seconds < 0 || *seconds > 120 {
-				return 0, operations.ErrCorrupt
-			}
-			max = *seconds
-		}
+		max = int(seconds)
 	default:
 		return 0, operations.ErrCorrupt
 	}

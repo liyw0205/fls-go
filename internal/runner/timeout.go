@@ -3,39 +3,20 @@ package runner
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 )
 
 const (
-	defaultTimeoutSeconds int64 = 1800
-	maxTimeoutSeconds     int64 = 9223372036
+	defaultTimeoutSeconds = panelsettings.DefaultTimeoutSeconds
+	maxTimeoutSeconds     = panelsettings.MaxTimeoutSeconds
 )
 
 func (s *Service) timeoutPolicy(ctx context.Context, tx *sql.Tx) (int64, error) {
-	var raw string
-	if err := tx.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE singleton=1").Scan(&raw); err != nil {
-		return 0, err
-	}
-	if operations.ValidateObject([]byte(raw)) != nil {
-		return 0, operations.ErrCorrupt
-	}
-	var settings map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
-		return 0, operations.ErrCorrupt
-	}
-	value, exists := settings["task_timeout_seconds"]
-	if !exists {
-		return defaultTimeoutSeconds, nil
-	}
-	var seconds *int64
-	if err := json.Unmarshal(value, &seconds); err != nil || seconds == nil || *seconds < 0 || *seconds > maxTimeoutSeconds {
-		return 0, operations.ErrCorrupt
-	}
-	return *seconds, nil
+	return panelsettings.ReadTimeoutTx(ctx, tx)
 }
 
 func (s *Service) waitExecution(active *activeRun) (Result, error) {

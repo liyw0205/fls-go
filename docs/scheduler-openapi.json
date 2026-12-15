@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Scheduler API",
-    "version": "1.1.0",
-    "description": "Actual internal Cron dispatch, schema16. Supports five/six fields, Monday=0..Sunday=6 and day/weekday intersection. Saved timezone_offset_hours (default 8) and panel_time_offset_seconds (default 0) determine virtual deadlines; no settings-write or scheduler-preview API yet. Task commits request an asynchronous reload and return pending/scheduler_pending, not proof that the plan applied. Failed candidates preserve the last valid plan; each dispatch rechecks task revision, enabled flag and expression. Each deadline is consumed once, delays over one second are skipped, and missed executions are never backfilled after restart. Busy/full/unsupported triggers are skipped without retrying the trigger; accepted Runs may follow their own failure-retry policy. Recent dispatch diagnostics are in memory, bounded to 100 and reset after restart. Task/deadline Run identities are durable. Published packages have the capabilities of their specific version."
+    "version": "1.2.0",
+    "description": "Actual internal Cron dispatch, schema16. Supports five/six fields, Monday=0..Sunday=6 and day/weekday intersection. Saved timezone_offset_hours (default 8) and panel_time_offset_seconds (default 0) determine virtual deadlines; authenticated panel settings can update time, global run policy and admission capacity with revision-checked writes. Settings writes persist before runtime application and return scheduler_apply=pending/scheduler_pending, not proof that a valid plan was applied. Task commits request an asynchronous reload and return pending/scheduler_pending, not proof that the plan applied. Failed candidates preserve the last valid plan; each dispatch rechecks task revision, enabled flag and expression. Each deadline is consumed once, delays over one second are skipped, and missed executions are never backfilled after restart. Busy/full/unsupported triggers are skipped without retrying the trigger; accepted Runs may follow their own failure-retry policy. Recent dispatch diagnostics are in memory, bounded to 100 and reset after restart. Task/deadline Run identities are durable. Published packages have the capabilities of their specific version."
   },
   "servers": [{"url": "http://127.0.0.1:5700/api/v1"}],
   "security": [{"CookieSession": []}, {"BearerSession": []}],
@@ -14,6 +14,31 @@
         "description": "Authenticated read-only values used by panel clock and Cron scheduling. Missing time values default to timezone_offset_hours=8 and panel_time_offset_seconds=0. The response exposes only revision and these two values, never the complete settings document or request_id. Query parameters are not supported (400 invalid_request). No settings mutation, scheduler reload, job or Operation is created. Invalid persisted time values fail closed with 503 maintenance_required.",
         "responses": {
           "200": {"description": "Current panel time settings.", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/TimeSettings"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/settings/panel": {
+      "get": {
+        "operationId": "readPanelSettings",
+        "description": "Returns the complete editable panel settings and singleton revision. Missing fields use documented defaults. Responses are not cached; query parameters are rejected.",
+        "responses": {
+          "200": {"description": "Current panel settings.", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/PanelSettings"}}}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "operationId": "writePanelSettings",
+        "description": "Atomically updates all editable panel settings when revision matches. The original Operation receipt is durable and idempotent; a replay returns that receipt and reapplies the latest stored runtime capacity, never the stale body. Time changes request an asynchronous scheduler reload. scheduler_apply=pending/scheduler_pending does not prove that the candidate plan is valid or active. A stale revision returns 409; out-of-range values return 400. Query parameters are rejected. Cookie writes require exact Origin and CSRF; Bearer requests must not mix session transports.",
+        "parameters": [
+          {"name": "X-Request-ID", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"}},
+          {"name": "Origin", "in": "header", "required": false, "schema": {"type": "string", "format": "uri"}},
+          {"name": "X-CSRF-Token", "in": "header", "required": false, "schema": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PanelSettingsInput"}}}},
+        "responses": {
+          "200": {"description": "Updated settings and the immutable original Operation receipt.", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["ok", "request_id", "data"], "properties": {"ok": {"const": true}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "data": {"$ref": "#/components/schemas/PanelSettingsOperation"}}}}}},
           "default": {"$ref": "#/components/responses/Error"}
         }
       }
@@ -51,6 +76,9 @@
     "responses": {"Error": {"description": "JSON error. Stable codes include invalid_request/invalid_request_id (400), unauthenticated/session_expired (401), csrf_failed (403), idempotency_conflict (409), body_too_large (413), queue_full (429), storage_busy/maintenance_required/service_stopping (503). Message wording is not a client contract.", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "error"], "properties": {"ok": {"const": false}, "error": {"type": "object", "required": ["code", "message"], "properties": {"code": {"type": "string"}, "message": {"type": "string"}}}}}}}}},
     "schemas": {
       "TimeSettings": {"type": "object", "additionalProperties": false, "required": ["revision", "timezone_offset_hours", "panel_time_offset_seconds"], "properties": {"revision": {"type": "integer", "minimum": 1}, "timezone_offset_hours": {"type": "integer", "minimum": -23, "maximum": 23}, "panel_time_offset_seconds": {"type": "integer", "minimum": -9223372036, "maximum": 9223372036}}},
+      "PanelSettings": {"type": "object", "additionalProperties": false, "required": ["revision", "timezone_offset_hours", "panel_time_offset_seconds", "task_timeout_seconds", "random_delay_seconds", "max_active_runs", "max_queued_runs"], "properties": {"revision": {"type": "integer", "minimum": 1}, "timezone_offset_hours": {"type": "integer", "minimum": -23, "maximum": 23}, "panel_time_offset_seconds": {"type": "integer", "minimum": -9223372036, "maximum": 9223372036}, "task_timeout_seconds": {"type": "integer", "minimum": 0, "maximum": 9223372036}, "random_delay_seconds": {"type": "integer", "minimum": 0, "maximum": 120}, "max_active_runs": {"type": "integer", "minimum": 1, "maximum": 32}, "max_queued_runs": {"type": "integer", "minimum": 1, "maximum": 100}}},
+      "PanelSettingsInput": {"allOf": [{"$ref": "#/components/schemas/PanelSettings"}]},
+      "PanelSettingsOperation": {"type": "object", "additionalProperties": false, "required": ["id", "request_id", "kind", "resource_type", "resource_id", "intent_hash", "state", "code", "message", "result", "version", "created_at", "updated_at", "events"], "properties": {"id": {"type": "string", "pattern": "^op_[a-f0-9]{32}$"}, "request_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}, "kind": {"const": "settings.panel.update"}, "resource_type": {"const": "settings"}, "resource_id": {"const": "panel"}, "intent_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "state": {"const": "succeeded"}, "code": {"type": "string"}, "message": {"type": "string"}, "result": {"type": "object", "additionalProperties": false, "required": ["settings", "scheduler_apply"], "properties": {"settings": {"$ref": "#/components/schemas/PanelSettings"}, "scheduler_apply": {"type": "object", "additionalProperties": false, "required": ["state", "code"], "properties": {"state": {"const": "pending"}, "code": {"const": "scheduler_pending"}}}}}, "version": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "updated_at": {"type": "string", "format": "date-time"}, "events": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["seq", "phase", "state", "code", "message", "created_at"], "properties": {"seq": {"type": "integer", "minimum": 1}, "phase": {"type": "string"}, "state": {"type": "string"}, "code": {"type": "string"}, "message": {"type": "string"}, "created_at": {"type": "string", "format": "date-time"}}}}}},
       "ReloadInput": {"type": "object", "additionalProperties": false, "required": ["expected_config_revision"], "properties": {"expected_config_revision": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}}},
       "Snapshot": {
         "type": "object", "additionalProperties": false,

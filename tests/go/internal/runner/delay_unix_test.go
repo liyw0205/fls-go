@@ -37,7 +37,7 @@ func assertPendingWithoutResources(t *testing.T, s *Service, root string, run Ru
 
 func TestRunDelayUsesImmutableRandomPolicySnapshot(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 4)
-	setTimeoutPolicy(t, db, `{"random_delay_seconds":17}`)
+	setTimeoutPolicy(t, db, `{"random_delay_seconds":17,"max_active_runs":null}`)
 	var calls atomic.Int32
 	s.pickDelay = func(max int) (int, error) { calls.Add(1); return max, nil }
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Default delay", Command: "echo never", RandomDelay: tasks.Delay{Mode: "default", Seconds: 120}})

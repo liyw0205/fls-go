@@ -21,6 +21,7 @@ import (
 	"fls-go/internal/onboarding"
 	"fls-go/internal/onlinescripts"
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
@@ -47,6 +48,7 @@ type Services struct {
 	Dependencies  *dependencies.Service
 	Logs          *logmanage.Service
 	Environment   *envmanage.Service
+	PanelSettings *panelsettings.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -149,6 +151,10 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "stale_revision", "Environment variable revision changed")
 	case errors.Is(err, envmanage.ErrExists):
 		apiError(w, 409, "variable_exists", "Environment variable already exists")
+	case errors.Is(err, panelsettings.ErrInvalid):
+		apiError(w, 400, "invalid_request", "Invalid panel settings")
+	case errors.Is(err, panelsettings.ErrStale):
+		apiError(w, 409, "stale_revision", "Panel settings revision changed")
 	case errors.Is(err, tasks.ErrUnsupported), errors.Is(err, jobs.ErrUnsupported):
 		apiError(w, 409, "unsupported_operation", "Requested action is not available")
 	case errors.Is(err, jobs.ErrQueue):
