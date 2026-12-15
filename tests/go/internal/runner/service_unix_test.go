@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
@@ -466,6 +467,81 @@ func TestGitHubPrefixRewritesActualGitTaskWithoutReplacingExistingConfig(t *test
 func serviceFixture(t *testing.T, max int) (*Service, *store.Store, *tasks.Service, string) {
 	t.Helper()
 	return serviceFixtureLimits(t, max, 100)
+}
+
+func TestDebugRunUsesRunnerReceiptHistoryAndBoundedLog(t *testing.T) {
+	s, db, taskService, root := serviceFixture(t, 1)
+	untouched := runTask(t, taskService, 9200, tasks.Input{Name: "Not a debug task", Command: "echo untouched"})
+	writeScript(t, root, "jobs/debug script.sh", "#!/bin/sh\nprintf 'DEBUG_ID=%s\\n' \"$FLS_SCRIPT_DEBUG_ID\"\nprintf 'DEBUG_OK\\n'\n")
+	request := runRequest(9201)
+	submission, err := s.SubmitDebug(context.Background(), request, "jobs/debug script.sh")
+	if err != nil || submission.Run.Source != "debug" || submission.Run.TaskID != nil || submission.Run.MaxRetries != 0 || submission.Run.TimeoutSeconds == nil || *submission.Run.TimeoutSeconds != defaultTimeoutSeconds {
+		t.Fatal("debug Run did not use a taskless, policy-free admission", submission, err)
+	}
+	finished := awaitRun(t, s, submission.Run.ID)
+	if finished.Status != "success" || finished.ReturnCode == nil || *finished.ReturnCode != 0 || !finished.SlotReleased {
+		t.Fatal("debug Run did not finish through the regular Runner", finished)
+	}
+	replayed, err := s.SubmitDebug(context.Background(), request, "jobs/debug script.sh")
+	if err != nil || replayed.Run.ID != finished.ID {
+		t.Fatal("debug replay created a second Run", replayed, err)
+	}
+	if _, err := s.SubmitDebug(context.Background(), request, "jobs/other.sh"); !errors.Is(err, operations.ErrConflict) {
+		t.Fatal("debug request identity was reusable for a different path", err)
+	}
+	if _, err := s.SubmitDebug(context.Background(), runRequest(9202), "../outside.sh"); !errors.Is(err, ErrInvalid) {
+		t.Fatal("debug path escaped scripts root", err)
+	}
+	operation, err := s.GetOperation(context.Background(), "admin", finished.ID)
+	if err != nil || operation.Kind != "scripts.debug" || operation.ResourceID == nil || *operation.ResourceID != finished.ID {
+		t.Fatal("debug Run lost its immutable original operation", operation, err)
+	}
+	debugLog, log, err := s.TailDebugLog(context.Background(), "admin", finished.ID, 1)
+	if err != nil || debugLog.ID != finished.ID || !strings.Contains(log, "DEBUG_OK") || strings.Contains(log, "DEBUG_ID=") || strings.Contains(log, s.builder.root) {
+		t.Fatal("debug log tail was not bounded or scrubbed", debugLog, log, err)
+	}
+	logFile, err := s.logs.OpenFile(*finished.LogID+".log", os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal("open debug log fixture", err)
+	}
+	var longLog strings.Builder
+	for n := 0; n < 1300; n++ {
+		fmt.Fprintf(&longLog, "line-%04d\n", n)
+	}
+	if _, err = io.WriteString(logFile, longLog.String()); err != nil {
+		logFile.Close()
+		t.Fatal("write debug log fixture", err)
+	}
+	if err = logFile.Close(); err != nil {
+		t.Fatal("close debug log fixture", err)
+	}
+	_, log, err = s.TailDebugLog(context.Background(), "admin", finished.ID, 1200)
+	if err != nil || strings.Contains(log, "line-0099\n") || !strings.HasPrefix(log, "line-0100\n") || !strings.HasSuffix(log, "line-1299") {
+		t.Fatal("debug log tail did not enforce its line limit", len(log), err)
+	}
+	logFile, err = s.logs.OpenFile(*finished.LogID+".log", os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal("reopen debug log fixture", err)
+	}
+	if _, err = io.WriteString(logFile, "\n"+strings.Repeat("\xff", 100<<10)+"\nTAIL_OK\n"); err != nil {
+		logFile.Close()
+		t.Fatal("write invalid UTF-8 debug log fixture", err)
+	}
+	if err = logFile.Close(); err != nil {
+		t.Fatal("close invalid UTF-8 debug log fixture", err)
+	}
+	_, log, err = s.TailDebugLog(context.Background(), "admin", finished.ID, 1200)
+	if err != nil || len(log) > 256<<10 || !utf8.ValidString(log) || !strings.Contains(log, "TAIL_OK") {
+		t.Fatal("debug log tail exceeded its byte limit or returned invalid UTF-8", len(log), err)
+	}
+	page, err := s.List(context.Background(), "admin", Query{Source: "debug"}, 1, 20)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != finished.ID {
+		t.Fatal("debug Run was omitted from principal history", page, err)
+	}
+	var count int
+	if err := db.DB.QueryRow("SELECT run_count FROM tasks WHERE id=?", untouched.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatal("debug Run altered an unrelated task counter", count, err)
+	}
 }
 
 func serviceFixtureLimits(t *testing.T, max, queued int) (*Service, *store.Store, *tasks.Service, string) {

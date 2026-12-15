@@ -34,7 +34,7 @@ const statusLabels: Record<RunStatus, string> = {
   start_failed: '启动失败',
   unknown: '未知',
 }
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试' }
+const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const stopReasonLabels: Record<string, string> = {
   stop_requested: '用户请求停止',
   service_shutdown: '服务关闭',

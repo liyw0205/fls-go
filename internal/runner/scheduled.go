@@ -28,7 +28,7 @@ func (s *Service) SubmitCron(ctx context.Context, taskID string, revision int64,
 	}
 	digest := sha256.Sum256([]byte("cron\x00" + taskID + "\x00" + fire.At.UTC().Format(time.RFC3339Nano)))
 	key := hex.EncodeToString(digest[:16])
-	return s.submit(ctx, operations.Request{Principal: "admin", RequestID: key, Key: key}, taskID, revision, &fire)
+	return s.submit(ctx, operations.Request{Principal: "admin", RequestID: key, Key: key}, taskID, revision, &fire, "")
 }
 
 func (s *Service) scheduledReplay(ctx context.Context, tx *sql.Tx, principal, taskID string, at time.Time) (Submission, bool, error) {

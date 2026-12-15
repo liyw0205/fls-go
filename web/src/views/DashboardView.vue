@@ -64,7 +64,7 @@ const dispatchCodeLabels: Record<DispatchCode, string> = {
   service_closing: '服务关闭中',
   maintenance_required: '需要维护',
 }
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试' }
+const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium',
   timeStyle: 'medium',

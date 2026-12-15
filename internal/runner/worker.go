@@ -152,8 +152,10 @@ func (s *Service) markRunning(active *activeRun) error {
 	if err != nil || count != 1 {
 		return operations.ErrCorrupt
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET run_count=run_count+1,last_run_at=? WHERE id=?", now.Format(time.RFC3339Nano), *active.run.TaskID); err != nil {
-		return err
+	if active.run.TaskID != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET run_count=run_count+1,last_run_at=? WHERE id=?", now.Format(time.RFC3339Nano), *active.run.TaskID); err != nil {
+			return err
+		}
 	}
 	run, err := s.loadRun(ctx, tx, active.principal, active.run.ID)
 	if err != nil {

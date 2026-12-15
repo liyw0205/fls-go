@@ -219,6 +219,65 @@ func TestRunHTTPRealExecutionReplayAndDownload(t *testing.T) {
 	assertAuthCode(t, response, 400, "invalid_request")
 }
 
+func TestScriptDebugHTTPSubmissionAndLogTail(t *testing.T) {
+	handler, service := runsRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	headers := func(n int) map[string]string { return writeHeaders(token, n) }
+	path := "http://example.test/api/v1/scripts/debug-runs"
+	assertAuthCode(t, authRequest(t, handler, http.MethodPost, path, `{"path":"missing.sh"}`, nil), 401, "unauthenticated")
+	assertAuthCode(t, authRequest(t, handler, http.MethodPost, path, `{"path":"../outside.sh"}`, headers(301)), 400, "invalid_request")
+	response := authRequest(t, handler, http.MethodPost, path, `{"path":"missing.sh"}`, headers(302))
+	assertAuthCode(t, response, 202, "")
+	var submitted struct {
+		Data runner.Submission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &submitted); err != nil || submitted.Data.Operation.Kind != "scripts.debug" || submitted.Data.Run.Source != "debug" || submitted.Data.Run.TaskID != nil {
+		t.Fatal("debug route did not return the taskless debug Run", response.Body.String(), err)
+	}
+	response = authRequest(t, handler, http.MethodPost, path, `{"path":"missing.sh"}`, headers(302))
+	assertAuthCode(t, response, 202, "")
+	var replay struct {
+		Data runner.Submission `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &replay); err != nil || replay.Data.Run.ID != submitted.Data.Run.ID {
+		t.Fatal("debug request replay created a different Run", response.Body.String(), err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		run, err := service.Get(t.Context(), "admin", submitted.Data.Run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.SlotReleased {
+			if run.Source != "debug" || run.Status != "start_failed" || run.Message != "script_not_found" {
+				t.Fatal("missing script did not produce an explicit failed debug Run", run)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("debug Run did not settle", run)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	logURL := "http://example.test/api/v1/scripts/debug-runs/" + submitted.Data.Run.ID + "/log?lines=20"
+	response = authRequest(t, handler, http.MethodGet, logURL, "", nil)
+	assertAuthCode(t, response, 401, "unauthenticated")
+	response = authRequest(t, handler, http.MethodGet, logURL, "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if !strings.Contains(response.Body.String(), "script_not_found") || !strings.Contains(response.Body.String(), `"source":"debug"`) || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("authenticated debug log tail lost its run identity or error evidence", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/scripts/debug-runs/"+submitted.Data.Run.ID+"/log?lines=0", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 400, "invalid_request")
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/scripts/debug-runs/"+submitted.Data.Run.ID+"/log?lines=10&lines=20", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 400, "invalid_request")
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/runs/"+submitted.Data.Run.ID+"/operation", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, response, 200, "")
+	if !strings.Contains(response.Body.String(), `"kind":"scripts.debug"`) {
+		t.Fatal("debug operation binding was not readable", response.Body.String())
+	}
+}
+
 func TestRunHTTPStopUsesIdempotentOwnedProcessHandle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX process fixture")

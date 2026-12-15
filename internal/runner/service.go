@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"fls-go/internal/files"
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
@@ -188,18 +189,36 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) Submit(ctx context.Context, request operations.Request, taskID string, revision int64) (Submission, error) {
-	return s.submit(ctx, request, taskID, revision, nil)
+	return s.submit(ctx, request, taskID, revision, nil, "")
 }
 
-func (s *Service) submit(ctx context.Context, request operations.Request, taskID string, revision int64, fire *Scheduled) (Submission, error) {
-	if !validResource(taskID) || revision < 1 {
+// SubmitDebug runs one existing script through the normal Runner lifecycle,
+// without manufacturing a task or inheriting task-only policies.
+func (s *Service) SubmitDebug(ctx context.Context, request operations.Request, scriptPath string) (Submission, error) {
+	if !files.ValidPath(scriptPath) {
 		return Submission{}, ErrInvalid
 	}
-	options, _ := json.Marshal(map[string]string{"task_id": taskID})
-	request.Intent = operations.Intent{Kind: "tasks.run", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
-	if fire != nil {
-		options, _ = json.Marshal(fire)
-		request.Intent = operations.Intent{Kind: "tasks.cron", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+	return s.submit(ctx, request, "", 0, nil, scriptPath)
+}
+
+func (s *Service) submit(ctx context.Context, request operations.Request, taskID string, revision int64, fire *Scheduled, debugPath string) (Submission, error) {
+	debug := debugPath != ""
+	if debug {
+		if !files.ValidPath(debugPath) {
+			return Submission{}, ErrInvalid
+		}
+		options, _ := json.Marshal(map[string]string{"path": debugPath})
+		request.Intent = operations.Intent{Kind: "scripts.debug", ResourceType: "run", Options: options}
+	} else {
+		if !validResource(taskID) || revision < 1 {
+			return Submission{}, ErrInvalid
+		}
+		options, _ := json.Marshal(map[string]string{"task_id": taskID})
+		request.Intent = operations.Intent{Kind: "tasks.run", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+		if fire != nil {
+			options, _ = json.Marshal(fire)
+			request.Intent = operations.Intent{Kind: "tasks.cron", ResourceType: "run", Revisions: map[string]int64{taskID: revision}, Options: options}
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -238,35 +257,82 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if s.fault != nil {
 		return Submission{}, operations.ErrCorrupt
 	}
-	var name, raw, notify, delay, retry, cron string
-	var enabled bool
-	var current int64
-	var proxy sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT name,command,revision,proxy_id,notify_json,delay_json,retry_json,cron,enabled FROM tasks WHERE id=?", taskID).Scan(&name, &raw, &current, &proxy, &notify, &delay, &retry, &cron, &enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Submission{}, operations.ErrNotFound
-	}
-	if err != nil {
-		return Submission{}, err
-	}
-	if current != revision {
-		return Submission{}, ErrStale
-	}
-	if fire != nil && (!enabled || strings.TrimSpace(cron) != fire.Cron) {
-		return Submission{}, ErrScheduleChanged
-	}
-	var policies struct {
-		notify struct{ Mode string }
-	}
-	if json.Unmarshal([]byte(notify), &policies.notify) != nil {
-		return Submission{}, operations.ErrCorrupt
-	}
-	maxRetries, interval, err := retryPolicy(retry)
-	if err != nil {
-		return Submission{}, err
-	}
-	if policies.notify.Mode != "none" && s.notifications == nil {
-		return Submission{}, ErrUnsupported
+	var name, raw string
+	var maxRetries, interval int
+	var timeout int64
+	var delayLimit, delaySeconds int
+	var env []string
+	var notificationPolicy string
+	if debug {
+		name = "Script debug: " + filepath.Base(debugPath)
+		for len(name) > 200 {
+			_, size := utf8.DecodeLastRuneInString(name)
+			name = name[:len(name)-size]
+		}
+		raw = "task \"" + debugPath + "\""
+		timeout, err = s.timeoutPolicy(ctx, tx)
+		if err != nil {
+			return Submission{}, err
+		}
+		env, err = s.environment(ctx, tx, "", "")
+		if err != nil {
+			return Submission{}, err
+		}
+		env = overlayEnvironment(env, map[string]string{
+			"FLS_SCRIPT_DEBUG_ID":   request.RequestID,
+			"FLS_SCRIPT_DEBUG_FILE": filepath.Join(s.builder.root, filepath.FromSlash(debugPath)),
+			"PYTHONUNBUFFERED":      "1",
+		})
+	} else {
+		var notify, delay, retry, cron string
+		var enabled bool
+		var current int64
+		var proxy sql.NullString
+		err = tx.QueryRowContext(ctx, "SELECT name,command,revision,proxy_id,notify_json,delay_json,retry_json,cron,enabled FROM tasks WHERE id=?", taskID).Scan(&name, &raw, &current, &proxy, &notify, &delay, &retry, &cron, &enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Submission{}, operations.ErrNotFound
+		}
+		if err != nil {
+			return Submission{}, err
+		}
+		notificationPolicy = notify
+		if current != revision {
+			return Submission{}, ErrStale
+		}
+		if fire != nil && (!enabled || strings.TrimSpace(cron) != fire.Cron) {
+			return Submission{}, ErrScheduleChanged
+		}
+		var policies struct {
+			notify struct{ Mode string }
+		}
+		if json.Unmarshal([]byte(notify), &policies.notify) != nil {
+			return Submission{}, operations.ErrCorrupt
+		}
+		maxRetries, interval, err = retryPolicy(retry)
+		if err != nil {
+			return Submission{}, err
+		}
+		if policies.notify.Mode != "none" && s.notifications == nil {
+			return Submission{}, ErrUnsupported
+		}
+		timeout, err = s.timeoutPolicy(ctx, tx)
+		if err != nil {
+			return Submission{}, err
+		}
+		delayLimit, err = s.delayLimit(ctx, tx, delay)
+		if err != nil {
+			return Submission{}, err
+		}
+		if delayLimit > 0 {
+			delaySeconds, err = s.pickDelay(delayLimit)
+			if err != nil {
+				return Submission{}, err
+			}
+		}
+		env, err = s.environment(ctx, tx, taskID, proxy.String)
+		if err != nil {
+			return Submission{}, err
+		}
 	}
 	var cancelled []func()
 	queuedCount := len(s.queue)
@@ -300,25 +366,6 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if queued && queuedCount >= s.maxQueued {
 		return Submission{}, ErrQueue
 	}
-	timeout, err := s.timeoutPolicy(ctx, tx)
-	if err != nil {
-		return Submission{}, err
-	}
-	delayLimit, err := s.delayLimit(ctx, tx, delay)
-	if err != nil {
-		return Submission{}, err
-	}
-	delaySeconds := 0
-	if delayLimit > 0 {
-		delaySeconds, err = s.pickDelay(delayLimit)
-		if err != nil {
-			return Submission{}, err
-		}
-	}
-	env, err := s.environment(ctx, tx, taskID, proxy.String)
-	if err != nil {
-		return Submission{}, err
-	}
 	id, err := randomID("run_")
 	if err != nil {
 		return Submission{}, err
@@ -328,7 +375,21 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, err
 	}
 	now := time.Now().UTC()
-	run := Run{ID: id, TaskID: &taskID, TaskName: name, Command: raw, Source: "manual", Status: "starting", MaxRetries: maxRetries, RetryIntervalSeconds: &interval, TimeoutSeconds: &timeout, DelaySeconds: &delaySeconds, LogID: &logID, CreatedAt: now}
+	var taskValue any
+	var taskPointer *string
+	var intervalPointer *int
+	if !debug {
+		taskValue, taskPointer, intervalPointer = taskID, &taskID, &interval
+	}
+	run := Run{ID: id, TaskID: taskPointer, TaskName: name, Command: raw, Source: "manual", Status: "starting", MaxRetries: maxRetries, TimeoutSeconds: &timeout, DelaySeconds: &delaySeconds, LogID: &logID, CreatedAt: now}
+	if intervalPointer != nil {
+		run.RetryIntervalSeconds = intervalPointer
+	}
+	if debug {
+		run.Source = "debug"
+	} else if fire != nil {
+		run.Source = "cron"
+	}
 	if fire != nil {
 		run.Source = "cron"
 		at, virtual := fire.At.UTC(), fire.Virtual
@@ -348,14 +409,18 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if run.ScheduledVirtualAt != nil {
 		virtualValue = run.ScheduledVirtualAt.Format(time.RFC3339Nano)
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,max_retries,retry_interval_seconds,timeout_seconds,delay_seconds,scheduled_at,scheduled_virtual_at,log_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", id, taskID, name, raw, run.Source, run.Status, maxRetries, interval, timeout, delaySeconds, timeValue(run.ScheduledAt), virtualValue, logID, now.Format(time.RFC3339Nano)); err != nil {
+	var intervalValue any
+	if intervalPointer != nil {
+		intervalValue = interval
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO runs(id,task_id,task_name,command,source,status,max_retries,retry_interval_seconds,timeout_seconds,delay_seconds,scheduled_at,scheduled_virtual_at,log_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", id, taskValue, name, raw, run.Source, run.Status, maxRetries, intervalValue, timeout, delaySeconds, timeValue(run.ScheduledAt), virtualValue, logID, now.Format(time.RFC3339Nano)); err != nil {
 		return Submission{}, err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO run_submissions VALUES(?,?,?)", request.Principal, claim.Receipt.ID, id); err != nil {
 		return Submission{}, err
 	}
-	if s.notifications != nil {
-		if err := s.notifications.CaptureRunTx(ctx, tx, request.Principal, id, notify); err != nil {
+	if s.notifications != nil && !debug {
+		if err := s.notifications.CaptureRunTx(ctx, tx, request.Principal, id, notificationPolicy); err != nil {
 			return Submission{}, err
 		}
 	}
@@ -375,14 +440,20 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		finish()
 	}
 	snapshot := run
-	taskSnapshot, logSnapshot := taskID, logID
-	snapshot.TaskID, snapshot.LogID = &taskSnapshot, &logSnapshot
+	logSnapshot := logID
+	snapshot.LogID = &logSnapshot
+	if !debug {
+		taskSnapshot := taskID
+		snapshot.TaskID = &taskSnapshot
+	}
 	timeoutSnapshot := timeout
 	snapshot.TimeoutSeconds = &timeoutSnapshot
 	delaySnapshot := delaySeconds
 	snapshot.DelaySeconds = &delaySnapshot
-	intervalSnapshot := interval
-	snapshot.RetryIntervalSeconds = &intervalSnapshot
+	if intervalPointer != nil {
+		intervalSnapshot := interval
+		snapshot.RetryIntervalSeconds = &intervalSnapshot
+	}
 	if run.ScheduledAt != nil {
 		at, virtual := *run.ScheduledAt, *run.ScheduledVirtualAt
 		snapshot.ScheduledAt, snapshot.ScheduledVirtualAt = &at, &virtual
@@ -490,6 +561,17 @@ func (s *Service) Stop(ctx context.Context, request operations.Request, id strin
 		}
 	}
 	return StopSubmission{Operation: receipt, Run: current}, nil
+}
+
+func (s *Service) StopDebug(ctx context.Context, request operations.Request, id string) (StopSubmission, error) {
+	run, err := s.Get(ctx, request.Principal, id)
+	if err != nil {
+		return StopSubmission{}, err
+	}
+	if run.Source != "debug" {
+		return StopSubmission{}, ErrInvalid
+	}
+	return s.Stop(ctx, request, id)
 }
 
 func runResult(run Run) json.RawMessage {

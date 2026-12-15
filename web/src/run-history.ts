@@ -14,7 +14,7 @@ export interface RunHistoryQuery {
 
 const rawKeys = ['q', 'task_id', 'status', 'source', 'slot_released', 'page', 'page_size'] as const
 const typedKeys = ['q', 'taskId', 'status', 'source', 'slotReleased', 'page', 'pageSize'] as const
-const sources: readonly unknown[] = ['manual', 'cron', 'retry']
+const sources: readonly unknown[] = ['manual', 'cron', 'retry', 'debug']
 const slotValues: readonly unknown[] = ['', 'true', 'false']
 const encoder = new TextEncoder()
 const hasLoneSurrogate = (value: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)

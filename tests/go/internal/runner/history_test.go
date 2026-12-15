@@ -141,7 +141,7 @@ func TestRunHistoryFiltersAndCSVHaveSameSnapshots(t *testing.T) {
 
 func TestRunHistoryRejectsInvalidInputAndCorruptRecords(t *testing.T) {
 	s, database := historyFixture(t)
-	for _, query := range []Query{{Text: strings.Repeat("x", 201)}, {Text: "x\x00"}, {Text: string([]byte{0xff})}, {TaskID: "bad\n"}, {Status: "stopping"}, {Source: "debug"}} {
+	for _, query := range []Query{{Text: strings.Repeat("x", 201)}, {Text: "x\x00"}, {Text: string([]byte{0xff})}, {TaskID: "bad\n"}, {Status: "stopping"}, {Source: "invented"}} {
 		if _, err := s.List(context.Background(), "admin", query, 1, 20); !errors.Is(err, ErrInvalid) {
 			t.Fatal("invalid filter accepted", query, err)
 		}

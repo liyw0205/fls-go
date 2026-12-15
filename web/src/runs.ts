@@ -4,7 +4,7 @@ import type { StoredReference } from './references'
 
 export const runStatuses = ['queued', 'retry_wait', 'delaying', 'starting', 'running', 'success', 'failed', 'timeout', 'stopped', 'start_failed', 'unknown'] as const
 export type RunStatus = typeof runStatuses[number]
-export type RunSource = 'manual' | 'cron' | 'retry'
+export type RunSource = 'manual' | 'cron' | 'retry' | 'debug'
 export type RunStopReason = '' | 'stop_requested' | 'service_shutdown' | 'task_timeout'
 
 export interface Run {
@@ -48,7 +48,7 @@ const runKeys = [
   'start_at', 'end_at', 'duration_seconds', 'return_code', 'log_id', 'message', 'stop_requested', 'stop_reason',
   'slot_released', 'created_at',
 ] as const
-const sources: readonly unknown[] = ['manual', 'cron', 'retry']
+const sources: readonly unknown[] = ['manual', 'cron', 'retry', 'debug']
 const stopReasons: readonly unknown[] = ['', 'stop_requested', 'service_shutdown', 'task_timeout']
 const runId = (value: unknown): value is string => typeof value === 'string' && /^run_[a-f0-9]{32}$/.test(value)
 const taskId = isTaskID

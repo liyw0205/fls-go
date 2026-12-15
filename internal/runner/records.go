@@ -143,7 +143,7 @@ func (s *Service) GetOperation(ctx context.Context, principal, id string) (opera
 	if err != nil {
 		return operations.Receipt{}, err
 	}
-	kind := map[string]string{"manual": "tasks.run", "cron": "tasks.cron", "retry": "tasks.retry"}[source.String]
+	kind := map[string]string{"manual": "tasks.run", "cron": "tasks.cron", "retry": "tasks.retry", "debug": "scripts.debug"}[source.String]
 	if !source.Valid || kind == "" {
 		return operations.Receipt{}, operations.ErrCorrupt
 	}
@@ -167,6 +167,29 @@ func environmentKey(key, goos string) string {
 		return strings.ToUpper(key)
 	}
 	return key
+}
+
+func overlayEnvironment(environment []string, overrides map[string]string) []string {
+	values := make(map[string]string, len(environment)+len(overrides))
+	for _, entry := range environment {
+		key, value, found := strings.Cut(entry, "=")
+		if found {
+			values[environmentKey(key, runtime.GOOS)] = value
+		}
+	}
+	for key, value := range overrides {
+		values[environmentKey(key, runtime.GOOS)] = value
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	result := make([]string, 0, len(keys))
+	for _, key := range keys {
+		result = append(result, key+"="+values[key])
+	}
+	return result
 }
 
 func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID string) ([]string, error) {
@@ -291,6 +314,74 @@ EXISTS (SELECT 1 FROM legacy_run_logs b JOIN legacy_run_owners o ON o.run_id=b.r
 	}
 	file.Close()
 	return nil, ErrLog
+}
+
+// TailDebugLog returns a bounded tail only for a principal-owned debug Run.
+func (s *Service) TailDebugLog(ctx context.Context, principal, id string, lines int) (Run, string, error) {
+	if lines < 1 || lines > 1200 {
+		return Run{}, "", ErrInvalid
+	}
+	run, err := s.Get(ctx, principal, id)
+	if err != nil {
+		return Run{}, "", err
+	}
+	if run.Source != "debug" {
+		return Run{}, "", ErrInvalid
+	}
+	if run.LogID == nil || run.StartedAt == nil && (run.Status == "queued" || run.Status == "delaying" || run.Status == "starting") {
+		return run, "", nil
+	}
+	if run.StartedAt == nil && run.Status == "start_failed" && (run.Message == "log_create_failed" || run.Message == "log_identity_failed") {
+		return run, "", nil
+	}
+	file, err := s.OpenLog(ctx, principal, *run.LogID)
+	if err != nil {
+		return Run{}, "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return Run{}, "", ErrLog
+	}
+	const maxTailBytes = 256 << 10
+	start := info.Size() - maxTailBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return Run{}, "", ErrLog
+	}
+	data, err := io.ReadAll(io.LimitReader(logReader{ctx, file}, maxTailBytes))
+	if err != nil {
+		return Run{}, "", err
+	}
+	if start > 0 {
+		if newline := strings.IndexByte(string(data), '\n'); newline >= 0 {
+			data = data[newline+1:]
+		} else {
+			data = nil
+		}
+	}
+	if len(data) > 0 && data[len(data)-1] == '\n' {
+		data = data[:len(data)-1]
+	}
+	text := strings.ToValidUTF8(string(data), "\uFFFD")
+	parts := strings.Split(text, "\n")
+	if len(parts) > lines {
+		parts = parts[len(parts)-lines:]
+	}
+	text = strings.ReplaceAll(strings.Join(parts, "\n"), s.builder.root, "<scripts>")
+	if len(text) > maxTailBytes {
+		start := len(text) - maxTailBytes
+		for start < len(text) && !utf8.RuneStart(text[start]) {
+			start++
+		}
+		if newline := strings.IndexByte(text[start:], '\n'); newline >= 0 {
+			start += newline + 1
+		}
+		text = text[start:]
+	}
+	return run, text, nil
 }
 
 type logReader struct {

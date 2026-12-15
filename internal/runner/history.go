@@ -33,7 +33,7 @@ func historyFilter(principal string, query Query) (string, []any, error) {
 		return "", nil, ErrInvalid
 	}
 	switch query.Source {
-	case "", "manual", "cron", "retry":
+	case "", "manual", "cron", "retry", "debug":
 	default:
 		return "", nil, ErrInvalid
 	}

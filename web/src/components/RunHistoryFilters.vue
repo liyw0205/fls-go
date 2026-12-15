@@ -27,7 +27,7 @@ const statusLabels: Record<RunStatus, string> = {
   start_failed: '启动失败',
   unknown: '未知',
 }
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试' }
+const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const filtered = computed(() => Boolean(props.modelValue.q || props.modelValue.taskId || props.modelValue.status || props.modelValue.source || props.modelValue.slotReleased))
 
 watch(() => props.modelValue, value => {
@@ -72,7 +72,7 @@ function reset() {
     <div class="field filter-q"><label for="run-history-q">搜索记录</label><input id="run-history-q" v-model="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
     <div class="field filter-task"><label for="run-history-task-id">任务 ID</label><input id="run-history-task-id" v-model="taskId" type="text" maxlength="37" autocomplete="off" spellcheck="false" placeholder="task_..." :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
     <div class="field"><label for="run-history-status">运行状态</label><select id="run-history-status" v-model="status"><option value="">全部</option><option v-for="item in runStatuses" :key="item" :value="item">{{ statusLabels[item] }}</option></select></div>
-    <div class="field"><label for="run-history-source">来源</label><select id="run-history-source" v-model="source"><option value="">全部</option><option v-for="item in (['manual', 'cron', 'retry'] as const)" :key="item" :value="item">{{ sourceLabels[item] }}</option></select></div>
+    <div class="field"><label for="run-history-source">来源</label><select id="run-history-source" v-model="source"><option value="">全部</option><option v-for="item in (['manual', 'cron', 'retry', 'debug'] as const)" :key="item" :value="item">{{ sourceLabels[item] }}</option></select></div>
     <div class="field"><label for="run-history-slot">占用状态</label><select id="run-history-slot" v-model="slotReleased"><option value="">全部</option><option value="false">占用中</option><option value="true">已释放</option></select></div>
     <div class="filter-actions">
       <button type="submit" class="button-sm"><Search :size="18" aria-hidden="true" />搜索</button>

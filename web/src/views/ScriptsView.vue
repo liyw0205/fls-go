@@ -8,6 +8,7 @@ import ChangeEditor from '../components/ChangeEditor.vue'
 import FileEditor from '../components/FileEditor.vue'
 import ScriptImporter from '../components/ScriptImporter.vue'
 import ScriptRepoPull from '../components/ScriptRepoPull.vue'
+import ScriptDebug from '../components/ScriptDebug.vue'
 import { listScriptTree, parseScriptsSearch, type ScriptTree } from '../scripts'
 import { useSessionStore } from '../session'
 
@@ -89,6 +90,7 @@ defineExpose({ refresh: refreshPage })
       <nav class="script-pagination" aria-label="脚本分页"><button type="button" class="icon-button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.path, selection.page - 1, selection.q, selection.file))"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="body-6">{{ selection.page }} / {{ pages }}</span><button type="button" class="icon-button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.path, selection.page + 1, selection.q, selection.file))"><ChevronRight :size="18" aria-hidden="true" /></button></nav>
     </template>
     <FileEditor ref="editor" :path="selection.file || undefined" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
+    <ScriptDebug v-if="selection.file" :path="selection.file" />
     <ChangeEditor v-if="result && !error" :initial-path="selection.file || selection.path || undefined" :directory="selection.path" />
   </section>
 </template>

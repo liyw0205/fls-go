@@ -7,6 +7,7 @@ const sourceKinds: Record<RunSource, string> = {
   manual: 'tasks.run',
   cron: 'tasks.cron',
   retry: 'tasks.retry',
+  debug: 'scripts.debug',
 }
 
 export type OriginalOperationRun = Pick<Run, 'id' | 'source'>

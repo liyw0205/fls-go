@@ -32,7 +32,7 @@ const statusLabels: Record<RunStatus, string> = {
   start_failed: '启动失败',
   unknown: '未知',
 }
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试' }
+const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
 const durationFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
 
