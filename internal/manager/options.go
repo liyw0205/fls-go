@@ -73,11 +73,11 @@ func Parse(action string, args []string) (Options, error) {
 	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || *repo != "") || options.Archive != "" && *repo != "" {
 		return options, fail(2, "failed", "package inputs are mutually exclusive")
 	}
-	if options.System && runtime.GOOS != "linux" {
-		return options, fail(4, "unsupported", "system installation is currently supported on Linux only")
+	if options.System && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		return options, fail(4, "unsupported", "system installation is currently supported on Linux and Windows")
 	}
 	if *module != "" || *repo != "" || *version != "" || *channel != "" || *purge || !options.NoStart || options.System && options.DataDir != "" {
-		return options, fail(4, "unsupported", "only offline no-start management with retained data is available; Linux system mode uses /var/lib/fls-go")
+		return options, fail(4, "unsupported", "only offline no-start management with retained data is available; system mode uses its fixed platform data directory")
 	}
 	if action == "uninstall" {
 		if options.PackageDir != "" || options.Archive != "" || options.Checksums != "" {
@@ -108,8 +108,11 @@ func DefaultPaths() (Paths, error) {
 }
 
 func SystemPaths() (Paths, error) {
+	if runtime.GOOS == "windows" {
+		return windowsSystemPaths()
+	}
 	if runtime.GOOS != "linux" {
-		return Paths{}, fail(4, "unsupported", "system installation is currently supported on Linux only")
+		return Paths{}, fail(4, "unsupported", "system installation is currently supported on Linux and Windows")
 	}
 	return Paths{Root: "/opt/fls-go", Data: "/var/lib/fls-go", Bin: "/usr/local/bin", Home: "/root", System: true}, nil
 }

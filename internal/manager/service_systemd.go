@@ -19,7 +19,7 @@ import (
 
 const systemdUnitDirectory = "/etc/systemd/system"
 
-func systemdAvailable() bool {
+func nativeServiceAvailable() bool {
 	_, err := os.Stat("/run/systemd/system")
 	return err == nil
 }
@@ -35,7 +35,7 @@ func runSystemctl(ctx context.Context, args ...string) ([]byte, error) {
 
 func controlNativeService(result ServiceResult) (ServiceResult, int) {
 	result.Service = "systemd:" + systemdUnit
-	if !systemdAvailable() {
+	if !nativeServiceAvailable() {
 		result.State = "unsupported"
 		result.Error = "systemd is not available"
 		return result, 4

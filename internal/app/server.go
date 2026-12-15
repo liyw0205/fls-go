@@ -36,6 +36,14 @@ import (
 )
 
 func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
+	return run(ctx, cfg, logger, nil)
+}
+
+func RunWithReady(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (runErr error) {
+	return run(ctx, cfg, logger, ready)
+}
+
+func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (runErr error) {
 	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
 		return err
 	}
@@ -307,6 +315,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
+	if ready != nil {
+		ready()
+	}
 	logger.Info("listening", "address", listener.Addr().String())
 	select {
 	case err := <-done:

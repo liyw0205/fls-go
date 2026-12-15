@@ -2,7 +2,7 @@
 
 package manager
 
-func systemdAvailable() bool { return false }
+func nativeServiceAvailable() bool { return false }
 
 func controlNativeService(result ServiceResult) (ServiceResult, int) {
 	result.State = "unsupported"

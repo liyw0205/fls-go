@@ -51,6 +51,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unknown command")
 		return 2
 	}
+	if windowsServiceMode() {
+		return runWindowsService(args, stderr)
+	}
 	cfg, err := app.ParseConfig(args[1:])
 	if err != nil {
 		fmt.Fprintln(stderr, err)

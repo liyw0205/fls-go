@@ -118,7 +118,7 @@ func TestParseManagementOptions(t *testing.T) {
 		}
 	}
 	options, err := Parse("install", []string{"--package-dir", "x", "--system"})
-	if runtime.GOOS == "linux" && (err != nil || !options.System) || runtime.GOOS != "linux" && (err == nil || failure(err).Code != 4) {
+	if (runtime.GOOS == "linux" || runtime.GOOS == "windows") && (err != nil || !options.System) || (runtime.GOOS != "linux" && runtime.GOOS != "windows") && (err == nil || failure(err).Code != 4) {
 		t.Fatal(options, err)
 	}
 	for _, item := range []struct {
@@ -140,11 +140,17 @@ func TestParseManagementOptions(t *testing.T) {
 	}
 }
 
-func TestSystemPathsUseFixedLinuxLocations(t *testing.T) {
+func TestSystemPathsUseFixedPlatformLocations(t *testing.T) {
 	paths, err := SystemPaths()
+	if runtime.GOOS == "windows" {
+		if err != nil || !paths.System || filepath.Base(paths.Root) != "fls-go" || filepath.Base(paths.Data) != "fls-go" || paths.Bin != "" || !filepath.IsAbs(paths.Root) || !filepath.IsAbs(paths.Data) {
+			t.Fatal(paths, err)
+		}
+		return
+	}
 	if runtime.GOOS != "linux" {
 		if err == nil {
-			t.Fatal("system paths were exposed on a non-Linux platform", paths)
+			t.Fatal("system paths were exposed on an unsupported platform", paths)
 		}
 		return
 	}

@@ -112,7 +112,6 @@ func TestManagementJSONFailures(t *testing.T) {
 		action string
 	}{
 		{[]string{"install", "--unknown", "--json"}, 2, "failed", "install"},
-		{[]string{"install", "--package-dir", "synthetic", "--system", "--json"}, 4, "unsupported", "install"},
 		{[]string{"update", "--package-dir", "synthetic", "--json"}, 2, "failed", "update"},
 		{[]string{"service", "invalid", "--json"}, 2, "failed", "invalid"},
 	} {

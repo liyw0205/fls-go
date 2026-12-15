@@ -139,12 +139,12 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 	}
 	if options.System && !systemAdministrator() {
 		result.State = "failed"
-		result.Error = "Linux system installation requires root privileges"
+		result.Error = "system installation requires administrator privileges"
 		return result, 5
 	}
-	if options.System && !options.DryRun && !systemdAvailable() {
+	if options.System && !options.DryRun && !nativeServiceAvailable() {
 		result.State = "unsupported"
-		result.Error = "Linux system installation requires systemd"
+		result.Error = "system installation requires the native service manager"
 		return result, 4
 	}
 	if !options.NoStart {
@@ -185,14 +185,12 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		service, serviceCode := ControlService("install")
 		if serviceCode != 0 {
 			result.State = service.State
-			result.Error = "program operation completed but systemd service registration did not complete: " + service.Error
+			result.Error = "program operation completed but system service registration did not complete: " + service.Error
 			return result, serviceCode
 		}
+		result.Service = service.Service
 	}
 	result.State = "success"
-	if options.System && options.Action != "uninstall" {
-		result.Service = "systemd:" + systemdUnit
-	}
 	return result, 0
 }
 func (m *Manager) execute(options Options, result *Result) error {
@@ -222,8 +220,6 @@ func (m *Manager) execute(options Options, result *Result) error {
 				resolve = resolveSystemServiceIdentity
 			}
 			paths.ServiceUID, paths.ServiceGID, paths.ServiceUser, err = resolve()
-		} else if state.ServiceUID == 0 || state.ServiceGID == 0 || state.ServiceUser == "" {
-			err = errors.New("system installation has no valid unprivileged service identity")
 		} else {
 			paths.ServiceUID, paths.ServiceGID, paths.ServiceUser = state.ServiceUID, state.ServiceGID, state.ServiceUser
 			if err := validateSystemServiceIdentity(state.ServiceUser, state.ServiceUID, state.ServiceGID); err != nil {
@@ -236,7 +232,7 @@ func (m *Manager) execute(options Options, result *Result) error {
 	}
 	if options.DataDir != "" {
 		if paths.System && !samePath(options.DataDir, paths.Data) {
-			return errors.New("Linux system mode uses the fixed /var/lib/fls-go data directory")
+			return errors.New("system mode uses its fixed platform data directory")
 		}
 		paths.Data = options.DataDir
 	} else if state != nil {
