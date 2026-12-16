@@ -17,11 +17,11 @@
 
 | 分类 | 清单项数 | 内容与下一步 |
 | --- | --- | --- |
-| 已实现 `[x]` | 68 | 基础工程、认证与通知/Bot 向导、任务与合集、执行与历史、代理、日志管理、脚本读写、D03.1 文本创建、D03.2 预览/目录创建/重命名删除/引用映射及变更账本生命周期、D03.3 通用文件导入、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D06 依赖与运行器、D08 全局环境变量、D09 面板配置、D10 账户安全界面、通知、旧数据导入、三适配器 Bot 接入与通知目标及新增收藏能力 |
-| 待开发 P2 `[ ]` | 3 个可交付子项 | D11–D13：补齐系统服务安装、完整更新与 Android 旧部署链路 |
+| 已实现 `[x]` | 70 | 基础工程、认证与通知/Bot 向导、任务与合集、执行与历史、代理、日志管理、脚本读写、D03.1 文本创建、D03.2 预览/目录创建/重命名删除/引用映射及变更账本生命周期、D03.3 通用文件导入、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D06 依赖与运行器、D08 全局环境变量、D09 面板配置、D10 账户安全界面、D11 系统安装与服务控制、D12 更新流程、通知、旧数据导入、三适配器 Bot 接入与通知目标及新增收藏能力 |
+| 待开发 P2 `[ ]` | 1 个可交付子项 | D13：Android 旧部署链路 |
 | 待验收 `[ ]` | 2 | D03.2、D08 及代理/通知流程的真实浏览器联验，以及平台原生验收；已通过阶段核验的 Bot 流程不重复列入 |
 
-共68项已实现、3个可交付开发子项待完成（P2 3项）、2项待验收。待开发总数只按可交付子项统计，不再把仍有剩余子项的 D03 分组重复算作一项；当前 D03 剩余0项，D04–D10 已实现，D11–D13 共3项。D10 完成后已实现加一、待开发减一。这不是完成百分比，也不是发行包功能统计。
+共70项已实现、1个可交付开发子项待完成（P2 1项）、2项待验收。待开发只按可交付子项统计；D03 无剩余开发子项，D04–D12 源码已实现，D13 剩余1项。D11 已有源码和定向证据，原生主机核验移到待验收；D12 补齐 Windows helper 及原结果查询后移到已实现。这不是完成百分比，也不是发行包功能统计。
 
 此前“11项待开发”统计的是 D03–D13 共11个模块，已实现却按更细的能力项累计，粒度不一致。统一为可交付子项后，D03 内完成子项会减少待开发总数，不再停留在11。按当前子项口径回看，D03.3 完成前剩余13项、完成后剩余12项；D03.4 完成后剩余11项；D03.5 完成后剩余10项；D04 完成后剩余9项；D05 完成后剩余8项；D06 完成后剩余7项；D07 完成后剩余6项；D08 完成后剩余5项；D09 完成后当时剩余4项。统计变化来自已实现子项转移，未新增开发范围。
 
@@ -37,7 +37,9 @@
 | D07 日志管理完成后 | 65 | 6 | 日志搜索/尾读/版本校验删除及账户保留策略已实现并验证，已实现加一、待开发减一 |
 | D08 全局环境变量完成后 | 66 | 5 | 加密存储、修订保护、受控增改删 API/Web 管理及旧密文兼容已实现并验证，已实现加一、待开发减一 |
 | D09 面板配置完成后 | 67 | 4 | 时间与运行参数修订保护、API/Web、原请求恢复和容量调整已实现并验证，已实现加一、待开发减一 |
-| D10 账户安全界面完成后（当前） | 68 | 3 | 复用认证后端的安全设置、敏感信息内存处理和会话撤销后重新登录流程已实现并验证，已实现加一、待开发减一 |
+| D10 账户安全界面完成后 | 68 | 3 | 复用认证后端的安全设置、敏感信息内存处理和会话撤销后重新登录流程已实现并验证，已实现加一、待开发减一 |
+| D11 系统安装与服务控制源码完成后 | 69 | 2 | systemd/SCM、CLI 及面板控制已实现并有定向证据，原生验收独立保留；按统一口径移出待开发 |
+| D12 更新流程源码完成后（当前） | 70 | 1 | 在线更新、受管服务协调、Windows 外部 helper 与原结果查询已实现并定向验证；Windows 原生验收独立保留 |
 
 后续只在清单中的待开发子项完成并验证后转移计数；调查、代码草稿和已有能力的修复不算新完成项。拆分、合并或新增范围须另外说明，不能冒充开发进展。
 
@@ -60,7 +62,8 @@
 | D08 全局环境变量管理 | `[x]` 已实现 | 加密存储、查询和受控增改删 API/Web 管理已接通并完成定向验证；真实浏览器和平台原生验收另列。 |
 | D09 面板配置 | `[x]` 已实现 | 可写设置 API、配置页面、修订冲突、原请求恢复和容量变化已完成定向验证；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面 | `[x]` 已实现 | `/security` 接通既有密码、TOTP 和认证通知 API；未知写入保持锁定，敏感信息不持久化，会话撤销后引导重新登录。类型检查、Web 定向用例、构建及 SPA 路由测试通过；真实浏览器和平台原生验收另列。 |
-| D11–D13 部署与运维 | `[ ]` 待开发 | D11 开发中：Linux systemd 与 Windows SCM system 安装和 CLI 服务控制已接通；面板入口及原生验收未完成。D12 开发中：system 更新已协调服务停止、事务更新、注册核验并恢复原运行状态；在线仓库获取和 Windows 外部替换辅助程序待开发。D13 Android 旧部署链路待开发。 |
+| D11–D12 系统安装与更新 | `[x]` 源码已实现 | systemd/SCM 安装、CLI 与面板控制、在线更新和 Windows 外部 helper/原结果查询已接通；平台原生验收仍未完成。 |
+| D13 Android 旧部署链路 | `[ ]` 待开发 | KernelSU/Magisk 模块、独立运行根、proot 运行时及控制入口仍待实现。 |
 
 源码完成不等于发行完成。真实浏览器及平台原生发布门禁仍待验收，不打 tag。
 
@@ -163,17 +166,22 @@
 
 - 三适配器通知投递统一归入 D02.4；Bot 成功确认与配置状态由 D02.5–D02.6 提供，已随 `06fac5d` 提交推送。上述 D02.1–D02.6 均已实现，平台原生验收/发行不在源码完成标记范围内。
 
+### 部署与运维
+
+- [x] **D11 系统安装与服务控制**：Linux systemd system 安装固定使用 `/opt/fls-go`、`/var/lib/fls-go` 和 `/usr/local/bin`，校验 sudo 调用者作为非 root 服务身份；Windows system 安装固定使用 Program Files/ProgramData，校验管理员令牌，以 `NT SERVICE\FLSGo` 专属虚拟服务账户和 unrestricted service SID 注册 SCM 服务，数据 ACL 只授予该 SID、Administrators 与 SYSTEM。两端均提供 CLI 状态/安装/卸载/启停/重启，服务命令与安装身份绑定；面板 `/service` 已提供受实例绑定的 stop/restart 控制和原操作回执，服务宿主会优雅退出并由 systemd/SCM 恢复策略重启。定向 manager/app/CLI/service-control 用例、受影响 vet、Web 类型检查/构建及 Windows 交叉编译通过；Linux/Windows 原生主机验收单列待验收；此处只标记源码和阶段验证完成。
+- [x] **D12 完整更新流程**：GitHub Releases 在线稳定/预发布选择、精确平台资产、HTTPS 跳转限制、大小限制与 SHA256SUMS 校验已接通，复用离线 manifest/二进制/schema 校验及持久更新事务。systemd/SCM 更新先预检并停止已确认的活动服务，成功后核验注册且恢复原活动状态；失败仅在程序快照、数据归属及无未决事务均可证明时恢复。Windows 已安装管理器复制经过快照校验的自身及更新包至私有 ACL 目录，helper 确认原进程退出后重新核对安装身份再执行事务；`scheduled` 只表示受理，`update-status --operation ID` 查询绑定原安装且不可覆盖的终态，未确认不自动重发。有效 manager/CLI 定向测试、回执并发发布验证、受影响 vet 和 Windows CLI/测试交叉编译通过；Windows 发布 smoke 已接入安装内管理器更新和原结果轮询，平台原生运行仍另列待验收。
+
 ### 新增能力
 
 - [x] MissAV 页面入口及按账户隔离的面板本地收藏；这是新功能，不计入旧版功能迁移。
 
 ## 待开发
 
-以下只记录尚未实现的能力；D03.1–D03.5、D04–D10 已实现的源码能力都列在上方，D03 无剩余开发子项。真实浏览器和平台原生核验另列“待验收”。复用已有实现；能力完成并验证后移入“已实现”，保留编号供历史核对，不必等整个模块全部完成才更新标记。只缺端到端或发布核验的功能放入“待验收”，不重复排为开发任务。
+以下只记录尚未实现的能力；D03.1–D03.5、D04–D12 已实现的源码能力都列在上方，D03 无剩余开发子项。真实浏览器和平台原生核验另列“待验收”。复用已有实现；能力完成并验证后移入“已实现”，保留编号供历史核对，不必等整个模块全部完成才更新标记。只缺端到端或发布核验的功能放入“待验收”，不重复排为开发任务。
 
 ### P1：其他业务能力
 
-P1 当前没有剩余可交付子项；D10 已实现并验证。D03.1–D03.5、D04–D10 均已从待开发移出，后续按顺序进入 D11–D13。
+P1 当前没有剩余可交付子项；D10 已实现并验证。D03.1–D03.5、D04–D12 均已从待开发移出，后续按顺序进入 D13。
 
 - **D03 脚本生命周期（分组，不单独计数）**：D03.1 文本创建、D03.2 预览/目录创建/重命名删除/引用映射及账本生命周期、D03.3 通用文件导入、D03.4 仓库拉取、D03.5 脚本调试均已实现；无剩余开发子项，真实浏览器与平台原生验收单列。
 
@@ -212,23 +220,21 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 ### P2：补齐部署与运维
 
-- [ ] **D11 系统安装与服务控制（开发中）**：Linux systemd system 安装固定使用 `/opt/fls-go`、`/var/lib/fls-go` 和 `/usr/local/bin`，校验 sudo 调用者作为非 root 服务身份；Windows system 安装固定使用 Program Files/ProgramData，校验管理员令牌，以 `NT SERVICE\FLSGo` 专属虚拟服务账户和 unrestricted service SID 注册 SCM 服务，数据 ACL 只授予该 SID、Administrators 与 SYSTEM。两端均提供 CLI 状态/安装/卸载/启停/重启，服务命令与安装身份绑定；面板 `/service` 已提供受实例绑定的 stop/restart 控制和原操作回执，服务宿主会优雅退出并由 systemd/SCM 恢复策略重启。定向 manager/app/CLI/service-control 用例、受影响 vet、Web 类型检查/构建及 Windows 交叉编译通过；Linux/Windows 原生主机验收尚未完成，因此 D11 不标完成、不减少待开发计数。
-- [ ] **D12 完整更新流程（开发中）**：Linux systemd/Windows SCM 更新会先做离线包及 schema 预检，确认并停止已验证的活动服务，再执行安装事务、重核服务注册；成功后只恢复更新前处于活动状态的服务。失败时仅在当前程序快照、数据归属和无待决事务均可验证后恢复服务。`--repo OWNER/REPO` 已通过 GitHub Releases API 选择非草稿稳定/预发布版本，按平台精确选择资产，限制 HTTPS 重定向与下载体积，校验 SHA256SUMS 后复用同一 manifest/二进制/schema 验证和事务；更新校验失败不会停止服务或改动安装。Windows 活动程序外部自替换辅助程序待开发，平台原生更新验收另列。
 - [ ] **D13 Android 旧部署链路**：KernelSU/Magisk 模块、独立运行根、proot 运行时与控制入口；Termux 原生包不等于这套部署能力。
 
 ## 待验收
 
 以下是已有实现的交付核验，不需要重新开发上述功能，也不计入待开发项数。真实浏览器与平台原生验收只跟踪尚未通过的交付边界。
 
-- [ ] **平台原生验收（发布前）**：对声明支持的平台完成原生安装、升级、恢复和运行验收；交叉编译成功不视为验收完成，待相应部署能力具备后执行。
+- [ ] **平台原生验收（发布前）**：对声明支持的平台完成原生安装、升级、恢复和运行验收；包括 D11 的 Linux systemd/Windows SCM 安装与 CLI/面板控制、D12 的在线/离线服务更新及 Windows 安装内管理器 helper、原结果查询和清理。交叉编译成功不视为验收完成，待相应部署能力具备后执行。
 - [ ] **已实现能力的真实浏览器联验**：脚本变更预览、rename/delete、任务配置引用选择/确认及丢响应恢复、D03.4 仓库拉取/进度/取消/核验、D03.5 调试运行/停止/日志尾/丢响应恢复、D04 在线目录刷新/任务导入/安装确认/取消/日志恢复界面、D07 日志搜索/尾读/删除确认/保留策略、D09 面板配置读取/修改/修订冲突及丢响应后的原请求恢复、D10 账户安全页密码/TOTP/Telegram 配置与会话撤销后重新登录；代理管理、密码变更、任务选择与保存/草稿诊断；普通通知字段变更、默认策略、任务表单通知选择与分页/保存/执行、测试/任务/系统投递、页面事件、Run/系统详情、取消/显式重试及未知请求跨页面恢复；通知向导内创建/测试/成功确认及原请求恢复。复核360与1280像素布局及文本宽度；Bot 向导成功确认已在独立程序完成真实浏览器核验，不重复列入。已有界面用例、类型检查、构建和隔离服务 SPA/API 联验不代替真实浏览器。
 
 不再列为待验收：三适配器基础配置/检测/丢失响应恢复、Bot 向导 pending/显式跳过、路由边界与360/1280布局，Telegram 浏览器绑定/撤销，以及 Bot 通知目标选择/修订/刷新不重绑/原请求恢复与布局均已通过。目标失效处理有真实 API 证据；详细记录见下方验证依据，不重复核验。Termux 浏览器结果不等于 Linux 原生验收。
 
 ## 当前推进顺序
 
-1. D04 在线脚本至 D10 账户安全界面的源码和阶段验证已完成；真实浏览器与平台验收独立保留。
-2. 按顺序继续推进 D11–D13；每个明确业务目标完成后同步状态，不重复开发或运行未受影响测试。
+1. D04 在线脚本至 D12 更新流程的源码和阶段验证已完成；真实浏览器与平台验收独立保留。
+2. 按顺序继续推进 D13 Android 旧部署链路；每个明确业务目标完成后同步状态，不重复开发或运行未受影响测试。
 3. D03.2、代理/通知的真实浏览器验收及平台原生验收独立保留；未通过发布门禁不打 tag，不把交叉构建记作平台原生交付。
 
 ## 已实现项的验证依据
@@ -247,8 +253,8 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D08 全局环境变量管理已实现 | `internal/envmanage/service.go`、`internal/httpapi/environment.go`、`internal/store/migrations/037_environment_revisions.sql`、`web/src/environment.ts`、`web/src/views/EnvironmentView.vue`、`docs/environment-openapi.json`；定向用例覆盖值不回显、实例密钥加密、创建/更新/删除修订保护、原请求重放、删除后重建代数、旧密文迁移及 OpenAPI 路由；Web 类型检查和构建通过。真实浏览器及平台原生验收另列。 |
 | D09 面板配置已实现 | `internal/panelsettings/service.go`、`internal/httpapi/panel_settings.go`、Runner 容量和设置读取、`web/src/panel-settings.ts`、`web/src/views/PanelSettingsView.vue`、`docs/scheduler-openapi.json`；`TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues` 验证默认值、同事务修订、原回执重放和运行时设置重放，`TestRunQueueCapacityChangesPreserveExistingClaims` 验证容量下调不清除旧队列、FIFO 派发及新 admission 上限；旧时间/超时/延迟专项、HTTP/OpenAPI/SPA 路由和 Web 原请求恢复用例通过。类型检查、前端定向用例与构建通过；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面已实现 | `web/src/account-security.ts`、`web/src/views/AccountSecurityView.vue`、`web/src/router.ts`、`internal/httpapi/router.go`；密码轮换成功撤销会话并跳转登录、响应丢失保持锁定且不重发的有效 Web 用例通过；SPA `/security` GET/HEAD 与方法边界 Go overlay 测试、Web 类型检查/定向用例和构建通过。真实浏览器和平台原生验收另列。 |
-| D11 系统服务控制（开发中，未计为完成） | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份，面板 `internal/servicecontrol`、`internal/httpapi/service_control.go` 与 `/service` 控制入口已接通。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权；systemd/SCM 恢复策略接收面板 restart。manager/app/CLI/service-control overlay 测试、vet、Web 类型检查/构建通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收仍未完成。 |
-| D12 完整更新（开发中，未计为完成） | `internal/manager/online.go` 与 `options.go` 实现 GitHub Releases 稳定/预发布选择、精确平台资产、HTTPS 重定向白名单、下载大小限制和 SHA256SUMS，下载暂存于私有临时目录后复用常规 manifest/二进制/schema 校验与事务；system 服务协调位于 `internal/manager/manager.go`。`tests/go/internal/manager/online_test.go` 覆盖真实包下载验证、篡改拒绝、渠道与跳转边界；system 更新状态用例覆盖成功、可验证失败恢复及待决事务不启动。在线功能定向用例、manager vet 和 Windows manager 测试二进制交叉编译通过。Termux 不具备 systemd/管理员身份，Linux/Windows 原生服务更新验收未完成；Windows 活动程序外部替换辅助程序待开发。 |
+| D11 系统服务控制源码已实现 | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份，面板 `internal/servicecontrol`、`internal/httpapi/service_control.go` 与 `/service` 控制入口已接通。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权；systemd/SCM 恢复策略接收面板 restart。manager/app/CLI/service-control overlay 测试、vet、Web 类型检查/构建通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收另列待验收。 |
+| D12 完整更新源码已实现 | `internal/manager/online.go`、`options.go` 与 `manager.go` 提供在线包选择/校验及 system 服务协调；`replacement.go`、`replacement_windows.go`、`update_status.go` 和 CLI 提供 Windows 私有 ACL helper、原进程确认、安装身份二次绑定及不可覆盖原回执。根目录 `online_test.go` 验证真实包下载、篡改、渠道与跳转，`replacement_test.go` 验证等待失败不修改程序、等待期间身份变更拒绝、真实替换/数据保留、并发回执唯一发布及损坏终态拒绝；manager/CLI 定向测试、受影响 vet、Windows CLI 与 manager 测试交叉编译通过。`packaging/smoke-release.mjs` 已接入安装内 Windows 管理器及 `update-status` 轮询；Linux/Windows 原生更新与 helper 清理验收未完成。 |
 | 渠道字段与管理已实现 | `internal/notify/schema.go`、`internal/notify/service.go`、`internal/httpapi/notify.go`、`web/src/views/NotificationsView.vue` |
 | 默认策略及修订已实现 | `internal/notify/service.go`、`internal/store/migrations/022_notification_policy.sql` |
 | 全部渠道测试投递与恢复已实现 | `internal/notify/channels.go`、`internal/notify/deliveries.go`；`notifications.test` 发送固定测试正文 |

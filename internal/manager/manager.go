@@ -44,12 +44,13 @@ type Journal struct {
 	Cleanup  bool      `json:"cleanup"`
 }
 type Manager struct {
-	Paths          Paths
-	Host           string
-	checkpoint     func(string) error
-	serviceControl func(string) (ServiceResult, int)
-	systemIdentity func() (uint32, uint32, string, error)
-	systemOwner    func(string, uint32, uint32) error
+	Paths                Paths
+	Host                 string
+	checkpoint           func(string) error
+	serviceControl       func(string) (ServiceResult, int)
+	systemIdentity       func() (uint32, uint32, string, error)
+	systemOwner          func(string, uint32, uint32) error
+	expectedInstallation *Installation
 }
 
 func New() (*Manager, error) {
@@ -173,6 +174,17 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		}
 		defer cleanup()
 		options = resolved
+	}
+	if scheduled, handled, scheduleErr := m.scheduleReplacement(options); handled {
+		if scheduleErr != nil {
+			if scheduled.OperationID != "" {
+				result = scheduled
+			}
+			value := failure(scheduleErr)
+			result.State, result.Error = value.State, value.Message
+			return result, value.Code
+		}
+		return scheduled, 0
 	}
 	if options.System && options.Action == "uninstall" && !options.DryRun {
 		validation := result
@@ -368,6 +380,9 @@ func (m *Manager) execute(options Options, result *Result) error {
 	if err != nil {
 		return err
 	}
+	if m.expectedInstallation != nil && !reflect.DeepEqual(state, m.expectedInstallation) {
+		return errors.New("installation changed after the update helper was scheduled")
+	}
 	if state != nil && state.System != paths.System {
 		return errors.New("installation mode does not match the selected paths")
 	}
@@ -482,6 +497,9 @@ func (m *Manager) execute(options Options, result *Result) error {
 	state, err = readInstallation(paths.Root, m.Host, paths.Bin)
 	if err != nil {
 		return err
+	}
+	if m.expectedInstallation != nil && !reflect.DeepEqual(state, m.expectedInstallation) {
+		return errors.New("installation changed after the update helper was scheduled")
 	}
 	if state != nil && !samePath(state.Data, paths.Data) {
 		return errors.New("installation data-dir changed during operation")

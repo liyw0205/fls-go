@@ -19,6 +19,8 @@ type Options struct {
 type Result struct {
 	Action          string `json:"action"`
 	State           string `json:"state"`
+	OperationID     string `json:"operation_id,omitempty"`
+	ExitCode        int    `json:"exit_code,omitempty"`
 	Version         string `json:"version"`
 	PreviousVersion string `json:"previous_version"`
 	Platform        string `json:"platform"`

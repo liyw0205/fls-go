@@ -278,7 +278,24 @@ export async function smokeRelease(root,options) {
     const sentinel=join(dataDir,'smoke-sentinel.json');const retained=Buffer.from(JSON.stringify({value:'synthetic data',version:identity.version}));writeFileSync(sentinel,retained,{mode:0o600});
     const candidate=buildSmokeCandidate(root,identity,target);const next=context(candidate.root,candidate.tag,candidate.commit);
     const candidateTarget=next.selected.find(row=>row.id===target.id);const candidatePackage=validatePackage(candidate.root,candidate.archive,next,candidateTarget,go);
-    const updated=runJSON(manager,['update','--user','--archive',candidate.archive,'--checksums',candidate.checksums,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+    const updateManager=target.goos==='windows'?join(installed.program_dir,'fls-goctl.exe'):manager;
+    let updated=runJSON(updateManager,['update','--user','--archive',candidate.archive,'--checksums',candidate.checksums,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
+    if(target.goos==='windows') {
+      assert.equal(updated.state,'scheduled','Installed Windows manager did not delegate replacement');
+      const operation=updated.operation_id;assert.match(operation,/^[a-f0-9]{32}$/);
+      const deadline=Date.now()+60000;
+      for(;;) {
+        const query=spawnSync(manager,['update-status','--operation',operation,'--user','--json'],{env,encoding:'utf8',timeout:10000});
+        assert.ok(!query.error,query.error?.message);
+        updated=JSON.parse(query.stdout);
+        if(query.status===0)break;
+        assert.equal(query.status,6,JSON.stringify(updated));
+        assert.equal(updated.state,'scheduled',JSON.stringify(updated));
+        assert.ok(Date.now()<deadline,'Delegated Windows update did not complete');
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.equal(updated.operation_id,operation,'Status returned a different update operation');
+    }
     assert.deepEqual([updated.action,updated.state,updated.version,updated.previous_version,updated.program_dir,updated.data_dir],['update','success',next.version,identity.version,installed.program_dir,dataDir]);
     assert.deepEqual(readFileSync(sentinel),retained,'Update changed retained data');
     for(const name of ['fls-go'+suffix,'fls-goctl'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),candidatePackage.manifest.files[name].sha256,'Update did not switch the actual binary');

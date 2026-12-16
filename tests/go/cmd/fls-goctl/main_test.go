@@ -22,7 +22,7 @@ func TestVersionAndUnsupportedCommands(t *testing.T) {
 	if code := run([]string{"service"}, &out, &stderr); code != 2 {
 		t.Fatalf("service accepted a missing action: %d", code)
 	}
-	for _, action := range []string{"install", "update", "uninstall"} {
+	for _, action := range []string{"install", "update", "uninstall", "update-status"} {
 		if code := run([]string{action}, &out, &stderr); code != 2 {
 			t.Errorf("%s accepted missing input or confirmation: %d", action, code)
 		}
