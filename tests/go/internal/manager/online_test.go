@@ -101,6 +101,12 @@ func TestOnlineReleaseRequiresChannelAndRedirectBounds(t *testing.T) {
 		t.Fatal("repository validation accepted a non-owner/repository input")
 	}
 	checkRedirect := githubClient().CheckRedirect
+	for _, raw := range []string{"https://github.com/fixture/fls-go", "https://release-assets.githubusercontent.com:443/download/asset"} {
+		parsed, _ := url.Parse(raw)
+		if err := checkRedirect(&http.Request{URL: parsed}, nil); err != nil {
+			t.Fatalf("rejected allowed release redirect %q: %v", raw, err)
+		}
+	}
 	for _, raw := range []string{"http://github.com/fixture/fls-go", "https://github.com:444/fixture/fls-go", "https://attacker.invalid/asset"} {
 		parsed, _ := url.Parse(raw)
 		if err := checkRedirect(&http.Request{URL: parsed}, nil); err == nil {
