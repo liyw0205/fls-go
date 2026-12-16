@@ -1,0 +1,160 @@
+package prootruntime
+
+import (
+	"debug/elf"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"fls-go/internal/manager"
+	"fls-go/internal/platform"
+)
+
+type Config struct {
+	Root, RuntimeDir, ProgramDir, Listen string
+}
+
+func checkedPath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, ":\x00\r\n") {
+		return errors.New("runtime paths must be clean absolute paths without bind separators")
+	}
+	for current := path; ; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil && (info.Mode()&os.ModeSymlink != 0 || current != path && !info.IsDir()) {
+			return errors.New("linked runtime paths are forbidden")
+		}
+		if filepath.Dir(current) == current {
+			return nil
+		}
+	}
+}
+
+func executable(path string) error {
+	if err := checkedPath(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
+		return errors.New("runtime executable must be a non-writable regular executable")
+	}
+	return nil
+}
+
+func runtimeRoot(path string) error {
+	if err := checkedPath(path); err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	if filepath.Dir(path) == path || path == home {
+		return errors.New("unsafe proot runtime root")
+	}
+	if len(filepath.Join(path, "control", "control.sock")) >= 108 {
+		return errors.New("runtime root exceeds the Unix control socket path limit")
+	}
+	return nil
+}
+
+func runtimeExecutable(path string) error {
+	if err := executable(path); err != nil {
+		return err
+	}
+	file, err := elf.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	machine := elf.EM_AARCH64
+	if runtime.GOARCH == "amd64" {
+		machine = elf.EM_X86_64
+	} else if runtime.GOARCH != "arm64" {
+		return ErrUnsupported
+	}
+	if file.Class != elf.ELFCLASS64 || file.Machine != machine {
+		return fmt.Errorf("runtime ELF platform mismatch: %s", path)
+	}
+	return nil
+}
+
+func (c Config) Process(output *os.File) (platform.ProcessSpec, string, error) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		return platform.ProcessSpec{}, "", ErrUnsupported
+	}
+	if err := runtimeRoot(c.Root); err != nil {
+		return platform.ProcessSpec{}, "", err
+	}
+	for _, path := range []string{c.Root, c.RuntimeDir, c.ProgramDir} {
+		if err := checkedPath(path); err != nil {
+			return platform.ProcessSpec{}, "", err
+		}
+	}
+	programs := filepath.Join(c.Root, "programs")
+	if filepath.Dir(c.RuntimeDir) != c.Root || filepath.Base(c.RuntimeDir) != "runtime" || filepath.Dir(c.ProgramDir) != programs {
+		return platform.ProcessSpec{}, "", errors.New("proot runtime and program must use the independent runtime root layout")
+	}
+	if err := verifyPrivateDirectory(c.RuntimeDir); err != nil {
+		return platform.ProcessSpec{}, "", err
+	}
+	if err := verifyPrivateDirectory(programs); err != nil {
+		return platform.ProcessSpec{}, "", err
+	}
+	host, port, err := net.SplitHostPort(c.Listen)
+	number, portErr := strconv.Atoi(port)
+	if err != nil || portErr != nil || number < 1 || number > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		return platform.ProcessSpec{}, "", errors.New("proot runtime must listen on a numeric loopback address")
+	}
+	rootfs := filepath.Join(c.RuntimeDir, "rootfs")
+	proot := filepath.Join(c.RuntimeDir, "bin", "proot")
+	loader := filepath.Join(c.RuntimeDir, "libexec", "proot", "loader")
+	program := filepath.Join(c.ProgramDir, "fls-go")
+	for _, path := range []string{proot, loader, filepath.Join(rootfs, "usr", "bin", "env")} {
+		if err := runtimeExecutable(path); err != nil {
+			return platform.ProcessSpec{}, "", err
+		}
+	}
+	for _, name := range []string{"fls-go", "fls-goctl"} {
+		if err := executable(filepath.Join(c.ProgramDir, name)); err != nil {
+			return platform.ProcessSpec{}, "", err
+		}
+	}
+	pkg, err := manager.ReadPackage(c.ProgramDir, "", "", "linux_"+runtime.GOARCH)
+	if err != nil {
+		return platform.ProcessSpec{}, "", fmt.Errorf("Linux program package: %w", err)
+	}
+	data := filepath.Join(c.Root, "data-root")
+	for _, protected := range []string{c.RuntimeDir, c.ProgramDir} {
+		for _, name := range []string{"data-root", "control", "home", "tmp"} {
+			mutable := filepath.Join(c.Root, name)
+			if within(protected, mutable) || within(mutable, protected) {
+				return platform.ProcessSpec{}, "", errors.New("mutable runtime paths must not overlap the program or rootfs")
+			}
+		}
+	}
+	if within(c.RuntimeDir, c.ProgramDir) || within(c.ProgramDir, c.RuntimeDir) {
+		return platform.ProcessSpec{}, "", errors.New("program and runtime directories must not overlap")
+	}
+	args := []string{proot, "--root-id", "--link2symlink", "-r", rootfs,
+		"-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", c.Root + ":" + c.Root,
+		"-b", c.ProgramDir + ":" + c.ProgramDir, "-w", data,
+		"/usr/bin/env", "-i", "HOME=" + filepath.Join(c.Root, "home"),
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "TMPDIR=" + filepath.Join(c.Root, "tmp"),
+		program, "serve", "--data-dir", data, "--listen", c.Listen}
+	return platform.ProcessSpec{Args: args, WorkingDir: c.Root, Output: output,
+		Env: []string{"PROOT_LOADER=" + loader, "PROOT_TMP_DIR=" + filepath.Join(c.Root, "tmp"),
+			"LD_LIBRARY_PATH=" + filepath.Join(c.RuntimeDir, "lib"), "PATH=/system/bin:/system/xbin"}}, pkg.Manifest.Version, nil
+}
+
+func within(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}

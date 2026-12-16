@@ -449,6 +449,15 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；Windows 支持管理员 system 安装、专属虚拟服务账户 SCM 注册及 CLI 服务控制；由 systemd/SCM 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
 
+D13 proot 控制入口正在开发，仅适用于 Linux/Android。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝。`supervise` 只接受独立根 `programs/` 下已核验的程序目录和 `runtime/`，先确认 loopback healthz 返回同版本、有效实例身份及启动时间，再报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。当前还没有 proot runtime 构建/安装器、Magisk/KernelSU 模块模板或模块管理命令；手动准备 runtime 目录不代表支持安装，平台验收未完成。
+
+```sh
+fls-goctl proot prepare --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --json
+fls-goctl proot supervise --program-dir /data/adb/fls-go/programs/fls-go_VERSION_linux_arm64 --json
+fls-goctl proot status --json
+fls-goctl proot stop --instance INSTANCE_ID --json
+```
+
 先从确认的来源取得同一发行的完整包及 SHA256SUMS。解包目录必须保留 `fls-go_VERSION_TARGET` 名称，含双程序、manifest、使用说明和第三方许可说明。包内自证与 SHA256SUMS 是完整性校验，不是可信签名。
 
 ```sh

@@ -22,13 +22,31 @@ func TestVersionAndUnsupportedCommands(t *testing.T) {
 	if code := run([]string{"service"}, &out, &stderr); code != 2 {
 		t.Fatalf("service accepted a missing action: %d", code)
 	}
-	for _, action := range []string{"install", "update", "uninstall", "update-status"} {
+	for _, action := range []string{"install", "update", "uninstall", "update-status", "proot"} {
 		if code := run([]string{action}, &out, &stderr); code != 2 {
 			t.Errorf("%s accepted missing input or confirmation: %d", action, code)
 		}
 	}
 	if code := run([]string{"version", "--invalid"}, &out, &stderr); code != 2 {
 		t.Fatal("accepted invalid argument")
+	}
+}
+
+func TestProotRejectsMismatchedActionArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"prepare"}, {"prepare", "--archive", "archive.tar.gz"},
+		{"prepare", "--package-dir", "p", "--archive", "a", "--checksums", "s"},
+		{"supervise"}, {"stop"}, {"stop", "--instance", "not-an-instance"},
+		{"status", "--instance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"status", "--listen", "127.0.0.1:5700"},
+		{"status", "--json", "--json"},
+		{"status", "-json"},
+		{"stop", "--program-dir", "unused"}, {"status", "unexpected"},
+	} {
+		var out, stderr bytes.Buffer
+		if code := run(append([]string{"proot"}, args...), &out, &stderr); code != 2 {
+			t.Fatal("accepted mismatched proot arguments", args, code, out.String(), stderr.String())
+		}
 	}
 }
 

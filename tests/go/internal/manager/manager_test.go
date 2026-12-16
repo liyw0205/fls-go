@@ -350,6 +350,9 @@ func apply(t *testing.T, m *Manager, options Options, want int) Result {
 }
 func TestOfflineLifecycle(t *testing.T) {
 	f := buildFixtures(t)
+	if pkg, err := ReadPackage(f.firstDir, "", "", f.host); err != nil || pkg.Manifest.Version != f.first.Manifest.Version {
+		t.Fatalf("verified package reader changed release identity: %+v %v", pkg.Manifest, err)
+	}
 	install := Options{Action: "install", PackageDir: f.firstDir, NoStart: true}
 	update := Options{Action: "update", Archive: f.archive, Checksums: f.sums, NoStart: true, Yes: true}
 	uninstall := Options{Action: "uninstall", NoStart: true, Yes: true}

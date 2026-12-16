@@ -23,6 +23,7 @@ func run(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(out, "fls-goctl version [--json]\nfls-goctl install|update --package-dir PATH | --archive PATH --checksums PATH | --repo OWNER/REPO [--version TAG] [--channel stable|prerelease] [--system] [--no-start] [--yes] [--dry-run] [--json]\nfls-goctl uninstall --yes [--system] [--dry-run] [--json]\nfls-goctl service install|uninstall|status|start|stop|restart [--json]\nfls-goctl database verify --data-dir PATH --checkpoint ID [--json]\nfls-goctl database recover --data-dir PATH --checkpoint ID --target-dir NEW_PATH --yes [--json]\nfls-goctl backup create --data-dir PATH --output ARCHIVE [--json]\nfls-goctl backup preview --archive ARCHIVE [--json]\nfls-goctl backup restore --archive ARCHIVE --target-dir NEW_PATH --yes [--json]")
 		fmt.Fprintln(out, "fls-goctl update-status --operation ID [--user|--system] [--json]")
+		fmt.Fprintln(out, "fls-goctl proot prepare --archive PATH --checksums PATH [--root PATH] [--json]\nfls-goctl proot supervise --program-dir PATH [--root PATH] [--runtime-dir PATH] [--listen 127.0.0.1:5700] [--json]\nfls-goctl proot status [--root PATH] [--json]\nfls-goctl proot stop --instance ID [--root PATH] [--json]")
 		return 0
 	}
 	if args[0] == "version" {
@@ -47,6 +48,9 @@ func run(args []string, out, stderr io.Writer) int {
 	}
 	if args[0] == "update-status" {
 		return updateStatusCommand(args[1:], out, stderr)
+	}
+	if args[0] == "proot" {
+		return prootCommand(args[1:], out, stderr)
 	}
 	if args[0] == "install" || args[0] == "update" || args[0] == "uninstall" {
 		jsonRequested := false

@@ -65,6 +65,15 @@ type Package struct {
 	Manifest Manifest
 }
 
+// ReadPackage verifies an offline package against an explicit execution target,
+// without executing its binaries or changing an installation.
+func ReadPackage(packageDir, archive, checksums, target string) (Package, error) {
+	if packageDir != "" && (archive != "" || checksums != "") || packageDir == "" && (archive == "" || checksums == "") {
+		return Package{}, errors.New("provide a package directory or an archive with checksums")
+	}
+	return loadPackage(Options{PackageDir: packageDir, Archive: archive, Checksums: checksums}, target)
+}
+
 func digest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func readFile(path string, maximum int64) ([]byte, error) {
 	root, err := os.OpenRoot(filepath.Dir(path))
