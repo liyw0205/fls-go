@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"time"
 
 	"fls-go/internal/app"
@@ -42,6 +43,9 @@ func (s *flsWindowsService) Execute(_ []string, requests <-chan svc.ChangeReques
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if err := os.Setenv("FLS_GO_SERVICE_MODE", "windows"); err != nil {
+		return false, 2
+	}
 	done := make(chan error, 1)
 	ready := make(chan struct{})
 	go func() {

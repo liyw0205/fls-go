@@ -19,6 +19,10 @@ it('persists only permitted identifiers and separates instances and subjects', (
   expect(listReferences(instance, subject).at(-1)?.target).toBe('proxies.update')
   saveReference(instance, subject, { ...ref, request_id: 'f'.repeat(32), target: `bots.telegram.binding_delete.binding_${'a'.repeat(32)}` })
   expect(listReferences(instance, subject).at(-1)?.target).toContain('bots.telegram.binding_delete.')
+  const serviceRef = { ...ref, request_id: '9'.repeat(32), target: 'service.control', service_instance_id: '8'.repeat(32) }
+  saveReference(instance, subject, serviceRef)
+  expect(listReferences(instance, subject).at(-1)).toEqual(serviceRef)
+  expect(() => saveReference(instance, subject, { ...serviceRef, request_id: '7'.repeat(32), service_instance_id: 'invalid' })).toThrow(ReferenceError)
 })
 
 it('preserves request identity while attaching the original receipt', () => {

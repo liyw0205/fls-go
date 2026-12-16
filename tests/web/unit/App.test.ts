@@ -1,13 +1,20 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp } from 'vue'
+import { createPinia } from 'pinia'
 import ServiceView from '../../../web/src/views/ServiceView.vue'
+import { useSessionStore } from '../../../web/src/session'
 import { record } from '../fixtures/health-fixture'
 
 const apps: VueApp[] = []
-function mountApp() {
+function mountApp(authenticated = false) {
   const root = document.createElement('div')
   document.body.append(root)
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  session.instanceId = record.instance_id
+  if (authenticated) session.session = { subject: 'admin', verification: 'verified', csrf_token: 'a'.repeat(64), expires_at: '2099-01-01T00:00:00Z' }
   const app = createApp(ServiceView)
+  app.use(pinia)
   app.mount(root)
   apps.push(app)
   return { root, app, refresh: () => root.querySelector('button')!.click() }
@@ -51,6 +58,34 @@ it('retains previous record while showing a failed refresh', async () => {
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('503'))
   expect(view.root.querySelector('[role="status"]')?.textContent).toContain('读取失败')
   expect(view.root.textContent).toContain(record.instance_id)
+})
+
+it('hides service controls during a refresh and after it fails', async () => {
+  const serviceInstanceID = 'a'.repeat(32)
+  let refreshHealth: (value: Response) => void = () => {}
+  let healthReads = 0
+  const fetcher = vi.fn().mockImplementation((input: string) => {
+    if (input.endsWith('/health')) {
+      healthReads++
+      return healthReads === 1
+        ? Promise.resolve(Response.json({ ok: true, data: record }))
+        : new Promise<Response>(resolve => { refreshHealth = resolve })
+    }
+    if (input.endsWith('/service/control')) {
+      return Promise.resolve(Response.json({ ok: true, data: { available: true, mode: 'systemd', instance_id: serviceInstanceID } }))
+    }
+    throw new Error(`unexpected request: ${input}`)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const view = mountApp(true)
+  const controls = () => [...view.root.querySelectorAll('button')].find(button => button.textContent?.includes('停止服务'))
+  await vi.waitFor(() => expect(controls()).toBeDefined())
+  view.refresh()
+  await nextTick()
+  expect(controls()).toBeUndefined()
+  refreshHealth(new Response('', { status: 503 }))
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('503'))
+  expect(controls()).toBeUndefined()
 })
 
 it('cancels reads on unmount and never submits a mutation', async () => {

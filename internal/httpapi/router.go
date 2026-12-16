@@ -64,6 +64,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerLogManagement(router, logService)
 		registerEnvironment(router, services[0].Environment)
 		registerPanelSettings(router, services[0].PanelSettings)
+		registerServiceControl(router, services[0].ServiceControl)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)
 		registerVideo(router, services[0].Video)

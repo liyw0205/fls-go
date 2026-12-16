@@ -154,6 +154,7 @@ User=%s
 Group=%d
 WorkingDirectory=%s
 Environment=HOME=%s
+Environment=FLS_GO_SERVICE_MODE=systemd
 ExecStart=%s serve --data-dir %s
 Restart=on-failure
 RestartSec=5

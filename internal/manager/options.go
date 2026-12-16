@@ -13,6 +13,7 @@ import (
 
 type Options struct {
 	Action, PackageDir, Archive, Checksums, DataDir string
+	Repo, Version, Channel                          string
 	User, System, NoStart, Yes, DryRun, JSON        bool
 }
 type Result struct {
@@ -59,9 +60,9 @@ func Parse(action string, args []string) (Options, error) {
 	flags.BoolVar(&options.Yes, "yes", false, "confirm update or uninstall")
 	flags.BoolVar(&options.DryRun, "dry-run", false, "validate without writing")
 	flags.BoolVar(&options.JSON, "json", false, "JSON result")
-	repo := flags.String("repo", "", "online repository")
-	version := flags.String("version", "", "online version")
-	channel := flags.String("channel", "", "online channel")
+	flags.StringVar(&options.Repo, "repo", "", "GitHub owner/repository for online releases")
+	flags.StringVar(&options.Version, "version", "", "online release version")
+	flags.StringVar(&options.Channel, "channel", "", "online release channel: stable or prerelease")
 	module := flags.String("module", "", "module manager")
 	purge := flags.Bool("purge-data", false, "remove retained data")
 	if err := flags.Parse(args); err != nil {
@@ -70,20 +71,49 @@ func Parse(action string, args []string) (Options, error) {
 	if flags.NArg() != 0 || options.User && options.System {
 		return options, fail(2, "failed", "unexpected arguments or mutually exclusive modes")
 	}
-	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || *repo != "") || options.Archive != "" && *repo != "" {
+	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || options.Repo != "") || options.Archive != "" && options.Repo != "" {
 		return options, fail(2, "failed", "package inputs are mutually exclusive")
 	}
 	if options.System && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return options, fail(4, "unsupported", "system installation is currently supported on Linux and Windows")
 	}
-	if *module != "" || *repo != "" || *version != "" || *channel != "" || *purge || !options.NoStart || options.System && options.DataDir != "" {
-		return options, fail(4, "unsupported", "only offline no-start management with retained data is available; system mode uses its fixed platform data directory")
+	if *module != "" || *purge || !options.NoStart || options.System && options.DataDir != "" {
+		return options, fail(4, "unsupported", "module management, data removal and starting after management are unavailable; system mode uses its fixed platform data directory")
+	}
+	if options.Repo == "" && (options.Version != "" || options.Channel != "") {
+		return options, fail(2, "failed", "--version and --channel require --repo")
+	}
+	if options.Repo != "" {
+		if action == "uninstall" || options.PackageDir != "" || options.Archive != "" || options.Checksums != "" {
+			return options, fail(2, "failed", "online releases are available only for install/update and cannot be combined with local package inputs")
+		}
+		if !validRepository(options.Repo) {
+			return options, fail(2, "failed", "--repo must be a GitHub owner/repository")
+		}
+		if options.Version == "latest" {
+			options.Version = ""
+		} else if options.Version != "" {
+			version := strings.TrimPrefix(options.Version, "v")
+			if len(version) > 80 || !versionPattern.MatchString(version) {
+				return options, fail(2, "failed", "invalid online version")
+			}
+			options.Version = version
+			match := versionPattern.FindStringSubmatch(version)
+			if match[5] != "" && options.Channel != "prerelease" {
+				return options, fail(2, "failed", "prerelease versions require --channel prerelease")
+			}
+		}
+		if options.Channel != "" && options.Channel != "stable" && options.Channel != "prerelease" {
+			return options, fail(2, "failed", "--channel must be stable or prerelease")
+		}
+	} else if options.Version != "" || options.Channel != "" {
+		return options, fail(2, "failed", "--version and --channel require --repo")
 	}
 	if action == "uninstall" {
 		if options.PackageDir != "" || options.Archive != "" || options.Checksums != "" {
 			return options, fail(2, "failed", "uninstall does not accept package input")
 		}
-	} else if options.PackageDir == "" && (options.Archive == "" || options.Checksums == "") || options.PackageDir != "" && options.Checksums != "" {
+	} else if options.Repo == "" && (options.PackageDir == "" && (options.Archive == "" || options.Checksums == "") || options.PackageDir != "" && options.Checksums != "") {
 		return options, fail(2, "failed", "provide --package-dir or --archive with --checksums")
 	}
 	if action != "install" && !options.Yes && !options.DryRun {

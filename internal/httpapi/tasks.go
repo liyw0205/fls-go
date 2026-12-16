@@ -25,30 +25,32 @@ import (
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
+	"fls-go/internal/servicecontrol"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
 	"github.com/go-chi/chi/v5"
 )
 
 type Services struct {
-	Files         *files.Service
-	Writer        *files.Writer
-	Import        *files.ImportService
-	Repo          *files.RepoService
-	Tasks         *tasks.Service
-	Runner        *runner.Service
-	Jobs          *jobs.Service
-	Scheduler     *scheduler.Runtime
-	Video         *video.Service
-	Onboarding    *onboarding.Service
-	Proxies       *proxies.Service
-	Notify        *notify.Service
-	Bots          *bots.Service
-	OnlineScripts *onlinescripts.Service
-	Dependencies  *dependencies.Service
-	Logs          *logmanage.Service
-	Environment   *envmanage.Service
-	PanelSettings *panelsettings.Service
+	Files          *files.Service
+	Writer         *files.Writer
+	Import         *files.ImportService
+	Repo           *files.RepoService
+	Tasks          *tasks.Service
+	Runner         *runner.Service
+	Jobs           *jobs.Service
+	Scheduler      *scheduler.Runtime
+	Video          *video.Service
+	Onboarding     *onboarding.Service
+	Proxies        *proxies.Service
+	Notify         *notify.Service
+	Bots           *bots.Service
+	OnlineScripts  *onlinescripts.Service
+	Dependencies   *dependencies.Service
+	Logs           *logmanage.Service
+	Environment    *envmanage.Service
+	PanelSettings  *panelsettings.Service
+	ServiceControl *servicecontrol.Controller
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

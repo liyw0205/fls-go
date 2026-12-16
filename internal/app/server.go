@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"fls-go/internal/auth"
@@ -30,6 +31,7 @@ import (
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
+	"fls-go/internal/servicecontrol"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 	"fls-go/internal/video"
@@ -273,6 +275,17 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if _, err := rand.Read(identity); err != nil {
 		return err
 	}
+	instanceID := hex.EncodeToString(identity)
+	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
+	defer cancelShutdown()
+	var restartRequested atomic.Bool
+	serviceMode := os.Getenv("FLS_GO_SERVICE_MODE")
+	serviceControl := servicecontrol.New(receipts, instanceID, serviceMode, func(action string) {
+		if action == "restart" {
+			restartRequested.Store(true)
+		}
+		cancelShutdown()
+	})
 	schedulerCtx, cancelScheduler := context.WithCancel(ctx)
 	if err := schedulerRuntime.Start(schedulerCtx, time.Minute); err != nil {
 		cancelScheduler()
@@ -309,7 +322,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	server := &http.Server{Handler: httpapi.NewRouter(hex.EncodeToString(identity), time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Video: video.New(database, receipts), Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}
@@ -322,7 +335,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	select {
 	case err := <-done:
 		return err
-	case <-ctx.Done():
+	case <-shutdownCtx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err := server.Shutdown(shutdown)
@@ -332,6 +345,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		serveErr := <-done
 		if errors.Is(serveErr, http.ErrServerClosed) {
 			serveErr = nil
+		}
+		if restartRequested.Load() {
+			return errors.Join(err, serveErr, servicecontrol.ErrRestart)
 		}
 		return errors.Join(err, serveErr)
 	}

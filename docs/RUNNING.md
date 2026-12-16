@@ -447,15 +447,19 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 ## 基础离线管理
 
-支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；Windows 支持管理员 system 安装、专属虚拟服务账户 SCM 注册及 CLI 服务控制。面板内服务控制、在线 `--repo`、运行中更新协调及 `--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置，管理器仍为离线事务操作。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
+支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；Windows 支持管理员 system 安装、专属虚拟服务账户 SCM 注册及 CLI 服务控制；由 systemd/SCM 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
 
 先从确认的来源取得同一发行的完整包及 SHA256SUMS。解包目录必须保留 `fls-go_VERSION_TARGET` 名称，含双程序、manifest、使用说明和第三方许可说明。包内自证与 SHA256SUMS 是完整性校验，不是可信签名。
 
 ```sh
 ./fls-goctl install --user --package-dir "$PWD" --data-dir "$HOME/.local/share/fls-go-test" --no-start --json
 fls-goctl update --user --archive /path/to/fls-go_VERSION_TARGET.tar.gz --checksums /path/to/SHA256SUMS --no-start --yes --json
+fls-goctl update --user --repo liyw0205/fls-go --channel stable --no-start --yes --json
+fls-goctl update --user --repo liyw0205/fls-go --version v1.2.3-rc.1 --channel prerelease --no-start --yes --json
 fls-goctl uninstall --user --yes --json
 ```
+
+在线 `--version` 可省略、使用 `latest`，或指定 `vMAJOR.MINOR.PATCH[-dev.N|-rc.N]`。省略 `--channel` 等同 `stable`；预发布必须显式使用 `--channel prerelease`。只接受 GitHub `OWNER/REPO`，选择非草稿 Release 和当前平台精确资产；下载大小受限，SHA256SUMS 与包内 manifest、二进制身份及 schema 必须全部通过既有验证。校验失败不会停止服务或触碰安装目录。校验和来自同一 Release，不等于可信签名。
 
 Linux system 模式固定使用 `/opt/fls-go`、`/var/lib/fls-go` 和 `/usr/local/bin`，仅支持 systemd。必须从普通账户经 `sudo` 执行，以校验调用者并将其作为非 root 服务身份；安装会注册并启用 `fls-go.service`，但不会立即启动。服务账号只写运行数据目录，程序目录和 systemd unit 保持 root 管理。system 安装/更新示例：
 
@@ -470,9 +474,11 @@ sudo ./fls-goctl service uninstall
 sudo ./fls-goctl uninstall --system --yes --json
 ```
 
-`service status` 为只读查询；变更动作需要 Linux root 或 Windows 管理员令牌。Linux 会核对 unit 目录与文件归 root 所有、权限安全、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的服务；系统程序卸载会先卸载服务再移除程序入口，保留运行数据。当前不会通过面板控制服务，也不会在更新时停止或重启正在运行的实例；活动实例锁会拒绝更新。
+`service status` 为只读查询；变更动作需要 Linux root 或 Windows 管理员令牌。Linux 会核对 unit 目录与文件归 root 所有、权限安全、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的服务；系统程序卸载会先卸载服务再移除程序入口，保留运行数据。`/service` 面板提供托管服务的停止和重启。system 模式的离线包更新会协调受管理服务；user 模式更新不会停止任意前台进程，活动实例锁仍会拒绝更新。
 
 Windows system 模式固定使用系统 `Program Files\fls-go` 程序根和 `ProgramData\fls-go` 数据根，要求管理员令牌。服务注册为 `FLSGo`，使用专属虚拟服务账户 `NT SERVICE\FLSGo`、自动启动和 unrestricted service SID；服务配置必须与安装根、数据根和启动参数完全匹配，外部同名服务不会被接管。unrestricted SID 保留服务读取程序根和系统运行时文件的能力；数据根 ACL 只授予该服务 SID、Administrators 和 SYSTEM。服务进程通过 SCM 报告启动/停止状态，停止时等待应用优雅退出。Windows system 安装不创建 PATH 入口，管理操作应使用安装根外的已核验 `fls-goctl.exe`。
+
+受 systemd/SCM 托管的运行实例在认证后的 `GET /api/v1/service/control` 返回是否可控、托管模式和当前 `instance_id`。`POST /api/v1/service/control` 接受 `{"action":"stop|restart","instance_id":"..."}`，同时要求 `X-Request-ID`、`Idempotency-Key`，Cookie 会话还要求 CSRF；实例 ID 不匹配时拒绝执行。成功响应为 `202`，附 `service.control` 操作回执，初始状态为 `accepted`，只表示控制请求已持久接收，不表示停止已完成或重启后的实例已就绪。restart 由 systemd/SCM 的恢复策略执行；若进程在完成响应前退出，重启恢复会把未完成回执改为 `unknown`，不会自动重放控制动作。Web `/service` 在发送前保存原请求，只允许一个未决控制意图，未知结果须查询原回执，不得换幂等键重试。普通前台进程或不支持的系统服务管理器只读返回 `available:false`，不提供控制动作。
 
 示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。Windows 使用 `.exe` 和 `.zip`；更新、卸载须从安装根外执行已核验的 `fls-goctl.exe`，当前不会覆盖活动自身 exe，也不修改 PATH。Linux 管理器默认入口为 `$HOME/.local/bin`，Termux 为 `$PREFIX/bin`；脚本可按权限选择 Linux PATH 目录，通过 `FLS_GO_BIN_DIR` 传给管理器。旧安装自动保留入口及数据绑定，不静默更改数据目录。一键脚本仅在需要时为新 Shell 幂等补充 PATH；system 安装不会在安装时立即启动服务，自动启动配置会在系统启动时生效。
 
@@ -490,7 +496,7 @@ fls-go serve --listen 127.0.0.1:5700
 
 未完成事务保留 `journal.json`，阻止服务启动。用同一合法输入重试时先核对旧/新文件并恢复；已提交事务只完成清理，不重复替换。损坏或歧义日志返回 unknown，不盲删。失败准备目录与安装归属资料保留供排查，默认卸载移除 current 程序和注册入口、保留全部运行数据，不删除用户解释器。
 
-退出码：0 确认完成；2 参数或确认错误；3 包或归属校验失败；4 不支持；5 权限失败；6 占用或状态未知；7 事务/恢复失败。完整在线更新、运行中服务协调、面板服务控制、Windows SCM 原生验收、可移植业务备份恢复与 Windows 自替换 helper 尚未交付或验收。
+退出码：0 确认完成；2 参数或确认错误；3 包或归属校验失败；4 不支持；5 权限失败；6 占用或状态未知；7 事务/恢复失败。Windows 活动程序的外部自替换 helper 尚未交付；Windows SCM 原生验收仍待完成。可移植业务备份与隔离恢复已实现，平台原生验收按路线图跟踪。
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 

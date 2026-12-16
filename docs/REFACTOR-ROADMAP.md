@@ -60,7 +60,7 @@
 | D08 全局环境变量管理 | `[x]` 已实现 | 加密存储、查询和受控增改删 API/Web 管理已接通并完成定向验证；真实浏览器和平台原生验收另列。 |
 | D09 面板配置 | `[x]` 已实现 | 可写设置 API、配置页面、修订冲突、原请求恢复和容量变化已完成定向验证；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面 | `[x]` 已实现 | `/security` 接通既有密码、TOTP 和认证通知 API；未知写入保持锁定，敏感信息不持久化，会话撤销后引导重新登录。类型检查、Web 定向用例、构建及 SPA 路由测试通过；真实浏览器和平台原生验收另列。 |
-| D11–D13 部署与运维 | `[ ]` 待开发 | D11 开发中：Linux systemd 与 Windows SCM system 安装和 CLI 服务控制已接通；面板入口及原生验收未完成。D12 完整更新、D13 Android 旧部署链路待开发。 |
+| D11–D13 部署与运维 | `[ ]` 待开发 | D11 开发中：Linux systemd 与 Windows SCM system 安装和 CLI 服务控制已接通；面板入口及原生验收未完成。D12 开发中：system 更新已协调服务停止、事务更新、注册核验并恢复原运行状态；在线仓库获取和 Windows 外部替换辅助程序待开发。D13 Android 旧部署链路待开发。 |
 
 源码完成不等于发行完成。真实浏览器及平台原生发布门禁仍待验收，不打 tag。
 
@@ -212,8 +212,8 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 ### P2：补齐部署与运维
 
-- [ ] **D11 系统安装与服务控制（开发中）**：Linux systemd system 安装固定使用 `/opt/fls-go`、`/var/lib/fls-go` 和 `/usr/local/bin`，校验 sudo 调用者作为非 root 服务身份；Windows system 安装固定使用 Program Files/ProgramData，校验管理员令牌，以 `NT SERVICE\FLSGo` 专属虚拟服务账户和 unrestricted service SID 注册 SCM 服务，数据 ACL 只授予该 SID、Administrators 与 SYSTEM。两端均提供 CLI 状态/安装/卸载/启停/重启，服务命令与安装身份绑定；定向 manager/CLI 用例、受影响 vet 及 Windows manager/CLI 交叉编译通过。Linux/Windows 原生主机验收和面板控制入口尚未完成，因此 D11 不标完成、不减少待开发计数。
-- [ ] **D12 完整更新流程**：更新期间服务协调、在线仓库更新和 Windows 自替换辅助程序。
+- [ ] **D11 系统安装与服务控制（开发中）**：Linux systemd system 安装固定使用 `/opt/fls-go`、`/var/lib/fls-go` 和 `/usr/local/bin`，校验 sudo 调用者作为非 root 服务身份；Windows system 安装固定使用 Program Files/ProgramData，校验管理员令牌，以 `NT SERVICE\FLSGo` 专属虚拟服务账户和 unrestricted service SID 注册 SCM 服务，数据 ACL 只授予该 SID、Administrators 与 SYSTEM。两端均提供 CLI 状态/安装/卸载/启停/重启，服务命令与安装身份绑定；面板 `/service` 已提供受实例绑定的 stop/restart 控制和原操作回执，服务宿主会优雅退出并由 systemd/SCM 恢复策略重启。定向 manager/app/CLI/service-control 用例、受影响 vet、Web 类型检查/构建及 Windows 交叉编译通过；Linux/Windows 原生主机验收尚未完成，因此 D11 不标完成、不减少待开发计数。
+- [ ] **D12 完整更新流程（开发中）**：Linux systemd/Windows SCM 更新会先做离线包及 schema 预检，确认并停止已验证的活动服务，再执行安装事务、重核服务注册；成功后只恢复更新前处于活动状态的服务。失败时仅在当前程序快照、数据归属和无待决事务均可验证后恢复服务。`--repo OWNER/REPO` 已通过 GitHub Releases API 选择非草稿稳定/预发布版本，按平台精确选择资产，限制 HTTPS 重定向与下载体积，校验 SHA256SUMS 后复用同一 manifest/二进制/schema 验证和事务；更新校验失败不会停止服务或改动安装。Windows 活动程序外部自替换辅助程序待开发，平台原生更新验收另列。
 - [ ] **D13 Android 旧部署链路**：KernelSU/Magisk 模块、独立运行根、proot 运行时与控制入口；Termux 原生包不等于这套部署能力。
 
 ## 待验收
@@ -247,7 +247,8 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D08 全局环境变量管理已实现 | `internal/envmanage/service.go`、`internal/httpapi/environment.go`、`internal/store/migrations/037_environment_revisions.sql`、`web/src/environment.ts`、`web/src/views/EnvironmentView.vue`、`docs/environment-openapi.json`；定向用例覆盖值不回显、实例密钥加密、创建/更新/删除修订保护、原请求重放、删除后重建代数、旧密文迁移及 OpenAPI 路由；Web 类型检查和构建通过。真实浏览器及平台原生验收另列。 |
 | D09 面板配置已实现 | `internal/panelsettings/service.go`、`internal/httpapi/panel_settings.go`、Runner 容量和设置读取、`web/src/panel-settings.ts`、`web/src/views/PanelSettingsView.vue`、`docs/scheduler-openapi.json`；`TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues` 验证默认值、同事务修订、原回执重放和运行时设置重放，`TestRunQueueCapacityChangesPreserveExistingClaims` 验证容量下调不清除旧队列、FIFO 派发及新 admission 上限；旧时间/超时/延迟专项、HTTP/OpenAPI/SPA 路由和 Web 原请求恢复用例通过。类型检查、前端定向用例与构建通过；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面已实现 | `web/src/account-security.ts`、`web/src/views/AccountSecurityView.vue`、`web/src/router.ts`、`internal/httpapi/router.go`；密码轮换成功撤销会话并跳转登录、响应丢失保持锁定且不重发的有效 Web 用例通过；SPA `/security` GET/HEAD 与方法边界 Go overlay 测试、Web 类型检查/定向用例和构建通过。真实浏览器和平台原生验收另列。 |
-| D11 系统服务控制（开发中，未计为完成） | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权。manager/app/CLI overlay 测试和 vet 通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收及面板控制入口仍未完成。 |
+| D11 系统服务控制（开发中，未计为完成） | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份，面板 `internal/servicecontrol`、`internal/httpapi/service_control.go` 与 `/service` 控制入口已接通。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权；systemd/SCM 恢复策略接收面板 restart。manager/app/CLI/service-control overlay 测试、vet、Web 类型检查/构建通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收仍未完成。 |
+| D12 完整更新（开发中，未计为完成） | `internal/manager/online.go` 与 `options.go` 实现 GitHub Releases 稳定/预发布选择、精确平台资产、HTTPS 重定向白名单、下载大小限制和 SHA256SUMS，下载暂存于私有临时目录后复用常规 manifest/二进制/schema 校验与事务；system 服务协调位于 `internal/manager/manager.go`。`tests/go/internal/manager/online_test.go` 覆盖真实包下载验证、篡改拒绝、渠道与跳转边界；system 更新状态用例覆盖成功、可验证失败恢复及待决事务不启动。在线功能定向用例、manager vet 和 Windows manager 测试二进制交叉编译通过。Termux 不具备 systemd/管理员身份，Linux/Windows 原生服务更新验收未完成；Windows 活动程序外部替换辅助程序待开发。 |
 | 渠道字段与管理已实现 | `internal/notify/schema.go`、`internal/notify/service.go`、`internal/httpapi/notify.go`、`web/src/views/NotificationsView.vue` |
 | 默认策略及修订已实现 | `internal/notify/service.go`、`internal/store/migrations/022_notification_policy.sql` |
 | 全部渠道测试投递与恢复已实现 | `internal/notify/channels.go`、`internal/notify/deliveries.go`；`notifications.test` 发送固定测试正文 |

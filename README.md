@@ -109,7 +109,7 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 "$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
 ```
 
-更新保留数据与密钥，不支持同版本替换、降级或运行中更新。Windows 使用新包的 `fls-goctl.exe` 和 ZIP 路径。不要删除锁文件来绕过占用。
+更新保留数据与密钥，不支持同版本替换或降级。user 模式须先停止实例；Linux/Windows system 模式会协调已验证的 systemd/SCM 服务停止与恢复。Windows 使用新包的 `fls-goctl.exe` 和 ZIP 路径。不要删除锁文件来绕过占用。
 
 ### 旧版令牌账户迁移
 

@@ -47,6 +47,7 @@ type Manager struct {
 	Paths          Paths
 	Host           string
 	checkpoint     func(string) error
+	serviceControl func(string) (ServiceResult, int)
 	systemIdentity func() (uint32, uint32, string, error)
 	systemOwner    func(string, uint32, uint32) error
 }
@@ -127,6 +128,13 @@ func (m *Manager) point(name string) error {
 	return nil
 }
 
+func (m *Manager) controlService(action string) (ServiceResult, int) {
+	if m.serviceControl != nil {
+		return m.serviceControl(action)
+	}
+	return ControlService(action)
+}
+
 func (m *Manager) Run(options Options) (result Result, code int) {
 	result = Result{Action: options.Action, State: "failed", Platform: m.Host, Service: "none", RetainedData: true, DryRun: options.DryRun}
 	if options.Action != "install" && options.Action != "update" && options.Action != "uninstall" {
@@ -156,6 +164,16 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		result.Error = "update and uninstall require --yes"
 		return result, 2
 	}
+	if options.Repo != "" {
+		resolved, cleanup, err := prepareOnlineOptions(options, m.Host)
+		if err != nil {
+			value := failure(err)
+			result.State, result.Error = value.State, value.Message
+			return result, value.Code
+		}
+		defer cleanup()
+		options = resolved
+	}
 	if options.System && options.Action == "uninstall" && !options.DryRun {
 		validation := result
 		preflight := options
@@ -165,13 +183,18 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 			result.State, result.Error = value.State, value.Message
 			return result, value.Code
 		}
-		service, serviceCode := ControlService("uninstall")
+		service, serviceCode := m.controlService("uninstall")
 		if serviceCode != 0 {
 			result.State, result.Error = service.State, service.Error
 			return result, serviceCode
 		}
 	}
-	err := m.execute(options, &result)
+	var err error
+	if options.System && options.Action == "update" && !options.DryRun {
+		err = m.runSystemUpdate(options, &result)
+	} else {
+		err = m.execute(options, &result)
+	}
 	if err != nil {
 		if errors.Is(err, platform.ErrBusy) {
 			err = fail(6, "failed", err.Error())
@@ -181,8 +204,8 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 		result.Error = value.Message
 		return result, value.Code
 	}
-	if options.System && (options.Action == "install" || options.Action == "update") && !options.DryRun {
-		service, serviceCode := ControlService("install")
+	if options.System && options.Action == "install" && !options.DryRun {
+		service, serviceCode := m.controlService("install")
 		if serviceCode != 0 {
 			result.State = service.State
 			result.Error = "program operation completed but system service registration did not complete: " + service.Error
@@ -193,6 +216,141 @@ func (m *Manager) Run(options Options) (result Result, code int) {
 	result.State = "success"
 	return result, 0
 }
+
+func (m *Manager) runSystemUpdate(options Options, result *Result) error {
+	preflight := options
+	preflight.DryRun = true
+	if err := m.execute(preflight, &Result{}); err != nil {
+		value := failure(err)
+		if value.State != "unknown" || value.Message != "pending journal requires a non-dry-run recovery" {
+			return err
+		}
+	}
+
+	previous, err := readInstallation(m.Paths.Root, m.Host, m.Paths.Bin)
+	if err != nil {
+		return err
+	}
+	if previous == nil || previous.Current == nil || !previous.System {
+		return errors.New("system update requires a verified system installation")
+	}
+
+	registered, err := coordinateSystemUpdate(m.controlService, func() error {
+		return m.execute(options, result)
+	}, m.systemSnapshotCanStart)
+	if registered.Service != "" {
+		result.Service = registered.Service
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func coordinateSystemUpdate(control func(string) (ServiceResult, int), apply func() error, canRestart func() bool) (ServiceResult, error) {
+	service, code := control("status")
+	if code != 0 {
+		return ServiceResult{}, fail(code, service.State, service.Error)
+	}
+	if service.State == "not_installed" && !service.Installed {
+		service = ServiceResult{State: "not_installed"}
+	} else if !service.Installed {
+		return ServiceResult{}, fail(4, "not_managed", "system service does not match this installation")
+	}
+	wasActive := service.State == "active"
+	if !wasActive && service.State != "inactive" && service.State != "failed" && service.State != "not_installed" {
+		return ServiceResult{}, fail(6, "unknown", "system service is not in a stable state for update")
+	}
+	if wasActive {
+		stopped, stopCode := control("stop")
+		if stopCode != 0 || stopped.State != "inactive" {
+			message := "system service stop was not confirmed; update was not applied"
+			if stopped.Error != "" {
+				message += ": " + stopped.Error
+			}
+			status, statusCode := control("status")
+			if statusCode == 0 && (status.State == "inactive" || status.State == "failed") {
+				if err := restoreSystemService(control); err != nil {
+					return ServiceResult{}, fail(6, "unknown", message+"; the previously active service could not be restored: "+err.Error())
+				}
+			}
+			return ServiceResult{}, fail(6, "unknown", message)
+		}
+	}
+
+	if err := apply(); err != nil {
+		if wasActive && canRestart() {
+			if restoreErr := restoreSystemService(control); restoreErr != nil {
+				value := failure(err)
+				return ServiceResult{}, fail(6, "unknown", value.Message+"; the previous service state could not be restored: "+restoreErr.Error())
+			}
+		}
+		return ServiceResult{}, err
+	}
+
+	registered, registerCode := control("install")
+	if registerCode != 0 {
+		return registered, fail(registerCode, registered.State, "program update completed but system service registration could not be confirmed: "+registered.Error)
+	}
+	if wasActive {
+		started, startCode := control("start")
+		if startCode != 0 || started.State != "active" {
+			message := "program update completed but the previously active system service could not be restarted"
+			if started.Error != "" {
+				message += ": " + started.Error
+			}
+			return registered, fail(6, "unknown", message)
+		}
+	}
+	return registered, nil
+}
+
+func restoreSystemService(control func(string) (ServiceResult, int)) error {
+	started, code := control("start")
+	if code != 0 {
+		if started.Error != "" {
+			return errors.New(started.Error)
+		}
+		return errors.New("service start was not confirmed")
+	}
+	if started.State != "active" {
+		return errors.New("service start was not confirmed")
+	}
+	return nil
+}
+
+func (m *Manager) systemSnapshotCanStart() bool {
+	state, err := readInstallation(m.Paths.Root, m.Host, m.Paths.Bin)
+	if err != nil || state == nil || !state.System || !samePath(state.Data, m.Paths.Data) || state.Current == nil {
+		return false
+	}
+	if err := checkDataOwner(m.Paths, state); err != nil {
+		return false
+	}
+	instance, err := platform.AcquireLock(filepath.Join(state.Data, "instance.lock"))
+	if err != nil {
+		return false
+	}
+	defer instance.Close()
+	data, err := os.OpenRoot(state.Data)
+	if err != nil {
+		return false
+	}
+	defer data.Close()
+	if err := instance.Verify(data, "instance.lock"); err != nil {
+		return false
+	}
+	root, err := os.OpenRoot(m.Paths.Root)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	if _, err := root.Lstat("journal.json"); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return verifySnapshot(root, "current", state.Current) == nil
+}
+
 func (m *Manager) execute(options Options, result *Result) error {
 	paths := m.Paths
 	var err error

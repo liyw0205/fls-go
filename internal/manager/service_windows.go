@@ -180,6 +180,10 @@ func installWindowsService(result ServiceResult, installation *Installation) (Se
 			result.State, result.Error = "not_managed", "existing Windows service does not match this installation"
 			return result, 4
 		}
+		if err := configureWindowsRecovery(service); err != nil {
+			result.State, result.Error = "unknown", "Windows service recovery could not be configured"
+			return result, 6
+		}
 		return serviceStatusResult(result, service)
 	}
 	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
@@ -198,7 +202,19 @@ func installWindowsService(result ServiceResult, installation *Installation) (Se
 		result.State, result.Error = "unknown", "registered Windows service identity could not be verified"
 		return result, 6
 	}
+	if err := configureWindowsRecovery(service); err != nil {
+		_ = service.Delete()
+		result.State, result.Error = "unknown", "Windows service recovery could not be configured"
+		return result, 6
+	}
 	return serviceStatusResult(result, service)
+}
+
+func configureWindowsRecovery(service *mgr.Service) error {
+	if err := service.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}}, 24*60*60); err != nil {
+		return err
+	}
+	return service.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
 func uninstallWindowsService(result ServiceResult, installation *Installation) (ServiceResult, int) {

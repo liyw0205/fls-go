@@ -128,12 +128,19 @@ func TestParseManagementOptions(t *testing.T) {
 	}{
 		{"install", nil, 2}, {"install", []string{"--package-dir", "x", "--archive", "a"}, 2},
 		{"install", []string{"--user", "--system", "--package-dir", "x"}, 2},
-		{"install", []string{"--repo", "fixture/fls-go"}, 4}, {"install", []string{"--package-dir", "x", "--no-start=false"}, 4},
+		{"install", []string{"--repo", "fixture/fls-go"}, 0}, {"install", []string{"--repo", "bad/../path"}, 2},
+		{"install", []string{"--repo", "fixture/fls-go", "--version", "v1.2.3-dev.1"}, 2},
+		{"install", []string{"--repo", "fixture/fls-go", "--version", "v1.2.3-dev.1", "--channel", "prerelease"}, 0},
+		{"update", []string{"--repo", "fixture/fls-go", "--channel", "prerelease", "--yes"}, 0},
+		{"install", []string{"--package-dir", "x", "--no-start=false"}, 4},
 		{"install", []string{"--module", "magisk"}, 4},
 		{"uninstall", []string{"--purge-data", "--yes"}, 4}, {"update", []string{"--package-dir", "x"}, 2},
 		{"uninstall", nil, 2}, {"uninstall", []string{"--yes", "--package-dir", "x"}, 2}, {"install", []string{"--unknown"}, 2},
 	} {
 		_, err := Parse(item.action, item.args)
+		if item.code == 0 && err == nil {
+			continue
+		}
 		if err == nil || failure(err).Code != item.code {
 			t.Fatal(item, err)
 		}
