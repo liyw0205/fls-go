@@ -63,7 +63,7 @@
 | D09 面板配置 | `[x]` 已实现 | 可写设置 API、配置页面、修订冲突、原请求恢复和容量变化已完成定向验证；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面 | `[x]` 已实现 | `/security` 接通既有密码、TOTP 和认证通知 API；未知写入保持锁定，敏感信息不持久化，会话撤销后引导重新登录。类型检查、Web 定向用例、构建及 SPA 路由测试通过；真实浏览器和平台原生验收另列。 |
 | D11–D12 系统安装与更新 | `[x]` 源码已实现 | systemd/SCM 安装、CLI 与面板控制、在线更新和 Windows 外部 helper/原结果查询已接通；平台原生验收仍未完成。 |
-| D13 Android 旧部署链路 | `[ ]` 开发中 | 已开始实现独立根下的 Linux 包校验/原子准备、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；模块模板、proot runtime 构建/校验/安装与 Magisk/KernelSU 管理流程仍待实现。 |
+| D13 Android 旧部署链路 | `[ ]` 开发中 | 已实现独立根下的 Linux 包校验/原子准备、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；Termux proot 依赖已有固定签名密钥、包版本/摘要锁及签名索引拉取校验；Debian 13 trixie-slim OCI 索引、arm64/armv7 manifest、config 和 rootfs layer 已固定并核验压缩摘要及 diff ID。APT 快照/额外依赖锁定、runtime 可重复组装与安装、Magisk/KernelSU 管理流程仍待实现。 |
 
 源码完成不等于发行完成。真实浏览器及平台原生发布门禁仍待验收，不打 tag。
 
@@ -220,7 +220,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 ### P2：补齐部署与运维
 
-- [ ] **D13 Android 旧部署链路（开发中）**：独立根下已开始接通经过 manifest/二进制校验的 Linux 程序包准备、proot 进程树监管、版本绑定 healthz 就绪检查及原实例 ID 状态/停止入口；剩余模块安装/启动模板、proot runtime 可重复构建与完整性校验、运行时安装及 Magisk/KernelSU 管理器接入。Termux 原生包不等于这套部署能力；未完成原生 Magisk/KernelSU 验收前仍是待开发，不转已实现或发行。
+- [ ] **D13 Android 旧部署链路（开发中）**：独立根下已实现经过 manifest/二进制校验的 Linux 程序包准备、proot 进程树监管、版本绑定 healthz 就绪检查及原实例 ID 状态/停止入口；Termux proot 及其共享库锁定官方签名密钥指纹、包版本和 SHA-256，并通过签名 InRelease、Packages 索引及包摘要校验后才落盘构建输入。Debian 13 trixie-slim OCI 索引及 arm64/armv7 manifest、config、rootfs layer 已固定；下载器校验平台、来源元数据、各 blob SHA-256 和解压后的 diff ID。仍待锁定 APT 快照/额外依赖并将输入组装为可重复 runtime，完成 Android runtime 安装及 Magisk/KernelSU 模块管理接入。Termux 原生包不等于这套部署能力；未完成原生 Magisk/KernelSU 验收前仍是待开发，不转已实现或发行。
 
 ## 待验收
 

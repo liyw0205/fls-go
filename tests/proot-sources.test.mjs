@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { assertValidSignature, verifySnapshot } from '../packaging/proot/fetch-termux-sources.mjs';
+import { verifyRootfsSnapshot } from '../packaging/proot/fetch-debian-rootfs.mjs';
+
+const digest = data => createHash('sha256').update(data).digest('hex');
+
+test('Termux source lock rejects a wrong signer, changed index, or substituted package', () => {
+  const fingerprint = 'CC72CF8BA7DBFA0182877D045A897D96E57CF20C';
+  const status = `[GNUPG:] VALIDSIG ${fingerprint} 2026-12-16 1797437409 0 4 0 1 8 01 ${fingerprint}`;
+  assertValidSignature(status, fingerprint);
+  assert.throws(() => assertValidSignature(status, '0'.repeat(40)), /pinned Termux release key/);
+
+  const archive = Buffer.from('locked proot package');
+  const item = {
+    name: 'proot', version: '5.1.107.105', filename: 'pool/main/p/proot/proot_5.1.107.105_arm.deb',
+    size: archive.length, sha256: digest(archive), depends: ['libandroid-shmem', 'libtalloc'],
+  };
+  const indexGzip = gzipSync(Buffer.from([
+    'Package: proot', 'Architecture: all', 'Version: 1.0', '',
+    'Package: proot', 'Architecture: arm', 'Version: 5.1.107.104', '',
+    'Package: proot', 'Architecture: arm', `Version: ${item.version}`, `Filename: ${item.filename}`,
+    `Size: ${item.size}`, `SHA256: ${item.sha256}`, 'Depends: libandroid-shmem, libtalloc', '',
+  ].join('\n')));
+  const lock = {
+    repository: { origin: 'termux-main stable', distribution: 'stable', codename: 'stable', component: 'main' },
+    architectures: { arm: [item] },
+  };
+  const release = [
+    'Origin: termux-main stable', 'Suite: stable', 'Codename: stable', 'Components: main', 'Architectures: aarch64 arm',
+    'SHA256:', ` ${digest(indexGzip)} ${indexGzip.length} main/binary-arm/Packages.gz`, '',
+  ].join('\n');
+  assert.deepEqual(verifySnapshot({ lock, arch: 'arm', release, indexGzip, packageFiles: { proot: archive } }), [
+    { name: 'proot', filename: item.filename, size: item.size, sha256: item.sha256 },
+  ]);
+  const substituted = Buffer.alloc(archive.length, 0x78);
+  assert.throws(() => verifySnapshot({ lock, arch: 'arm', release, indexGzip, packageFiles: { proot: substituted } }), /digest mismatch/);
+  assert.throws(() => verifySnapshot({ lock, arch: 'arm', release: release.replace('termux-main stable', 'other-origin'), indexGzip, packageFiles: { proot: archive } }), /repository origin/);
+});
+
+test('Debian rootfs lock binds the OCI platform, manifest, config, and layer', async () => {
+  const digestOCI = data => `sha256:${digest(data)}`;
+  const platform = { os: 'linux', architecture: 'arm64', variant: 'v8' };
+  const layerBytes = Buffer.from('synthetic rootfs layer');
+  const layer = gzipSync(layerBytes);
+  const configBytes = Buffer.from(JSON.stringify({
+    os: platform.os, architecture: platform.architecture, variant: platform.variant,
+    rootfs: { type: 'layers', diff_ids: [digestOCI(layerBytes)] },
+  }));
+  const config = { media_type: 'application/vnd.oci.image.config.v1+json', digest: digestOCI(configBytes), size: configBytes.length };
+  const layerDescriptor = { media_type: 'application/vnd.oci.image.layer.v1.tar+gzip', digest: digestOCI(layer), size: layer.length };
+  const manifestMediaType = 'application/vnd.oci.image.manifest.v1+json';
+  const manifestBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 2, mediaType: manifestMediaType,
+    config: { mediaType: config.media_type, digest: config.digest, size: config.size },
+    layers: [{ mediaType: layerDescriptor.media_type, digest: layerDescriptor.digest, size: layerDescriptor.size }],
+  }));
+  const manifest = { media_type: manifestMediaType, digest: digestOCI(manifestBytes), size: manifestBytes.length };
+  const indexBytes = Buffer.from(JSON.stringify({
+    schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: [{
+      mediaType: manifestMediaType, digest: manifest.digest, size: manifest.size,
+      platform,
+      annotations: {
+        'org.opencontainers.image.created': '2026-11-23T00:00:00Z',
+        'org.opencontainers.image.revision': 'synthetic-source-revision',
+        'org.opencontainers.image.source': 'https://github.com/debuerreotype/docker-debian-artifacts.git',
+        'org.opencontainers.image.version': 'trixie-slim',
+      },
+    }],
+  }));
+  const lock = {
+    format_version: 1,
+    index: { media_type: 'application/vnd.oci.image.index.v1+json', digest: digestOCI(indexBytes), size: indexBytes.length },
+    repository: { source: 'https://github.com/debuerreotype/docker-debian-artifacts.git', release: 'trixie-slim' },
+    architectures: { aarch64: { platform, created: '2026-11-23T00:00:00Z', revision: 'synthetic-source-revision', manifest, config, layers: [layerDescriptor] } },
+  };
+  assert.deepEqual(await verifyRootfsSnapshot({ lock, arch: 'aarch64', indexBytes, manifestBytes, configBytes, layerFiles: [layer] }), {
+    architecture: 'aarch64', manifest: manifest.digest, layers: 1,
+  });
+  const substituted = Buffer.alloc(layer.length, 0x78);
+  await assert.rejects(verifyRootfsSnapshot({ lock, arch: 'aarch64', indexBytes, manifestBytes, configBytes, layerFiles: [substituted] }), /layer 0 digest mismatch/);
+});

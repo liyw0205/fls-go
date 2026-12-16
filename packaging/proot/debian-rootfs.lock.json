@@ -1,0 +1,62 @@
+{
+  "format_version": 1,
+  "repository": {
+    "name": "docker.io/library/debian",
+    "registry_url": "https://registry-1.docker.io/v2/library/debian",
+    "token_url": "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/debian:pull",
+    "reference": "13-slim",
+    "release": "trixie-slim",
+    "source": "https://github.com/debuerreotype/docker-debian-artifacts.git"
+  },
+  "index": {
+    "media_type": "application/vnd.oci.image.index.v1+json",
+    "digest": "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+    "size": 8973
+  },
+  "architectures": {
+    "aarch64": {
+      "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" },
+      "created": "2026-11-23T00:00:00Z",
+      "revision": "657d5664bd8e7d6833fa48225b8110774cc17666",
+      "manifest": {
+        "media_type": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b",
+        "size": 1041
+      },
+      "config": {
+        "media_type": "application/vnd.oci.image.config.v1+json",
+        "digest": "sha256:486bbdb6417a70eba0898bf3a24a44648eb27938ac952f5bf7db09eca27ef7a6",
+        "size": 466
+      },
+      "layers": [
+        {
+          "media_type": "application/vnd.oci.image.layer.v1.tar+gzip",
+          "digest": "sha256:48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6",
+          "size": 30198034
+        }
+      ]
+    },
+    "arm": {
+      "platform": { "os": "linux", "architecture": "arm", "variant": "v7" },
+      "created": "2026-11-23T00:00:00Z",
+      "revision": "b0f3f8d58e227287884ef1a367c216e764de9de9",
+      "manifest": {
+        "media_type": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:48eaa9c0eb1539be4b068b8239f1c938bd929066f4a7e62f912357f8bd4e915b",
+        "size": 1037
+      },
+      "config": {
+        "media_type": "application/vnd.oci.image.config.v1+json",
+        "digest": "sha256:7a771a6187bfb8fc1426723e916f620705f8b59e49746701c03d4914ffa83d49",
+        "size": 464
+      },
+      "layers": [
+        {
+          "media_type": "application/vnd.oci.image.layer.v1.tar+gzip",
+          "digest": "sha256:c720f3b38fb800619bf9fa0d867869c69ddd3a3f80e5316158c99a0cbe84f60f",
+          "size": 26262460
+        }
+      ]
+    }
+  }
+}
