@@ -67,7 +67,7 @@ function releaseIndex(release, path) {
   return entries[0];
 }
 
-function packageStanzas(index) {
+export function packageStanzas(index) {
   const records = new Map();
   for (const block of index.split(/\n\s*\n/)) {
     if (!block.trim()) continue;
@@ -84,7 +84,7 @@ function packageStanzas(index) {
   return records;
 }
 
-export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexText, packageFiles }) {
+function verifyIndexDigest(lock, arch, release, indexBytes) {
   const target = lock.architectures[arch];
   assert.ok(target, `Unsupported Debian APT architecture: ${arch}`);
   const expectedIndex = target.packages_index;
@@ -93,6 +93,11 @@ export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexTe
   assert.equal(releaseEntry.size, expectedIndex.size, 'Debian APT index size lock differs from signed Release');
   assert.equal(indexBytes.length, releaseEntry.size, 'Debian APT index size mismatch');
   assert.equal(sha256(indexBytes), releaseEntry.sha256, 'Debian APT index digest mismatch');
+}
+
+export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexText, packageFiles }) {
+  verifyIndexDigest(lock, arch, release, indexBytes);
+  const target = lock.architectures[arch];
 
   const records = packageStanzas(indexText);
   const verified = {};
@@ -106,6 +111,7 @@ export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexTe
       Size: String(item.size),
       SHA256: item.sha256,
       Depends: item.depends,
+      'Pre-Depends': item.pre_depends,
     })) {
       if (expected === undefined) continue;
       assert.equal(record.get(key), expected, `Debian APT package lock mismatch: ${name} (${key})`);
@@ -200,6 +206,20 @@ function rootfsSnapshotFiles(directory, arch) {
     manifestBytes: readFileSync(join(directory, `manifest-${arch}.json`)),
     configBytes: readFileSync(join(directory, `config-${arch}.json`)),
     layerFiles: image.layers.map((_, index) => readFileSync(join(directory, `rootfs-${arch}-layer-${String(index).padStart(2, '0')}.tar.gz`))),
+  };
+}
+
+export async function readVerifiedAptIndex(directory, arch, rootfsDirectory, lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
+  const rootfs = rootfsSnapshotFiles(resolve(rootfsDirectory), arch);
+  await verifyRootfsSnapshot({ lock: rootfs.lock, arch, indexBytes: rootfs.indexBytes, manifestBytes: rootfs.manifestBytes, configBytes: rootfs.configBytes, layerFiles: rootfs.layerFiles });
+  assert.equal(rootfs.layerFiles.length, 1, 'APT resolution requires the locked single-layer rootfs');
+  const release = verifyInRelease({ lock, rootfsLayer: rootfs.layerFiles[0], inRelease: readFileSync(join(directory, 'InRelease')) }).toString('utf8');
+  const indexBytes = readFileSync(join(directory, `Packages-${lock.architectures[arch].debian_architecture}.xz`));
+  verifyIndexDigest(lock, arch, release, indexBytes);
+  return {
+    indexText: command('xz', ['-dc'], { input: indexBytes, maxBuffer: MAX_INDEX }).toString('utf8'),
+    status: command('tar', ['-xzOf', '-', 'var/lib/dpkg/status'], { input: rootfs.layerFiles[0], maxBuffer: MAX_INDEX }).toString('utf8'),
+    rootfsManifest: rootfs.lock.architectures[arch].manifest.digest,
   };
 }
 
@@ -317,6 +337,8 @@ export function verifyDebianAptDirectory(directory, arch, rootfsLayer, lock = JS
       inrelease_sha256: lock.repository.inrelease.sha256,
     },
     packages: verified.packages,
+    indexText,
+    lock,
     releaseBytes: verified.releaseBytes,
     packageFiles,
     caBundle: lock.ca_bundle,

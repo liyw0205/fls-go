@@ -63,7 +63,7 @@
 | D09 面板配置 | `[x]` 已实现 | 可写设置 API、配置页面、修订冲突、原请求恢复和容量变化已完成定向验证；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面 | `[x]` 已实现 | `/security` 接通既有密码、TOTP 和认证通知 API；未知写入保持锁定，敏感信息不持久化，会话撤销后引导重新登录。类型检查、Web 定向用例、构建及 SPA 路由测试通过；真实浏览器和平台原生验收另列。 |
 | D11–D12 系统安装与更新 | `[x]` 源码已实现 | systemd/SCM 安装、CLI 与面板控制、在线更新和 Windows 外部 helper/原结果查询已接通；平台原生验收仍未完成。 |
-| D13 Android 旧部署链路 | `[ ]` 开发中 | 已实现独立根下的 Linux 包校验/原子准备、runtime 清单/ELF 校验及一次性无覆盖原子安装、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；Termux proot 依赖已有固定签名密钥、包版本/摘要锁及签名索引拉取校验；Debian 13 trixie-slim OCI 索引、arm64/armv7 manifest、config 和 rootfs layer 已固定并核验压缩摘要及 diff ID；Debian APT 固定 snapshot、InRelease 签名、双架构 Packages 索引及 `ca-certificates` 包摘要，runtime 生成的 CA bundle 有固定摘要并写入 APT 快照源。Runtime 文件树有 arm64/armv7 实际输入组装流程；Termux Android arm64 独立测试根中已实际启动 Linux `fls-go` 并通过 healthz。Runtime 已增加停服后原子升级、上一版本保留、原子恢复/切换及显式清理；升级日志可在中断后恢复。APT 更多包依赖闭包、Magisk/KernelSU 接入及原生模块验收仍待实现。 |
+| D13 Android 旧部署链路 | `[ ]` 开发中 | 已实现独立根下的 Linux 包校验/原子准备、runtime 清单/ELF 校验及无覆盖原子安装、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；来源锁定覆盖 Termux 签名密钥和包摘要、Debian 13 trixie-slim OCI 压缩摘要及 diff ID、固定 APT snapshot/InRelease 和双架构索引。`python` 基础档现有绑定 rootfs 的双架构23包闭包，组装中实际离线安装、执行 maintainer scripts 和检查依赖/配置状态、CA 摘要、venv/SSL/pip，清单记录组装脚本摘要和已配置包版本。arm64 安装和不同构建版本的实际升级后，默认 Python 入口及离线包安装/卸载烟测通过；此前 Linux 服务 healthz 和升级中断恢复证据沿用。`all` 完整档闭包、Magisk/KernelSU 接入及原生模块验收仍待实现。 |
 
 源码完成不等于发行完成。真实浏览器及平台原生发布门禁仍待验收，不打 tag。
 
@@ -224,10 +224,10 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 | D13 阶段 | 状态 | 边界 |
 | --- | --- | --- |
-| 来源锁定与 runtime 组装 | 已完成 | Termux 签名/包摘要、Debian 13 trixie-slim OCI manifest/config/layer/diff ID、固定 APT snapshot/InRelease/双架构索引和 CA 包均校验；arm64/armv7 真实输入组装通过。仅提取 CA bundle，不运行 maintainer scripts；多层 OCI whiteout 暂拒绝。 |
+| 来源锁定与 runtime 组装 | 已完成 | Termux 签名/包摘要、Debian 13 trixie-slim OCI manifest/config/layer/diff ID、固定 APT snapshot/InRelease/双架构索引和包摘要均校验；arm64/armv7 真实来源材料已锁定并验证。组装脚本摘要进入清单，构建逻辑修正可形成不同版本身份；多层 OCI whiteout 暂拒绝。 |
 | 独立根程序准备与进程监管 | 已完成 | Linux 包验证/原子准备、runtime 无覆盖安装、进程树监管、版本绑定 healthz 与原实例状态/停止；Termux arm64 实际运行 Linux 程序通过，显式进程环境排除 `LD_PRELOAD` 注入。 |
 | Runtime 升级、查询与中断恢复 | 已完成 | 停服持锁校验/交换，保留上一 runtime；`runtime-status` 不修改日志/槽位，`recover-runtime` 独立恢复；按目标清单摘要回滚/切回可安全重试，按上一版本摘要显式清理，未完成升级拒绝启动。不同版本的交换/恢复由定向 fixture 验证，新 CLI 查询及幂等选择有实际 arm64 runtime 烟测。 |
-| 额外 APT 包依赖闭包 | 待开发 | 当前只锁定和提取 CA 材料，不等于安装通用包及其完整依赖。 |
+| 额外 APT 包依赖闭包 | 开发中（基础档完成） | `python` 基础档双架构各23个新增包已锁定，APT 求解依赖并绑定原 rootfs；arm64 实际安装及 armv7/QEMU 模拟组装均通过离线安装、maintainer scripts、依赖/配置状态、CA 摘要及 venv/SSL/pip 门禁。`all` 完整档的 Node/PHP/Ruby/Java、编译及网络工具闭包仍待开发；runtime 内 venv 的用户后装包跨版本保留不在当前交付范围。 |
 | Magisk/KernelSU 模块及管理接入 | 待开发 | 模块生命周期、安装/升级/恢复与独立数据保留仍待实现。 |
 | Android 模块原生交付 | 待验收 | `/data/adb` 模块安装、开机启动、升级/恢复等尚未完成；Termux 烟测不代替此项。 |
 
@@ -264,7 +264,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D10 账户安全设置界面已实现 | `web/src/account-security.ts`、`web/src/views/AccountSecurityView.vue`、`web/src/router.ts`、`internal/httpapi/router.go`；密码轮换成功撤销会话并跳转登录、响应丢失保持锁定且不重发的有效 Web 用例通过；SPA `/security` GET/HEAD 与方法边界 Go overlay 测试、Web 类型检查/定向用例和构建通过。真实浏览器和平台原生验收另列。 |
 | D11 系统服务控制源码已实现 | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份，面板 `internal/servicecontrol`、`internal/httpapi/service_control.go` 与 `/service` 控制入口已接通。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权；systemd/SCM 恢复策略接收面板 restart。manager/app/CLI/service-control overlay 测试、vet、Web 类型检查/构建通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收另列待验收。 |
 | D12 完整更新源码已实现 | `internal/manager/online.go`、`options.go` 与 `manager.go` 提供在线包选择/校验及 system 服务协调；`replacement.go`、`replacement_windows.go`、`update_status.go` 和 CLI 提供 Windows 私有 ACL helper、原进程确认、安装身份二次绑定及不可覆盖原回执。根目录 `online_test.go` 验证真实包下载、篡改、渠道与跳转，`replacement_test.go` 验证等待失败不修改程序、等待期间身份变更拒绝、真实替换/数据保留、并发回执唯一发布及损坏终态拒绝；manager/CLI 定向测试、受影响 vet、Windows CLI 与 manager 测试交叉编译通过。`packaging/smoke-release.mjs` 已接入安装内 Windows 管理器及 `update-status` 轮询；Linux/Windows 原生更新与 helper 清理验收未完成。 |
-| D13 runtime 组装与 arm64 运行阶段 | `packaging/proot/assemble-runtime.mjs` 复验 Termux/OCI/APT 来源与 CA 包，arm64/armv7 真实输入组装通过；`internal/prootruntime/upgrade_unix.go` 与 `runtime_unix.go` 提供停服持锁的槽位查询/维护、目标清单摘要绑定的回滚/清理、独立中断恢复及启动拦截。既有 overlay 用例扩展验证升级/回滚重试、过期清理拒绝、交换前三个中断点恢复、候选身份不符保留现场、垃圾清理重试及持锁配置检查；定向测试、受影响 vet 通过，Windows CLI 仅交叉构建。Termux arm64 新 CLI 对实际 runtime 的查询/恢复、同版本升级重试、当前目标选择重试和未知目标拒绝通过；不同版本交换使用 fixture 验证。此前 Linux 服务 healthz 实际运行证据沿用，显式 host 环境排除 `LD_PRELOAD` 注入。额外 APT 包闭包、Magisk/KernelSU 模块管理及平台原生交付仍未完成，不代表 D13 已完成。 |
+| D13 runtime 组装与 arm64 运行阶段 | `packaging/proot/{assemble-runtime,resolve-debian-packages,install-debian-packages}.mjs` 复验来源和绑定 rootfs 的基础档闭包，实际离线 APT 安装并记录101个已配置包；双架构闭包重新生成与锁文件一致。根目录既有来源测试只新增一个综合用例，检测版本约束、虚拟替代依赖、Pre-Depends、缺包、非配置完成状态及错误 rootfs；5项通过。arm64 真实组装、CLI 安装及不同构建摘要的实际升级、默认 Python 的 venv/SSL 和本地 wheel 安装/导入/卸载/依赖检查通过；armv7/QEMU 模拟组装也通过安装和组装门禁，不代替原生验收。复现并修正 docker-clean 提前删除缓存、解释器外部软链接丢失 venv 定位及构建代码变更未改变清单身份；组装内门禁保留。此前 `internal/prootruntime/` 升级中断/歧义现场/重试/锁保护测试、vet 和 healthz 证据沿用，不重复运行；Windows CLI 仍仅交叉构建。`all` 完整档、Magisk/KernelSU 模块管理及平台原生交付仍未完成，不代表 D13 已完成。 |
 | 渠道字段与管理已实现 | `internal/notify/schema.go`、`internal/notify/service.go`、`internal/httpapi/notify.go`、`web/src/views/NotificationsView.vue` |
 | 默认策略及修订已实现 | `internal/notify/service.go`、`internal/store/migrations/022_notification_policy.sql` |
 | 全部渠道测试投递与恢复已实现 | `internal/notify/channels.go`、`internal/notify/deliveries.go`；`notifications.test` 发送固定测试正文 |

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { cpSync, chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, posix, resolve } from 'node:path';
@@ -7,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifySnapshot, verifyTermuxInRelease } from './fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from './fetch-debian-rootfs.mjs';
 import { verifyDebianAptDirectory } from './fetch-debian-apt.mjs';
+import { installPythonProfile } from './install-debian-packages.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const TERMUX_LOCK_PATH = join(ROOT, 'packaging/proot/termux-packages.lock.json');
@@ -274,12 +276,15 @@ function readInputs(arch, termuxSources, debianRootfs, aptSources, termuxLock, d
   };
 }
 
-function metadata(arch, termuxLock, debianLock, packages, apt) {
+function metadata(arch, termuxLock, debianLock, packages, apt, installed) {
   const image = debianLock.architectures[arch];
   return {
     format_version: 2,
     architecture: arch,
     sources: {
+      assembly: Object.fromEntries(['assemble-runtime.mjs', 'install-debian-packages.mjs', 'resolve-debian-packages.mjs'].map(name => [
+        name, createHash('sha256').update(readFileSync(new URL(name, import.meta.url))).digest('hex'),
+      ])),
       termux: {
         repository: termuxLock.repository.base_url,
         packages: packages.map(item => ({ name: item.name, version: item.version, sha256: item.sha256 })),
@@ -296,6 +301,7 @@ function metadata(arch, termuxLock, debianLock, packages, apt) {
         inrelease_sha256: apt.repository.inrelease_sha256,
         packages: Object.entries(apt.packages).map(([name, item]) => ({ name, ...item })),
         ca_bundle: apt.caBundle,
+        installed,
       },
     },
     layout: {
@@ -369,7 +375,8 @@ export async function assembleRuntime(outputPath, arch, {
     executable(join(bin, 'proot'), arch, 'assembled proot');
     executable(join(loaderDirectory, 'loader'), arch, 'assembled proot loader');
     executable(join(rootfs, 'usr/bin/env'), arch, 'Debian rootfs env');
-    const manifest = metadata(arch, termuxLock, debianLock, inputs.packages, apt);
+    const installed = installPythonProfile(stage, arch, apt, debianLock.architectures[arch].manifest.digest);
+    const manifest = metadata(arch, termuxLock, debianLock, inputs.packages, apt, installed);
     writeFileSync(join(stage, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     renameSync(stage, output);
     published = true;

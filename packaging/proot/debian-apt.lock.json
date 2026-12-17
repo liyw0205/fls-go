@@ -38,8 +38,184 @@
           "size": 160720,
           "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
           "depends": "openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0"
+        },
+        "libexpat1": {
+          "version": "2.9.0-1~deb13u1",
+          "architecture": "arm64",
+          "filename": "pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_arm64.deb",
+          "size": 113920,
+          "sha256": "d9e1c50fcdad079fe16d77f1578adcc763be1bf7f2da7fa8adca7010b0c84c83",
+          "pre_depends": "libc6 (>= 2.36)"
+        },
+        "libffi8": {
+          "version": "3.4.8-2",
+          "architecture": "arm64",
+          "filename": "pool/main/libf/libffi/libffi8_3.4.8-2_arm64.deb",
+          "size": 21260,
+          "sha256": "d84a783b818f2386627604e64b793eb4ac5bb9ea1ba321a194a1c9c82fe09a01",
+          "depends": "libc6 (>= 2.34)"
+        },
+        "libncursesw6": {
+          "version": "6.5+20250216-2",
+          "architecture": "arm64",
+          "filename": "pool/main/n/ncurses/libncursesw6_6.5+20250216-2_arm64.deb",
+          "size": 124048,
+          "sha256": "72121aeb08be2d915da321ddfae74f62a0764286f336279b2c2609ba07496d6d",
+          "depends": "libtinfo6 (= 6.5+20250216-2), libc6 (>= 2.34)"
+        },
+        "libpython3-stdlib": {
+          "version": "3.13.5-1",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_arm64.deb",
+          "size": 10180,
+          "sha256": "0e5b09b3c90f34399a357c32e1be08a3f31b39d3c615464f00354b309f82e732",
+          "depends": "libpython3.13-stdlib (>= 3.13.5-1~)"
+        },
+        "libpython3.13-minimal": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3.13/libpython3.13-minimal_3.13.5-2+deb13u5_arm64.deb",
+          "size": 856328,
+          "sha256": "3655ef258b19142cf6fe38ef89731d5c630b2cf3309632494a720b28c1cfcd85",
+          "depends": "libc6 (>= 2.17), libssl3t64 (>= 3.4.0)"
+        },
+        "libpython3.13-stdlib": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3.13/libpython3.13-stdlib_3.13.5-2+deb13u5_arm64.deb",
+          "size": 1894712,
+          "sha256": "d1178d24e4d143cc6c577d9dc0f26dd982efccc2e600d25ce86361f168a22be0",
+          "depends": "libpython3.13-minimal (= 3.13.5-2+deb13u5), media-types | mime-support, netbase, tzdata, libbz2-1.0, libc6 (>= 2.38), libdb5.3t64, libffi8 (>= 3.4), liblzma5 (>= 5.1.1alpha+20120614), libncursesw6 (>= 6.1), libreadline8t64 (>= 7.0~beta), libsqlite3-0 (>= 3.36.0), libtinfo6 (>= 6), libuuid1 (>= 2.20.1)"
+        },
+        "libreadline8t64": {
+          "version": "8.2-6",
+          "architecture": "arm64",
+          "filename": "pool/main/r/readline/libreadline8t64_8.2-6_arm64.deb",
+          "size": 159264,
+          "sha256": "f78ff432b2a627bc04f7eef0e6e2696501c9e06feca748a5b741d5e594429033",
+          "depends": "readline-common, libc6 (>= 2.38), libtinfo6 (>= 6)"
+        },
+        "media-types": {
+          "version": "13.0.0",
+          "architecture": "all",
+          "filename": "pool/main/m/media-types/media-types_13.0.0_all.deb",
+          "size": 29336,
+          "sha256": "0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e"
+        },
+        "netbase": {
+          "version": "6.5",
+          "architecture": "all",
+          "filename": "pool/main/n/netbase/netbase_6.5_all.deb",
+          "size": 12436,
+          "sha256": "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e"
+        },
+        "openssl": {
+          "version": "3.5.9-1~deb13u1",
+          "architecture": "arm64",
+          "filename": "pool/main/o/openssl/openssl_3.5.9-1~deb13u1_arm64.deb",
+          "size": 1484280,
+          "sha256": "fe9c979716871f260fa50a920298036896677dd0a74a34c5589c18635cdef4b5",
+          "depends": "libc6 (>= 2.34), libssl3t64 (>= 3.5.0)"
+        },
+        "python3": {
+          "version": "3.13.5-1",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3-defaults/python3_3.13.5-1_arm64.deb",
+          "size": 28244,
+          "sha256": "8d5be256bf3bb4f07afce1aa86f0595c6939e1a6c2ea939bdcb7b36351cbe021",
+          "depends": "python3.13 (>= 3.13.5-1~), libpython3-stdlib (= 3.13.5-1)",
+          "pre_depends": "python3-minimal (= 3.13.5-1)"
+        },
+        "python3-minimal": {
+          "version": "3.13.5-1",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3-defaults/python3-minimal_3.13.5-1_arm64.deb",
+          "size": 27244,
+          "sha256": "b1dff61d3e68c83c747b03399356ba707d491bcaf6e495b575d46be3143cdec8",
+          "depends": "dpkg (>= 1.13.20)",
+          "pre_depends": "python3.13-minimal (>= 3.13.5-1~)"
+        },
+        "python3-packaging": {
+          "version": "25.0-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-packaging/python3-packaging_25.0-1_all.deb",
+          "size": 56568,
+          "sha256": "d70c8469f6e9c6105e1ebcd3ebdc963f11dadbeddd89d2d1a2a3cb1c97d2ecbc",
+          "depends": "python3:any"
+        },
+        "python3-pip": {
+          "version": "25.1.1+dfsg-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-pip/python3-pip_25.1.1+dfsg-1_all.deb",
+          "size": 1456608,
+          "sha256": "065695050e5fe10f162201a5bbe8759837427c76c95b5fe57b0701bcd6070c56",
+          "depends": "ca-certificates, python3-wheel, python3:any"
+        },
+        "python3-pip-whl": {
+          "version": "25.1.1+dfsg-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-pip/python3-pip-whl_25.1.1+dfsg-1_all.deb",
+          "size": 1507328,
+          "sha256": "e65351935aa4af2b10ae2abb5744f5059e9abad51aea6cd0cb825702010763f7",
+          "depends": "ca-certificates"
+        },
+        "python3-setuptools-whl": {
+          "version": "78.1.1-0.1",
+          "architecture": "all",
+          "filename": "pool/main/s/setuptools/python3-setuptools-whl_78.1.1-0.1_all.deb",
+          "size": 1268108,
+          "sha256": "0caf134e73ab90ffeaa5ce2529d73ea7d48078b2a9251ed9d1b7b514a61e9483"
+        },
+        "python3-venv": {
+          "version": "3.13.5-1",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3-defaults/python3-venv_3.13.5-1_arm64.deb",
+          "size": 1180,
+          "sha256": "08d23753825316cbffb69011c9cda39a6cc4adc4d51ea808c8d68d9981573dda",
+          "depends": "python3.13-venv (>= 3.13.5-1~), python3 (= 3.13.5-1)"
+        },
+        "python3-wheel": {
+          "version": "0.46.1-2",
+          "architecture": "all",
+          "filename": "pool/main/w/wheel/python3-wheel_0.46.1-2_all.deb",
+          "size": 21672,
+          "sha256": "17b788ad15f8231e5058ed386cd6841d42b31937075b56caf4cf63263910e992",
+          "depends": "python3-packaging (>= 24), python3:any"
+        },
+        "python3.13": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3.13/python3.13_3.13.5-2+deb13u5_arm64.deb",
+          "size": 757492,
+          "sha256": "3d027394c6afd08a2663c3da588824aa9ee0c54e3c2b4382bb9f644584bc99a1",
+          "depends": "python3.13-minimal (= 3.13.5-2+deb13u5), libpython3.13-stdlib (= 3.13.5-2+deb13u5), media-types | mime-support, tzdata"
+        },
+        "python3.13-minimal": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3.13/python3.13-minimal_3.13.5-2+deb13u5_arm64.deb",
+          "size": 2008016,
+          "sha256": "95237a3ad99bf9366308e16f7c79449c9371c4cff9c883772fb7c254652467eb",
+          "depends": "libpython3.13-minimal (= 3.13.5-2+deb13u5), libexpat1 (>= 2.6.0), zlib1g (>= 1:1.2.0)",
+          "pre_depends": "libc6 (>= 2.38)"
+        },
+        "python3.13-venv": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "arm64",
+          "filename": "pool/main/p/python3.13/python3.13-venv_3.13.5-2+deb13u5_arm64.deb",
+          "size": 5476,
+          "sha256": "bc37518ea1eb198d635be16ba234239263b66daf823f3a5cb02316805b88beba",
+          "depends": "python3.13 (= 3.13.5-2+deb13u5), python3-pip-whl (>= 22.2), python3-setuptools-whl (>= 70.1)"
+        },
+        "readline-common": {
+          "version": "8.2-6",
+          "architecture": "all",
+          "filename": "pool/main/r/readline/readline-common_8.2-6_all.deb",
+          "size": 69360,
+          "sha256": "f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9"
         }
-      }
+      },
+      "rootfs_manifest": "sha256:65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b"
     },
     "arm": {
       "debian_architecture": "armhf",
@@ -56,8 +232,195 @@
           "size": 160720,
           "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
           "depends": "openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0"
+        },
+        "libexpat1": {
+          "version": "2.9.0-1~deb13u1",
+          "architecture": "armhf",
+          "filename": "pool/main/e/expat/libexpat1_2.9.0-1~deb13u1_armhf.deb",
+          "size": 107296,
+          "sha256": "8203553985d03a1b0d766808e189a60d7632bc369f9540cdfdb9c4de222b4e49",
+          "pre_depends": "libc6 (>= 2.36), libgcc-s1 (>= 3.5)"
+        },
+        "libffi8": {
+          "version": "3.4.8-2",
+          "architecture": "armhf",
+          "filename": "pool/main/libf/libffi/libffi8_3.4.8-2_armhf.deb",
+          "size": 20372,
+          "sha256": "502d2edefd34dfb2a2010b5c131dee6ee0b4709facb55b9a336493747695645a",
+          "depends": "libc6 (>= 2.34), libgcc-s1 (>= 3.5)"
+        },
+        "libncursesw6": {
+          "version": "6.5+20250216-2",
+          "architecture": "armhf",
+          "filename": "pool/main/n/ncurses/libncursesw6_6.5+20250216-2_armhf.deb",
+          "size": 109652,
+          "sha256": "efe9fd563836d9bb46b2e3985e66b9ea8c65a93b960f1203f26dc4e0476a8f2f",
+          "depends": "libtinfo6 (= 6.5+20250216-2), libc6 (>= 2.34)"
+        },
+        "libpython3-stdlib": {
+          "version": "3.13.5-1",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_armhf.deb",
+          "size": 10180,
+          "sha256": "7c66dc75b4870cdda7163b662023c7b3d9013c1460f62df4170f8adfb51c0c4e",
+          "depends": "libpython3.13-stdlib (>= 3.13.5-1~)"
+        },
+        "libpython3.13-minimal": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3.13/libpython3.13-minimal_3.13.5-2+deb13u5_armhf.deb",
+          "size": 848796,
+          "sha256": "7c0dd912eecd89f43106b0783873cbfde17567205aaec70cace16dacd12921ee",
+          "depends": "libc6 (>= 2.4), libssl3t64 (>= 3.4.0)"
+        },
+        "libpython3.13-stdlib": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3.13/libpython3.13-stdlib_3.13.5-2+deb13u5_armhf.deb",
+          "size": 1832200,
+          "sha256": "70ee5d3a88277e3015293a01ee4df31ee1edc36910b026f8f98d480717f1f8b5",
+          "depends": "libpython3.13-minimal (= 3.13.5-2+deb13u5), media-types | mime-support, netbase, tzdata, libbz2-1.0, libc6 (>= 2.38), libdb5.3t64, libffi8 (>= 3.4), liblzma5 (>= 5.1.1alpha+20120614), libncursesw6 (>= 6.1), libreadline8t64 (>= 7.0~beta), libsqlite3-0 (>= 3.36.0), libtinfo6 (>= 6), libuuid1 (>= 2.20.1)"
+        },
+        "libreadline8t64": {
+          "version": "8.2-6",
+          "architecture": "armhf",
+          "filename": "pool/main/r/readline/libreadline8t64_8.2-6_armhf.deb",
+          "size": 146436,
+          "sha256": "36fc38fd7d2120f4ac4f40174a731fcef112a07d21f7b71a511031c2078c8396",
+          "depends": "readline-common, libc6 (>= 2.38), libtinfo6 (>= 6)"
+        },
+        "media-types": {
+          "version": "13.0.0",
+          "architecture": "all",
+          "filename": "pool/main/m/media-types/media-types_13.0.0_all.deb",
+          "size": 29336,
+          "sha256": "0788e4b0b72db1bcf74a19cb24c3511e7770ad0b341f0f30e361701c3072f53e"
+        },
+        "netbase": {
+          "version": "6.5",
+          "architecture": "all",
+          "filename": "pool/main/n/netbase/netbase_6.5_all.deb",
+          "size": 12436,
+          "sha256": "76bafa92947ebd37b0a6f9ec6570412041f56edebc1c66d323731216d318471e"
+        },
+        "openssl": {
+          "version": "3.5.9-1~deb13u1",
+          "architecture": "armhf",
+          "filename": "pool/main/o/openssl/openssl_3.5.9-1~deb13u1_armhf.deb",
+          "size": 1486544,
+          "sha256": "c5fcbc7f1a3a64aa5d2ba50a81ebb28cf82456d988d6ae97a94cbe117291068b",
+          "depends": "libc6 (>= 2.34), libssl3t64 (>= 3.5.0)"
+        },
+        "python3": {
+          "version": "3.13.5-1",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3-defaults/python3_3.13.5-1_armhf.deb",
+          "size": 28244,
+          "sha256": "7cef8d81c09e607bb20592a9346b9121dc91c0c39967c54a8060a1f677be9a34",
+          "depends": "python3.13 (>= 3.13.5-1~), libpython3-stdlib (= 3.13.5-1)",
+          "pre_depends": "python3-minimal (= 3.13.5-1)"
+        },
+        "python3-minimal": {
+          "version": "3.13.5-1",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3-defaults/python3-minimal_3.13.5-1_armhf.deb",
+          "size": 27244,
+          "sha256": "4ec8d0de35a6eff11cc7ba44be50c91c36923c83de2e647c84927d6e0d22b8f7",
+          "depends": "dpkg (>= 1.13.20)",
+          "pre_depends": "python3.13-minimal (>= 3.13.5-1~)"
+        },
+        "python3-packaging": {
+          "version": "25.0-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-packaging/python3-packaging_25.0-1_all.deb",
+          "size": 56568,
+          "sha256": "d70c8469f6e9c6105e1ebcd3ebdc963f11dadbeddd89d2d1a2a3cb1c97d2ecbc",
+          "depends": "python3:any"
+        },
+        "python3-pip": {
+          "version": "25.1.1+dfsg-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-pip/python3-pip_25.1.1+dfsg-1_all.deb",
+          "size": 1456608,
+          "sha256": "065695050e5fe10f162201a5bbe8759837427c76c95b5fe57b0701bcd6070c56",
+          "depends": "ca-certificates, python3-wheel, python3:any"
+        },
+        "python3-pip-whl": {
+          "version": "25.1.1+dfsg-1",
+          "architecture": "all",
+          "filename": "pool/main/p/python-pip/python3-pip-whl_25.1.1+dfsg-1_all.deb",
+          "size": 1507328,
+          "sha256": "e65351935aa4af2b10ae2abb5744f5059e9abad51aea6cd0cb825702010763f7",
+          "depends": "ca-certificates"
+        },
+        "python3-setuptools-whl": {
+          "version": "78.1.1-0.1",
+          "architecture": "all",
+          "filename": "pool/main/s/setuptools/python3-setuptools-whl_78.1.1-0.1_all.deb",
+          "size": 1268108,
+          "sha256": "0caf134e73ab90ffeaa5ce2529d73ea7d48078b2a9251ed9d1b7b514a61e9483"
+        },
+        "python3-venv": {
+          "version": "3.13.5-1",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3-defaults/python3-venv_3.13.5-1_armhf.deb",
+          "size": 1180,
+          "sha256": "a2bf4d8dacedddf6f9919adfd788bd16323f142a7c6ec36ad1529049963b06ba",
+          "depends": "python3.13-venv (>= 3.13.5-1~), python3 (= 3.13.5-1)"
+        },
+        "python3-wheel": {
+          "version": "0.46.1-2",
+          "architecture": "all",
+          "filename": "pool/main/w/wheel/python3-wheel_0.46.1-2_all.deb",
+          "size": 21672,
+          "sha256": "17b788ad15f8231e5058ed386cd6841d42b31937075b56caf4cf63263910e992",
+          "depends": "python3-packaging (>= 24), python3:any"
+        },
+        "python3.13": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3.13/python3.13_3.13.5-2+deb13u5_armhf.deb",
+          "size": 757492,
+          "sha256": "238be1c9e7d9496db315c05feba934eb7f1607fb4f60e9671b62492a131b59de",
+          "depends": "python3.13-minimal (= 3.13.5-2+deb13u5), libpython3.13-stdlib (= 3.13.5-2+deb13u5), media-types | mime-support, tzdata"
+        },
+        "python3.13-minimal": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3.13/python3.13-minimal_3.13.5-2+deb13u5_armhf.deb",
+          "size": 1845824,
+          "sha256": "8b8d7a8e322f91f07bbfae106b06f0b705254735b97596b07a2f580f564211cf",
+          "depends": "libpython3.13-minimal (= 3.13.5-2+deb13u5), libexpat1 (>= 2.6.0), zlib1g (>= 1:1.2.0)",
+          "pre_depends": "libc6 (>= 2.38)"
+        },
+        "python3.13-venv": {
+          "version": "3.13.5-2+deb13u5",
+          "architecture": "armhf",
+          "filename": "pool/main/p/python3.13/python3.13-venv_3.13.5-2+deb13u5_armhf.deb",
+          "size": 5476,
+          "sha256": "4c7bb22cc5942767e28bb8f024ca3859177ad72c36370ea3d6a5b8c49714212a",
+          "depends": "python3.13 (= 3.13.5-2+deb13u5), python3-pip-whl (>= 22.2), python3-setuptools-whl (>= 70.1)"
+        },
+        "readline-common": {
+          "version": "8.2-6",
+          "architecture": "all",
+          "filename": "pool/main/r/readline/readline-common_8.2-6_all.deb",
+          "size": 69360,
+          "sha256": "f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9"
         }
-      }
+      },
+      "rootfs_manifest": "sha256:48eaa9c0eb1539be4b068b8239f1c938bd929066f4a7e62f912357f8bd4e915b"
+    }
+  },
+  "profiles": {
+    "python": {
+      "requested": [
+        "ca-certificates",
+        "tzdata",
+        "python3",
+        "python3-pip",
+        "python3-venv"
+      ]
     }
   }
 }

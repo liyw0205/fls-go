@@ -8,6 +8,8 @@ import { gzipSync } from 'node:zlib';
 import { assertValidSignature, verifySnapshot } from '../packaging/proot/fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from '../packaging/proot/fetch-debian-rootfs.mjs';
 import { buildCertificateBundleFromDirectory, verifyAptPackageIndex } from '../packaging/proot/fetch-debian-apt.mjs';
+import { PYTHON_PACKAGES, resolveAptClosure } from '../packaging/proot/resolve-debian-packages.mjs';
+import { verifyInstalledPackages, verifyPythonClosure } from '../packaging/proot/install-debian-packages.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 
@@ -143,5 +145,40 @@ test('Debian CA bundle includes only pinned regular PEM certificates', () => {
     assert.throws(() => buildCertificateBundleFromDirectory(join(directory, 'mozilla'), expected), /regular file/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('APT closure includes virtual alternatives and Pre-Depends, and rejects missing or unconfigured packages', {
+  skip: !['linux', 'android'].includes(process.platform) && 'APT resolver requires Linux or Android',
+}, () => {
+  const record = (name, extra = '', version = '1') => [
+    `Package: ${name}`, 'Architecture: arm64', `Version: ${version}`, `Filename: pool/main/f/${name}_${version}_arm64.deb`,
+    'Size: 100', `SHA256: ${'a'.repeat(64)}`, extra, '', '',
+  ].join('\n');
+  const status = 'Package: fls-base\nArchitecture: arm64\nVersion: 2\nStatus: install ok installed\n\n';
+  const indexText = PYTHON_PACKAGES.map(name => record(name, name === 'python3-venv'
+    ? 'Pre-Depends: fls-pre (= 1)\nDepends: nonexistent | fls-virtual (>= 2), fls-base (>= 2)' : '')).join('')
+    + record('fls-pre') + record('fls-provider', 'Provides: fls-virtual (= 2)', '2+deb1');
+  const packages = resolveAptClosure({ indexText, status, architecture: 'arm64', requested: PYTHON_PACKAGES });
+  assert.deepEqual(Object.keys(packages).sort(), [...PYTHON_PACKAGES, 'fls-pre', 'fls-provider'].sort());
+  assert.equal(packages['fls-provider'].version, '2+deb1');
+  const apt = {
+    indexText,
+    lock: {
+      profiles: { python: { requested: PYTHON_PACKAGES } },
+      architectures: { aarch64: { rootfs_manifest: 'sha256:fixture', debian_architecture: 'arm64', packages } },
+    },
+  };
+  verifyPythonClosure(apt, status, 'aarch64', 'sha256:fixture');
+  assert.throws(() => verifyPythonClosure(apt, status, 'aarch64', 'sha256:other'), /different rootfs/);
+  delete packages['fls-pre'];
+  assert.throws(() => verifyPythonClosure(apt, status, 'aarch64', 'sha256:fixture'), /complete dependency closure/);
+  assert.throws(() => resolveAptClosure({
+    indexText: indexText.replace('Pre-Depends: fls-pre (= 1)', 'Pre-Depends: fls-pre (>= 2)'),
+    status, architecture: 'arm64', requested: PYTHON_PACKAGES,
+  }), /APT dependency resolution failed/);
+  verifyInstalledPackages(status, { 'fls-base': { architecture: 'arm64', version: '2' } });
+  for (const invalid of [status.replace('installed', 'unpacked'), status.replace('Version: 2', 'Version: 1'), '']) {
+    assert.throws(() => verifyInstalledPackages(invalid, { 'fls-base': { architecture: 'arm64', version: '2' } }), /not configured at the locked version/);
   }
 });
