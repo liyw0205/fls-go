@@ -63,7 +63,7 @@
 | D09 面板配置 | `[x]` 已实现 | 可写设置 API、配置页面、修订冲突、原请求恢复和容量变化已完成定向验证；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面 | `[x]` 已实现 | `/security` 接通既有密码、TOTP 和认证通知 API；未知写入保持锁定，敏感信息不持久化，会话撤销后引导重新登录。类型检查、Web 定向用例、构建及 SPA 路由测试通过；真实浏览器和平台原生验收另列。 |
 | D11–D12 系统安装与更新 | `[x]` 源码已实现 | systemd/SCM 安装、CLI 与面板控制、在线更新和 Windows 外部 helper/原结果查询已接通；平台原生验收仍未完成。 |
-| D13 Android 旧部署链路 | `[ ]` 开发中 | 已实现独立根下的 Linux 包校验/原子准备、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；Termux proot 依赖已有固定签名密钥、包版本/摘要锁及签名索引拉取校验；Debian 13 trixie-slim OCI 索引、arm64/armv7 manifest、config 和 rootfs layer 已固定并核验压缩摘要及 diff ID，runtime 文件树已有 arm64/armv7 实际输入组装流程；Termux Android arm64 独立测试根中已实际启动 Linux `fls-go` 并通过 healthz。APT 快照/额外依赖锁定、Android 安装/切换/恢复、Magisk/KernelSU 接入及原生模块验收仍待实现。 |
+| D13 Android 旧部署链路 | `[ ]` 开发中 | 已实现独立根下的 Linux 包校验/原子准备、runtime 清单/ELF 校验及一次性无覆盖原子安装、proot 进程树监管、healthz 就绪确认及实例绑定状态/停止入口；Termux proot 依赖已有固定签名密钥、包版本/摘要锁及签名索引拉取校验；Debian 13 trixie-slim OCI 索引、arm64/armv7 manifest、config 和 rootfs layer 已固定并核验压缩摘要及 diff ID，runtime 文件树已有 arm64/armv7 实际输入组装流程；Termux Android arm64 独立测试根中已实际启动 Linux `fls-go` 并通过 healthz。APT 快照/额外依赖锁定、runtime 升级/切换/恢复、Magisk/KernelSU 接入及原生模块验收仍待实现。 |
 
 源码完成不等于发行完成。真实浏览器及平台原生发布门禁仍待验收，不打 tag。
 
@@ -220,7 +220,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 ### P2：补齐部署与运维
 
-- [ ] **D13 Android 旧部署链路（开发中）**：独立根下已实现经过 manifest/二进制校验的 Linux 程序包准备、proot 进程树监管、版本绑定 healthz 就绪检查及原实例 ID 状态/停止入口；Termux proot 及其共享库锁定官方签名密钥指纹、包版本和 SHA-256，并通过签名 InRelease、Packages 索引及包摘要校验后才落盘构建输入。Debian 13 trixie-slim OCI 索引及 arm64/armv7 manifest、config、rootfs layer 已固定；下载器校验平台、来源元数据、各 blob SHA-256 和解压后的 diff ID。`packaging/proot/assemble-runtime.mjs` 完整重验 Termux Release 签名及 Debian OCI 输入后，将锁定的 rootfs、proot、loader 和共享库按运行时目录结构原子组装；arm64、armv7 实际输入组装通过。Termux Android arm64 独立测试根中已按 supervisor 的显式进程环境启动 Linux `fls-go`，healthz 返回 `ok`；初次直接 shell 烟测因继承 Termux `LD_PRELOAD` 而失败，清除该 shell 注入后复现通过，生产 `Config.Process` 本身使用显式环境列表。仍待实现 Android runtime 安装/切换/恢复和 Magisk/KernelSU 模块管理；OCI 多层 whiteout 处理也未实现，组装器对此拒绝放行。D13 仍是同一个端到端待交付项，计数不变。Termux 原生包不等于这套部署能力；未完成模块及平台验收前不转已实现或发行。
+- [ ] **D13 Android 旧部署链路（开发中）**：独立根下已实现经过 manifest/二进制校验的 Linux 程序包准备、runtime 清单/ELF 校验及一次性无覆盖原子安装、proot 进程树监管、版本绑定 healthz 就绪检查及原实例 ID 状态/停止入口；Termux proot 及其共享库锁定官方签名密钥指纹、包版本和 SHA-256，并通过签名 InRelease、Packages 索引及包摘要校验后才落盘构建输入。Debian 13 trixie-slim OCI 索引及 arm64/armv7 manifest、config、rootfs layer 已固定；下载器校验平台、来源元数据、各 blob SHA-256 和解压后的 diff ID。`packaging/proot/assemble-runtime.mjs` 完整重验 Termux Release 签名及 Debian OCI 输入后，将锁定的 rootfs、proot、loader 和共享库按运行时目录结构原子组装；arm64、armv7 实际输入组装通过。Termux Android arm64 独立测试根中已按 supervisor 的显式进程环境启动 Linux `fls-go`，healthz 返回 `ok`；初次直接 shell 烟测因继承 Termux `LD_PRELOAD` 而失败，清除该 shell 注入后复现通过，生产 `Config.Process` 本身使用显式环境列表。仍待实现 runtime 升级/切换/恢复和 Magisk/KernelSU 模块管理；OCI 多层 whiteout 处理也未实现，组装器对此拒绝放行。D13 仍是同一个端到端待交付项，计数不变。Termux 原生包不等于这套部署能力；未完成模块及平台验收前不转已实现或发行。
 
 ## 待验收
 
@@ -255,7 +255,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D10 账户安全设置界面已实现 | `web/src/account-security.ts`、`web/src/views/AccountSecurityView.vue`、`web/src/router.ts`、`internal/httpapi/router.go`；密码轮换成功撤销会话并跳转登录、响应丢失保持锁定且不重发的有效 Web 用例通过；SPA `/security` GET/HEAD 与方法边界 Go overlay 测试、Web 类型检查/定向用例和构建通过。真实浏览器和平台原生验收另列。 |
 | D11 系统服务控制源码已实现 | Linux `internal/manager/service_systemd.go` 与 Windows `internal/manager/service_windows.go`、`system_identity_windows.go`、`system_paths_windows.go`、`cmd/fls-go/service_windows.go`；CLI 状态/安装/移除/启停/重启绑定固定安装身份，面板 `internal/servicecontrol`、`internal/httpapi/service_control.go` 与 `/service` 控制入口已接通。Windows 使用独立虚拟服务账户及 unrestricted service SID，数据 ACL 单独授权；systemd/SCM 恢复策略接收面板 restart。manager/app/CLI/service-control overlay 测试、vet、Web 类型检查/构建通过；Windows manager、app、服务宿主及 CLI 测试二进制仅交叉编译通过。Termux 无 systemd/root，Linux/Windows 原生验收另列待验收。 |
 | D12 完整更新源码已实现 | `internal/manager/online.go`、`options.go` 与 `manager.go` 提供在线包选择/校验及 system 服务协调；`replacement.go`、`replacement_windows.go`、`update_status.go` 和 CLI 提供 Windows 私有 ACL helper、原进程确认、安装身份二次绑定及不可覆盖原回执。根目录 `online_test.go` 验证真实包下载、篡改、渠道与跳转，`replacement_test.go` 验证等待失败不修改程序、等待期间身份变更拒绝、真实替换/数据保留、并发回执唯一发布及损坏终态拒绝；manager/CLI 定向测试、受影响 vet、Windows CLI 与 manager 测试交叉编译通过。`packaging/smoke-release.mjs` 已接入安装内 Windows 管理器及 `update-status` 轮询；Linux/Windows 原生更新与 helper 清理验收未完成。 |
-| D13 runtime 组装与 arm64 运行阶段 | `packaging/proot/assemble-runtime.mjs` 复验签名 Termux InRelease、锁定包/摘要和 OCI rootfs，校验归档路径、ELF 架构及最终运行目录；当前锁定的 arm64 与 armv7 输入均完成真实组装。Termux Android arm64 独立测试根实际运行 Linux `fls-go`，`/healthz` 返回 `ok`；supervisor 的显式 host 环境排除 Termux `LD_PRELOAD` 注入。尚未安装至 Magisk/KernelSU 根、实现切换/恢复或完成原生模块验收，不代表 D13 已完成。 |
+| D13 runtime 组装与 arm64 运行阶段 | `packaging/proot/assemble-runtime.mjs` 复验签名 Termux InRelease、锁定包/摘要和 OCI rootfs，校验归档路径、ELF 架构及最终运行目录；当前锁定的 arm64 与 armv7 输入均完成真实组装。`fls-goctl proot install-runtime` 对清单/架构/布局复核后一次性无覆盖原子安装到独立根，拒绝活动 supervisor、逃逸 symlink 和既有 runtime。Termux Android arm64 独立测试根实际运行 Linux `fls-go`，`/healthz` 返回 `ok`；supervisor 的显式 host 环境排除 Termux `LD_PRELOAD` 注入。尚未实现升级/切换/恢复、Magisk/KernelSU 模块管理或完成原生验收，不代表 D13 已完成。 |
 | 渠道字段与管理已实现 | `internal/notify/schema.go`、`internal/notify/service.go`、`internal/httpapi/notify.go`、`web/src/views/NotificationsView.vue` |
 | 默认策略及修订已实现 | `internal/notify/service.go`、`internal/store/migrations/022_notification_policy.sql` |
 | 全部渠道测试投递与恢复已实现 | `internal/notify/channels.go`、`internal/notify/deliveries.go`；`notifications.test` 发送固定测试正文 |

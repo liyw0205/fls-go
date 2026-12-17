@@ -36,8 +36,9 @@ func TestProotRejectsMismatchedActionArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"prepare"}, {"prepare", "--archive", "archive.tar.gz"},
 		{"prepare", "--package-dir", "p", "--archive", "a", "--checksums", "s"},
+		{"install-runtime"}, {"install-runtime", "--source-dir", "runtime", "--archive", "archive"},
 		{"supervise"}, {"stop"}, {"stop", "--instance", "not-an-instance"},
-		{"status", "--instance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"status", "--instance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"status", "--source-dir", "runtime"},
 		{"status", "--listen", "127.0.0.1:5700"},
 		{"status", "--json", "--json"},
 		{"status", "-json"},

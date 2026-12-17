@@ -74,14 +74,71 @@ func runtimeExecutable(path string) error {
 		return err
 	}
 	defer file.Close()
-	machine := elf.EM_AARCH64
-	if runtime.GOARCH == "amd64" {
-		machine = elf.EM_X86_64
-	} else if runtime.GOARCH != "arm64" {
+	machine, ok := runtimeELFMachine()
+	if !ok {
 		return ErrUnsupported
 	}
 	if file.Class != elf.ELFCLASS64 || file.Machine != machine {
 		return fmt.Errorf("runtime ELF platform mismatch: %s", path)
+	}
+	return nil
+}
+
+func runtimeELFMachine() (elf.Machine, bool) {
+	switch runtime.GOARCH {
+	case "amd64":
+		return elf.EM_X86_64, true
+	case "arm64":
+		return elf.EM_AARCH64, true
+	default:
+		return 0, false
+	}
+}
+
+func runtimeArchitecture() (string, bool) {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "amd64", true
+	case "arm64":
+		return "aarch64", true
+	default:
+		return "", false
+	}
+}
+
+func validateRuntimeFiles(runtimeDir string) error {
+	for _, path := range []string{
+		filepath.Join(runtimeDir, "bin", "proot"),
+		filepath.Join(runtimeDir, "libexec", "proot", "loader"),
+		filepath.Join(runtimeDir, "rootfs", "usr", "bin", "env"),
+	} {
+		if err := runtimeExecutable(path); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"libandroid-shmem.so", "libtalloc.so.2.5.0"} {
+		path := filepath.Join(runtimeDir, "lib", name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
+			return errors.New("runtime library must be a non-writable regular file")
+		}
+	}
+	for _, name := range []string{"libtalloc.so", "libtalloc.so.2"} {
+		path := filepath.Join(runtimeDir, "lib", name)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return errors.New("runtime libtalloc aliases must be symbolic links")
+		}
+		target, err := os.Readlink(path)
+		if err != nil || target != "libtalloc.so.2.5.0" {
+			return errors.New("runtime libtalloc alias target changed")
+		}
 	}
 	return nil
 }
@@ -117,10 +174,8 @@ func (c Config) Process(output *os.File) (platform.ProcessSpec, string, error) {
 	proot := filepath.Join(c.RuntimeDir, "bin", "proot")
 	loader := filepath.Join(c.RuntimeDir, "libexec", "proot", "loader")
 	program := filepath.Join(c.ProgramDir, "fls-go")
-	for _, path := range []string{proot, loader, filepath.Join(rootfs, "usr", "bin", "env")} {
-		if err := runtimeExecutable(path); err != nil {
-			return platform.ProcessSpec{}, "", err
-		}
+	if err := validateRuntimeFiles(c.RuntimeDir); err != nil {
+		return platform.ProcessSpec{}, "", err
 	}
 	for _, name := range []string{"fls-go", "fls-goctl"} {
 		if err := executable(filepath.Join(c.ProgramDir, name)); err != nil {

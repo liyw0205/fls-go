@@ -15,42 +15,54 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func acquireInactiveRuntime(path string) (*os.Root, *platform.Lock, error) {
+	control := filepath.Join(path, "control")
+	if err := privateDirectory(control); err != nil {
+		return nil, nil, err
+	}
+	state, err := os.OpenRoot(control)
+	if err != nil {
+		return nil, nil, err
+	}
+	lock, err := platform.AcquireLock(filepath.Join(control, "supervisor.lock"))
+	if err != nil {
+		state.Close()
+		return nil, nil, err
+	}
+	fail := func(err error) (*os.Root, *platform.Lock, error) {
+		return nil, nil, errors.Join(err, lock.Close(), state.Close())
+	}
+	if err := lock.Verify(state, "supervisor.lock"); err != nil {
+		return fail(err)
+	}
+	previous, stateErr := readState(state)
+	if stateErr != nil && !errors.Is(stateErr, os.ErrNotExist) {
+		return fail(stateErr)
+	}
+	if stateErr == nil && !previous.TreeReleased {
+		return fail(platform.ErrBusy)
+	}
+	info, socketErr := state.Lstat("control.sock")
+	if socketErr == nil {
+		if stateErr != nil || previous.InstanceID == "" || !previous.TreeReleased || info.Mode()&os.ModeSocket == 0 {
+			return fail(errors.New("unowned runtime control socket"))
+		}
+	} else if !errors.Is(socketErr, os.ErrNotExist) {
+		return fail(socketErr)
+	}
+	return state, lock, nil
+}
+
 func preparePackage(path string, pkg manager.Package) (Prepared, error) {
 	if err := privateDirectory(path); err != nil {
 		return Prepared{}, err
 	}
-	control := filepath.Join(path, "control")
-	if err := privateDirectory(control); err != nil {
-		return Prepared{}, err
-	}
-	state, err := os.OpenRoot(control)
+	state, lock, err := acquireInactiveRuntime(path)
 	if err != nil {
 		return Prepared{}, err
 	}
 	defer state.Close()
-	lock, err := platform.AcquireLock(filepath.Join(control, "supervisor.lock"))
-	if err != nil {
-		return Prepared{}, err
-	}
 	defer lock.Close()
-	if err := lock.Verify(state, "supervisor.lock"); err != nil {
-		return Prepared{}, err
-	}
-	previous, err := readState(state)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Prepared{}, err
-	}
-	if err == nil && !previous.TreeReleased {
-		return Prepared{}, platform.ErrBusy
-	}
-	info, socketErr := state.Lstat("control.sock")
-	if socketErr == nil {
-		if err != nil || previous.InstanceID == "" || !previous.TreeReleased || info.Mode()&os.ModeSocket == 0 {
-			return Prepared{}, errors.New("unowned runtime control socket")
-		}
-	} else if !errors.Is(socketErr, os.ErrNotExist) {
-		return Prepared{}, socketErr
-	}
 	programs := filepath.Join(path, "programs")
 	if err := privateDirectory(programs); err != nil {
 		return Prepared{}, err

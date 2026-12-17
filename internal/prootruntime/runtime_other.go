@@ -20,3 +20,6 @@ func Control(context.Context, string, string, string) (Result, error) {
 func preparePackage(string, manager.Package) (Prepared, error) {
 	return Prepared{}, ErrUnsupported
 }
+func installRuntime(string, string, string) (RuntimeInstallation, error) {
+	return RuntimeInstallation{}, ErrUnsupported
+}
