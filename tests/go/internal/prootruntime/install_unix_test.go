@@ -144,6 +144,29 @@ func TestInstallRuntimePreservesDataAndRefusesReplacement(t *testing.T) {
 	}
 }
 
+func TestRuntimeManifestAcceptsFullProfileAndBoundsInput(t *testing.T) {
+	source := runtimeSourceFixture(t)
+	path := filepath.Join(source, "manifest.json")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architecture, _ := runtimeArchitecture()
+	for _, size := range []int{96 * 1024, 128*1024 + 1} {
+		data := bytes.Replace(original, []byte("locked-input"), bytes.Repeat([]byte("a"), size), 1)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := validateRuntimeManifest(source, architecture)
+		if size == 96*1024 && err != nil {
+			t.Fatal("full-profile manifest was rejected", err)
+		}
+		if size > 128*1024 && err == nil {
+			t.Fatal("oversized manifest was accepted")
+		}
+	}
+}
+
 func TestInstallRuntimeRejectsActiveSupervisor(t *testing.T) {
 	root := runtimeRootFixture(t)
 	control := filepath.Join(root, "control")

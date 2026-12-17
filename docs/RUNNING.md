@@ -451,11 +451,13 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 按指定目标摘要选择当前或上一版本，重复请求不反向交换；`discard-runtime-previous` 要求明确确认上一版本摘要，并先持久化移出回滚槽再清理。保留有上一版本时拒绝其他版本的升级，避免隐式覆盖回滚点；同一版本的升级重试只返回现状。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 持有与维护操作相同的锁后才校验配置及 runtime；有未完成升级日志时拒绝启动，须先显式恢复。就绪检查确认 loopback healthz 返回同版本、有效实例身份及启动时间后才报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
-Runtime 构建输入由 `packaging/proot/fetch-termux-sources.mjs`、`fetch-debian-rootfs.mjs` 和 `fetch-debian-apt.mjs` 获取并验证：Termux InRelease 固定密钥签名、包索引和包摘要；Debian 13 trixie-slim OCI 输入校验锁定的 manifest/config/layer 摘要及 diff ID；Debian APT 锁定 `20261123T000000Z` 快照，以 OCI rootfs 内的 Debian keyring 验证 InRelease，再校验 `Packages.xz` 和基础档23个新增包的版本/摘要。基础 `python` 档请求 `ca-certificates tzdata python3 python3-pip python3-venv`，`tzdata` 已由锁定 rootfs 提供。闭包绑定对应 rootfs manifest，由隔离状态目录内的 APT 求解，而非自行实现 Debian 依赖语义；生成工具 `resolve-debian-packages.mjs` 同时复验双架构来源，只写新的候选锁文件，不覆盖现有锁。
+Runtime 构建输入由 `packaging/proot/fetch-termux-sources.mjs`、`fetch-debian-rootfs.mjs` 和 `fetch-debian-apt.mjs` 获取并验证：Termux InRelease 固定密钥签名、包索引和包摘要；Debian 13 trixie-slim OCI 输入校验锁定的 manifest/config/layer 摘要及 diff ID；Debian APT 锁定 `20261123T000000Z` 快照，以 OCI rootfs 内的 Debian keyring 验证 InRelease，再校验 `Packages.xz` 和所选档位新增包的版本/摘要。基础 `python` 档请求 `ca-certificates tzdata python3 python3-pip python3-venv`，双架构各新增23包，`tzdata` 已由锁定 rootfs 提供。`all` 完整档沿用旧项目完整工具清单，再增加 `bash git curl wget unzip zip xz-utils tar procps iproute2 dnsutils build-essential pkg-config libffi-dev libssl-dev nodejs php-cli ruby perl lua5.4 default-jre-headless`；arm64/armhf 分别新增184/179包。
 
-组装器复验来源和闭包后，在暂存 rootfs 内通过本地索引和预置 deb 执行 APT 安装，使用 `--no-download --no-remove --no-install-recommends`；只解包不算成功。deb maintainer scripts、配置和 triggers 会实际执行，发布前检查 `dpkg --audit`、`apt-get check`、锁定包的已配置状态和版本，以及固定148个根证书的 bundle 摘要。索引更新完成后才放入 deb，避免 OCI 的 `docker-clean` 钩子提前清空缓存。失败不发布目标目录。最终 APT 源仍固定为不可变 HTTPS 快照。
+APT 锁为格式版本2，`profiles` 记录请求，`profile_packages` 选择各档闭包，共享 `packages` 保存精确版本和摘要。闭包绑定对应 rootfs manifest，由隔离状态目录内的 APT 求解，而非自行实现 Debian 依赖语义；生成工具 `resolve-debian-packages.mjs` 同时复验双架构和两档来源，只写新的候选锁文件，不覆盖现有锁。下载器在输出目录旁的 `.OUTPUT_BASENAME.download-cache` 按 SHA-256 缓存已校验材料，目录必须私有且归当前用户所有；重试会重新核验常规文件、大小和摘要，损坏缓存直接报错，不静默使用。网络错误最多尝试3次，单个 deb 上限64 MiB，支持完整档 JRE。
 
-基础档创建 `/opt/fls-venv`，`/usr/local/bin/{python,python3,pip,pip3}` 使用 `exec` 包装入口，避免跨目录解释器软链接丢失 venv 定位；发布前实际核验默认入口的 `sys.prefix`、SSL 和 pip。旧 Python 面板的 Flask/APScheduler 等应用依赖不再预装，脚本第三方包由依赖管理入口安装。该 venv 属于当前 runtime，随槽位交换，不承诺其后安装的包跨 runtime 升级保留。
+组装器复验来源和闭包后，在暂存 rootfs 内通过本地索引和预置 deb 执行 APT 安装，使用 `--no-download --no-remove --no-install-recommends`；只解包不算成功。批量安装等待上限为30分钟，其他 guest 命令仍为10分钟，给跨架构模拟下的包配置和证书触发器留出时间。deb maintainer scripts、配置和 triggers 会实际执行，发布前检查 `dpkg --audit`、`apt-get check`、锁定包的已配置状态和版本，以及固定148个根证书的 bundle 摘要。索引更新完成后才放入 deb，避免 OCI 的 `docker-clean` 钩子提前清空缓存。失败不发布目标目录。最终 APT 源仍固定为不可变 HTTPS 快照。
+
+两档均创建 `/opt/fls-venv`，`/usr/local/bin/{python,python3,pip,pip3}` 使用 `exec` 包装入口，避免跨目录解释器软链接丢失 venv 定位；发布前实际核验默认入口的 `sys.prefix`、SSL 和 pip。完整档另外检查 Node crypto、PHP/Ruby SSL、Perl、Lua、Java、网络/归档工具、pkg-config，以及 C/C++ 实际编译和执行。APT 缓存的 deb 文件名将版本 epoch 的 `:` 编码为 `%3a`，与 APT 查找规则一致。旧 Python 面板的 Flask/APScheduler 等应用依赖不再预装，脚本第三方包由依赖管理入口安装。该 venv 属于当前 runtime，随槽位交换，不承诺其后安装的包跨 runtime 升级保留。
 
 Runtime 输出包含 `runtime/rootfs`、`runtime/bin/proot`、`runtime/libexec/proot/loader` 和 `runtime/lib/`。构建需要 Linux/Android、Node.js、GNU `tar`、`ar`、`xz`、`gpgv` 和宿主 `apt-get`；Android 同架构组装使用暂存的 proot，其他情况需要宿主 `proot`，跨架构还需要 PATH 中的 `qemu-aarch64` 或 `qemu-arm`。目标目录的父目录必须已存在且目标本身不能存在：
 
@@ -467,7 +469,14 @@ node packaging/proot/fetch-debian-apt.mjs "$work/apt" aarch64 "$work/debian"
 node packaging/proot/assemble-runtime.mjs "$work/runtime" aarch64 "$work/termux" "$work/debian" "$work/apt"
 ```
 
-armv7 将架构参数换为 `arm`，使用对应来源目录；已在 Termux arm64 通过宿主 proot/QEMU 完成基础档安装和组装门禁，最终同样记录101个已配置包。这是跨架构模拟结果，不是 armv7 设备原生运行验收。
+以上默认构建 `python` 档。完整档须在下载和组装命令末尾都指定 `all`，使用独立输出目录：
+
+```sh
+node packaging/proot/fetch-debian-apt.mjs "$work/apt-all" aarch64 "$work/debian" all
+node packaging/proot/assemble-runtime.mjs "$work/runtime-all" aarch64 "$work/termux" "$work/debian" "$work/apt-all" all
+```
+
+armv7 将架构参数换为 `arm`，使用对应来源目录；已在 Termux arm64 通过宿主 proot/QEMU 完成两档安装和全部组装门禁，基础档101个、完整档257个已配置包，完整档包含明确的 C/C++ 编译和执行。这是跨架构模拟结果，不是 armv7 设备原生运行验收。
 
 这只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
 
@@ -475,7 +484,7 @@ armv7 将架构参数换为 `arm`，使用对应来源目录；已在 Termux arm
 fls-goctl proot install-runtime --source-dir "$work/runtime" --root /data/adb/fls-go --json
 ```
 
-Runtime 清单仍为格式版本2，记录 APT snapshot、签名摘要、包来源和最终 bundle 摘要，并增加组装脚本摘要、`python` 档标记及全部已配置包的版本清单。构建逻辑变更会改变清单身份，避免相同包版本的修正版被当作同版本重试跳过；脚本摘要不等于最终文件树校验或可信签名。安装入口会拒绝旧格式或缺少 CA bundle 的输入。更新使用显式命令：
+Runtime 清单仍为格式版本2，记录 APT snapshot、签名摘要、包来源和最终 bundle 摘要，以及组装脚本摘要、`python`/`all` 档标记和全部已配置包的版本清单。完整档清单 arm64 约87 KiB、armv7 约85 KiB，需要使用支持128 KiB清单上限的新 `fls-goctl`；原64 KiB上限的旧 CLI 会拒绝它，须先更新管理程序。构建逻辑变更会改变清单身份，避免相同包版本的修正版被当作同版本重试跳过；脚本摘要不等于最终文件树校验或可信签名。安装入口会拒绝旧格式或缺少 CA bundle 的输入。更新使用显式命令：
 
 ```sh
 fls-goctl proot upgrade-runtime --source-dir "$work/runtime-next" --root /data/adb/fls-go --json
@@ -487,7 +496,7 @@ fls-goctl proot discard-runtime-previous --previous-sha256 PREVIOUS_MANIFEST_SHA
 
 `runtime-status` 在 supervisor 停止后读取槽位，返回 `runtime_sha256`、`previous_runtime_sha256` 和 `recovery_required`，不修改升级日志或槽位。两个摘要是各槽位 `manifest.json` 原始字节的 SHA-256，用来绑定选择/清理目标，不代表整棵 runtime 树的校验或可信签名。发现未完成升级时执行 `recover-runtime`：交换尚未发生则保留原版本并取消候选；已交换则补齐上一版本保留；身份不符则拒绝修改并保留现场。该命令不启动服务，可重复调用。回滚时指定查询到的上一版本摘要；要切回则明确指定另一摘要，不能通过重复同一回滚命令反向切换。清理上一版本不可逆，执行前应确认不再需要回滚；过期摘要不允许清理后来创建的回滚槽。
 
-组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。本轮 arm64 基础档已完成来源下载、23个新增包安装和版本核对，并记录全部101个已配置包的清单；经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。不同 runtime 版本的中断恢复边界沿用已有定向 fixture 结果，不重复测试。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收。`all` 完整档的 Node/PHP/Ruby/Java/编译与网络工具闭包、Magisk/KernelSU 模块模板和管理命令仍未实现。
+组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。本轮 arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。不同 runtime 版本的中断恢复边界沿用已有定向 fixture 结果，不重复测试。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板和管理命令仍未实现。
 
 ```sh
 fls-goctl proot prepare --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --json

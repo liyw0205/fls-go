@@ -30,6 +30,8 @@ type runtimeManifest struct {
 	} `json:"layout"`
 }
 
+const maxRuntimeManifestSize = 128 * 1024
+
 func validateRuntimeManifest(directory, architecture string) error {
 	path := filepath.Join(directory, "manifest.json")
 	info, err := os.Lstat(path)
@@ -37,7 +39,7 @@ func validateRuntimeManifest(directory, architecture string) error {
 		return err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 64*1024 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > maxRuntimeManifestSize || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
 		return errors.New("invalid runtime manifest file")
 	}
 	file, err := os.Open(path)
@@ -49,7 +51,7 @@ func validateRuntimeManifest(directory, architecture string) error {
 		file.Close()
 		return errors.New("runtime manifest changed while opening")
 	}
-	data, readErr := io.ReadAll(io.LimitReader(file, 64*1024+1))
+	data, readErr := io.ReadAll(io.LimitReader(file, maxRuntimeManifestSize+1))
 	closeErr := file.Close()
 	if err := errors.Join(readErr, closeErr); err != nil || int64(len(data)) != info.Size() {
 		return errors.New("runtime manifest changed while reading")

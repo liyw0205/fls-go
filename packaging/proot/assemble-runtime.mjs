@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { verifySnapshot, verifyTermuxInRelease } from './fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from './fetch-debian-rootfs.mjs';
 import { verifyDebianAptDirectory } from './fetch-debian-apt.mjs';
-import { installPythonProfile } from './install-debian-packages.mjs';
+import { installRuntimeProfile } from './install-debian-packages.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const TERMUX_LOCK_PATH = join(ROOT, 'packaging/proot/termux-packages.lock.json');
@@ -318,6 +318,7 @@ export async function assembleRuntime(outputPath, arch, {
   termuxSources,
   debianRootfs,
   aptSources,
+  profile = 'python',
   termuxLock = JSON.parse(readFileSync(TERMUX_LOCK_PATH, 'utf8')),
   debianLock = JSON.parse(readFileSync(DEBIAN_LOCK_PATH, 'utf8')),
 } = {}) {
@@ -331,7 +332,7 @@ export async function assembleRuntime(outputPath, arch, {
   const inputs = readInputs(arch, resolve(termuxSources), resolve(debianRootfs), resolve(aptSources), termuxLock, debianLock);
   const rootfsResult = await verifyRootfsSnapshot({ lock: debianLock, arch, ...inputs.rootfs });
   assert.equal(inputs.rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
-  const apt = verifyDebianAptDirectory(inputs.aptSources, arch, inputs.rootfs.layerFiles[0]);
+  const apt = verifyDebianAptDirectory(inputs.aptSources, arch, inputs.rootfs.layerFiles[0], profile);
   const stage = mkdtempSync(join(parent, `.${output.split('/').at(-1)}.stage-`));
   let published = false;
   try {
@@ -375,7 +376,7 @@ export async function assembleRuntime(outputPath, arch, {
     executable(join(bin, 'proot'), arch, 'assembled proot');
     executable(join(loaderDirectory, 'loader'), arch, 'assembled proot loader');
     executable(join(rootfs, 'usr/bin/env'), arch, 'Debian rootfs env');
-    const installed = installPythonProfile(stage, arch, apt, debianLock.architectures[arch].manifest.digest);
+    const installed = installRuntimeProfile(stage, arch, apt, debianLock.architectures[arch].manifest.digest);
     const manifest = metadata(arch, termuxLock, debianLock, inputs.packages, apt, installed);
     writeFileSync(join(stage, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     renameSync(stage, output);
@@ -394,9 +395,9 @@ function writeLayer(stage, arch, index, data) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    assert.equal(process.argv.length, 7, 'Usage: node packaging/proot/assemble-runtime.mjs OUTPUT_DIRECTORY aarch64|arm TERMUX_SOURCE_DIRECTORY DEBIAN_ROOTFS_DIRECTORY DEBIAN_APT_SOURCE_DIRECTORY');
-    const [, , output, arch, termuxSources, debianRootfs, aptSources] = process.argv;
-    console.log(JSON.stringify(await assembleRuntime(output, arch, { termuxSources, debianRootfs, aptSources }), null, 2));
+    assert.ok([7, 8].includes(process.argv.length), 'Usage: node packaging/proot/assemble-runtime.mjs OUTPUT_DIRECTORY aarch64|arm TERMUX_SOURCE_DIRECTORY DEBIAN_ROOTFS_DIRECTORY DEBIAN_APT_SOURCE_DIRECTORY [python|all]');
+    const [, , output, arch, termuxSources, debianRootfs, aptSources, profile = 'python'] = process.argv;
+    console.log(JSON.stringify(await assembleRuntime(output, arch, { termuxSources, debianRootfs, aptSources, profile }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ const ROOTFS_LOCK_PATH = join(ROOT, 'packaging/proot/debian-rootfs.lock.json');
 const APT_LOCK_PATH = join(ROOT, 'packaging/proot/debian-apt.lock.json');
 const MAX_JSON = 2 * 1024 * 1024;
 const MAX_INDEX = 128 * 1024 * 1024;
-const MAX_PACKAGE = 8 * 1024 * 1024;
+const MAX_PACKAGE = 64 * 1024 * 1024;
 const MAX_KEYRING = 4 * 1024 * 1024;
 const MAX_ARCHIVE_LIST = 2 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 60000;
@@ -129,7 +129,7 @@ export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexTe
 
 function verifyInRelease({ lock, rootfsLayer, inRelease }) {
   const repository = lock.repository;
-  assert.equal(lock.format_version, 1, 'Unsupported Debian APT lock version');
+  assert.ok([1, 2].includes(lock.format_version), 'Unsupported Debian APT lock version');
   assert.equal(inRelease.length, repository.inrelease.size, 'Debian InRelease size mismatch');
   assert.equal(sha256(inRelease), repository.inrelease.sha256, 'Debian InRelease digest mismatch');
 
@@ -182,16 +182,53 @@ export function verifyDebianAptSnapshot({ lock, arch, rootfsLayer, inRelease, in
   return verifyDebianAptFiles({ lock, arch, releaseBytes, indexBytes, indexText, packageFiles });
 }
 
-function downloadLimit(url, limit) {
-  return fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), redirect: 'follow' }).then(async response => {
-    assert.ok(response.ok, `Debian APT download failed (${response.status}): ${url}`);
-    assert.ok(response.url.startsWith('https://'), `Debian APT download redirected away from HTTPS: ${url}`);
-    const length = Number(response.headers.get('content-length'));
-    assert.ok(!Number.isFinite(length) || length <= limit, `Debian APT download exceeds size limit: ${url}`);
-    const data = Buffer.from(await response.arrayBuffer());
-    assert.ok(data.length <= limit, `Debian APT download exceeds size limit: ${url}`);
+async function downloadLimit(url, limit) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), redirect: 'follow' });
+      assert.ok(response.ok, `Debian APT download failed (${response.status}): ${url}`);
+      assert.ok(response.url.startsWith('https://'), `Debian APT download redirected away from HTTPS: ${url}`);
+      const length = Number(response.headers.get('content-length'));
+      assert.ok(!Number.isFinite(length) || length <= limit, `Debian APT download exceeds size limit: ${url}`);
+      const data = Buffer.from(await response.arrayBuffer());
+      assert.ok(data.length <= limit, `Debian APT download exceeds size limit: ${url}`);
+      return data;
+    } catch (error) {
+      if (error.code === 'ERR_ASSERTION') throw error;
+      if (attempt === 2) throw new Error(`Debian APT download failed: ${url}: ${error.cause?.code ?? error.message}`, { cause: error });
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 1000));
+    }
+  }
+}
+
+export async function cachedAptDownload(url, expected, cache, limit, download = downloadLimit) {
+  assert.match(expected.sha256, /^[a-f0-9]{64}$/);
+  assert.ok(Number.isSafeInteger(expected.size) && expected.size > 0 && expected.size <= limit, 'Invalid locked download size');
+  const path = join(cache, expected.sha256);
+  const verify = data => {
+    assert.equal(data.length, expected.size, `Debian APT cached/downloaded size mismatch: ${url}`);
+    assert.equal(sha256(data), expected.sha256, `Debian APT cached/downloaded digest mismatch: ${url}`);
     return data;
-  });
+  };
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (info) {
+    assert.ok(info.isFile() && !info.isSymbolicLink() && info.size === expected.size, `Invalid Debian APT cache file: ${path}`);
+    return verify(readFileSync(path));
+  }
+  const data = verify(await download(url, limit));
+  const stage = mkdtempSync(join(cache, '.download-'));
+  try {
+    writeFileSync(join(stage, 'asset'), data, { mode: 0o600, flag: 'wx' });
+    renameSync(join(stage, 'asset'), path);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return data;
 }
 
 function rootfsSnapshotFiles(directory, arch) {
@@ -223,27 +260,21 @@ export async function readVerifiedAptIndex(directory, arch, rootfsDirectory, loc
   };
 }
 
-export async function fetchDebianAptSources(outputPath, arch, rootfsDirectory, lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
+export function aptProfileLock(lock, arch, profile) {
+  assert.ok(Object.hasOwn(lock.profiles ?? {}, profile), `Unsupported runtime profile: ${profile}`);
   const target = lock.architectures[arch];
   assert.ok(target, `Unsupported Debian APT architecture: ${arch}`);
-  const rootfs = rootfsSnapshotFiles(resolve(rootfsDirectory), arch);
-  await verifyRootfsSnapshot({ lock: rootfs.lock, arch, indexBytes: rootfs.indexBytes, manifestBytes: rootfs.manifestBytes, configBytes: rootfs.configBytes, layerFiles: rootfs.layerFiles });
-  assert.equal(rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
+  const names = target.profile_packages?.[profile];
+  assert.ok(Array.isArray(names) && names.length > 0 && new Set(names).size === names.length, 'Invalid APT profile package selection');
+  const packages = Object.fromEntries(names.map(name => {
+    assert.ok(Object.hasOwn(target.packages, name), `APT profile package is missing from lock: ${name}`);
+    return [name, target.packages[name]];
+  }));
+  return { ...lock, architectures: { ...lock.architectures, [arch]: { ...target, packages } } };
+}
 
-  const repository = lock.repository;
-  assert.ok(repository.base_url.startsWith('https://'), 'Debian APT snapshot URL must use HTTPS');
-  const inRelease = await downloadLimit(`${repository.base_url}/dists/trixie/InRelease`, MAX_JSON);
-  const rootfsLayer = rootfs.layerFiles[0];
-  const releaseBytes = verifyInRelease({ lock, rootfsLayer, inRelease });
-  const release = releaseBytes.toString('utf8');
-  const indexBytes = await downloadLimit(`${repository.base_url}/dists/trixie/${target.packages_index.path}`, MAX_INDEX);
-  const indexText = command('xz', ['-dc'], { input: indexBytes, maxBuffer: MAX_INDEX }).toString('utf8');
-  const packageFiles = {};
-  for (const [name, item] of Object.entries(target.packages)) {
-    packageFiles[name] = await downloadLimit(`${repository.base_url}/${item.filename}`, MAX_PACKAGE);
-  }
-  const verified = verifyDebianAptFiles({ lock, arch, releaseBytes, indexBytes, indexText, packageFiles });
-
+export async function fetchDebianAptSources(outputPath, arch, rootfsDirectory, profile = 'python', lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
+  lock = aptProfileLock(lock, arch, profile);
   const output = resolve(outputPath);
   const parent = dirname(output);
   const parentInfo = lstatSync(parent);
@@ -254,6 +285,35 @@ export async function fetchDebianAptSources(outputPath, arch, rootfsDirectory, l
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
+  const cache = join(parent, `.${posix.basename(output)}.download-cache`);
+  try {
+    mkdirSync(cache, { mode: 0o700 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const cacheInfo = lstatSync(cache);
+  assert.ok(cacheInfo.isDirectory() && !cacheInfo.isSymbolicLink() && (cacheInfo.mode & 0o077) === 0 && cacheInfo.uid === process.getuid(), 'APT download cache must be a private owned directory');
+  const target = lock.architectures[arch];
+  assert.ok(target, `Unsupported Debian APT architecture: ${arch}`);
+  const rootfs = rootfsSnapshotFiles(resolve(rootfsDirectory), arch);
+  await verifyRootfsSnapshot({ lock: rootfs.lock, arch, indexBytes: rootfs.indexBytes, manifestBytes: rootfs.manifestBytes, configBytes: rootfs.configBytes, layerFiles: rootfs.layerFiles });
+  assert.equal(rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
+
+  const repository = lock.repository;
+  assert.ok(repository.base_url.startsWith('https://'), 'Debian APT snapshot URL must use HTTPS');
+  const inRelease = await cachedAptDownload(`${repository.base_url}/dists/trixie/InRelease`, repository.inrelease, cache, MAX_JSON);
+  const rootfsLayer = rootfs.layerFiles[0];
+  const releaseBytes = verifyInRelease({ lock, rootfsLayer, inRelease });
+  const release = releaseBytes.toString('utf8');
+  const indexBytes = await cachedAptDownload(`${repository.base_url}/dists/trixie/${target.packages_index.path}`, target.packages_index, cache, MAX_INDEX);
+  verifyIndexDigest(lock, arch, release, indexBytes);
+  const indexText = command('xz', ['-dc'], { input: indexBytes, maxBuffer: MAX_INDEX }).toString('utf8');
+  const packageFiles = {};
+  for (const [name, item] of Object.entries(target.packages)) {
+    packageFiles[name] = await cachedAptDownload(`${repository.base_url}/${item.filename}`, item, cache, MAX_PACKAGE);
+  }
+  const verified = verifyDebianAptFiles({ lock, arch, releaseBytes, indexBytes, indexText, packageFiles });
+
   const stage = mkdtempSync(join(parent, `.${posix.basename(output)}.stage-`));
   let published = false;
   try {
@@ -266,7 +326,7 @@ export async function fetchDebianAptSources(outputPath, arch, rootfsDirectory, l
     for (const [name, data] of files) writeFileSync(join(stage, name), data, { flag: 'wx', mode: 0o600 });
     renameSync(stage, output);
     published = true;
-    return { output, architecture: arch, packages: verified.packages };
+    return { output, architecture: arch, profile, packages: verified.packages };
   } finally {
     if (!published) rmSync(stage, { recursive: true, force: true });
   }
@@ -323,7 +383,8 @@ export function buildCertificateBundleFromPackage(packageBytes, expected) {
   }
 }
 
-export function verifyDebianAptDirectory(directory, arch, rootfsLayer, lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
+export function verifyDebianAptDirectory(directory, arch, rootfsLayer, profile = 'python', lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
+  lock = aptProfileLock(lock, arch, profile);
   const target = lock.architectures[arch];
   assert.ok(target, `Unsupported Debian APT architecture: ${arch}`);
   const packageFiles = Object.fromEntries(Object.keys(target.packages).map(name => [name, readFileSync(join(directory, `${name}.deb`))]));
@@ -337,6 +398,7 @@ export function verifyDebianAptDirectory(directory, arch, rootfsLayer, lock = JS
       inrelease_sha256: lock.repository.inrelease.sha256,
     },
     packages: verified.packages,
+    profile,
     indexText,
     lock,
     releaseBytes: verified.releaseBytes,
@@ -348,9 +410,9 @@ export function verifyDebianAptDirectory(directory, arch, rootfsLayer, lock = JS
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    assert.equal(process.argv.length, 5, 'Usage: node packaging/proot/fetch-debian-apt.mjs OUTPUT_DIRECTORY aarch64|arm ROOTFS_SOURCE_DIRECTORY');
-    const [, , output, arch, rootfsDirectory] = process.argv;
-    console.log(JSON.stringify(await fetchDebianAptSources(output, arch, rootfsDirectory), null, 2));
+    assert.ok([5, 6].includes(process.argv.length), 'Usage: node packaging/proot/fetch-debian-apt.mjs OUTPUT_DIRECTORY aarch64|arm ROOTFS_SOURCE_DIRECTORY [python|all]');
+    const [, , output, arch, rootfsDirectory, profile = 'python'] = process.argv;
+    console.log(JSON.stringify(await fetchDebianAptSources(output, arch, rootfsDirectory, profile), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -8,6 +8,12 @@ import { packageStanzas, readVerifiedAptIndex } from './fetch-debian-apt.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const PYTHON_PACKAGES = ['ca-certificates', 'tzdata', 'python3', 'python3-pip', 'python3-venv'];
+export const PROFILE_PACKAGES = {
+  python: PYTHON_PACKAGES,
+  all: [...PYTHON_PACKAGES, 'bash', 'git', 'curl', 'wget', 'unzip', 'zip', 'xz-utils', 'tar', 'procps',
+    'iproute2', 'dnsutils', 'build-essential', 'pkg-config', 'libffi-dev', 'libssl-dev',
+    'nodejs', 'php-cli', 'ruby', 'perl', 'lua5.4', 'default-jre-headless'],
+};
 
 // APT owns dependency alternatives, virtual packages, version ordering and Pre-Depends.
 export function resolveAptClosure({ indexText, status, architecture, requested, aptGet = 'apt-get' }) {
@@ -62,17 +68,28 @@ export function resolveAptClosure({ indexText, status, architecture, requested, 
   }
 }
 
-export async function lockPythonProfile(output, sourceDirectories) {
+export async function lockRuntimeProfiles(output, sourceDirectories) {
   const lock = JSON.parse(readFileSync(join(ROOT, 'packaging/proot/debian-apt.lock.json'), 'utf8'));
-  lock.profiles = { python: { requested: PYTHON_PACKAGES } };
+  lock.profiles = Object.fromEntries(Object.entries(PROFILE_PACKAGES).map(([name, requested]) => [name, { requested }]));
   for (const arch of ['aarch64', 'arm']) {
     const [apt, rootfs] = sourceDirectories[arch];
     const verified = await readVerifiedAptIndex(apt, arch, rootfs, lock);
-    const packages = resolveAptClosure({ ...verified, architecture: lock.architectures[arch].debian_architecture, requested: PYTHON_PACKAGES });
-    assert.ok(packages['ca-certificates'] && packages['python3-venv'], 'Python profile closure is incomplete');
-    lock.architectures[arch].rootfs_manifest = verified.rootfsManifest;
-    lock.architectures[arch].packages = packages;
+    const target = lock.architectures[arch];
+    const packages = {};
+    target.profile_packages = {};
+    for (const [profile, requested] of Object.entries(PROFILE_PACKAGES)) {
+      const closure = resolveAptClosure({ ...verified, architecture: target.debian_architecture, requested });
+      assert.ok(closure['ca-certificates'] && closure['python3-venv'], `${profile} profile closure is incomplete`);
+      target.profile_packages[profile] = Object.keys(closure);
+      for (const [name, item] of Object.entries(closure)) {
+        if (packages[name]) assert.deepEqual(packages[name], item, `Profiles selected incompatible versions of ${name}`);
+        packages[name] = item;
+      }
+    }
+    target.rootfs_manifest = verified.rootfsManifest;
+    target.packages = Object.fromEntries(Object.entries(packages).sort(([a], [b]) => a.localeCompare(b, 'en')));
   }
+  lock.format_version = 2;
   writeFileSync(resolve(output), `${JSON.stringify(lock, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
   return { output: resolve(output), packages: Object.fromEntries(Object.entries(lock.architectures).map(([arch, target]) => [arch, Object.keys(target.packages).length])) };
 }
@@ -81,7 +98,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     assert.equal(process.argv.length, 7, 'Usage: node packaging/proot/resolve-debian-packages.mjs OUTPUT_LOCK APT_AARCH64 ROOTFS_AARCH64 APT_ARM ROOTFS_ARM');
     const [, , output, apt64, rootfs64, aptArm, rootfsArm] = process.argv;
-    console.log(JSON.stringify(await lockPythonProfile(output, { aarch64: [apt64, rootfs64], arm: [aptArm, rootfsArm] }), null, 2));
+    console.log(JSON.stringify(await lockRuntimeProfiles(output, { aarch64: [apt64, rootfs64], arm: [aptArm, rootfsArm] }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

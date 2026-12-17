@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { assertValidSignature, verifySnapshot } from '../packaging/proot/fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from '../packaging/proot/fetch-debian-rootfs.mjs';
-import { buildCertificateBundleFromDirectory, verifyAptPackageIndex } from '../packaging/proot/fetch-debian-apt.mjs';
+import { aptProfileLock, cachedAptDownload, buildCertificateBundleFromDirectory, verifyAptPackageIndex } from '../packaging/proot/fetch-debian-apt.mjs';
 import { PYTHON_PACKAGES, resolveAptClosure } from '../packaging/proot/resolve-debian-packages.mjs';
-import { verifyInstalledPackages, verifyPythonClosure } from '../packaging/proot/install-debian-packages.mjs';
+import { aptCacheFilename, verifyInstalledPackages, verifyProfileClosure } from '../packaging/proot/install-debian-packages.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 
@@ -148,6 +148,30 @@ test('Debian CA bundle includes only pinned regular PEM certificates', () => {
   }
 });
 
+test('APT download resumes only from digest-verified regular cache files', async () => {
+  const cache = mkdtempSync(join(tmpdir(), 'fls-apt-cache-'));
+  const data = Buffer.from('verified Debian artifact');
+  const expected = { size: data.length, sha256: digest(data) };
+  let calls = 0;
+  const download = async () => { calls++; return data; };
+  try {
+    assert.deepEqual(await cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, download), data);
+    const offline = async () => { throw new Error('offline'); };
+    assert.deepEqual(await cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, offline), data);
+    assert.equal(calls, 1);
+    writeFileSync(join(cache, expected.sha256), Buffer.alloc(data.length));
+    await assert.rejects(cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, download), /digest mismatch/);
+    rmSync(join(cache, expected.sha256));
+    symlinkSync('elsewhere', join(cache, expected.sha256));
+    await assert.rejects(cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, download), /Invalid Debian APT cache file/);
+    rmSync(join(cache, expected.sha256));
+    await assert.rejects(cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, offline), /offline/);
+    assert.deepEqual(await cachedAptDownload('https://fls.invalid/asset', expected, cache, 1024, download), data);
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
+});
+
 test('APT closure includes virtual alternatives and Pre-Depends, and rejects missing or unconfigured packages', {
   skip: !['linux', 'android'].includes(process.platform) && 'APT resolver requires Linux or Android',
 }, () => {
@@ -164,15 +188,21 @@ test('APT closure includes virtual alternatives and Pre-Depends, and rejects mis
   assert.equal(packages['fls-provider'].version, '2+deb1');
   const apt = {
     indexText,
+    profile: 'python',
     lock: {
       profiles: { python: { requested: PYTHON_PACKAGES } },
       architectures: { aarch64: { rootfs_manifest: 'sha256:fixture', debian_architecture: 'arm64', packages } },
     },
   };
-  verifyPythonClosure(apt, status, 'aarch64', 'sha256:fixture');
-  assert.throws(() => verifyPythonClosure(apt, status, 'aarch64', 'sha256:other'), /different rootfs/);
+  verifyProfileClosure(apt, status, 'aarch64', 'sha256:fixture');
+  assert.throws(() => verifyProfileClosure(apt, status, 'aarch64', 'sha256:other'), /different rootfs/);
+  assert.equal(aptCacheFilename('fls-provider', { version: '1:2+deb1', architecture: 'arm64' }), 'fls-provider_1%3a2+deb1_arm64.deb');
+  apt.lock.architectures.aarch64.profile_packages = { python: ['fls-pre'] };
+  assert.deepEqual(Object.keys(aptProfileLock(apt.lock, 'aarch64', 'python').architectures.aarch64.packages), ['fls-pre']);
+  assert.throws(() => aptProfileLock(apt.lock, 'aarch64', 'unknown'), /Unsupported runtime profile/);
   delete packages['fls-pre'];
-  assert.throws(() => verifyPythonClosure(apt, status, 'aarch64', 'sha256:fixture'), /complete dependency closure/);
+  assert.throws(() => aptProfileLock(apt.lock, 'aarch64', 'python'), /package is missing from lock/);
+  assert.throws(() => verifyProfileClosure(apt, status, 'aarch64', 'sha256:fixture'), /complete dependency closure/);
   assert.throws(() => resolveAptClosure({
     indexText: indexText.replace('Pre-Depends: fls-pre (= 1)', 'Pre-Depends: fls-pre (>= 2)'),
     status, architecture: 'arm64', requested: PYTHON_PACKAGES,
