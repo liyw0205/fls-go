@@ -229,6 +229,11 @@ func installRuntime(path, source, architecture string) (result RuntimeInstallati
 		return RuntimeInstallation{}, err
 	}
 	defer root.Close()
+	if _, err := root.Lstat(".runtime-update.json"); err == nil {
+		return RuntimeInstallation{}, errors.New("runtime update is incomplete; run proot recover-runtime before installing")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return RuntimeInstallation{}, err
+	}
 	if _, err := root.Lstat("runtime"); !errors.Is(err, os.ErrNotExist) {
 		return RuntimeInstallation{}, errors.New("runtime destination already exists or is inaccessible; no files were replaced")
 	}

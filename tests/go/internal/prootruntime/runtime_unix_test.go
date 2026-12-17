@@ -13,11 +13,41 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"fls-go/internal/platform"
 )
+
+func TestSupervisorRefusesPendingRuntimeUpdateBeforeStarting(t *testing.T) {
+	root := runtimeRootFixture(t)
+	if err := os.WriteFile(filepath.Join(root, ".runtime-update.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Supervise(t.Context(), root, "127.0.0.1:5700", "0.1.0", platform.ProcessSpec{})
+	if err == nil || !strings.Contains(err.Error(), "recover-runtime") {
+		t.Fatal("supervisor did not require explicit runtime recovery", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "control", "state.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("pending runtime update reached process startup", err)
+	}
+	if _, err := InstallRuntime(root, runtimeSourceFixture(t)); err == nil || !strings.Contains(err.Error(), "recover-runtime") {
+		t.Fatal("pending runtime update did not block installation", err)
+	}
+	if err := os.Remove(filepath.Join(root, ".runtime-update.json")); err != nil {
+		t.Fatal(err)
+	}
+	state, lock, err := acquireInactiveRuntime(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	defer lock.Close()
+	if _, err := SuperviseConfig(t.Context(), Config{Root: root, Listen: "127.0.0.1:5700"}, nil); !errors.Is(err, platform.ErrBusy) {
+		t.Fatal("configuration was inspected outside supervisor ownership", err)
+	}
+}
 
 func TestSupervisorOwnsProcessAndRefusesUnknownRestart(t *testing.T) {
 	root, err := os.MkdirTemp("", "pr-")

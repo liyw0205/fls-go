@@ -183,7 +183,7 @@ func TestInstallRuntimeRejectsEscapingRootfsLinkAndCleansStage(t *testing.T) {
 	}
 }
 
-func TestUpgradeRuntimeRetainsPreviousAndRestoreTogglesVersions(t *testing.T) {
+func TestUpgradeRuntimeRetainsPreviousAndRestoreSelectsTarget(t *testing.T) {
 	root := runtimeRootFixture(t)
 	first := runtimeSourceFixtureWithEvidence(t, "first")
 	second := runtimeSourceFixtureWithEvidence(t, "second")
@@ -201,33 +201,74 @@ func TestUpgradeRuntimeRetainsPreviousAndRestoreTogglesVersions(t *testing.T) {
 	if got := runtimeFixtureEvidence(t, result.PreviousRuntimeDir); got != "first" {
 		t.Fatal("upgrade did not retain previous runtime", got)
 	}
+	originalSHA, upgradedSHA := result.PreviousSHA256, result.RuntimeSHA256
+	if !validSHA256(originalSHA) || !validSHA256(upgradedSHA) {
+		t.Fatal("upgrade omitted runtime identities", result)
+	}
+	if repeated, err := UpgradeRuntime(root, second); err != nil || repeated.RuntimeSHA256 != upgradedSHA || repeated.PreviousSHA256 != originalSHA {
+		t.Fatal("retrying upgrade lost its runtime slots", repeated, err)
+	}
 	if _, err := UpgradeRuntime(root, third); err == nil {
 		t.Fatal("upgrade replaced the retained rollback runtime")
 	}
-	result, err = RestoreRuntime(root)
+	result, err = RestoreRuntime(root, originalSHA)
 	if err != nil || result.State != "restored" {
 		t.Fatal(result, err)
 	}
 	if got := runtimeFixtureEvidence(t, result.RuntimeDir); got != "first" {
 		t.Fatal("restore did not reactivate the previous runtime", got)
 	}
-	if _, err := RestoreRuntime(root); err != nil {
+	if _, err := RestoreRuntime(root, originalSHA); err != nil {
+		t.Fatal("retrying restore failed", err)
+	}
+	if got := runtimeFixtureEvidence(t, result.RuntimeDir); got != "first" {
+		t.Fatal("retrying restore reversed the rollback", got)
+	}
+	if _, err := RestoreRuntime(root, upgradedSHA); err != nil {
 		t.Fatal("restore did not allow switching back", err)
 	}
-	result, err = DiscardPreviousRuntime(root)
+	result, err = DiscardPreviousRuntime(root, originalSHA)
 	if err != nil || result.State != "previous_discarded" {
 		t.Fatal(result, err)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "runtime.previous")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("discard retained the previous runtime", err)
 	}
+	trash := filepath.Join(root, ".runtime-discard-"+originalSHA)
+	if err := os.Mkdir(trash, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trash, "partial-cleanup"), []byte("retained garbage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DiscardPreviousRuntime(root, originalSHA); err != nil {
+		t.Fatal("retrying discard failed", err)
+	}
+	if _, err := os.Lstat(trash); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("retrying discard did not finish interrupted garbage cleanup", err)
+	}
 	result, err = UpgradeRuntime(root, third)
 	if err != nil || result.State != "upgraded" {
 		t.Fatal(result, err)
 	}
+	if _, err := DiscardPreviousRuntime(root, originalSHA); err == nil {
+		t.Fatal("stale discard removed another runtime's rollback slot")
+	}
+	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime.previous")); got != "second" {
+		t.Fatal("stale discard changed the rollback slot", got)
+	}
 }
 
 func TestUpgradeRuntimeRecoversInterruptedExchange(t *testing.T) {
+	for _, phase := range []string{"before-exchange", "after-exchange", "after-preserve", "ambiguous"} {
+		t.Run(phase, func(t *testing.T) {
+			testInterruptedRuntimeUpdate(t, phase)
+		})
+	}
+}
+
+func testInterruptedRuntimeUpdate(t *testing.T, phase string) {
+	t.Helper()
 	root := runtimeRootFixture(t)
 	first := runtimeSourceFixtureWithEvidence(t, "first")
 	second := runtimeSourceFixtureWithEvidence(t, "second")
@@ -264,24 +305,74 @@ func TestUpgradeRuntimeRecoversInterruptedExchange(t *testing.T) {
 		rootHandle.Close()
 		t.Fatal(err)
 	}
-	if err := platform.ExchangeDirectories(rootHandle, "runtime", stage); err != nil {
-		rootHandle.Close()
-		t.Fatal(err)
+	if phase == "after-exchange" || phase == "after-preserve" {
+		if err := platform.ExchangeDirectories(rootHandle, "runtime", stage); err != nil {
+			rootHandle.Close()
+			t.Fatal(err)
+		}
+	}
+	if phase == "after-preserve" {
+		if err := renameRuntimeNoReplace(rootHandle, stage, "runtime.previous"); err != nil {
+			rootHandle.Close()
+			t.Fatal(err)
+		}
+	}
+	if phase == "ambiguous" {
+		manifest := filepath.Join(root, stage, "manifest.json")
+		data, err := os.ReadFile(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest, bytes.Replace(data, []byte("second"), []byte("foreign"), 1), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := rootHandle.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := UpgradeRuntime(root, second); err == nil || err.Error() != "a previous runtime is retained; restore it or explicitly discard it before another upgrade" {
-		t.Fatal("interrupted upgrade did not recover before refusing another upgrade", err)
+	if status, err := RuntimeStatus(root); err != nil || !status.RecoveryRequired {
+		t.Fatal("inventory did not report pending recovery", status, err)
 	}
-	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime")); got != "second" {
-		t.Fatal("interrupted upgrade did not leave candidate active", got)
+	if _, err := os.Lstat(filepath.Join(root, ".runtime-update.json")); err != nil {
+		t.Fatal("read-only inventory changed the journal", err)
 	}
-	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime.previous")); got != "first" {
-		t.Fatal("interrupted upgrade did not recover previous runtime", got)
+	if phase == "ambiguous" {
+		if _, err := RecoverRuntime(root); err == nil {
+			t.Fatal("recovery accepted a substituted candidate")
+		}
+		if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime")); got != "first" {
+			t.Fatal("ambiguous recovery changed the active runtime", got)
+		}
+		if got := runtimeFixtureEvidence(t, filepath.Join(root, stage)); got != "foreign" {
+			t.Fatal("ambiguous recovery deleted its candidate evidence", got)
+		}
+		if _, err := os.Lstat(filepath.Join(root, ".runtime-update.json")); err != nil {
+			t.Fatal("ambiguous recovery deleted its journal", err)
+		}
+		return
+	}
+	for range 2 {
+		if result, err := RecoverRuntime(root); err != nil || result.State != "recovered" || result.RecoveryRequired {
+			t.Fatal("explicit recovery did not settle the runtime slots", result, err)
+		}
+	}
+	want := "second"
+	if phase == "before-exchange" {
+		want = "first"
+		if _, err := os.Lstat(filepath.Join(root, "runtime.previous")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("cancelled upgrade created a rollback slot", err)
+		}
+	} else if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime.previous")); got != "first" {
+		t.Fatal("recovery did not preserve the original runtime", got)
+	}
+	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime")); got != want {
+		t.Fatal("recovery changed the selected runtime", got, want)
 	}
 	if _, err := os.Lstat(filepath.Join(root, ".runtime-update.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("recovered update left its journal", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, stage)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovered update left its staging directory", err)
 	}
 }
 

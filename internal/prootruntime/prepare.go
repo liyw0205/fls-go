@@ -18,6 +18,9 @@ type RuntimeInstallation struct {
 	Architecture       string `json:"architecture,omitempty"`
 	RuntimeDir         string `json:"runtime_dir,omitempty"`
 	PreviousRuntimeDir string `json:"previous_runtime_dir,omitempty"`
+	RuntimeSHA256      string `json:"runtime_sha256,omitempty"`
+	PreviousSHA256     string `json:"previous_runtime_sha256,omitempty"`
+	RecoveryRequired   bool   `json:"recovery_required,omitempty"`
 	Error              string `json:"error,omitempty"`
 }
 

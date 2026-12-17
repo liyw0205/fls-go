@@ -214,6 +214,20 @@ func saveState(root *os.Root, result Result) error {
 // Supervise keeps the original process handle and control lock until its tree
 // and output are released. An interrupted supervisor is never adopted by PID.
 func Supervise(ctx context.Context, path, listen, expectedVersion string, spec platform.ProcessSpec) (Result, error) {
+	return supervise(ctx, path, listen, func() (platform.ProcessSpec, string, error) {
+		return spec, expectedVersion, nil
+	})
+}
+
+// SuperviseConfig validates and binds the selected runtime while holding the
+// same ownership lock used by runtime maintenance.
+func SuperviseConfig(ctx context.Context, config Config, output *os.File) (Result, error) {
+	return supervise(ctx, config.Root, config.Listen, func() (platform.ProcessSpec, string, error) {
+		return config.Process(output)
+	})
+}
+
+func supervise(ctx context.Context, path, listen string, prepare func() (platform.ProcessSpec, string, error)) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -238,6 +252,15 @@ func Supervise(ctx context.Context, path, listen, expectedVersion string, spec p
 	}
 	defer lock.Close()
 	if err := lock.Verify(root, "supervisor.lock"); err != nil {
+		return Result{}, err
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".runtime-update.json")); err == nil {
+		return Result{}, errors.New("runtime update is incomplete; run proot recover-runtime before starting")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Result{}, err
+	}
+	spec, expectedVersion, err := prepare()
+	if err != nil {
 		return Result{}, err
 	}
 	host, port, listenErr := net.SplitHostPort(listen)
