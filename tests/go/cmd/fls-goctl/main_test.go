@@ -34,6 +34,11 @@ func TestVersionAndUnsupportedCommands(t *testing.T) {
 
 func TestProotRejectsMismatchedActionArguments(t *testing.T) {
 	for _, args := range [][]string{
+		{"pack-runtime"}, {"unpack-runtime"},
+		{"pack-runtime", "--source-dir", "r", "--archive", "a", "--architecture", "arm64"},
+		{"pack-runtime", "--source-dir", "r", "--archive", "a", "--architecture", "aarch64", "--root", "unused"},
+		{"unpack-runtime", "--archive", "a", "--destination", "d", "--architecture", "aarch64", "--archive-sha256", "invalid"},
+		{"unpack-runtime", "--archive", "a", "--destination", "d", "--architecture", "aarch64"},
 		{"prepare"}, {"prepare", "--archive", "archive.tar.gz"},
 		{"prepare", "--package-dir", "p", "--archive", "a", "--checksums", "s"},
 		{"install-runtime"}, {"install-runtime", "--source-dir", "runtime", "--archive", "archive"},

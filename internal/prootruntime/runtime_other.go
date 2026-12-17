@@ -60,3 +60,9 @@ func StopCurrent(context.Context, string) (Result, error) {
 func InstallDeployment(context.Context, DeploymentOptions) (DeploymentResult, error) {
 	return DeploymentResult{}, ErrUnsupported
 }
+func PackRuntime(context.Context, string, string, string) (RuntimeArchiveResult, error) {
+	return RuntimeArchiveResult{}, ErrUnsupported
+}
+func UnpackRuntime(context.Context, string, string, string, string) (RuntimeArchiveResult, error) {
+	return RuntimeArchiveResult{}, ErrUnsupported
+}

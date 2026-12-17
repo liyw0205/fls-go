@@ -20,7 +20,7 @@ import (
 	"fls-go/internal/prootruntime"
 )
 
-const prootActions = "expected proot prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, install-deployment, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
+const prootActions = "expected proot pack-runtime, unpack-runtime, prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, install-deployment, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
 
 func prootCommand(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -55,8 +55,11 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	previousSHA := flags.String("previous-sha256", "", "previous runtime manifest SHA-256 confirmed for discard")
 	deploymentSHA := flags.String("deployment-sha256", "", "target deployment SHA-256 for restore")
 	expectedDeploymentSHA := flags.String("expected-deployment-sha256", "", "original deployment SHA-256, or none for a first selection")
-	archive := flags.String("archive", "", "offline Linux release archive")
+	archive := flags.String("archive", "", "offline Linux release or runtime transport archive")
 	checksums := flags.String("checksums", "", "SHA256SUMS for the archive")
+	architecture := flags.String("architecture", "", "runtime transport architecture: aarch64, arm or amd64")
+	destination := flags.String("destination", "", "new private runtime source directory")
+	archiveSHA := flags.String("archive-sha256", "", "original lowercase runtime archive SHA-256")
 	jsonOutput := flags.Bool("json", false, "JSON result")
 	if len(args) == 0 || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, prootActions+" with valid arguments")
@@ -66,6 +69,13 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	maintenance := false
 	deployment := false
 	switch args[0] {
+	case "pack-runtime", "unpack-runtime":
+		allowed = map[string]bool{"json": true, "archive": true, "architecture": true}
+		if args[0] == "pack-runtime" {
+			allowed["source-dir"] = true
+		} else {
+			allowed["destination"], allowed["archive-sha256"] = true, true
+		}
 	case "prepare":
 		for _, name := range []string{"package-dir", "archive", "checksums"} {
 			allowed[name] = true
@@ -113,6 +123,39 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	if invalid {
 		fmt.Fprintln(stderr, "unexpected flag for this proot action")
 		return 2
+	}
+	if args[0] == "pack-runtime" || args[0] == "unpack-runtime" {
+		if *archive == "" || (*architecture != "aarch64" && *architecture != "arm" && *architecture != "amd64") ||
+			args[0] == "pack-runtime" && *sourceDir == "" ||
+			args[0] == "unpack-runtime" && (*destination == "" || !validProotSHA256(*archiveSHA)) {
+			fmt.Fprintln(stderr, "provide --archive, --architecture and --source-dir (pack) or --destination with --archive-sha256 (unpack)")
+			return 2
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		var result prootruntime.RuntimeArchiveResult
+		var err error
+		if args[0] == "pack-runtime" {
+			result, err = prootruntime.PackRuntime(ctx, *sourceDir, *archive, *architecture)
+		} else {
+			result, err = prootruntime.UnpackRuntime(ctx, *archive, *destination, *architecture, *archiveSHA)
+		}
+		if err != nil {
+			if result.State == "" {
+				result.State = "failed"
+			}
+			result.Error = err.Error()
+		}
+		if *jsonOutput {
+			if err := json.NewEncoder(out).Encode(result); err != nil {
+				return 1
+			}
+		} else if err != nil {
+			fmt.Fprintln(stderr, result.State+": "+err.Error())
+		} else {
+			fmt.Fprintf(out, "%s: sha256=%s; archive=%s; runtime=%s\n", result.State, result.SHA256, result.Archive, result.RuntimeDir)
+		}
+		return prootExitCode(err)
 	}
 	if args[0] == "restore-runtime" || args[0] == "discard-runtime-previous" {
 		value, name := *targetSHA, "runtime-sha256"

@@ -461,7 +461,7 @@ D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runti
 
 安装必须显式指定 `--expected-deployment-sha256`：`none` 用于确认未选择部署的首次安装；原摘要用于绑定已知更新及其重试；`current` 表示本次调用在预检时捕获当前选择，供新的显式安装请求使用，随后仍会持锁复核。结果不确定时应保留原摘要并核对现场，不用 `current` 将旧请求重新绑定到已被其他请求替换的新部署。同目标重试会完整复验并复用既有程序，保留原回滚点；同名不同清单/损坏程序拒绝覆盖。保留有上一 runtime 时仍拒绝第三个不同版本，不隐式丢弃回滚槽；无部署选择且 runtime 不符的旧根也不会被自动接管。
 
-编排失败的 JSON 包含 `stage`；可能已发布文件或切换 runtime 时返回 `unknown`，保留原选择和现场，不自动回滚、重启或清理数据。取消信号在阶段边界处理，文件树复制中的取消可能先完成当前原子发布；若 runtime 与原选择不符，受管启动仍拒绝，可用相同输入和原摘要重试完成，或显式按目标恢复。成功重试会同步程序父目录及 runtime 根，再发布选择，不把仅存在于缓存中的重命名当作持久成功。该命令只编排已解包来源；模块载荷安全解包、生命周期脚本及 ZIP 构建尚未交付。
+编排失败的 JSON 包含 `stage`；可能已发布文件或切换 runtime 时返回 `unknown`，保留原选择和现场，不自动回滚、重启或清理数据。取消信号在阶段边界处理，文件树复制中的取消可能先完成当前原子发布；若 runtime 与原选择不符，受管启动仍拒绝，可用相同输入和原摘要重试完成，或显式按目标恢复。成功重试会同步程序父目录及 runtime 根，再发布选择，不把仅存在于缓存中的重命名当作持久成功。该命令只编排已解包来源；runtime专用安全归档入口见下文，模块载荷清单/整包校验、生命周期脚本及 ZIP 构建尚未交付。
 
 ```sh
 fls-goctl proot install-deployment --source-dir /path/to/runtime --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --expected-deployment-sha256 current --json
@@ -496,7 +496,23 @@ node packaging/proot/assemble-runtime.mjs "$work/runtime-all" aarch64 "$work/ter
 
 armv7 将架构参数换为 `arm`，使用对应来源目录；已在 Termux arm64 通过宿主 proot/QEMU 完成两档安装和全部组装门禁，基础档101个、完整档257个已配置包，完整档包含明确的 C/C++ 编译和执行。这是跨架构模拟结果，不是 armv7 设备原生运行验收。
 
-这只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
+已组装的 runtime 可通过专用传输归档离线搬运，不使用普通发行包解包器，也不直接用 shell `tar` 展开载荷：
+
+```sh
+fls-goctl proot pack-runtime --source-dir "$work/runtime" --archive "$work/runtime.tar.gz" --architecture aarch64 --json
+# 将上一步 sha256 经确认的渠道交给接收端，不能只信任归档旁可被一起替换的摘要。
+fls-goctl proot unpack-runtime --archive "$work/runtime.tar.gz" --destination "$work/runtime-unpacked" --architecture aarch64 --archive-sha256 ORIGINAL_ARCHIVE_SHA256 --json
+```
+
+目标父目录须已存在、归当前用户所有且权限0700，目标不得存在。`pack-runtime` 的源目录也须私有，归档不能放在源树内；`unpack-runtime` 只发布新的 runtime 来源目录，不安装、停服、选择或启动部署。构建机按显式 `aarch64/arm/amd64` 校验目标 ELF，不要求与宿主架构相同，也不因此扩大运行入口支持的架构。解包后可把该目录交给 `install-deployment --source-dir`；不能在原 live runtime 上直接展开。
+
+专用 TAR.GZ 只接受规范相对成员名、先出现的真实父目录、常规文件和受限软链接。保留 rootfs 的 guest 绝对链接和 libtalloc 别名，但拒绝沿任何链接写入、相对链接越界、重复成员、hardlink、设备、FIFO、稀疏/扩展属性等元数据；PAX 只允许长路径与长链接目标。支持 Debian dpkg 元数据文件名中的合法冒号，宿主绑定路径仍保持原限制。目录须保留所有者读写执行权限；传输不恢复宿主 UID/GID，清除 setuid/setgid，保留普通权限、sticky 位及常规文件时间，原始 runtime 不被修改。该权限收敛仅属于新传输路径，没有改变既有直接目录安装策略。
+
+压缩上限1 GiB、展开 TAR 流上限2 GiB、单文件上限512 MiB、最多100000个可见成员，路径及链接目标各最多4096字节。要求完整 gzip CRC/长度、唯一压缩成员、无 TAR 结束后的内容或压缩流后的附加字节，完整归档 SHA-256、runtime 清单及布局/ELF 校验全部通过后，才同步并无覆盖原子发布。SHA-256 校验完整压缩字节，不是可信签名；原 manifest 摘要仍只代表清单身份。失败/取消清除本次暂存；发布后的目录同步失败返回 `unknown`，不得当作未发生而覆盖重试，应保留现场并核对目标。
+
+该传输路径已用既有 arm64 基础档和 armv7 完整档完成真实往返，21571个常规文件逐字节摘要一致、2647条链接目标保持，特权位清除及sticky位保留；解包后的arm64来源已通过受管安装且数据哨兵不变。最终CLI在实际解包期间收到SIGTERM后返回取消、不发布目标且清理暂存。没有重组装APT或重跑语言门禁；armv7传输验证不等于原生运行验收。模块载荷清单、离线ZIP和生命周期脚本仍未交付。
+
+以上只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
 
 ```sh
 fls-goctl proot install-runtime --source-dir "$work/runtime" --root /data/adb/fls-go --json
@@ -514,7 +530,7 @@ fls-goctl proot discard-runtime-previous --previous-sha256 PREVIOUS_MANIFEST_SHA
 
 `runtime-status` 在 supervisor 停止后读取槽位，返回 `runtime_sha256`、`previous_runtime_sha256` 和 `recovery_required`，不修改升级日志或槽位。两个摘要是各槽位 `manifest.json` 原始字节的 SHA-256，用来绑定选择/清理目标，不代表整棵 runtime 树的校验或可信签名。发现未完成升级时执行 `recover-runtime`：交换尚未发生则保留原版本并取消候选；已交换则补齐上一版本保留；身份不符则拒绝修改并保留现场。该命令不启动服务，可重复调用。回滚时指定查询到的上一版本摘要；要切回则明确指定另一摘要，不能通过重复同一回滚命令反向切换。清理上一版本不可逆，执行前应确认不再需要回滚；过期摘要不允许清理后来创建的回滚槽。
 
-组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。两档产物与干净提交构建的两个本地候选程序包已完成受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留联验，并修复了当前平铺 healthz 响应的解析错误。本轮仅续验新安装编排：首次安装、运行中升级/取消及原摘要重试、同名冲突/过期请求预检失败不停服、共享锁、保留回滚槽、预检原实例绑定及监听地址保留通过；没有重跑 APT/语言或无关业务测试。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板、载荷安全解包和离线模块 ZIP 仍未实现。
+组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。两档产物与干净提交构建的两个本地候选程序包已完成受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留联验，并修复了当前平铺 healthz 响应的解析错误。受管安装编排的首次安装、运行中升级/取消及原摘要重试、同名冲突/过期请求预检失败不停服、共享锁、保留回滚槽、预检原实例绑定及监听地址保留均已有验证；本次只续验上文新增传输归档边界，不重复这些门禁。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；runtime安全归档已实现，模块载荷清单、生命周期模板和离线模块 ZIP 仍未实现。
 
 准备程序和 runtime 后，最后显式提交部署选择，再用受管入口启动。以下摘要分别取自 `runtime-status` 和原 `deployment-status`；首次选择用 `none`，更新时必须换成原部署摘要：
 

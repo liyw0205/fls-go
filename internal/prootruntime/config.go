@@ -65,7 +65,7 @@ func runtimeRoot(path string) error {
 	return nil
 }
 
-func runtimeExecutable(path string) error {
+func runtimeExecutableForArchitecture(path, architecture string) error {
 	if err := executable(path); err != nil {
 		return err
 	}
@@ -74,24 +74,26 @@ func runtimeExecutable(path string) error {
 		return err
 	}
 	defer file.Close()
-	machine, ok := runtimeELFMachine()
+	class, machine, ok := runtimeELFPlatform(architecture)
 	if !ok {
 		return ErrUnsupported
 	}
-	if file.Class != elf.ELFCLASS64 || file.Machine != machine {
+	if file.Class != class || file.Machine != machine {
 		return fmt.Errorf("runtime ELF platform mismatch: %s", path)
 	}
 	return nil
 }
 
-func runtimeELFMachine() (elf.Machine, bool) {
-	switch runtime.GOARCH {
+func runtimeELFPlatform(architecture string) (elf.Class, elf.Machine, bool) {
+	switch architecture {
 	case "amd64":
-		return elf.EM_X86_64, true
-	case "arm64":
-		return elf.EM_AARCH64, true
+		return elf.ELFCLASS64, elf.EM_X86_64, true
+	case "aarch64":
+		return elf.ELFCLASS64, elf.EM_AARCH64, true
+	case "arm":
+		return elf.ELFCLASS32, elf.EM_ARM, true
 	default:
-		return 0, false
+		return 0, 0, false
 	}
 }
 
@@ -107,12 +109,20 @@ func runtimeArchitecture() (string, bool) {
 }
 
 func validateRuntimeFiles(runtimeDir string) error {
+	architecture, ok := runtimeArchitecture()
+	if !ok {
+		return ErrUnsupported
+	}
+	return validateRuntimeFilesForArchitecture(runtimeDir, architecture)
+}
+
+func validateRuntimeFilesForArchitecture(runtimeDir, architecture string) error {
 	for _, path := range []string{
 		filepath.Join(runtimeDir, "bin", "proot"),
 		filepath.Join(runtimeDir, "libexec", "proot", "loader"),
 		filepath.Join(runtimeDir, "rootfs", "usr", "bin", "env"),
 	} {
-		if err := runtimeExecutable(path); err != nil {
+		if err := runtimeExecutableForArchitecture(path, architecture); err != nil {
 			return err
 		}
 	}
