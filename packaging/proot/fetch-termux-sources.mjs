@@ -147,6 +147,15 @@ function verifyInRelease(lock, key, inRelease, directory) {
   return readFileSync(releasePath);
 }
 
+export function verifyTermuxInRelease(lock, key, inRelease) {
+  const staging = mkdtempSync(join(tmpdir(), 'fls-termux-release-'));
+  try {
+    return verifyInRelease(lock, key, inRelease, staging);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 export async function fetchTermuxSources(outputPath, arch, lock = JSON.parse(readFileSync(LOCK_PATH, 'utf8'))) {
   assert.equal(lock.format_version, 1, 'Unsupported Termux source lock version');
   assert.ok(Object.hasOwn(lock.architectures, arch), `Unsupported Termux architecture: ${arch}`);
