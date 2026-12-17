@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"fls-go/internal/buildinfo"
 	"fls-go/internal/platform"
 )
 
@@ -99,16 +100,13 @@ func waitReady(ctx context.Context, address, expectedVersion string, processDone
 				var health struct {
 					OK   bool `json:"ok"`
 					Data struct {
-						InstanceID string          `json:"instance_id"`
-						StartedAt  string          `json:"started_at"`
-						Status     string          `json:"status"`
-						Info       json.RawMessage `json:"info"`
+						buildinfo.Info
+						InstanceID string `json:"instance_id"`
+						StartedAt  string `json:"started_at"`
+						Status     string `json:"status"`
 					} `json:"data"`
 				}
-				var info struct {
-					Version string `json:"version"`
-				}
-				if readErr == nil && len(body) <= 4096 && response.StatusCode == http.StatusOK && decodeJSON(body, &health) == nil && json.Unmarshal(health.Data.Info, &info) == nil && health.OK && validID(health.Data.InstanceID) && health.Data.Status == "ok" && info.Version == expectedVersion {
+				if readErr == nil && len(body) <= 4096 && response.StatusCode == http.StatusOK && decodeJSON(body, &health) == nil && health.OK && validID(health.Data.InstanceID) && health.Data.Status == "ok" && health.Data.Version == expectedVersion {
 					if _, err := time.Parse(time.RFC3339Nano, health.Data.StartedAt); err == nil {
 						return nil, nil
 					}
@@ -473,6 +471,44 @@ func syncOutput(file *os.File) error {
 		return nil
 	}
 	return file.Sync()
+}
+
+// StopCurrent captures one instance, then waits only for that instance's tree.
+// A replacement is never signalled or mistaken for the original stop result.
+func StopCurrent(ctx context.Context, path string) (Result, error) {
+	result, err := Control(ctx, path, "status", "")
+	if err != nil || result.TreeReleased {
+		return result, err
+	}
+	instance := result.InstanceID
+	result, err = Control(ctx, path, "stop", instance)
+	if err != nil {
+		return result, err
+	}
+	for {
+		if result.InstanceID != instance {
+			return result, errors.New("runtime instance changed while waiting for stop; replacement was not signalled")
+		}
+		if result.TreeReleased {
+			return result, nil
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return result, ctx.Err()
+		case <-timer.C:
+		}
+		next, err := Control(ctx, path, "status", "")
+		if errors.Is(err, platform.ErrBusy) {
+			// The final socket close can precede supervisor lock release.
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		result = next
+	}
 }
 
 func Control(ctx context.Context, path, action, instanceID string) (Result, error) {

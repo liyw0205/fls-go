@@ -20,7 +20,7 @@ import (
 	"fls-go/internal/prootruntime"
 )
 
-const prootActions = "expected proot prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, supervise, status or stop"
+const prootActions = "expected proot prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
 
 func prootCommand(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -53,6 +53,8 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	sourceDir := flags.String("source-dir", "", "assembled and verified native proot runtime directory")
 	targetSHA := flags.String("runtime-sha256", "", "target runtime manifest SHA-256 for restore")
 	previousSHA := flags.String("previous-sha256", "", "previous runtime manifest SHA-256 confirmed for discard")
+	deploymentSHA := flags.String("deployment-sha256", "", "target deployment SHA-256 for restore")
+	expectedDeploymentSHA := flags.String("expected-deployment-sha256", "", "original deployment SHA-256, or none for a first selection")
 	archive := flags.String("archive", "", "offline Linux release archive")
 	checksums := flags.String("checksums", "", "SHA256SUMS for the archive")
 	jsonOutput := flags.Bool("json", false, "JSON result")
@@ -62,6 +64,7 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	}
 	allowed := map[string]bool{"root": true, "json": true}
 	maintenance := false
+	deployment := false
 	switch args[0] {
 	case "prepare":
 		for _, name := range []string{"package-dir", "archive", "checksums"} {
@@ -78,13 +81,24 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		allowed["previous-sha256"] = true
 	case "runtime-status", "recover-runtime":
 		maintenance = true
+	case "select-deployment":
+		deployment = true
+		for _, name := range []string{"program-dir", "runtime-sha256", "expected-deployment-sha256", "listen"} {
+			allowed[name] = true
+		}
+	case "deployment-status":
+		deployment = true
+	case "restore-deployment":
+		deployment = true
+		allowed["deployment-sha256"] = true
+	case "supervise-deployment":
 	case "supervise":
 		for _, name := range []string{"runtime-dir", "program-dir", "listen"} {
 			allowed[name] = true
 		}
 	case "stop":
 		allowed["instance"] = true
-	case "status":
+	case "status", "stop-current":
 	default:
 		fmt.Fprintln(stderr, prootActions)
 		return 2
@@ -100,10 +114,46 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		if args[0] == "discard-runtime-previous" {
 			value, name = *previousSHA, "previous-sha256"
 		}
-		if _, err := hex.DecodeString(value); err != nil || len(value) != 64 || strings.ToLower(value) != value {
+		if !validProotSHA256(value) {
 			fmt.Fprintln(stderr, "provide --"+name+" with the original lowercase manifest SHA-256")
 			return 2
 		}
+	}
+	if deployment {
+		if args[0] == "select-deployment" && (*program == "" || !validProotSHA256(*targetSHA) || *expectedDeploymentSHA != "none" && !validProotSHA256(*expectedDeploymentSHA)) {
+			fmt.Fprintln(stderr, "provide --program-dir, --runtime-sha256 and --expected-deployment-sha256 (original SHA-256 or none)")
+			return 2
+		}
+		if args[0] == "restore-deployment" && !validProotSHA256(*deploymentSHA) {
+			fmt.Fprintln(stderr, "provide --deployment-sha256 with the original lowercase deployment SHA-256")
+			return 2
+		}
+		var result prootruntime.DeploymentResult
+		var err error
+		switch args[0] {
+		case "select-deployment":
+			result, err = prootruntime.SelectDeployment(*root, *program, *targetSHA, *expectedDeploymentSHA, *listen)
+		case "restore-deployment":
+			result, err = prootruntime.RestoreDeployment(*root, *deploymentSHA)
+		case "deployment-status":
+			result, err = prootruntime.DeploymentStatus(*root)
+		}
+		if err != nil {
+			if result.State == "" {
+				result.State = "failed"
+			}
+			result.Error = err.Error()
+		}
+		if *jsonOutput {
+			if err := json.NewEncoder(out).Encode(result); err != nil {
+				return 1
+			}
+		} else if err != nil {
+			fmt.Fprintln(stderr, result.State+": "+err.Error())
+		} else {
+			fmt.Fprintf(out, "%s: deployment_sha256=%s; program=%s\n", result.State, result.Selection.Current.SHA256, result.Selection.Current.Program)
+		}
+		return prootExitCode(err)
 	}
 	if args[0] == "prepare" {
 		if *packageDir != "" && (*archive != "" || *checksums != "") || *packageDir == "" && (*archive == "" || *checksums == "") {
@@ -180,7 +230,13 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	var result prootruntime.Result
 	var err error
 	switch args[0] {
-	case "supervise":
+	case "supervise", "supervise-deployment":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if args[0] == "supervise-deployment" {
+			result, err = prootruntime.SuperviseDeployment(ctx, *root, os.Stderr)
+			break
+		}
 		if *runtimeDir == "" {
 			*runtimeDir = filepath.Join(*root, "runtime")
 		}
@@ -188,8 +244,6 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "provide --program-dir for a prepared Linux package")
 			return 2
 		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
 		// Process output stays in the caller's log, not in the JSON status stream.
 		config := prootruntime.Config{Root: *root, RuntimeDir: *runtimeDir, ProgramDir: *program, Listen: *listen}
 		result, err = prootruntime.SuperviseConfig(ctx, config, os.Stderr)
@@ -197,6 +251,10 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		result, err = prootruntime.Control(ctx, *root, args[0], *id)
+	case "stop-current":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err = prootruntime.StopCurrent(ctx, *root)
 	}
 	code := prootExitCode(err)
 	if err != nil {
@@ -216,6 +274,11 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		fmt.Fprintf(out, "%s: instance=%s; tree_released=%t\n", result.State, result.InstanceID, result.TreeReleased)
 	}
 	return code
+}
+
+func validProotSHA256(value string) bool {
+	_, err := hex.DecodeString(value)
+	return err == nil && len(value) == 64 && strings.ToLower(value) == value
 }
 
 func prootExitCode(err error) int {

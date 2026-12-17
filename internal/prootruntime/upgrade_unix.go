@@ -187,6 +187,10 @@ func restoreRuntime(rootPath, architecture, targetSHA string) (RuntimeInstallati
 		return RuntimeInstallation{}, err
 	}
 	defer closeRoot()
+	return restoreRuntimeLocked(rootPath, architecture, targetSHA, root)
+}
+
+func restoreRuntimeLocked(rootPath, architecture, targetSHA string, root *os.Root) (RuntimeInstallation, error) {
 	if err := recoverRuntimeUpdate(rootPath, root, architecture); err != nil {
 		return RuntimeInstallation{}, err
 	}

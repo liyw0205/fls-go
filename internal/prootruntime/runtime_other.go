@@ -42,3 +42,18 @@ func RuntimeStatus(string) (RuntimeInstallation, error) {
 func RecoverRuntime(string) (RuntimeInstallation, error) {
 	return RuntimeInstallation{}, ErrUnsupported
 }
+func SelectDeployment(string, string, string, string, string) (DeploymentResult, error) {
+	return DeploymentResult{}, ErrUnsupported
+}
+func DeploymentStatus(string) (DeploymentResult, error) {
+	return DeploymentResult{}, ErrUnsupported
+}
+func RestoreDeployment(string, string) (DeploymentResult, error) {
+	return DeploymentResult{}, ErrUnsupported
+}
+func SuperviseDeployment(context.Context, string, *os.File) (Result, error) {
+	return Result{}, ErrUnsupported
+}
+func StopCurrent(context.Context, string) (Result, error) {
+	return Result{}, ErrUnsupported
+}

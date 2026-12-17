@@ -451,6 +451,12 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 按指定目标摘要选择当前或上一版本，重复请求不反向交换；`discard-runtime-previous` 要求明确确认上一版本摘要，并先持久化移出回滚槽再清理。保留有上一版本时拒绝其他版本的升级，避免隐式覆盖回滚点；同一版本的升级重试只返回现状。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 持有与维护操作相同的锁后才校验配置及 runtime；有未完成升级日志时拒绝启动，须先显式恢复。就绪检查确认 loopback healthz 返回同版本、有效实例身份及启动时间后才报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
+受管启动使用 `select-deployment` 与 `supervise-deployment`。前者在停服且持有 supervisor 锁时复验程序包和当前 runtime，将程序目录名、程序 manifest 摘要、runtime manifest 摘要及 loopback 监听地址原子保存到私有 `control/deployment.json`，保留当前及上一部署。首次选择必须显式传 `--expected-deployment-sha256 none`，之后传原部署摘要；过期请求不能替换新选择，相同目标重试不改写回滚点。`deployment-status` 仅在停服时校验当前组合，失配返回 `repair_required`。摘要用于绑定身份，不是发行签名或完整 runtime 文件树校验。
+
+`supervise-deployment` 在获取 supervisor 锁后重新检查持久选择和两个 manifest 摘要，不从 shell 配置读取程序路径。程序清单变化、runtime 已更新但选择尚未提交、未完成的 runtime 升级都会拒绝启动，不自动选新版本或回滚。`restore-deployment --deployment-sha256` 仅接受已保留的当前或上一部署，复验对应程序包后，在同一锁内恢复目标 runtime 并最后发布部署选择；重复指定同一目标不会反向交换。中断导致失配时保持停服，可重试原选择/目标恢复；缺失的程序包或 runtime 槽位不能凭部署记录重建。
+
+`stop-current` 供编排层使用：由 Go 查询并捕获当前实例，只向该实例请求停止，最多等待30秒确认同一实例进程树释放；期间实例变更或原树状态不明会报错，不追停替代实例、不采用裸 PID。低层 `stop --instance` 仍保留。该入口不构成完整安装编排，后续维护操作仍独立获取锁并拒绝活动 supervisor。
+
 Runtime 构建输入由 `packaging/proot/fetch-termux-sources.mjs`、`fetch-debian-rootfs.mjs` 和 `fetch-debian-apt.mjs` 获取并验证：Termux InRelease 固定密钥签名、包索引和包摘要；Debian 13 trixie-slim OCI 输入校验锁定的 manifest/config/layer 摘要及 diff ID；Debian APT 锁定 `20261123T000000Z` 快照，以 OCI rootfs 内的 Debian keyring 验证 InRelease，再校验 `Packages.xz` 和所选档位新增包的版本/摘要。基础 `python` 档请求 `ca-certificates tzdata python3 python3-pip python3-venv`，双架构各新增23包，`tzdata` 已由锁定 rootfs 提供。`all` 完整档沿用旧项目完整工具清单，再增加 `bash git curl wget unzip zip xz-utils tar procps iproute2 dnsutils build-essential pkg-config libffi-dev libssl-dev nodejs php-cli ruby perl lua5.4 default-jre-headless`；arm64/armhf 分别新增184/179包。
 
 APT 锁为格式版本2，`profiles` 记录请求，`profile_packages` 选择各档闭包，共享 `packages` 保存精确版本和摘要。闭包绑定对应 rootfs manifest，由隔离状态目录内的 APT 求解，而非自行实现 Debian 依赖语义；生成工具 `resolve-debian-packages.mjs` 同时复验双架构和两档来源，只写新的候选锁文件，不覆盖现有锁。下载器在输出目录旁的 `.OUTPUT_BASENAME.download-cache` 按 SHA-256 缓存已校验材料，目录必须私有且归当前用户所有；重试会重新核验常规文件、大小和摘要，损坏缓存直接报错，不静默使用。网络错误最多尝试3次，单个 deb 上限64 MiB，支持完整档 JRE。
@@ -496,7 +502,20 @@ fls-goctl proot discard-runtime-previous --previous-sha256 PREVIOUS_MANIFEST_SHA
 
 `runtime-status` 在 supervisor 停止后读取槽位，返回 `runtime_sha256`、`previous_runtime_sha256` 和 `recovery_required`，不修改升级日志或槽位。两个摘要是各槽位 `manifest.json` 原始字节的 SHA-256，用来绑定选择/清理目标，不代表整棵 runtime 树的校验或可信签名。发现未完成升级时执行 `recover-runtime`：交换尚未发生则保留原版本并取消候选；已交换则补齐上一版本保留；身份不符则拒绝修改并保留现场。该命令不启动服务，可重复调用。回滚时指定查询到的上一版本摘要；要切回则明确指定另一摘要，不能通过重复同一回滚命令反向切换。清理上一版本不可逆，执行前应确认不再需要回滚；过期摘要不允许清理后来创建的回滚槽。
 
-组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。本轮 arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。不同 runtime 版本的中断恢复边界沿用已有定向 fixture 结果，不重复测试。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板和管理命令仍未实现。
+组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。本轮复用两档产物及干净提交构建的两个本地候选程序包，实际验证受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留；修复了监管器错误按嵌套 `info.version` 读取当前平铺 healthz 响应的问题。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板、安装编排和离线模块 ZIP 仍未实现。
+
+准备程序和 runtime 后，最后显式提交部署选择，再用受管入口启动。以下摘要分别取自 `runtime-status` 和原 `deployment-status`；首次选择用 `none`，更新时必须换成原部署摘要：
+
+```sh
+fls-goctl proot select-deployment --program-dir /data/adb/fls-go/programs/fls-go_VERSION_linux_arm64 --runtime-sha256 RUNTIME_MANIFEST_SHA256 --expected-deployment-sha256 none --listen 127.0.0.1:5700 --json
+fls-goctl proot deployment-status --json
+fls-goctl proot supervise-deployment --json
+# 在另一终端停止当前实例，确认释放后再执行维护。
+fls-goctl proot stop-current --json
+fls-goctl proot restore-deployment --deployment-sha256 ORIGINAL_DEPLOYMENT_SHA256 --json
+```
+
+下列手工 `supervise` 入口不读取部署选择，仍可用于显式路径调试；受管部署应使用上面的 `supervise-deployment`：
 
 ```sh
 fls-goctl proot prepare --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --json
