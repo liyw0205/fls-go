@@ -460,7 +460,7 @@ node packaging/proot/fetch-debian-rootfs.mjs "$work/debian" aarch64
 node packaging/proot/assemble-runtime.mjs "$work/runtime" aarch64 "$work/termux" "$work/debian"
 ```
 
-这只生成并原子发布 runtime 文件树，不会安装到 Android 独立根，也不提供升级、切换或恢复流程。当前组装器拒绝多层 OCI rootfs（whiteout 语义尚未实现）。APT 快照/额外依赖锁定、Android runtime 安装及 Magisk/KernelSU 模块模板和管理命令仍未实现；以上目录组装不表示 proot 已在目标设备运行，平台验收仍未完成。
+这只生成并原子发布 runtime 文件树，不会安装到 Android 独立根，也不提供升级、切换或恢复流程。当前组装器拒绝多层 OCI rootfs（whiteout 语义尚未实现）。锁定的 arm64 runtime 已在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz`；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。此结果不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收。APT 快照/额外依赖锁定、Android runtime 安装/切换/恢复及模块模板和管理命令仍未实现。
 
 ```sh
 fls-goctl proot prepare --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --json
