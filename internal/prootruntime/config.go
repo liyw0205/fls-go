@@ -140,6 +140,28 @@ func validateRuntimeFiles(runtimeDir string) error {
 			return errors.New("runtime libtalloc alias target changed")
 		}
 	}
+	certificateBundle := filepath.Join(runtimeDir, "rootfs", "etc", "ssl", "certs", "ca-certificates.crt")
+	info, err := os.Lstat(certificateBundle)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 1024 || info.Mode().Perm()&0022 != 0 {
+		return errors.New("runtime CA bundle must be a non-writable regular file")
+	}
+	for path, target := range map[string]string{
+		filepath.Join(runtimeDir, "rootfs", "etc", "ssl", "cert.pem"):        "certs/ca-certificates.crt",
+		filepath.Join(runtimeDir, "rootfs", "usr", "lib", "ssl", "cert.pem"): "/etc/ssl/certs/ca-certificates.crt",
+		filepath.Join(runtimeDir, "rootfs", "usr", "lib", "ssl", "certs"):    "/etc/ssl/certs",
+	} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		actual, err := os.Readlink(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 || actual != target {
+			return errors.New("runtime CA bundle aliases changed")
+		}
+	}
 	return nil
 }
 

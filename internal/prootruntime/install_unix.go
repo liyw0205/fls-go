@@ -26,6 +26,7 @@ type runtimeManifest struct {
 		Proot     string   `json:"proot"`
 		Loader    string   `json:"loader"`
 		Libraries []string `json:"libraries"`
+		CABundle  string   `json:"ca_bundle"`
 	} `json:"layout"`
 }
 
@@ -57,14 +58,14 @@ func validateRuntimeManifest(directory, architecture string) error {
 	if err := decodeJSON(data, &manifest); err != nil {
 		return err
 	}
-	if manifest.FormatVersion != 1 || manifest.Architecture != architecture || len(manifest.Sources) == 0 {
+	if manifest.FormatVersion != 2 || manifest.Architecture != architecture || len(manifest.Sources) == 0 {
 		return errors.New("runtime manifest identity mismatch")
 	}
 	if string(manifest.Sources) == "null" || string(manifest.Sources) == "{}" || string(manifest.Sources) == "[]" {
 		return errors.New("runtime source evidence is missing")
 	}
 	wantLibraries := []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.5.0"}
-	if manifest.Layout.Rootfs != "rootfs" || manifest.Layout.Proot != "bin/proot" || manifest.Layout.Loader != "libexec/proot/loader" || len(manifest.Layout.Libraries) != len(wantLibraries) {
+	if manifest.Layout.Rootfs != "rootfs" || manifest.Layout.Proot != "bin/proot" || manifest.Layout.Loader != "libexec/proot/loader" || manifest.Layout.CABundle != "rootfs/etc/ssl/certs/ca-certificates.crt" || len(manifest.Layout.Libraries) != len(wantLibraries) {
 		return errors.New("runtime manifest layout mismatch")
 	}
 	for index, name := range wantLibraries {

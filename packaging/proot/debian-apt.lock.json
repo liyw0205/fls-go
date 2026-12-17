@@ -1,0 +1,63 @@
+{
+  "format_version": 1,
+  "repository": {
+    "name": "Debian trixie snapshot",
+    "base_url": "https://snapshot.debian.org/archive/debian/20261123T000000Z",
+    "snapshot": "20261123T000000Z",
+    "suite": "stable",
+    "codename": "trixie",
+    "version": "13.8",
+    "date": "Sat, 21 Nov 2026 09:15:44 UTC",
+    "inrelease": {
+      "size": 140420,
+      "sha256": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870"
+    },
+    "keyring": "usr/share/keyrings/debian-archive-keyring.pgp",
+    "signing_fingerprints": [
+      "41587F7DB8C774BCCF131416762F67A0B2C39DE4"
+    ]
+  },
+  "ca_bundle": {
+    "file_count": 148,
+    "size": 222073,
+    "sha256": "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7"
+  },
+  "architectures": {
+    "aarch64": {
+      "debian_architecture": "arm64",
+      "packages_index": {
+        "path": "main/binary-arm64/Packages.xz",
+        "size": 9614816,
+        "sha256": "5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab"
+      },
+      "packages": {
+        "ca-certificates": {
+          "version": "20250419+deb13u1",
+          "architecture": "all",
+          "filename": "pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb",
+          "size": 160720,
+          "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
+          "depends": "openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0"
+        }
+      }
+    },
+    "arm": {
+      "debian_architecture": "armhf",
+      "packages_index": {
+        "path": "main/binary-armhf/Packages.xz",
+        "size": 9246996,
+        "sha256": "d9a47ec60215279a132e7ec4d6cdfabcddd950a9f63b3bc540b61f6b612f7f18"
+      },
+      "packages": {
+        "ca-certificates": {
+          "version": "20250419+deb13u1",
+          "architecture": "all",
+          "filename": "pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb",
+          "size": 160720,
+          "sha256": "c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54",
+          "depends": "openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0"
+        }
+      }
+    }
+  }
+}

@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { verifySnapshot, verifyTermuxInRelease } from './fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from './fetch-debian-rootfs.mjs';
+import { verifyDebianAptDirectory } from './fetch-debian-apt.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const TERMUX_LOCK_PATH = join(ROOT, 'packaging/proot/termux-packages.lock.json');
@@ -147,6 +148,49 @@ function extractDeb(path, destination, packageName) {
   extractTarBytes(data, destination, '--xz', `Termux ${packageName}`);
 }
 
+function rootfsDirectory(rootfs, parts) {
+  let current = rootfs;
+  for (const part of parts) {
+    current = join(current, part);
+    try {
+      const info = lstatSync(current);
+      assert.ok(info.isDirectory() && !info.isSymbolicLink(), `Rootfs path must be a real directory: ${current}`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      mkdirSync(current, { mode: 0o755 });
+    }
+  }
+  return current;
+}
+
+function addCertificateBundle(rootfs, bundle) {
+  const etcSSL = rootfsDirectory(rootfs, ['etc', 'ssl']);
+  const certDirectory = rootfsDirectory(rootfs, ['etc', 'ssl', 'certs']);
+  writeFileSync(join(certDirectory, 'ca-certificates.crt'), bundle, { flag: 'wx', mode: 0o644 });
+  symlinkSync('certs/ca-certificates.crt', join(etcSSL, 'cert.pem'));
+
+  const usrSSL = rootfsDirectory(rootfs, ['usr', 'lib', 'ssl']);
+  symlinkSync('/etc/ssl/certs/ca-certificates.crt', join(usrSSL, 'cert.pem'));
+  symlinkSync('/etc/ssl/certs', join(usrSSL, 'certs'));
+}
+
+function pinAptSources(rootfs, snapshot) {
+  const directory = rootfsDirectory(rootfs, ['etc', 'apt', 'sources.list.d']);
+  const path = join(directory, 'debian.sources');
+  const info = lstatSync(path);
+  assert.ok(info.isFile() && !info.isSymbolicLink(), 'Debian APT source file must be a regular file');
+  const source = [
+    'Types: deb',
+    `URIs: https://snapshot.debian.org/archive/debian/${snapshot}`,
+    'Suites: trixie',
+    'Components: main',
+    'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp',
+    'Check-Valid-Until: no',
+    '',
+  ].join('\n');
+  writeFileSync(path, source, { mode: info.mode & 0o777 });
+}
+
 function expectedELF(path, architecture, label) {
   const bytes = readFileSync(path);
   assert.ok(bytes.length >= 20 && bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])), `${label} is not an ELF file`);
@@ -190,9 +234,10 @@ function copyLibrary(sourceRoot, destinationRoot, relative, label) {
   chmodSync(destination, info.mode & 0o777);
 }
 
-function readInputs(arch, termuxSources, debianRootfs, termuxLock, debianLock) {
+function readInputs(arch, termuxSources, debianRootfs, aptSources, termuxLock, debianLock) {
   inputDirectory(termuxSources, 'Termux source directory');
   inputDirectory(debianRootfs, 'Debian rootfs source directory');
+  inputDirectory(aptSources, 'Debian APT source directory');
   const releaseData = verifyTermuxInRelease(
     termuxLock,
     inputFile(termuxSources, 'termux-autobuilds.gpg', 'Termux release key'),
@@ -219,6 +264,7 @@ function readInputs(arch, termuxSources, debianRootfs, termuxLock, debianLock) {
   ));
   return {
     packages: expectedPackages,
+    aptSources: resolve(aptSources),
     rootfs: {
       indexBytes: inputFile(debianRootfs, 'index.json', 'Debian OCI index'),
       manifestBytes: inputFile(debianRootfs, `manifest-${arch}.json`, 'Debian OCI manifest'),
@@ -228,10 +274,10 @@ function readInputs(arch, termuxSources, debianRootfs, termuxLock, debianLock) {
   };
 }
 
-function metadata(arch, termuxLock, debianLock, packages) {
+function metadata(arch, termuxLock, debianLock, packages, apt) {
   const image = debianLock.architectures[arch];
   return {
-    format_version: 1,
+    format_version: 2,
     architecture: arch,
     sources: {
       termux: {
@@ -245,12 +291,19 @@ function metadata(arch, termuxLock, debianLock, packages) {
         manifest: image.manifest.digest,
         layers: image.layers.map(layer => layer.digest),
       },
+      debian_apt: {
+        snapshot: apt.repository.snapshot,
+        inrelease_sha256: apt.repository.inrelease_sha256,
+        packages: Object.entries(apt.packages).map(([name, item]) => ({ name, ...item })),
+        ca_bundle: apt.caBundle,
+      },
     },
     layout: {
       rootfs: 'rootfs',
       proot: 'bin/proot',
       loader: 'libexec/proot/loader',
       libraries: ['lib/libandroid-shmem.so', 'lib/libtalloc.so', 'lib/libtalloc.so.2', 'lib/libtalloc.so.2.5.0'],
+      ca_bundle: 'rootfs/etc/ssl/certs/ca-certificates.crt',
     },
   };
 }
@@ -258,18 +311,21 @@ function metadata(arch, termuxLock, debianLock, packages) {
 export async function assembleRuntime(outputPath, arch, {
   termuxSources,
   debianRootfs,
+  aptSources,
   termuxLock = JSON.parse(readFileSync(TERMUX_LOCK_PATH, 'utf8')),
   debianLock = JSON.parse(readFileSync(DEBIAN_LOCK_PATH, 'utf8')),
 } = {}) {
   assert.ok(ARCHITECTURES.has(arch), `Unsupported runtime architecture: ${arch}`);
-  assert.ok(termuxSources && debianRootfs, 'Termux and Debian source directories are required');
+  assert.ok(termuxSources && debianRootfs && aptSources, 'Termux, Debian rootfs, and Debian APT source directories are required');
   const output = resolve(outputPath);
   ensureAbsent(output);
   const parent = dirname(output);
   inputDirectory(parent, 'Runtime output parent');
 
-  const inputs = readInputs(arch, resolve(termuxSources), resolve(debianRootfs), termuxLock, debianLock);
+  const inputs = readInputs(arch, resolve(termuxSources), resolve(debianRootfs), resolve(aptSources), termuxLock, debianLock);
   const rootfsResult = await verifyRootfsSnapshot({ lock: debianLock, arch, ...inputs.rootfs });
+  assert.equal(inputs.rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
+  const apt = verifyDebianAptDirectory(inputs.aptSources, arch, inputs.rootfs.layerFiles[0]);
   const stage = mkdtempSync(join(parent, `.${output.split('/').at(-1)}.stage-`));
   let published = false;
   try {
@@ -288,6 +344,9 @@ export async function assembleRuntime(outputPath, arch, {
         rmSync(layerPath, { force: true });
       }
     }
+
+    addCertificateBundle(rootfs, apt.certificateBundle);
+    pinAptSources(rootfs, apt.repository.snapshot);
 
     const extractRoot = mkdtempSync(join(stage, '.termux-'));
     try {
@@ -310,7 +369,7 @@ export async function assembleRuntime(outputPath, arch, {
     executable(join(bin, 'proot'), arch, 'assembled proot');
     executable(join(loaderDirectory, 'loader'), arch, 'assembled proot loader');
     executable(join(rootfs, 'usr/bin/env'), arch, 'Debian rootfs env');
-    const manifest = metadata(arch, termuxLock, debianLock, inputs.packages);
+    const manifest = metadata(arch, termuxLock, debianLock, inputs.packages, apt);
     writeFileSync(join(stage, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     renameSync(stage, output);
     published = true;
@@ -328,9 +387,9 @@ function writeLayer(stage, arch, index, data) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    assert.equal(process.argv.length, 6, 'Usage: node packaging/proot/assemble-runtime.mjs OUTPUT_DIRECTORY aarch64|arm TERMUX_SOURCE_DIRECTORY DEBIAN_ROOTFS_DIRECTORY');
-    const [, , output, arch, termuxSources, debianRootfs] = process.argv;
-    console.log(JSON.stringify(await assembleRuntime(output, arch, { termuxSources, debianRootfs }), null, 2));
+    assert.equal(process.argv.length, 7, 'Usage: node packaging/proot/assemble-runtime.mjs OUTPUT_DIRECTORY aarch64|arm TERMUX_SOURCE_DIRECTORY DEBIAN_ROOTFS_DIRECTORY DEBIAN_APT_SOURCE_DIRECTORY');
+    const [, , output, arch, termuxSources, debianRootfs, aptSources] = process.argv;
+    console.log(JSON.stringify(await assembleRuntime(output, arch, { termuxSources, debianRootfs, aptSources }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

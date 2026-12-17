@@ -3,6 +3,7 @@
 package prootruntime
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,7 +24,7 @@ func runtimeSourceFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	for _, directory := range []string{
-		"bin", "libexec/proot", "lib", "rootfs/usr/bin",
+		"bin", "libexec/proot", "lib", "rootfs/usr/bin", "rootfs/etc/ssl/certs", "rootfs/usr/lib/ssl",
 	} {
 		if err := os.MkdirAll(filepath.Join(source, directory), 0700); err != nil {
 			t.Fatal(err)
@@ -52,11 +53,24 @@ func runtimeSourceFixture(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	manifest := runtimeManifest{FormatVersion: 1, Architecture: architecture, Sources: json.RawMessage(`{"fixture":{"sha256":"locked-input"}}`)}
+	if err := os.WriteFile(filepath.Join(source, "rootfs/etc/ssl/certs/ca-certificates.crt"), bytes.Repeat([]byte("certificate fixture\n"), 128), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for path, target := range map[string]string{
+		"rootfs/etc/ssl/cert.pem":     "certs/ca-certificates.crt",
+		"rootfs/usr/lib/ssl/cert.pem": "/etc/ssl/certs/ca-certificates.crt",
+		"rootfs/usr/lib/ssl/certs":    "/etc/ssl/certs",
+	} {
+		if err := os.Symlink(target, filepath.Join(source, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := runtimeManifest{FormatVersion: 2, Architecture: architecture, Sources: json.RawMessage(`{"fixture":{"sha256":"locked-input"}}`)}
 	manifest.Layout.Rootfs = "rootfs"
 	manifest.Layout.Proot = "bin/proot"
 	manifest.Layout.Loader = "libexec/proot/loader"
 	manifest.Layout.Libraries = []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.5.0"}
+	manifest.Layout.CABundle = "rootfs/etc/ssl/certs/ca-certificates.crt"
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)

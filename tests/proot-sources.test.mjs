@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { assertValidSignature, verifySnapshot } from '../packaging/proot/fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from '../packaging/proot/fetch-debian-rootfs.mjs';
+import { buildCertificateBundleFromDirectory, verifyAptPackageIndex } from '../packaging/proot/fetch-debian-apt.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 
@@ -82,4 +86,62 @@ test('Debian rootfs lock binds the OCI platform, manifest, config, and layer', a
   });
   const substituted = Buffer.alloc(layer.length, 0x78);
   await assert.rejects(verifyRootfsSnapshot({ lock, arch: 'aarch64', indexBytes, manifestBytes, configBytes, layerFiles: [substituted] }), /layer 0 digest mismatch/);
+});
+
+test('Debian APT lock binds the signed index package record and archive digest', () => {
+  const indexBytes = Buffer.from('locked Packages.xz fixture');
+  const packageBytes = Buffer.from('locked ca-certificates package');
+  const item = {
+    version: '20250419+deb13u1', architecture: 'all',
+    filename: 'pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb',
+    size: packageBytes.length, sha256: digest(packageBytes),
+    depends: 'openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0',
+  };
+  const lock = {
+    architectures: {
+      aarch64: {
+        packages_index: { path: 'main/binary-arm64/Packages.xz', size: indexBytes.length, sha256: digest(indexBytes) },
+        packages: { 'ca-certificates': item },
+      },
+    },
+  };
+  const release = [
+    'Origin: Debian', 'SHA256:', ` ${digest(indexBytes)} ${indexBytes.length} main/binary-arm64/Packages.xz`, '',
+  ].join('\n');
+  const indexText = [
+    'Package: ca-certificates', `Version: ${item.version}`, 'Architecture: all',
+    `Filename: ${item.filename}`, `Size: ${item.size}`, `SHA256: ${item.sha256}`,
+    `Depends: ${item.depends}`, '',
+  ].join('\n');
+  assert.deepEqual(verifyAptPackageIndex({
+    lock, arch: 'aarch64', release, indexBytes, indexText,
+    packageFiles: { 'ca-certificates': packageBytes },
+  }), {
+    'ca-certificates': { filename: item.filename, size: item.size, sha256: item.sha256, version: item.version },
+  });
+  assert.throws(() => verifyAptPackageIndex({
+    lock, arch: 'aarch64', release, indexBytes, indexText,
+    packageFiles: { 'ca-certificates': Buffer.from('substituted package') },
+  }), /package size mismatch|package digest mismatch/);
+});
+
+test('Debian CA bundle includes only pinned regular PEM certificates', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'fls-ca-fixture-'));
+  const certificates = [
+    Buffer.from('-----BEGIN CERTIFICATE-----\nfirst\n-----END CERTIFICATE-----\n'),
+    Buffer.from('-----BEGIN CERTIFICATE-----\nsecond\n-----END CERTIFICATE-----\n'),
+  ];
+  const bundle = Buffer.concat(certificates);
+  try {
+    mkdirSync(join(directory, 'mozilla'));
+    writeFileSync(join(directory, 'mozilla', 'a.crt'), certificates[0]);
+    writeFileSync(join(directory, 'mozilla', 'b.crt'), certificates[1]);
+    const expected = { file_count: 2, size: bundle.length, sha256: digest(bundle) };
+    assert.deepEqual(buildCertificateBundleFromDirectory(join(directory, 'mozilla'), expected), bundle);
+    rmSync(join(directory, 'mozilla', 'b.crt'));
+    symlinkSync('a.crt', join(directory, 'mozilla', 'b.crt'));
+    assert.throws(() => buildCertificateBundleFromDirectory(join(directory, 'mozilla'), expected), /regular file/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
