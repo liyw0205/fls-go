@@ -20,7 +20,7 @@ import (
 	"fls-go/internal/prootruntime"
 )
 
-const prootActions = "expected proot prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
+const prootActions = "expected proot prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, install-deployment, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
 
 func prootCommand(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -81,6 +81,11 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		allowed["previous-sha256"] = true
 	case "runtime-status", "recover-runtime":
 		maintenance = true
+	case "install-deployment":
+		deployment = true
+		for _, name := range []string{"package-dir", "archive", "checksums", "source-dir", "expected-deployment-sha256", "listen"} {
+			allowed[name] = true
+		}
 	case "select-deployment":
 		deployment = true
 		for _, name := range []string{"program-dir", "runtime-sha256", "expected-deployment-sha256", "listen"} {
@@ -120,6 +125,16 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		}
 	}
 	if deployment {
+		if args[0] == "install-deployment" {
+			if *sourceDir == "" || *expectedDeploymentSHA != "current" && *expectedDeploymentSHA != "none" && !validProotSHA256(*expectedDeploymentSHA) {
+				fmt.Fprintln(stderr, "provide --source-dir and --expected-deployment-sha256 (original SHA-256, none or current)")
+				return 2
+			}
+			if *packageDir != "" && (*archive != "" || *checksums != "") || *packageDir == "" && (*archive == "" || *checksums == "") {
+				fmt.Fprintln(stderr, "provide --package-dir or --archive with --checksums")
+				return 2
+			}
+		}
 		if args[0] == "select-deployment" && (*program == "" || !validProotSHA256(*targetSHA) || *expectedDeploymentSHA != "none" && !validProotSHA256(*expectedDeploymentSHA)) {
 			fmt.Fprintln(stderr, "provide --program-dir, --runtime-sha256 and --expected-deployment-sha256 (original SHA-256 or none)")
 			return 2
@@ -131,6 +146,17 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		var result prootruntime.DeploymentResult
 		var err error
 		switch args[0] {
+		case "install-deployment":
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			selectedListen := *listen
+			if !seen["listen"] {
+				selectedListen = ""
+			}
+			result, err = prootruntime.InstallDeployment(ctx, prootruntime.DeploymentOptions{
+				Root: *root, SourceDir: *sourceDir, PackageDir: *packageDir, Archive: *archive, Checksums: *checksums,
+				Listen: selectedListen, ExpectedSHA256: *expectedDeploymentSHA,
+			})
 		case "select-deployment":
 			result, err = prootruntime.SelectDeployment(*root, *program, *targetSHA, *expectedDeploymentSHA, *listen)
 		case "restore-deployment":

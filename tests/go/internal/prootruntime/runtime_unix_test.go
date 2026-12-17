@@ -119,6 +119,18 @@ func TestSupervisorOwnsProcessAndRefusesUnknownRestart(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if result, err := InstallDeployment(t.Context(), DeploymentOptions{Root: root, SourceDir: runtimeSourceFixture(t), PackageDir: filepath.Join(root, "missing-package"), Listen: address, ExpectedSHA256: "current"}); err == nil || result.Stage != "preflight" {
+		t.Fatal("invalid package reached the stop phase", result, err)
+	}
+	if current, err := Control(t.Context(), root, "status", ""); err != nil || current.InstanceID != running.InstanceID || current.State != "running" {
+		t.Fatal("preflight failure stopped the original runtime", current, err)
+	}
+	if _, err := stopObservedInstance(t.Context(), root, Result{InstanceID: strings.Repeat("f", 32), State: "running"}); err == nil {
+		t.Fatal("installer recaptured and stopped a replacement instance")
+	}
+	if current, err := Control(t.Context(), root, "status", ""); err != nil || current.InstanceID != running.InstanceID || current.State != "running" {
+		t.Fatal("stale observed instance changed the original runtime", current, err)
+	}
 	if _, err := Supervise(t.Context(), root, address, "0.1.0", spec); !errors.Is(err, platform.ErrBusy) {
 		t.Fatal("second supervisor was allowed to start another process", err)
 	}

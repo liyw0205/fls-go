@@ -78,7 +78,7 @@ func DiscardPreviousRuntime(rootPath, previousSHA string) (RuntimeInstallation, 
 	return discardPreviousRuntime(rootPath, architecture, previousSHA)
 }
 
-func upgradeRuntime(rootPath, sourceDir, architecture string) (result RuntimeInstallation, resultErr error) {
+func upgradeRuntime(rootPath, sourceDir, architecture string) (RuntimeInstallation, error) {
 	if err := verifyPrivateDirectory(sourceDir); err != nil {
 		return RuntimeInstallation{}, err
 	}
@@ -96,6 +96,10 @@ func upgradeRuntime(rootPath, sourceDir, architecture string) (result RuntimeIns
 		return RuntimeInstallation{}, err
 	}
 	defer closeRoot()
+	return upgradeRuntimeLocked(rootPath, sourceDir, architecture, root)
+}
+
+func upgradeRuntimeLocked(rootPath, sourceDir, architecture string, root *os.Root) (result RuntimeInstallation, resultErr error) {
 	if err := recoverRuntimeUpdate(rootPath, root, architecture); err != nil {
 		return RuntimeInstallation{}, err
 	}

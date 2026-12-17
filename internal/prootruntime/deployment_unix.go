@@ -237,6 +237,9 @@ func SelectDeployment(path, program, runtimeSHA, expectedSHA, listen string) (De
 }
 
 func selectDeployment(state *os.Root, selection DeploymentSelection, readErr error, wanted Deployment, expectedSHA string) (DeploymentResult, error) {
+	if err := checkDeploymentExpectation(selection, readErr, wanted, expectedSHA); err != nil {
+		return DeploymentResult{}, err
+	}
 	if readErr == nil && selection.Current.SHA256 == wanted.SHA256 {
 		result := DeploymentResult{State: "selected", Selection: &selection}
 		if err := platform.SyncDirectory(state); err != nil {
@@ -244,9 +247,6 @@ func selectDeployment(state *os.Root, selection DeploymentSelection, readErr err
 			return result, err
 		}
 		return result, nil
-	}
-	if errors.Is(readErr, os.ErrNotExist) && expectedSHA != "none" || readErr == nil && selection.Current.SHA256 != expectedSHA {
-		return DeploymentResult{}, errors.New("deployment selection changed; no selection was replaced")
 	}
 	if readErr == nil {
 		previous := selection.Current
@@ -259,6 +259,19 @@ func selectDeployment(state *os.Root, selection DeploymentSelection, readErr err
 		return result, err
 	}
 	return result, nil
+}
+
+func checkDeploymentExpectation(selection DeploymentSelection, readErr error, wanted Deployment, expectedSHA string) error {
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	if readErr == nil && selection.Current.SHA256 == wanted.SHA256 {
+		return nil
+	}
+	if errors.Is(readErr, os.ErrNotExist) && expectedSHA != "none" || readErr == nil && selection.Current.SHA256 != expectedSHA {
+		return errors.New("deployment selection changed; no selection was replaced")
+	}
+	return nil
 }
 
 // DeploymentStatus checks a stopped installation without changing its selection.

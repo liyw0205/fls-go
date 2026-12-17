@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"fls-go/internal/manager"
 	"fls-go/internal/platform"
 )
 
@@ -129,5 +131,62 @@ func TestDeploymentStartRejectsInterruptedPairAndSharesSupervisorLock(t *testing
 	}
 	if _, err := RestoreDeployment(path, selection.Current.SHA256); !errors.Is(err, platform.ErrBusy) {
 		t.Fatal("restore ignored supervisor ownership", err)
+	}
+}
+
+func TestInstallDeploymentRechecksSelectionAndStoppedInstance(t *testing.T) {
+	path := runtimeRootFixture(t)
+	source := runtimeSourceFixtureWithEvidence(t, "installer-original")
+	if _, err := InstallRuntime(path, source); err != nil {
+		t.Fatal(err)
+	}
+	architecture, _ := runtimeArchitecture()
+	digest, err := verifiedRuntimeDigest(path, "runtime", architecture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := openDeploymentState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	a := deploymentFixture("fls-go_0.1.0-dev.1_linux_arm64", digest)
+	b := deploymentFixture("fls-go_0.1.0-dev.2_linux_arm64", strings.Repeat("b", 64))
+	selection := DeploymentSelection{FormatVersion: 1, Current: a}
+	if err := writeDeployment(state, selection); err != nil {
+		t.Fatal(err)
+	}
+	code := 0
+	instance := strings.Repeat("a", 32)
+	if err := saveState(state, Result{InstanceID: instance, State: "stopped", TreeReleased: true, ReturnCode: &code}); err != nil {
+		t.Fatal(err)
+	}
+	if root, closeRoot, err := waitInactiveRuntimeRoot(t.Context(), path, strings.Repeat("b", 32)); err == nil {
+		closeRoot()
+		t.Fatal("installer adopted a replacement instance", root)
+	}
+	root, closeRoot, err := waitInactiveRuntimeRoot(t.Context(), path, instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRoot()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, _, err := waitInactiveRuntimeRoot(ctx, path, instance); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("ownership wait ignored its deadline", err)
+	}
+	result, err := installDeploymentLocked(t.Context(), DeploymentOptions{Root: path, SourceDir: source}, architecture, manager.Package{}, b, strings.Repeat("c", 64), root)
+	if err == nil || result.Stage != "selection_check" {
+		t.Fatal("stale install passed the locked selection check", result, err)
+	}
+	stored, err := readDeployment(state)
+	if err != nil || stored.Current != a || stored.Previous != nil {
+		t.Fatal("stale install changed the deployment selection", stored, err)
+	}
+	if current, err := verifiedRuntimeDigest(path, "runtime", architecture); err != nil || current != digest {
+		t.Fatal("stale install changed the runtime", current, err)
+	}
+	if _, err := root.Lstat("runtime.previous"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale install created a rollback slot", err)
 	}
 }

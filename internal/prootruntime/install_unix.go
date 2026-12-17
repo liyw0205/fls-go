@@ -201,7 +201,7 @@ func copyRuntimeFile(source, relative string, destination *os.Root, mode os.File
 	return nil
 }
 
-func installRuntime(path, source, architecture string) (result RuntimeInstallation, resultErr error) {
+func installRuntime(path, source, architecture string) (RuntimeInstallation, error) {
 	if err := verifyPrivateDirectory(source); err != nil {
 		return RuntimeInstallation{}, err
 	}
@@ -217,20 +217,18 @@ func installRuntime(path, source, architecture string) (result RuntimeInstallati
 	if err := validateRuntimeFiles(source); err != nil {
 		return RuntimeInstallation{}, err
 	}
-	state, lock, err := acquireInactiveRuntime(path)
+	root, closeRoot, err := openInactiveRuntimeRoot(path)
 	if err != nil {
 		return RuntimeInstallation{}, err
 	}
-	defer state.Close()
-	defer lock.Close()
+	defer closeRoot()
+	return installRuntimeLocked(path, source, architecture, root)
+}
+
+func installRuntimeLocked(path, source, architecture string, root *os.Root) (result RuntimeInstallation, resultErr error) {
 	if err := privateDirectory(filepath.Join(path, "programs")); err != nil {
 		return RuntimeInstallation{}, err
 	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return RuntimeInstallation{}, err
-	}
-	defer root.Close()
 	if _, err := root.Lstat(".runtime-update.json"); err == nil {
 		return RuntimeInstallation{}, errors.New("runtime update is incomplete; run proot recover-runtime before installing")
 	} else if !errors.Is(err, os.ErrNotExist) {

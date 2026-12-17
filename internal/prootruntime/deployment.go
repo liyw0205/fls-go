@@ -16,6 +16,12 @@ type DeploymentSelection struct {
 
 type DeploymentResult struct {
 	State     string               `json:"state"`
+	Stage     string               `json:"stage,omitempty"`
 	Selection *DeploymentSelection `json:"selection,omitempty"`
 	Error     string               `json:"error,omitempty"`
+}
+
+type DeploymentOptions struct {
+	Root, SourceDir, PackageDir, Archive, Checksums string
+	Listen, ExpectedSHA256                          string
 }

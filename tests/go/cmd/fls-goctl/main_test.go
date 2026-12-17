@@ -49,6 +49,11 @@ func TestProotRejectsMismatchedActionArguments(t *testing.T) {
 		{"restore-deployment"}, {"restore-deployment", "--deployment-sha256", "invalid"},
 		{"deployment-status", "--runtime-sha256", "invalid"}, {"supervise-deployment", "--program-dir", "p"},
 		{"stop-current", "--instance", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"stop-current", "--program-dir", "p"},
+		{"install-deployment"}, {"install-deployment", "--source-dir", "r", "--package-dir", "p"},
+		{"install-deployment", "--source-dir", "r", "--expected-deployment-sha256", "current"},
+		{"install-deployment", "--source-dir", "r", "--package-dir", "p", "--archive", "a", "--expected-deployment-sha256", "current"},
+		{"install-deployment", "--source-dir", "r", "--package-dir", "p", "--expected-deployment-sha256", "invalid"},
+		{"select-deployment", "--program-dir", "p", "--runtime-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--expected-deployment-sha256", "current"},
 		{"status", "-json"},
 		{"stop", "--program-dir", "unused"}, {"status", "unexpected"},
 	} {

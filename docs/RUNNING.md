@@ -457,6 +457,18 @@ D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runti
 
 `stop-current` 供编排层使用：由 Go 查询并捕获当前实例，只向该实例请求停止，最多等待30秒确认同一实例进程树释放；期间实例变更或原树状态不明会报错，不追停替代实例、不采用裸 PID。低层 `stop --instance` 仍保留。该入口不构成完整安装编排，后续维护操作仍独立获取锁并拒绝活动 supervisor。
 
+`install-deployment` 将上述维护操作接成停服安装/升级流程，输入为已组装 runtime 与完整 Linux 程序包目录，或发行归档及 SHA256SUMS。它先验证来源清单/ELF、完整程序包和同名已准备程序，再停止预检时捕获的原实例；取得 supervisor 锁后再次确认原实例及原部署，在同一锁内恢复未完成 runtime 事务、准备程序、安装/升级 runtime、核对两个清单，并最后原子提交部署选择。完成返回 `installed`，但不自动启动。省略 `--listen` 时保留原部署地址，首次安装才使用 `127.0.0.1:5700`。
+
+安装必须显式指定 `--expected-deployment-sha256`：`none` 用于确认未选择部署的首次安装；原摘要用于绑定已知更新及其重试；`current` 表示本次调用在预检时捕获当前选择，供新的显式安装请求使用，随后仍会持锁复核。结果不确定时应保留原摘要并核对现场，不用 `current` 将旧请求重新绑定到已被其他请求替换的新部署。同目标重试会完整复验并复用既有程序，保留原回滚点；同名不同清单/损坏程序拒绝覆盖。保留有上一 runtime 时仍拒绝第三个不同版本，不隐式丢弃回滚槽；无部署选择且 runtime 不符的旧根也不会被自动接管。
+
+编排失败的 JSON 包含 `stage`；可能已发布文件或切换 runtime 时返回 `unknown`，保留原选择和现场，不自动回滚、重启或清理数据。取消信号在阶段边界处理，文件树复制中的取消可能先完成当前原子发布；若 runtime 与原选择不符，受管启动仍拒绝，可用相同输入和原摘要重试完成，或显式按目标恢复。成功重试会同步程序父目录及 runtime 根，再发布选择，不把仅存在于缓存中的重命名当作持久成功。该命令只编排已解包来源；模块载荷安全解包、生命周期脚本及 ZIP 构建尚未交付。
+
+```sh
+fls-goctl proot install-deployment --source-dir /path/to/runtime --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --expected-deployment-sha256 current --json
+fls-goctl proot deployment-status --json
+fls-goctl proot supervise-deployment --json
+```
+
 Runtime 构建输入由 `packaging/proot/fetch-termux-sources.mjs`、`fetch-debian-rootfs.mjs` 和 `fetch-debian-apt.mjs` 获取并验证：Termux InRelease 固定密钥签名、包索引和包摘要；Debian 13 trixie-slim OCI 输入校验锁定的 manifest/config/layer 摘要及 diff ID；Debian APT 锁定 `20261123T000000Z` 快照，以 OCI rootfs 内的 Debian keyring 验证 InRelease，再校验 `Packages.xz` 和所选档位新增包的版本/摘要。基础 `python` 档请求 `ca-certificates tzdata python3 python3-pip python3-venv`，双架构各新增23包，`tzdata` 已由锁定 rootfs 提供。`all` 完整档沿用旧项目完整工具清单，再增加 `bash git curl wget unzip zip xz-utils tar procps iproute2 dnsutils build-essential pkg-config libffi-dev libssl-dev nodejs php-cli ruby perl lua5.4 default-jre-headless`；arm64/armhf 分别新增184/179包。
 
 APT 锁为格式版本2，`profiles` 记录请求，`profile_packages` 选择各档闭包，共享 `packages` 保存精确版本和摘要。闭包绑定对应 rootfs manifest，由隔离状态目录内的 APT 求解，而非自行实现 Debian 依赖语义；生成工具 `resolve-debian-packages.mjs` 同时复验双架构和两档来源，只写新的候选锁文件，不覆盖现有锁。下载器在输出目录旁的 `.OUTPUT_BASENAME.download-cache` 按 SHA-256 缓存已校验材料，目录必须私有且归当前用户所有；重试会重新核验常规文件、大小和摘要，损坏缓存直接报错，不静默使用。网络错误最多尝试3次，单个 deb 上限64 MiB，支持完整档 JRE。
@@ -502,7 +514,7 @@ fls-goctl proot discard-runtime-previous --previous-sha256 PREVIOUS_MANIFEST_SHA
 
 `runtime-status` 在 supervisor 停止后读取槽位，返回 `runtime_sha256`、`previous_runtime_sha256` 和 `recovery_required`，不修改升级日志或槽位。两个摘要是各槽位 `manifest.json` 原始字节的 SHA-256，用来绑定选择/清理目标，不代表整棵 runtime 树的校验或可信签名。发现未完成升级时执行 `recover-runtime`：交换尚未发生则保留原版本并取消候选；已交换则补齐上一版本保留；身份不符则拒绝修改并保留现场。该命令不启动服务，可重复调用。回滚时指定查询到的上一版本摘要；要切回则明确指定另一摘要，不能通过重复同一回滚命令反向切换。清理上一版本不可逆，执行前应确认不再需要回滚；过期摘要不允许清理后来创建的回滚槽。
 
-组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。本轮复用两档产物及干净提交构建的两个本地候选程序包，实际验证受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留；修复了监管器错误按嵌套 `info.version` 读取当前平铺 healthz 响应的问题。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板、安装编排和离线模块 ZIP 仍未实现。
+组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。两档产物与干净提交构建的两个本地候选程序包已完成受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留联验，并修复了当前平铺 healthz 响应的解析错误。本轮仅续验新安装编排：首次安装、运行中升级/取消及原摘要重试、同名冲突/过期请求预检失败不停服、共享锁、保留回滚槽、预检原实例绑定及监听地址保留通过；没有重跑 APT/语言或无关业务测试。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；模块模板、载荷安全解包和离线模块 ZIP 仍未实现。
 
 准备程序和 runtime 后，最后显式提交部署选择，再用受管入口启动。以下摘要分别取自 `runtime-status` 和原 `deployment-status`；首次选择用 `none`，更新时必须换成原部署摘要：
 

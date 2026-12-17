@@ -57,3 +57,6 @@ func SuperviseDeployment(context.Context, string, *os.File) (Result, error) {
 func StopCurrent(context.Context, string) (Result, error) {
 	return Result{}, ErrUnsupported
 }
+func InstallDeployment(context.Context, DeploymentOptions) (DeploymentResult, error) {
+	return DeploymentResult{}, ErrUnsupported
+}

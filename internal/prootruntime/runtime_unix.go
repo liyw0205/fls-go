@@ -477,11 +477,18 @@ func syncOutput(file *os.File) error {
 // A replacement is never signalled or mistaken for the original stop result.
 func StopCurrent(ctx context.Context, path string) (Result, error) {
 	result, err := Control(ctx, path, "status", "")
-	if err != nil || result.TreeReleased {
+	if err != nil {
 		return result, err
 	}
+	return stopObservedInstance(ctx, path, result)
+}
+
+func stopObservedInstance(ctx context.Context, path string, result Result) (Result, error) {
+	if result.TreeReleased {
+		return result, nil
+	}
 	instance := result.InstanceID
-	result, err = Control(ctx, path, "stop", instance)
+	result, err := Control(ctx, path, "stop", instance)
 	if err != nil {
 		return result, err
 	}

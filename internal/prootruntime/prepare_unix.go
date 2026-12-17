@@ -63,6 +63,10 @@ func preparePackage(path string, pkg manager.Package) (Prepared, error) {
 	}
 	defer state.Close()
 	defer lock.Close()
+	return preparePackageLocked(path, pkg)
+}
+
+func preparePackageLocked(path string, pkg manager.Package) (Prepared, error) {
 	programs := filepath.Join(path, "programs")
 	if err := privateDirectory(programs); err != nil {
 		return Prepared{}, err
