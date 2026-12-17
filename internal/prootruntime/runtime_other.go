@@ -23,3 +23,12 @@ func preparePackage(string, manager.Package) (Prepared, error) {
 func installRuntime(string, string, string) (RuntimeInstallation, error) {
 	return RuntimeInstallation{}, ErrUnsupported
 }
+func UpgradeRuntime(string, string) (RuntimeInstallation, error) {
+	return RuntimeInstallation{}, ErrUnsupported
+}
+func RestoreRuntime(string) (RuntimeInstallation, error) {
+	return RuntimeInstallation{}, ErrUnsupported
+}
+func DiscardPreviousRuntime(string) (RuntimeInstallation, error) {
+	return RuntimeInstallation{}, ErrUnsupported
+}

@@ -449,7 +449,7 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；Windows 支持管理员 system 安装、专属虚拟服务账户 SCM 注册及 CLI 服务控制；由 systemd/SCM 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
 
-D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 只接受独立根 `programs/` 下已核验的程序目录和 `runtime/`，先确认 loopback healthz 返回同版本、有效实例身份及启动时间，再报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
+D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 原子交换当前与上一版本，可用于回滚或切回；`discard-runtime-previous` 是显式且不可逆的上一版本清理。保留有上一版本时拒绝再次升级，避免隐式覆盖回滚点。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 只接受独立根 `programs/` 下已核验的程序目录和 `runtime/`，先确认 loopback healthz 返回同版本、有效实例身份及启动时间，再报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
 Runtime 构建输入由 `packaging/proot/fetch-termux-sources.mjs`、`fetch-debian-rootfs.mjs` 和 `fetch-debian-apt.mjs` 获取并验证：Termux InRelease 固定密钥签名、包索引和包摘要；Debian 13 trixie-slim OCI 输入校验锁定的 manifest/config/layer 摘要及 diff ID；Debian APT 锁定 `20261123T000000Z` 快照，以 OCI rootfs 内的 Debian keyring 验证 InRelease，再校验 `Packages.xz` 和 `ca-certificates` 包摘要。组装器重新核验全部来源，只从 CA 包生成固定 148 个根证书的 PEM bundle，并将 rootfs APT 源改为该不可变 HTTPS 快照。此阶段不运行 deb maintainer scripts，也不宣称已安装通用 APT 依赖；其他包的依赖闭包尚未纳入。Runtime 输出包含 `runtime/rootfs`、`runtime/bin/proot`、`runtime/libexec/proot/loader` 和 `runtime/lib/`；当前锁定的 arm64 与 armv7 输入已完成实际组装核验。构建需要 Node.js、GNU `tar`、`ar`、`xz` 和 `gpgv`，目标目录的父目录必须已存在且目标本身不能存在：
 
@@ -461,13 +461,21 @@ node packaging/proot/fetch-debian-apt.mjs "$work/apt" aarch64 "$work/debian"
 node packaging/proot/assemble-runtime.mjs "$work/runtime" aarch64 "$work/termux" "$work/debian" "$work/apt"
 ```
 
-这只生成并原子发布 runtime 文件树。可用下列命令将它一次性原子复制到 Android 独立根；该操作拒绝覆盖，不提供升级、切换或恢复流程：
+这只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
 
 ```sh
 fls-goctl proot install-runtime --source-dir "$work/runtime" --root /data/adb/fls-go --json
 ```
 
-Runtime 清单现在为格式版本2，记录 APT snapshot、签名摘要、CA 包和最终 bundle 摘要；安装入口会拒绝旧格式或缺少 CA bundle 的输入。组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。锁定的 arm64 runtime 已在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz`；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。此结果不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收。额外 APT 包闭包、runtime 升级/切换/恢复及模块模板和管理命令仍未实现。
+Runtime 清单现在为格式版本2，记录 APT snapshot、签名摘要、CA 包和最终 bundle 摘要；安装入口会拒绝旧格式或缺少 CA bundle 的输入。更新使用显式命令：
+
+```sh
+fls-goctl proot upgrade-runtime --source-dir "$work/runtime-next" --root /data/adb/fls-go --json
+fls-goctl proot restore-runtime --root /data/adb/fls-go --json
+fls-goctl proot discard-runtime-previous --root /data/adb/fls-go --json
+```
+
+`restore-runtime` 会交换两个槽位，因此可再次执行切回升级版本；清理上一版本前应确认不再需要回滚。组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。锁定的 arm64 runtime 已在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz`；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。此结果不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收。额外 APT 包闭包、Magisk/KernelSU 模块模板和管理命令仍未实现。
 
 ```sh
 fls-goctl proot prepare --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --json

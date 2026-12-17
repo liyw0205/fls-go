@@ -14,10 +14,11 @@ type Prepared struct {
 }
 
 type RuntimeInstallation struct {
-	State        string `json:"state"`
-	Architecture string `json:"architecture,omitempty"`
-	RuntimeDir   string `json:"runtime_dir,omitempty"`
-	Error        string `json:"error,omitempty"`
+	State              string `json:"state"`
+	Architecture       string `json:"architecture,omitempty"`
+	RuntimeDir         string `json:"runtime_dir,omitempty"`
+	PreviousRuntimeDir string `json:"previous_runtime_dir,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 // Prepare publishes a verified Linux package without selecting it or starting

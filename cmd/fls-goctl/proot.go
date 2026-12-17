@@ -21,7 +21,7 @@ import (
 
 func prootCommand(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, supervise, status or stop")
+		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, upgrade-runtime, restore-runtime, discard-runtime-previous, supervise, status or stop")
 		return 2
 	}
 	seen := make(map[string]bool)
@@ -52,7 +52,7 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	checksums := flags.String("checksums", "", "SHA256SUMS for the archive")
 	jsonOutput := flags.Bool("json", false, "JSON result")
 	if len(args) == 0 || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, supervise, status or stop with valid arguments")
+		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, upgrade-runtime, restore-runtime, discard-runtime-previous, supervise, status or stop with valid arguments")
 		return 2
 	}
 	allowed := map[string]bool{"root": true, "json": true}
@@ -63,6 +63,9 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		}
 	case "install-runtime":
 		allowed["source-dir"] = true
+	case "upgrade-runtime":
+		allowed["source-dir"] = true
+	case "restore-runtime", "discard-runtime-previous":
 	case "supervise":
 		for _, name := range []string{"runtime-dir", "program-dir", "listen"} {
 			allowed[name] = true
@@ -71,7 +74,7 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		allowed["instance"] = true
 	case "status":
 	default:
-		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, supervise, status or stop")
+		fmt.Fprintln(stderr, "expected proot prepare, install-runtime, upgrade-runtime, restore-runtime, discard-runtime-previous, supervise, status or stop")
 		return 2
 	}
 	invalid := false
@@ -101,12 +104,27 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		}
 		return code
 	}
-	if args[0] == "install-runtime" {
-		if *sourceDir == "" {
-			fmt.Fprintln(stderr, "provide --source-dir for an assembled runtime")
-			return 2
+	if args[0] == "install-runtime" || args[0] == "upgrade-runtime" || args[0] == "restore-runtime" || args[0] == "discard-runtime-previous" {
+		var result prootruntime.RuntimeInstallation
+		var err error
+		switch args[0] {
+		case "install-runtime":
+			if *sourceDir == "" {
+				fmt.Fprintln(stderr, "provide --source-dir for an assembled runtime")
+				return 2
+			}
+			result, err = prootruntime.InstallRuntime(*root, *sourceDir)
+		case "upgrade-runtime":
+			if *sourceDir == "" {
+				fmt.Fprintln(stderr, "provide --source-dir for an assembled runtime")
+				return 2
+			}
+			result, err = prootruntime.UpgradeRuntime(*root, *sourceDir)
+		case "restore-runtime":
+			result, err = prootruntime.RestoreRuntime(*root)
+		case "discard-runtime-previous":
+			result, err = prootruntime.DiscardPreviousRuntime(*root)
 		}
-		result, err := prootruntime.InstallRuntime(*root, *sourceDir)
 		code := prootExitCode(err)
 		if err != nil && result.State == "" {
 			result.State, result.Error = "failed", err.Error()
@@ -117,8 +135,14 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 			}
 		} else if err != nil {
 			fmt.Fprintln(stderr, result.State+": "+err.Error())
-		} else {
+		} else if args[0] == "install-runtime" {
 			fmt.Fprintf(out, "installed %s runtime: %s\n", result.Architecture, result.RuntimeDir)
+		} else if args[0] == "upgrade-runtime" {
+			fmt.Fprintf(out, "upgraded %s runtime: %s (previous: %s)\n", result.Architecture, result.RuntimeDir, result.PreviousRuntimeDir)
+		} else if args[0] == "restore-runtime" {
+			fmt.Fprintf(out, "restored runtime: %s (previous: %s)\n", result.RuntimeDir, result.PreviousRuntimeDir)
+		} else {
+			fmt.Fprintf(out, "discarded previous runtime; active: %s\n", result.RuntimeDir)
 		}
 		return code
 	}

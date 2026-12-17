@@ -14,6 +14,10 @@ import (
 )
 
 func runtimeSourceFixture(t *testing.T) string {
+	return runtimeSourceFixtureWithEvidence(t, "locked-input")
+}
+
+func runtimeSourceFixtureWithEvidence(t *testing.T, evidence string) string {
 	t.Helper()
 	architecture, ok := runtimeArchitecture()
 	if !ok {
@@ -65,7 +69,7 @@ func runtimeSourceFixture(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	manifest := runtimeManifest{FormatVersion: 2, Architecture: architecture, Sources: json.RawMessage(`{"fixture":{"sha256":"locked-input"}}`)}
+	manifest := runtimeManifest{FormatVersion: 2, Architecture: architecture, Sources: json.RawMessage(`{"fixture":{"sha256":"` + evidence + `"}}`)}
 	manifest.Layout.Rootfs = "rootfs"
 	manifest.Layout.Proot = "bin/proot"
 	manifest.Layout.Loader = "libexec/proot/loader"
@@ -79,6 +83,25 @@ func runtimeSourceFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return source
+}
+
+func runtimeFixtureEvidence(t *testing.T, directory string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(directory, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Sources struct {
+			Fixture struct {
+				SHA256 string `json:"sha256"`
+			} `json:"fixture"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	return manifest.Sources.Fixture.SHA256
 }
 
 func runtimeRootFixture(t *testing.T) string {
@@ -158,4 +181,142 @@ func TestInstallRuntimeRejectsEscapingRootfsLinkAndCleansStage(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, "runtime")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("failed installation published a runtime", err)
 	}
+}
+
+func TestUpgradeRuntimeRetainsPreviousAndRestoreTogglesVersions(t *testing.T) {
+	root := runtimeRootFixture(t)
+	first := runtimeSourceFixtureWithEvidence(t, "first")
+	second := runtimeSourceFixtureWithEvidence(t, "second")
+	third := runtimeSourceFixtureWithEvidence(t, "third")
+	if _, err := InstallRuntime(root, first); err != nil {
+		t.Fatal(err)
+	}
+	result, err := UpgradeRuntime(root, second)
+	if err != nil || result.State != "upgraded" || result.PreviousRuntimeDir != filepath.Join(root, "runtime.previous") {
+		t.Fatal(result, err)
+	}
+	if got := runtimeFixtureEvidence(t, result.RuntimeDir); got != "second" {
+		t.Fatal("upgrade did not activate candidate", got)
+	}
+	if got := runtimeFixtureEvidence(t, result.PreviousRuntimeDir); got != "first" {
+		t.Fatal("upgrade did not retain previous runtime", got)
+	}
+	if _, err := UpgradeRuntime(root, third); err == nil {
+		t.Fatal("upgrade replaced the retained rollback runtime")
+	}
+	result, err = RestoreRuntime(root)
+	if err != nil || result.State != "restored" {
+		t.Fatal(result, err)
+	}
+	if got := runtimeFixtureEvidence(t, result.RuntimeDir); got != "first" {
+		t.Fatal("restore did not reactivate the previous runtime", got)
+	}
+	if _, err := RestoreRuntime(root); err != nil {
+		t.Fatal("restore did not allow switching back", err)
+	}
+	result, err = DiscardPreviousRuntime(root)
+	if err != nil || result.State != "previous_discarded" {
+		t.Fatal(result, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "runtime.previous")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("discard retained the previous runtime", err)
+	}
+	result, err = UpgradeRuntime(root, third)
+	if err != nil || result.State != "upgraded" {
+		t.Fatal(result, err)
+	}
+}
+
+func TestUpgradeRuntimeRecoversInterruptedExchange(t *testing.T) {
+	root := runtimeRootFixture(t)
+	first := runtimeSourceFixtureWithEvidence(t, "first")
+	second := runtimeSourceFixtureWithEvidence(t, "second")
+	if _, err := InstallRuntime(root, first); err != nil {
+		t.Fatal(err)
+	}
+	stage := ".runtime-upgrade-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	rootHandle, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rootHandle.Mkdir(stage, 0700); err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	if err := copyRuntimeTree(second, filepath.Join(root, stage)); err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	architecture := runtimeArchitectureForTest(t)
+	previousSHA, err := verifiedRuntimeDigest(root, "runtime", architecture)
+	if err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	candidateSHA, err := verifiedRuntimeDigest(root, stage, architecture)
+	if err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	if err := writeRuntimeUpdateJournal(rootHandle, runtimeUpdateJournal{
+		FormatVersion: 1, Stage: stage, PreviousSHA: previousSHA, CandidateSHA: candidateSHA,
+	}); err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	if err := platform.ExchangeDirectories(rootHandle, "runtime", stage); err != nil {
+		rootHandle.Close()
+		t.Fatal(err)
+	}
+	if err := rootHandle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpgradeRuntime(root, second); err == nil || err.Error() != "a previous runtime is retained; restore it or explicitly discard it before another upgrade" {
+		t.Fatal("interrupted upgrade did not recover before refusing another upgrade", err)
+	}
+	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime")); got != "second" {
+		t.Fatal("interrupted upgrade did not leave candidate active", got)
+	}
+	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime.previous")); got != "first" {
+		t.Fatal("interrupted upgrade did not recover previous runtime", got)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".runtime-update.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("recovered update left its journal", err)
+	}
+}
+
+func TestUpgradeRuntimeRejectsActiveSupervisor(t *testing.T) {
+	root := runtimeRootFixture(t)
+	first := runtimeSourceFixtureWithEvidence(t, "first")
+	second := runtimeSourceFixtureWithEvidence(t, "second")
+	if _, err := InstallRuntime(root, first); err != nil {
+		t.Fatal(err)
+	}
+	control := filepath.Join(root, "control")
+	if err := privateDirectory(control); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := platform.AcquireLock(filepath.Join(control, "supervisor.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if _, err := UpgradeRuntime(root, second); !errors.Is(err, platform.ErrBusy) {
+		t.Fatal("runtime upgrade ignored the active supervisor lock", err)
+	}
+	if got := runtimeFixtureEvidence(t, filepath.Join(root, "runtime")); got != "first" {
+		t.Fatal("busy upgrade changed the active runtime", got)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "runtime.previous")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("busy upgrade published a rollback runtime", err)
+	}
+}
+
+func runtimeArchitectureForTest(t *testing.T) string {
+	t.Helper()
+	architecture, ok := runtimeArchitecture()
+	if !ok {
+		t.Skip("unsupported host architecture")
+	}
+	return architecture
 }
