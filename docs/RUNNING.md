@@ -533,7 +533,7 @@ fls-goctl proot install-module --archive /path/to/module.zip --module-dir /path/
 /path/to/private-module/fls-goctl proot module-status --module-dir /path/to/private-module --json
 ```
 
-`service.sh` 通过安装回执绑定独立根，调用 `module-supervise`；`action.sh` 默认显示状态，命令行参数 `start` 为前台监管、`stop` 为原实例停服。`uninstall.sh` 只调用 `module-stop`，不删除独立 runtime、程序、回滚证据或用户数据。安装成功不保留两层归档及暂存副本；保留原 ZIP 供明确重试。生命周期源码已接通，完整候选 ZIP/安装联验与 `/data/adb` 原生安装、开机、升级/恢复尚需分别验收，Termux 验证不代替后者。
+`service.sh` 通过安装回执绑定独立根，调用 `module-supervise`；`action.sh` 默认显示状态，命令行参数 `start` 为前台监管、`stop` 为原实例停服。`uninstall.sh` 只调用 `module-stop`，不删除独立 runtime、程序、回滚证据或用户数据。安装成功不保留两层归档及暂存副本；保留原 ZIP 供明确重试。干净源码构建的 dev.9003/dev.9004 候选包已在 Termux arm64 隔离根完成 ZIP 校验、安装/升级、health ready、action 启停、pending 后 SIGTERM 与同 ZIP 恢复、卸载停服和数据哨兵保留；首次监管失败暴露的空输出句柄已修复并复验。候选不是发行包；Magisk/KernelSU App 安装及 `/data/adb` 开机、升级/恢复原生验收仍待完成，Termux 验证不代替后者。
 
 以上只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
 
