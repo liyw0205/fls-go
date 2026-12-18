@@ -300,6 +300,10 @@ func PackModule(ctx context.Context, options ModuleOptions) (result ModuleResult
 		return result, err
 	}
 	result.SHA256, result.Version = hex.EncodeToString(digest.Sum(nil)), manifest.Version
+	verified, err := InspectModule(ctx, temporary.Name())
+	if err != nil || verified.State != "verified" || verified.SHA256 != result.SHA256 {
+		return result, errors.Join(errors.New("new module ZIP failed complete self-inspection"), err)
+	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}

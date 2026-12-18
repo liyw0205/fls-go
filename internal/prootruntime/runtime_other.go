@@ -74,6 +74,9 @@ func InstallModule(context.Context, ModuleOptions) (ModuleResult, error) {
 }
 func ModuleRoot(context.Context, string) (string, error) { return "", ErrUnsupported }
 func ModuleStop(context.Context, string) (Result, error) { return Result{}, ErrUnsupported }
+func ModuleStatus(context.Context, string) (ModuleResult, error) {
+	return ModuleResult{}, ErrUnsupported
+}
 func UnpackRuntime(context.Context, string, string, string, string) (RuntimeArchiveResult, error) {
 	return RuntimeArchiveResult{}, ErrUnsupported
 }

@@ -179,6 +179,33 @@ func ModuleRoot(ctx context.Context, directory string) (string, error) {
 	return moduleRoot(ctx, directory, false)
 }
 
+func ModuleStatus(ctx context.Context, directory string) (result ModuleResult, resultErr error) {
+	defer func() { finishModuleResult(&result, resultErr) }()
+	root, err := ModuleRoot(ctx, directory)
+	if err != nil {
+		return result, err
+	}
+	supervisor, err := Control(ctx, root, "status", "")
+	result.Supervisor = &supervisor
+	if err != nil {
+		result.State = supervisor.State
+		return result, err
+	}
+	if supervisor.State == "starting" || supervisor.State == "running" || supervisor.State == "stopping" {
+		// The supervisor owns the maintenance lock; query its original state instead.
+		selection, err := readDeploymentAt(root)
+		if err != nil {
+			return result, err
+		}
+		result.State = supervisor.State
+		result.Deployment = &DeploymentResult{State: "selected", Selection: &selection}
+		return result, nil
+	}
+	deployment, err := DeploymentStatus(root)
+	result.State, result.Deployment = deployment.State, &deployment
+	return result, err
+}
+
 func ModuleStop(ctx context.Context, directory string) (Result, error) {
 	root, err := moduleRoot(ctx, directory, true)
 	if err != nil {

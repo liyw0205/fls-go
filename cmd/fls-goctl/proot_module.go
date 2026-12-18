@@ -66,17 +66,15 @@ func prootModuleCommand(args []string, out, stderr io.Writer) int {
 		result, err = prootruntime.InspectModule(ctx, options.Archive)
 	case "install-module":
 		result, err = prootruntime.InstallModule(ctx, options)
+	case "module-status":
+		result, err = prootruntime.ModuleStatus(ctx, options.ModuleDir)
 	default:
 		var root string
 		if args[0] != "module-stop" {
 			root, err = prootruntime.ModuleRoot(ctx, options.ModuleDir)
 		}
 		if err == nil {
-			if args[0] == "module-status" {
-				var value prootruntime.DeploymentResult
-				value, err = prootruntime.DeploymentStatus(root)
-				result.State, result.Deployment = value.State, &value
-			} else {
+			{
 				var value prootruntime.Result
 				if args[0] == "module-stop" {
 					value, err = prootruntime.ModuleStop(ctx, options.ModuleDir)

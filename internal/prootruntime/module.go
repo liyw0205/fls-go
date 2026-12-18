@@ -26,5 +26,6 @@ type ModuleResult struct {
 	SHA256     string            `json:"sha256,omitempty"`
 	Version    string            `json:"version,omitempty"`
 	Deployment *DeploymentResult `json:"deployment,omitempty"`
+	Supervisor *Result           `json:"supervisor,omitempty"`
 	Error      string            `json:"error,omitempty"`
 }
