@@ -79,7 +79,7 @@ func prootModuleCommand(args []string, out, stderr io.Writer) int {
 				if args[0] == "module-stop" {
 					value, err = prootruntime.ModuleStop(ctx, options.ModuleDir)
 				} else {
-					value, err = prootruntime.SuperviseDeployment(ctx, root, nil)
+					value, err = prootruntime.SuperviseDeployment(ctx, root, os.Stderr)
 				}
 				if err != nil && value.State == "" {
 					value.State = "failed"
