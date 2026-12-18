@@ -461,7 +461,7 @@ D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runti
 
 安装必须显式指定 `--expected-deployment-sha256`：`none` 用于确认未选择部署的首次安装；原摘要用于绑定已知更新及其重试；`current` 表示本次调用在预检时捕获当前选择，供新的显式安装请求使用，随后仍会持锁复核。结果不确定时应保留原摘要并核对现场，不用 `current` 将旧请求重新绑定到已被其他请求替换的新部署。同目标重试会完整复验并复用既有程序，保留原回滚点；同名不同清单/损坏程序拒绝覆盖。保留有上一 runtime 时仍拒绝第三个不同版本，不隐式丢弃回滚槽；无部署选择且 runtime 不符的旧根也不会被自动接管。
 
-编排失败的 JSON 包含 `stage`；可能已发布文件或切换 runtime 时返回 `unknown`，保留原选择和现场，不自动回滚、重启或清理数据。取消信号在阶段边界处理，文件树复制中的取消可能先完成当前原子发布；若 runtime 与原选择不符，受管启动仍拒绝，可用相同输入和原摘要重试完成，或显式按目标恢复。成功重试会同步程序父目录及 runtime 根，再发布选择，不把仅存在于缓存中的重命名当作持久成功。该命令只编排已解包来源；runtime专用安全归档入口见下文，模块载荷清单/整包校验、生命周期脚本及 ZIP 构建尚未交付。
+编排失败的 JSON 包含 `stage`；可能已发布文件或切换 runtime 时返回 `unknown`，保留原选择和现场，不自动回滚、重启或清理数据。取消信号在阶段边界处理，文件树复制中的取消可能先完成当前原子发布；若 runtime 与原选择不符，受管启动仍拒绝，可用相同输入和原摘要重试完成，或显式按目标恢复。成功重试会同步程序父目录及 runtime 根，再发布选择，不把仅存在于缓存中的重命名当作持久成功。该命令只编排已解包来源；runtime 专用安全归档及 Android 模块 ZIP 入口见下文。
 
 ```sh
 fls-goctl proot install-deployment --source-dir /path/to/runtime --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --expected-deployment-sha256 current --json
@@ -521,7 +521,7 @@ fls-goctl proot pack-module --native-package-dir /path/to/fls-go_VERSION_termux_
 fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 ```
 
-ZIP 外层只有十个平铺普通文件：`module.json`、`module.prop`、四个生命周期脚本、`fls-goctl`、两个完整程序包归档和 `runtime.tar.gz`。载荷 SHA-256、大小、固定模式、唯一成员及 JSON 形状全部校验；脚本与模块属性必须匹配内置模板，程序包仍走原严格发行包校验，runtime 仍走受限 TAR.GZ 解包和 ELF/清单复验。ZIP 压缩及展开外层总量上限1.5 GiB，runtime 内层限额不变；输出父目录须私有，已有 ZIP 不覆盖。`inspect-module` 不执行载荷或修改独立根。摘要仅证明一致性，不构成发行签名；实际发行输入仍须通过干净 tag/源码构建门禁，不能用本地候选包冒充发行包。
+模块 manifest 格式版本2记录11个载荷文件。ZIP 共12个成员：10个平铺普通文件（manifest、模块属性、四个生命周期脚本、bootstrap、两个完整程序包归档和 runtime 归档），以及固定的 `META-INF/com/google/android/update-binary` 和 `updater-script` 安装入口；其他嵌套路径一律拒绝。载荷 SHA-256、大小、固定模式、唯一成员及 JSON 形状全部校验；脚本、安装入口与模块属性必须匹配内置模板，程序包仍走原严格发行包校验，runtime 仍走受限 TAR.GZ 解包和 ELF/清单复验。ZIP 压缩及展开外层总量上限1.5 GiB，runtime 内层限额不变；输出父目录须私有，已有 ZIP 不覆盖。`inspect-module` 不执行载荷或修改独立根。摘要仅证明一致性，不构成发行签名；实际发行输入仍须通过干净 tag/源码构建门禁，不能用本地候选包冒充发行包。
 
 模块由 Magisk/KernelSU App 安装，不支持恢复环境刷入。`customize.sh` 仅流式提取固定名 bootstrap，再由 Go 完整校验 ZIP；与 installer 执行的 `customize.sh` 一样，首次 bootstrap 的执行信任来自所选择的 ZIP，不能把执行后的自校验当作执行前认证。Go 用 `/proc/self/exe` 校验当前执行 inode 属于该完整 Android 包。暂存在私有模块目录，不放入独立 runtime/data 根，也不由 shell 展开 rootfs。
 
@@ -553,7 +553,7 @@ fls-goctl proot discard-runtime-previous --previous-sha256 PREVIOUS_MANIFEST_SHA
 
 `runtime-status` 在 supervisor 停止后读取槽位，返回 `runtime_sha256`、`previous_runtime_sha256` 和 `recovery_required`，不修改升级日志或槽位。两个摘要是各槽位 `manifest.json` 原始字节的 SHA-256，用来绑定选择/清理目标，不代表整棵 runtime 树的校验或可信签名。发现未完成升级时执行 `recover-runtime`：交换尚未发生则保留原版本并取消候选；已交换则补齐上一版本保留；身份不符则拒绝修改并保留现场。该命令不启动服务，可重复调用。回滚时指定查询到的上一版本摘要；要切回则明确指定另一摘要，不能通过重复同一回滚命令反向切换。清理上一版本不可逆，执行前应确认不再需要回滚；过期摘要不允许清理后来创建的回滚槽。
 
-组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。两档产物与干净提交构建的两个本地候选程序包已完成受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留联验，并修复了当前平铺 healthz 响应的解析错误。受管安装编排的首次安装、运行中升级/取消及原摘要重试、同名冲突/过期请求预检失败不停服、共享锁、保留回滚槽、预检原实例绑定及监听地址保留均已有验证；本次只续验上文新增传输归档边界，不重复这些门禁。候选包只供联验，未创建 tag，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；runtime安全归档已实现，模块载荷清单、生命周期模板和离线模块 ZIP 仍未实现。
+组装器仍拒绝多层 OCI rootfs（whiteout 语义尚未实现）。此前锁定的 arm64 runtime 在 Termux Android 独立测试根中启动 Linux `fls-go` 并通过 `/healthz` 的证据沿用；直接 shell 烟测须避免继承 Termux 注入的 `LD_PRELOAD`，`fls-goctl` 的受管启动使用显式环境列表。arm64 基础档记录全部101个已配置包，经 CLI 安装/实际升级后，默认 Python 入口的 venv/SSL，以及本地 wheel 的 pip 安装、导入、卸载和依赖检查通过。arm64 完整档记录262个已配置包，通过组装门禁和新 CLI 实际安装，安装后 Node crypto、Java 21、C/C++ 编译运行通过。两档产物与干净提交构建的两个本地候选程序包已完成受管启动、成对回退/切回及重复恢复、失配拒绝、同实例停止和数据哨兵保留联验，并修复了当前平铺 healthz 响应的解析错误。受管安装编排的首次安装、运行中升级/取消及原摘要重试、同名冲突/过期请求预检失败不停服、共享锁、保留回滚槽、预检原实例绑定及监听地址保留均已有验证；本次只续验上文新增传输归档边界，不重复这些门禁。候选包只供联验，不是发行物。以上不等于安装到 `/data/adb` 或 Magisk/KernelSU 原生验收；runtime 归档、模块载荷清单、生命周期模板及离线模块 ZIP 均已实现，模块 App 安装和原生开机、升级/恢复验收仍待完成。
 
 准备程序和 runtime 后，最后显式提交部署选择，再用受管入口启动。以下摘要分别取自 `runtime-status` 和原 `deployment-status`；首次选择用 `none`，更新时必须换成原部署摘要：
 

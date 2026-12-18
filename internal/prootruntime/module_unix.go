@@ -25,13 +25,18 @@ import (
 	"fls-go/internal/releasearchive"
 )
 
-//go:embed modulefiles/*.sh
+//go:embed all:modulefiles
 var moduleScripts embed.FS
 
 const maxModuleSize = int64(1536 << 20)
 
+const (
+	moduleUpdateBinary  = "META-INF/com/google/android/update-binary"
+	moduleUpdaterScript = "META-INF/com/google/android/updater-script"
+)
+
 func moduleMode(name string) os.FileMode {
-	if name == "fls-goctl" || strings.HasSuffix(name, ".sh") {
+	if name == "fls-goctl" || name == moduleUpdateBinary || strings.HasSuffix(name, ".sh") {
 		return 0755
 	}
 	return 0644
@@ -42,13 +47,16 @@ func moduleTemplates(manifest ModuleManifest) map[string][]byte {
 	for _, name := range []string{"customize.sh", "service.sh", "action.sh", "uninstall.sh"} {
 		files[name], _ = moduleScripts.ReadFile("modulefiles/" + name)
 	}
+	for _, name := range []string{moduleUpdateBinary, moduleUpdaterScript} {
+		files[name], _ = moduleScripts.ReadFile("modulefiles/" + name)
+	}
 	stamp, _ := time.Parse(time.RFC3339, manifest.BuildTime)
 	files["module.prop"] = []byte(fmt.Sprintf("id=fls-go\nname=FLS Go\nversion=%s\nversionCode=%d\nauthor=FLS\ndescription=Offline arm64 FLS Go proot deployment\n", manifest.Version, stamp.Unix()))
 	return files
 }
 
 func moduleNames(manifest ModuleManifest) []string {
-	names := []string{"module.prop", "customize.sh", "service.sh", "action.sh", "uninstall.sh", "fls-goctl", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage}
+	names := []string{"module.prop", "customize.sh", "service.sh", "action.sh", "uninstall.sh", moduleUpdateBinary, moduleUpdaterScript, "fls-goctl", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage}
 	sort.Strings(names)
 	return names
 }
@@ -64,7 +72,7 @@ func moduleFileLimit(name string) int64 {
 }
 
 func validateModuleManifest(manifest ModuleManifest) error {
-	if manifest.FormatVersion != 1 || manifest.ID != "fls-go" || manifest.Architecture != "aarch64" ||
+	if manifest.FormatVersion != 2 || manifest.ID != "fls-go" || manifest.Architecture != "aarch64" ||
 		manifest.Version == "" || len(manifest.Version) > 64 || strings.ContainsAny(manifest.Version, "/\\:\x00\r\n") ||
 		!validSHA256(manifest.RuntimeSHA256) || len(manifest.Commit) != 40 {
 		return errors.New("invalid module identity")
@@ -76,7 +84,7 @@ func validateModuleManifest(manifest ModuleManifest) error {
 	if err != nil || stamp.Unix() < 315532800 || stamp.Unix() > 2147483647 {
 		return errors.New("invalid module build time")
 	}
-	if manifest.NativePackage != "fls-go_"+manifest.Version+"_termux_arm64.tar.gz" || manifest.LinuxPackage != "fls-go_"+manifest.Version+"_linux_arm64.tar.gz" || len(manifest.Files) != 9 {
+	if manifest.NativePackage != "fls-go_"+manifest.Version+"_termux_arm64.tar.gz" || manifest.LinuxPackage != "fls-go_"+manifest.Version+"_linux_arm64.tar.gz" || len(manifest.Files) != 11 {
 		return errors.New("invalid module payload layout")
 	}
 	var total int64
@@ -229,7 +237,7 @@ func PackModule(ctx context.Context, options ModuleOptions) (result ModuleResult
 	if !sameModulePackages(native.Manifest, linux.Manifest) {
 		return result, errors.New("module program identities differ")
 	}
-	manifest := ModuleManifest{FormatVersion: 1, ID: "fls-go", Architecture: "aarch64", Version: native.Manifest.Version, Commit: native.Manifest.Commit, BuildTime: native.Manifest.BuildTime, Files: make(map[string]manager.File)}
+	manifest := ModuleManifest{FormatVersion: 2, ID: "fls-go", Architecture: "aarch64", Version: native.Manifest.Version, Commit: native.Manifest.Commit, BuildTime: native.Manifest.BuildTime, Files: make(map[string]manager.File)}
 	manifest.NativePackage, manifest.LinuxPackage = native.Archive.Root+".tar.gz", linux.Archive.Root+".tar.gz"
 	stamp, _ := time.Parse(time.RFC3339, manifest.BuildTime)
 	for _, pkg := range []manager.Package{native, linux} {
@@ -264,7 +272,11 @@ func PackModule(ctx context.Context, options ModuleOptions) (result ModuleResult
 	files := moduleTemplates(manifest)
 	files["fls-goctl"] = native.Archive.Files["fls-goctl"].Data
 	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(stage, name), data, 0600); err != nil {
+		path := filepath.Join(stage, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return result, err
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
 			return result, err
 		}
 	}
@@ -338,6 +350,13 @@ func writeModuleZIP(ctx context.Context, writer *zip.Writer, stage string, manif
 	return nil
 }
 
+func validModuleZIPName(name string) bool {
+	if name == moduleUpdateBinary || name == moduleUpdaterScript {
+		return true
+	}
+	return name != "" && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\:\x00\r\n")
+}
+
 func extractModuleZIP(ctx context.Context, archive, stage string) (ModuleManifest, string, error) {
 	metadata, err := copyModuleFile(ctx, archive, io.Discard, maxModuleSize)
 	if err != nil {
@@ -352,12 +371,12 @@ func extractModuleZIP(ctx context.Context, archive, stage string) (ModuleManifes
 	if err != nil {
 		return ModuleManifest{}, "", err
 	}
-	if len(reader.File) != 10 {
+	if len(reader.File) != 12 {
 		return ModuleManifest{}, "", errors.New("module ZIP member count mismatch")
 	}
 	entries := make(map[string]*zip.File)
 	for _, entry := range reader.File {
-		if entry.Name == "" || filepath.Base(entry.Name) != entry.Name || strings.ContainsAny(entry.Name, "/\\:\x00\r\n") || entries[entry.Name] != nil {
+		if !validModuleZIPName(entry.Name) || entries[entry.Name] != nil {
 			return ModuleManifest{}, "", errors.New("unsafe or duplicate module ZIP member")
 		}
 		if !entry.Mode().IsRegular() || entry.Mode() != moduleMode(entry.Name) || entry.Flags&1 != 0 || entry.Method != zip.Store && entry.Method != zip.Deflate || entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > uint64(moduleFileLimit(entry.Name)) {
@@ -396,7 +415,12 @@ func extractModuleZIP(ctx context.Context, archive, stage string) (ModuleManifes
 		if err != nil {
 			return ModuleManifest{}, "", err
 		}
-		output, err := os.OpenFile(filepath.Join(stage, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		path := filepath.Join(stage, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			input.Close()
+			return ModuleManifest{}, "", err
+		}
+		output, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			input.Close()
 			return ModuleManifest{}, "", err
