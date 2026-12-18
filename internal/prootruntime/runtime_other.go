@@ -63,6 +63,17 @@ func InstallDeployment(context.Context, DeploymentOptions) (DeploymentResult, er
 func PackRuntime(context.Context, string, string, string) (RuntimeArchiveResult, error) {
 	return RuntimeArchiveResult{}, ErrUnsupported
 }
+func PackModule(context.Context, ModuleOptions) (ModuleResult, error) {
+	return ModuleResult{}, ErrUnsupported
+}
+func InspectModule(context.Context, string) (ModuleResult, error) {
+	return ModuleResult{}, ErrUnsupported
+}
+func InstallModule(context.Context, ModuleOptions) (ModuleResult, error) {
+	return ModuleResult{}, ErrUnsupported
+}
+func ModuleRoot(context.Context, string) (string, error) { return "", ErrUnsupported }
+func ModuleStop(context.Context, string) (Result, error) { return Result{}, ErrUnsupported }
 func UnpackRuntime(context.Context, string, string, string, string) (RuntimeArchiveResult, error) {
 	return RuntimeArchiveResult{}, ErrUnsupported
 }

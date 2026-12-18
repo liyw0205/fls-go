@@ -27,6 +27,7 @@ func run(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(out, "fls-goctl proot select-deployment --program-dir PATH --runtime-sha256 SHA256 --expected-deployment-sha256 SHA256|none [--root PATH] [--listen 127.0.0.1:5700] [--json]\nfls-goctl proot deployment-status|supervise-deployment [--root PATH] [--json]\nfls-goctl proot restore-deployment --deployment-sha256 SHA256 [--root PATH] [--json]")
 		fmt.Fprintln(out, "fls-goctl proot stop-current [--root PATH] [--json]")
 		fmt.Fprintln(out, "fls-goctl proot pack-runtime --source-dir PATH --archive PATH --architecture aarch64|arm|amd64 [--json]\nfls-goctl proot unpack-runtime --archive PATH --destination PATH --architecture aarch64|arm|amd64 --archive-sha256 SHA256 [--json]")
+		fmt.Fprintln(out, "fls-goctl proot pack-module --native-package-dir PATH --package-dir PATH --archive RUNTIME_TAR_GZ --archive-sha256 SHA256 --destination MODULE_ZIP [--json]\nfls-goctl proot inspect-module --archive MODULE_ZIP [--json]\nfls-goctl proot install-module --archive MODULE_ZIP --module-dir PATH --expected-deployment-sha256 SHA256|none|current [--root PATH] [--listen ADDRESS] [--json]\nfls-goctl proot module-status|module-supervise|module-stop --module-dir PATH [--json]")
 		fmt.Fprintln(out, "fls-goctl proot install-deployment --source-dir PATH --package-dir PATH|--archive PATH --checksums PATH --expected-deployment-sha256 SHA256|none|current [--root PATH] [--listen 127.0.0.1:5700] [--json]")
 		return 0
 	}

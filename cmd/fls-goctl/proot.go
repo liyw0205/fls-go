@@ -20,7 +20,7 @@ import (
 	"fls-go/internal/prootruntime"
 )
 
-const prootActions = "expected proot pack-runtime, unpack-runtime, prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, install-deployment, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
+const prootActions = "expected proot pack-module, inspect-module, install-module, module-status, module-supervise, module-stop, pack-runtime, unpack-runtime, prepare, install-runtime, upgrade-runtime, runtime-status, recover-runtime, restore-runtime, discard-runtime-previous, install-deployment, select-deployment, deployment-status, restore-deployment, supervise-deployment, supervise, status, stop or stop-current"
 
 func prootCommand(args []string, out, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -41,6 +41,10 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 			}
 			seen[name] = true
 		}
+	}
+	switch args[0] {
+	case "pack-module", "inspect-module", "install-module", "module-status", "module-supervise", "module-stop":
+		return prootModuleCommand(args, out, stderr)
 	}
 	flags := flag.NewFlagSet("proot", flag.ContinueOnError)
 	flags.SetOutput(stderr)

@@ -34,6 +34,12 @@ func TestVersionAndUnsupportedCommands(t *testing.T) {
 
 func TestProotRejectsMismatchedActionArguments(t *testing.T) {
 	for _, args := range [][]string{
+		{"pack-module"}, {"inspect-module"}, {"install-module"}, {"module-status"}, {"module-supervise"}, {"module-stop"},
+		{"pack-module", "--native-package-dir", "n", "--package-dir", "l", "--archive", "a", "--archive-sha256", "invalid", "--destination", "d"},
+		{"pack-module", "--native-package-dir", "n", "--package-dir", "l", "--archive", "a", "--archive-sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "--destination", "d", "--root", "unused"},
+		{"inspect-module", "--archive", "a", "--module-dir", "d"}, {"install-module", "--archive", "a", "--module-dir", "d"},
+		{"install-module", "--archive", "a", "--module-dir", "d", "--expected-deployment-sha256", "invalid"},
+		{"module-status", "--module-dir", "d", "--root", "unused"}, {"module-stop", "--module-dir", "d", "--instance", "unused"},
 		{"pack-runtime"}, {"unpack-runtime"},
 		{"pack-runtime", "--source-dir", "r", "--archive", "a", "--architecture", "arm64"},
 		{"pack-runtime", "--source-dir", "r", "--archive", "a", "--architecture", "aarch64", "--root", "unused"},

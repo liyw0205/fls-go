@@ -510,7 +510,30 @@ fls-goctl proot unpack-runtime --archive "$work/runtime.tar.gz" --destination "$
 
 压缩上限1 GiB、展开 TAR 流上限2 GiB、单文件上限512 MiB、最多100000个可见成员，路径及链接目标各最多4096字节。要求完整 gzip CRC/长度、唯一压缩成员、无 TAR 结束后的内容或压缩流后的附加字节，完整归档 SHA-256、runtime 清单及布局/ELF 校验全部通过后，才同步并无覆盖原子发布。SHA-256 校验完整压缩字节，不是可信签名；原 manifest 摘要仍只代表清单身份。失败/取消清除本次暂存；发布后的目录同步失败返回 `unknown`，不得当作未发生而覆盖重试，应保留现场并核对目标。
 
-该传输路径已用既有 arm64 基础档和 armv7 完整档完成真实往返，21571个常规文件逐字节摘要一致、2647条链接目标保持，特权位清除及sticky位保留；解包后的arm64来源已通过受管安装且数据哨兵不变。最终CLI在实际解包期间收到SIGTERM后返回取消、不发布目标且清理暂存。没有重组装APT或重跑语言门禁；armv7传输验证不等于原生运行验收。模块载荷清单、离线ZIP和生命周期脚本仍未交付。
+该传输路径已用既有 arm64 基础档和 armv7 完整档完成真实往返，21571个常规文件逐字节摘要一致、2647条链接目标保持，特权位清除及sticky位保留；解包后的arm64来源已通过受管安装且数据哨兵不变。最终CLI在实际解包期间收到SIGTERM后返回取消、不发布目标且清理暂存。没有重组装APT或重跑语言门禁；armv7传输验证不等于原生运行验收。
+
+#### 离线 Android 模块
+
+`pack-module` 使用严格校验的完整 `termux_arm64` 和 `linux_arm64` 程序包目录，以及已确认摘要的 runtime 传输归档。两个程序包除平台与平台文件外的身份、Web、schema 和工具链必须一致；独立 bootstrap 必须与 Android 完整包内 `fls-goctl` 完全一致。目前只支持 arm64，不扩大平台矩阵或宣布正式支持。
+
+```sh
+fls-goctl proot pack-module --native-package-dir /path/to/fls-go_VERSION_termux_arm64 --package-dir /path/to/fls-go_VERSION_linux_arm64 --archive "$work/runtime.tar.gz" --archive-sha256 ORIGINAL_ARCHIVE_SHA256 --destination "$work/fls-go-module.zip" --json
+fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
+```
+
+ZIP 外层只有十个平铺普通文件：`module.json`、`module.prop`、四个生命周期脚本、`fls-goctl`、两个完整程序包归档和 `runtime.tar.gz`。载荷 SHA-256、大小、固定模式、唯一成员及 JSON 形状全部校验；脚本与模块属性必须匹配内置模板，程序包仍走原严格发行包校验，runtime 仍走受限 TAR.GZ 解包和 ELF/清单复验。ZIP 压缩及展开外层总量上限1.5 GiB，runtime 内层限额不变；输出父目录须私有，已有 ZIP 不覆盖。`inspect-module` 不执行载荷或修改独立根。摘要仅证明一致性，不构成发行签名；实际发行输入仍须通过干净 tag/源码构建门禁，不能用本地候选包冒充发行包。
+
+模块由 Magisk/KernelSU App 安装，不支持恢复环境刷入。`customize.sh` 仅流式提取固定名 bootstrap，再由 Go 完整校验 ZIP；与 installer 执行的 `customize.sh` 一样，首次 bootstrap 的执行信任来自所选择的 ZIP，不能把执行后的自校验当作执行前认证。Go 用 `/proc/self/exe` 校验当前执行 inode 属于该完整 Android 包。暂存在私有模块目录，不放入独立 runtime/data 根，也不由 shell 展开 rootfs。
+
+`install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
+
+```sh
+# 隔离验证可显式换根；实际 installer 使用 /data/adb/fls-go。
+fls-goctl proot install-module --archive /path/to/module.zip --module-dir /path/to/private-module --root /path/to/independent-root --expected-deployment-sha256 current --json
+/path/to/private-module/fls-goctl proot module-status --module-dir /path/to/private-module --json
+```
+
+`service.sh` 通过安装回执绑定独立根，调用 `module-supervise`；`action.sh` 默认显示状态，命令行参数 `start` 为前台监管、`stop` 为原实例停服。`uninstall.sh` 只调用 `module-stop`，不删除独立 runtime、程序、回滚证据或用户数据。安装成功不保留两层归档及暂存副本；保留原 ZIP 供明确重试。生命周期源码已接通，完整候选 ZIP/安装联验与 `/data/adb` 原生安装、开机、升级/恢复尚需分别验收，Termux 验证不代替后者。
 
 以上只生成并原子发布 runtime 文件树。首次安装时可将它一次性原子复制到 Android 独立根；该操作拒绝覆盖：
 
