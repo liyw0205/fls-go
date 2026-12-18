@@ -102,6 +102,30 @@ test('Native file validation is manual Windows-only, immutable and non-publishin
   assert.ok(!JSON.stringify(workflow).includes('publish-release'));
 });
 
+test('Android module candidate is manual, commit-bound, least-privilege and non-publishing',()=>{
+  const workflow=load('android-module-candidate');
+  assert.deepEqual(Object.keys(workflow.on),['workflow_dispatch']);
+  assert.deepEqual(workflow.permissions,{contents:'read'});
+  assert.deepEqual(Object.keys(workflow.jobs),['candidate']);
+  const job=workflow.jobs.candidate;expectCheckout(job);
+  assert.equal(job['runs-on'],'ubuntu-24.04-arm');assert.equal(job['timeout-minutes'],240);
+  assert.ok(!job.permissions && !job['continue-on-error']);
+  assert.equal(workflow.concurrency['cancel-in-progress'],false);
+  const source=steps(job).find(step=>step.name==='Require clean main tip');
+  assert.ok(source?.run.includes('refs/heads/main') && source.run.includes('origin/main') && source.run.includes('GITHUB_SHA'));
+  const build=steps(job).find(step=>step.run?.includes('packaging/build-module-candidate.mjs'));
+  assert.ok(build && build.env.SOURCE_COMMIT==='${{ github.sha }}' && build.env.RUN_ID==='${{ github.run_id }}');
+  for(const gate of ['fetch-termux-sources.mjs','fetch-debian-rootfs.mjs','fetch-debian-apt.mjs','assemble-runtime.mjs','all'])assert.ok(command(job).includes(gate),'Candidate build is missing '+gate);
+  const builder=readFileSync(join(ROOT,'packaging/build-module-candidate.mjs'),'utf8');
+  for(const gate of ['pack-module','inspect-module','tag: \'\'','origin/main','PROFILE_PACKAGES.all'])assert.ok(builder.includes(gate),'Candidate builder is missing '+gate);
+  for(const step of steps(job))if(step.uses){const [action,sha]=step.uses.split('@');assert.equal(sha,actions[action]?.sha,'Candidate action is not pinned');assert.match(sha,/^[a-f0-9]{40}$/);}
+  const uploads=steps(job).filter(step=>step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(uploads.length,1);assert.equal(uploads[0].with.path,'dist/android-module-candidate/artifact/*');assert.equal(uploads[0].with['retention-days'],7);
+  assert.ok(!JSON.stringify(workflow).includes('publish-release.mjs'));
+  assert.ok(!JSON.stringify(workflow).includes('contents: write'));
+  assert.ok(!command(job).includes('git tag'));
+});
+
 test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
   const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
   const script=readFileSync(path,'utf8');

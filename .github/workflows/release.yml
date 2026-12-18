@@ -178,7 +178,7 @@ jobs:
       - name: Go vet
         run: node scripts/go-tests.mjs vet ./...
       - name: Workflow schema
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/release.yml
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/android-module-candidate.yml
       - name: Go race
         run: node scripts/go-tests.mjs test -race -count=1 -p 1 ./...
         env:

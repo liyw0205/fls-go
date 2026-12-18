@@ -1,0 +1,72 @@
+name: Android Module Candidate
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: android-module-candidate-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  GOMAXPROCS: "4"
+  CI: "true"
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.15.0
+      - name: Pin npm
+        run: npm install --global npm@11.17.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Require clean main tip
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse refs/remotes/origin/main)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Install native assembly tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends proot xz-utils binutils gnupg
+      - name: Locked Web dependencies
+        run: npm --prefix web ci
+      - name: Create private source area
+        run: mkdir -m 700 -p dist/proot
+      - name: Fetch signed Termux arm64 sources
+        run: node packaging/proot/fetch-termux-sources.mjs dist/proot/termux aarch64
+      - name: Fetch locked Debian arm64 rootfs
+        run: node packaging/proot/fetch-debian-rootfs.mjs dist/proot/rootfs aarch64
+      - name: Fetch locked Debian complete-profile packages
+        run: node packaging/proot/fetch-debian-apt.mjs dist/proot/apt aarch64 dist/proot/rootfs all
+      - name: Assemble and verify complete arm64 runtime
+        run: node packaging/proot/assemble-runtime.mjs dist/proot/runtime aarch64 dist/proot/termux dist/proot/rootfs dist/proot/apt all
+      - id: build
+        name: Build and inspect untagged module candidate
+        run: node packaging/build-module-candidate.mjs --commit "$SOURCE_COMMIT" --run-id "$RUN_ID" --runtime-dir dist/proot/runtime
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: dist/android-module-candidate/artifact/*
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 7

@@ -12,7 +12,10 @@ export function buildWeb(root,options) {
     const commit=options.commit;
     assert.ok(/^[a-f0-9]{40}$/.test(commit),'Invalid CI commit');
     assert.equal(command('git',['rev-parse','HEAD'],{cwd:root}).trim(),commit,'CI checkout identity mismatch');
-    identity={version:jsonFile(join(root,'web/package.json')).version+'-dev.0',commit,toolchains};
+    const base=jsonFile(join(root,'web/package.json')).version;
+    const version=options.version??base+'-dev.0';
+    assert.ok(version===base+'-dev.0'||new RegExp('^'+base.replaceAll('.','\\.')+'-dev\\.[1-9][0-9]*$').test(version),'Invalid CI build version');
+    identity={version,commit,toolchains};
   } else identity=context(root,options.tag,options.commit);
   command('npm',['--prefix','web','run','build'],{cwd:root,env:{...process.env,VITE_APP_VERSION:identity.version,VITE_APP_COMMIT:identity.commit}});
   return webSnapshot(root,join(root,'web/dist'),identity);

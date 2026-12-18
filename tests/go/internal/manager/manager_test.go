@@ -473,6 +473,23 @@ func TestOfflineLifecycle(t *testing.T) {
 		apply(t, m, update, 0)
 	})
 	t.Run("manifest-binary-and-web-tampering-refused", func(t *testing.T) {
+		candidate := releasearchive.Archive{Root: f.first.Archive.Root, Files: make(map[string]releasearchive.Entry)}
+		for name, entry := range f.first.Archive.Files {
+			candidate.Files[name] = entry
+		}
+		var candidateManifest Manifest
+		if err := json.Unmarshal(candidate.Files["manifest.json"].Data, &candidateManifest); err != nil {
+			t.Fatal(err)
+		}
+		candidateManifest.Tag = ""
+		candidateData, err := json.Marshal(candidateManifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate.Files["manifest.json"] = releasearchive.Entry{Data: candidateData, Mode: 0644}
+		if _, err := validatePackage(candidate, f.host); err != nil {
+			t.Fatalf("untagged dev candidate was rejected: %v", err)
+		}
 		for _, mutate := range []func(*Manifest){func(m *Manifest) { m.Format = 2 }, func(m *Manifest) { m.Version = "9.9.9-dev.1"; m.Tag = "v" + m.Version }, func(m *Manifest) { m.Commit = strings.Repeat("0", 40) }, func(m *Manifest) { m.Schema.Max = schema.Current().Max + 1 }, func(m *Manifest) { m.WebSHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.WebFiles[0].SHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.Toolchains.Go = "1.26.3" }, func(m *Manifest) { m.Platform.Arch = "invalid" }, func(m *Manifest) { delete(m.Files, "RUNNING.md") }} {
 			data, _ := json.Marshal(f.first.Manifest)
 			var manifest Manifest

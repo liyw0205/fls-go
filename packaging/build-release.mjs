@@ -23,6 +23,10 @@ function notices(root,go,modules,lock) {
 
 export function buildRelease(root, options) {
   const identity=context(root,options.tag,options.commit);
+  return buildReleasePackages(root,options,identity);
+}
+
+export function buildReleasePackages(root, options, identity) {
   const webDist=resolve(root,options['web-dist'] ?? 'web/dist');
   const web=webSnapshot(root,webDist,identity);
   const go=goTool(root,identity.toolchains.go);

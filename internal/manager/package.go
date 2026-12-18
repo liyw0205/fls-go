@@ -227,7 +227,8 @@ func validatePackage(archive releasearchive.Archive, host string) (Package, erro
 		return Package{}, errors.New("missing explicit schema compatibility")
 	}
 	compatibility := schema.Current()
-	if manifest.Format != 1 || !versionPattern.MatchString(manifest.Version) || manifest.Tag != "v"+manifest.Version || !commitPattern.MatchString(manifest.Commit) || manifest.Schema.Min != compatibility.Min || manifest.Schema.Max != compatibility.Max {
+	tagValid := manifest.Tag == "v"+manifest.Version || manifest.Tag == "" && strings.Contains(manifest.Version, "-dev.")
+	if manifest.Format != 1 || !versionPattern.MatchString(manifest.Version) || !tagValid || !commitPattern.MatchString(manifest.Commit) || manifest.Schema.Min != compatibility.Min || manifest.Schema.Max != compatibility.Max {
 		return Package{}, errors.New("invalid package identity or unsupported schema")
 	}
 	if _, err := time.Parse(time.RFC3339, manifest.BuildTime); err != nil {
