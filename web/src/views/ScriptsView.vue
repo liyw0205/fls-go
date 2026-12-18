@@ -91,7 +91,7 @@ defineExpose({ refresh: refreshPage })
     </template>
     <FileEditor ref="editor" :path="selection.file || undefined" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
     <ScriptDebug v-if="selection.file" :path="selection.file" />
-    <ChangeEditor v-if="result && !error" :initial-path="selection.file || selection.path || undefined" :directory="selection.path" />
+    <ChangeEditor v-if="session.authenticated" :initial-path="selection.file || selection.path || undefined" :directory="selection.path" />
   </section>
 </template>
 

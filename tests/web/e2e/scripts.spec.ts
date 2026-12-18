@@ -150,6 +150,86 @@ test('recovers a lost task config write after rebinding without rewriting the ne
   await screenshots(page, 'task-config')
 })
 
+test('renames a real directory, recovers its lost receipt, updates the selected config path, and deletes another directory', async ({ page }) => {
+  const data = fixture()
+  await enter(page)
+  const deletedPath = `${data.name}-delete`
+  const deletedDirectory = join(process.env.FLS_GO_E2E_DATA_DIR!, 'runtime/scripts', deletedPath)
+  mkdirSync(deletedDirectory, { recursive: true, mode: 0o700 })
+  writeFileSync(join(deletedDirectory, 'nested.txt'), 'delete fixture\n', { mode: 0o600 })
+  const destination = `${data.name}-renamed`
+  const input = { name: `Rename ${data.name}`, remark: '', command: 'task unrelated.py', cron: '', config_path: data.path, collection_id: null, proxy_id: null,
+    enabled: true, pinned: false, notify: { mode: 'none', ids: [] }, random_delay: { mode: 'none', seconds: 0 }, retry: { attempts: 0, interval_seconds: 60 } }
+  const created = await page.request.post('/api/v1/tasks', { headers: await headers(page), data: input })
+  expect(created.status()).toBe(201)
+  const task = (await created.json()).data.result.task
+
+  await page.goto(`/scripts?path=${data.name}`)
+  const editor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
+  await editor.getByLabel('原路径', { exact: true }).fill(data.name)
+  await editor.getByLabel('新路径', { exact: true }).fill(destination)
+  await editor.getByLabel('我已检查无法自动解析的任务命令', { exact: true }).check()
+  await editor.getByRole('button', { name: '预览变更', exact: true }).click()
+  const preview = editor.getByRole('region', { name: '文件变更预览', exact: true })
+  await expect(preview).toContainText(data.name)
+  await expect(preview).toContainText(destination)
+  await expect(preview).toContainText(input.name)
+
+  let renamePosts = 0
+  let renameRequestID = ''
+  await page.route('**/api/v1/scripts/change', async route => {
+    if (route.request().method() !== 'POST') { await route.continue(); return }
+    renamePosts++
+    renameRequestID = route.request().headers()['x-request-id']!
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    await route.abort('failed')
+  })
+  await editor.getByRole('button', { name: '确认变更', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '执行变更', exact: true }).click()
+  await expect(editor).toContainText('原变更结果待核对，请勿重复提交')
+  expect(renamePosts).toBe(1)
+  expect(existsSync(data.directory)).toBe(false)
+  expect(readFileSync(join(dirname(data.directory), destination, 'config.json'), 'utf8')).toBe('{}\n')
+
+  await page.reload()
+  await editor.getByRole('button', { name: `查询变更请求 ${renameRequestID}`, exact: true }).click()
+  await expect(editor.getByRole('region', { name: '变更回执', exact: true })).toContainText('已成功')
+  const taskAfterRename = await page.request.get(`/api/v1/tasks/${task.id}`)
+  expect((await taskAfterRename.json()).data.config_path).toBe(data.path)
+  const references = editor.getByRole('region', { name: '任务配置路径变更', exact: true })
+  await references.getByLabel(input.name, { exact: true }).check()
+  await expect(references.getByLabel('更新后的配置路径', { exact: true })).toHaveValue(`${destination}/config.json`)
+  await references.getByRole('button', { name: '预览配置变更', exact: true }).click()
+  await expect(references).toContainText('将更新 1 个任务')
+  await references.getByRole('button', { name: '确认配置变更', exact: true }).click()
+  await expect(references.getByRole('status')).toContainText('配置路径变更：已成功')
+  const taskAfterReferenceUpdate = await page.request.get(`/api/v1/tasks/${task.id}`)
+  expect((await taskAfterReferenceUpdate.json()).data).toMatchObject({ config_path: `${destination}/config.json`, command: 'task unrelated.py' })
+  expect(await page.evaluate(() => Object.values(localStorage).join('\n'))).not.toContain(`${destination}/config.json`)
+  expect(renamePosts).toBe(1)
+  await page.unroute('**/api/v1/scripts/change')
+
+  await page.goto(`/scripts?path=${deletedPath}`)
+  const freshEditor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
+  await freshEditor.getByRole('combobox', { name: '操作', exact: true }).selectOption('delete')
+  await freshEditor.getByLabel('原路径', { exact: true }).fill(deletedPath)
+  await freshEditor.getByLabel('我已检查无法自动解析的任务命令', { exact: true }).check()
+  await freshEditor.getByRole('button', { name: '预览变更', exact: true }).click()
+  await expect(freshEditor.getByRole('region', { name: '文件变更预览', exact: true })).toContainText(deletedPath)
+  await freshEditor.getByRole('button', { name: '确认删除', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '执行变更', exact: true }).click()
+  await expect(freshEditor.getByRole('region', { name: '变更回执', exact: true })).toContainText('已成功')
+  expect(existsSync(deletedDirectory)).toBe(false)
+
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await expect(freshEditor.getByRole('button', { name: '预览变更', exact: true })).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath(`scripts-change-${width}.png`), fullPage: true })
+  }
+})
+
 test('preserves an in-memory draft after a stale file failure and rebinds only on explicit reread', async ({ page }) => {
   const data = fixture()
   await enter(page)
