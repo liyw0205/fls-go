@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:http'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 
 function fixture() {
@@ -227,6 +229,98 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await expect(freshEditor.getByRole('button', { name: '预览变更', exact: true })).toBeVisible()
     await page.screenshot({ path: test.info().outputPath(`scripts-change-${width}.png`), fullPage: true })
+  }
+})
+
+test('pulls a real local Git repository, shows progress, and recovers its lost receipt without storing the URL', async ({ page }) => {
+  test.setTimeout(45_000)
+  const data = fixture()
+  const dataRoot = resolve(process.env.FLS_GO_E2E_DATA_DIR!)
+  const repositoryName = `repo-${randomBytes(5).toString('hex')}`
+  const repositoryRoot = join(dataRoot, 'repositories', repositoryName)
+  const workingTree = join(repositoryRoot, 'working')
+  const bareRepository = join(repositoryRoot, `${repositoryName}.git`)
+  mkdirSync(repositoryRoot, { recursive: true })
+  execFileSync('git', ['init', '--initial-branch=main', workingTree], { stdio: 'ignore' })
+  execFileSync('git', ['-C', workingTree, 'config', 'user.name', 'FLS Go E2E'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', workingTree, 'config', 'user.email', 'e2e@example.test'], { stdio: 'ignore' })
+  const repositoryContent = 'pulled from a real local Git repository\n'
+  writeFileSync(join(workingTree, 'README.txt'), repositoryContent)
+  execFileSync('git', ['-C', workingTree, 'add', 'README.txt'], { stdio: 'ignore' })
+  execFileSync('git', ['-C', workingTree, 'commit', '-m', 'E2E fixture'], { stdio: 'ignore' })
+  execFileSync('git', ['init', '--bare', '--initial-branch=main', bareRepository], { stdio: 'ignore' })
+  execFileSync('git', ['-C', workingTree, 'remote', 'add', 'origin', bareRepository], { stdio: 'ignore' })
+  execFileSync('git', ['-C', workingTree, 'push', 'origin', 'main'], { stdio: 'ignore' })
+  execFileSync('git', ['--git-dir', bareRepository, 'update-server-info'], { stdio: 'ignore' })
+  const expectedHead = execFileSync('git', ['-C', workingTree, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+
+  const serverRoot = resolve(repositoryRoot)
+  const server = createServer((request, response) => {
+    if (request.method !== 'GET') { response.writeHead(405).end(); return }
+    const pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://e2e.local').pathname)
+    const file = resolve(serverRoot, `.${pathname}`)
+    if (!file.startsWith(`${serverRoot}${sep}`)) { response.writeHead(403).end(); return }
+    const send = () => createReadStream(file).on('error', () => {
+      if (!response.headersSent) response.writeHead(404)
+      response.end()
+    }).pipe(response)
+    if (pathname.endsWith('/info/refs')) setTimeout(send, 4_000)
+    else send()
+  })
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(0, '127.0.0.1', resolveListen)
+  })
+  const address = server.address() as AddressInfo
+  const repositoryURL = `http://127.0.0.1:${address.port}/${repositoryName}.git`
+  const targetName = `pulled-${randomBytes(5).toString('hex')}`
+  const targetPath = `${data.name}/${targetName}`
+  try {
+    await enter(page)
+    await page.goto(`/scripts?path=${data.name}`)
+    const puller = page.getByRole('region', { name: '从 Git 仓库拉取', exact: true })
+    await expect(puller).toBeVisible()
+    for (const width of [360, 1280]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    }
+    await puller.getByLabel('仓库 HTTPS 或 HTTP 地址', { exact: true }).fill(repositoryURL)
+    await puller.getByLabel('目标目录名', { exact: true }).fill(targetName)
+    await puller.getByLabel('分支或标签', { exact: true }).fill('main')
+
+    let submissions = 0
+    let requestID = ''
+    await page.route('**/api/v1/scripts/repo-pull', async route => {
+      if (route.request().method() !== 'POST') { await route.continue(); return }
+      submissions++
+      requestID = route.request().headers()['x-request-id']!
+      const response = await route.fetch()
+      expect(response.status()).toBe(202)
+      await route.abort('failed')
+    })
+    await puller.getByRole('button', { name: '开始拉取', exact: true }).click()
+    await expect(puller.getByText('写入结果不确定，请查询原请求，勿重新执行。', { exact: true })).toBeVisible()
+    expect(submissions).toBe(1)
+    expect(requestID).toMatch(/^[0-9a-f]{32}$/)
+
+    await page.reload()
+    const receipt = page.getByRole('region', { name: '原操作回执', exact: true })
+    await expect(receipt.getByText(`连接中 · ${targetPath}`, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(receipt.locator('.operation-state')).toHaveText('已成功', { timeout: 30_000 })
+    await expect(receipt.locator('.repo-result')).toContainText('已发布')
+    expect(readFileSync(join(data.directory, targetName, 'README.txt'), 'utf8')).toBe(repositoryContent)
+
+    const operationResponse = await page.request.get(`/api/v1/operations/by-request/${requestID}`)
+    expect(operationResponse.status()).toBe(200)
+    const operation = (await operationResponse.json()).data
+    expect(operation).toMatchObject({ kind: 'scripts.repo_pull', state: 'succeeded' })
+    expect(JSON.stringify(operation)).not.toContain(repositoryURL)
+    const jobResponse = await page.request.get(`/api/v1/jobs/${operation.result.job_id}`)
+    expect((await jobResponse.json()).data.result).toMatchObject({ path: targetPath, ref: 'main', head: expectedHead, outcome: 'applied' })
+    expect(await page.evaluate(() => Object.values(localStorage).join('\n'))).not.toContain(repositoryURL)
+    expect(submissions).toBe(1)
+  } finally {
+    await new Promise<void>((resolveClose, rejectClose) => server.close(error => error ? rejectClose(error) : resolveClose()))
   }
 })
 

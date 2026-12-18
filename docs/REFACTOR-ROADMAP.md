@@ -6,7 +6,7 @@
 
 ## 状态口径
 
-- 核对日期：2026-12-19；D03.2 的重命名/删除、任务配置引用显式映射及账本生命周期、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D08 全局环境变量、D09 面板设置和 D10 账户安全界面已有定向实现和验证。D03.2 的重命名/删除、丢响应恢复、任务配置路径映射与窄/宽视口已完成 Termux Chromium 真实浏览器联验；其余浏览器流程及平台核验仍按待验收边界记录。未知结果通过原请求核验，不重发、不重新发布、不自动回滚。平台原生验收与发布门禁仍未通过。
+- 核对日期：2026-12-19；D03.2 的重命名/删除、任务配置引用显式映射及账本生命周期、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D08 全局环境变量、D09 面板设置和 D10 账户安全界面已有定向实现和验证。D03.2 的重命名/删除、丢响应恢复、任务配置路径映射与窄/宽视口，以及 D03.4 本机 HTTP Git 仓库拉取、进度、丢响应恢复、目标发布和 URL 不落本地存储，已完成 Termux Chromium 真实浏览器联验；其余浏览器流程及平台核验仍按待验收边界记录。未知结果通过原请求核验，不重发、不重新发布、不自动回滚。平台原生验收与发布门禁仍未通过。
 - `[x]` 为源码已实现且有针对性验证证据的能力；“待开发”中的 `[ ]` 为尚未实现的能力或部分实现模块的剩余缺口。已有实现但尚缺的端到端或发布验收单列“待验收”，不重复列成开发任务。
 - 部分实现的模块拆开记录：已经可用的能力保留在“已实现”，剩余能力只列入“待开发”，不把整个模块提前标为完成。
 - 只有实际代码开发已开始才标注“开发中”，调查或设计不算实现。“开发中”仍归入待开发，已有但未验证的代码不能标记 `[x]`；源码完成、验收、提交和发行状态分别记录。
@@ -65,7 +65,7 @@
 | D11–D12 系统安装与更新 | `[x]` 源码已实现 | systemd/SCM 安装、CLI 与面板控制、在线更新和 Windows 外部 helper/原结果查询已接通；平台原生验收仍未完成。 |
 | D13 Android 旧部署链路 | `[ ]` 待原生验收 | 源码阶段已完成：独立根下 Linux 包校验/原子准备、runtime 清单/ELF 校验及无覆盖原子安装、proot 进程树监管、healthz 就绪确认、实例绑定状态/停止、来源锁定与双档 runtime，以及 Magisk/KernelSU 模块载荷和生命周期接入均已实现。arm64/armv7 既有组装与隔离根联验证据沿用。剩余交付门禁是具备 Magisk 或 KernelSU 的 root 测试设备上验证 `/data/adb` 安装、重启启动、模块升级/恢复和数据保留；普通 Termux app 无 root 权限，不能替代该验收。 |
 
-源码完成不等于发行完成。`v0.1.0-dev.19` 是源码检查点，不代表正式发行；真实浏览器及平台原生发布门禁仍待验收。
+源码完成不等于发行完成。`v0.1.0-dev.20` 是源码检查点，不代表正式发行；真实浏览器及平台原生发布门禁仍待验收。
 
 ## 已实现
 
@@ -188,7 +188,7 @@ P1 当前没有剩余可交付子项；D10 已实现并验证。D03.1–D03.5、
 | 子项 | 状态 | 剩余工作与完成标准 |
 | --- | --- | --- |
 | D03.3 通用文件导入与传输 | `[x]` 已实现 | multipart 单文件/ZIP/TAR/TAR.GZ/TGZ 导入、冲突不覆盖、路径及容量限制、异步作业、进度/取消、账本恢复和 `/scripts` 页面入口已接通；平台原生及真实浏览器验收仍按待验收边界执行。 |
-| D03.4 仓库拉取 | `[x]` 已实现 | HTTP(S) 拉取 API、`/scripts` 入口、异步进度/显式取消、持久账本及显式核验已接通；URL 不落入账本或 Job，重启不自动重拉。文件清理/发布证据、HTTP 幂等与隐私、Web 路径校验、OpenAPI、类型检查/构建、受影响 vet 和 Windows x86_64 交叉构建及定向验证通过。真实浏览器与平台原生验收另列。 |
+| D03.4 仓库拉取 | `[x]` 已实现 | HTTP(S) 拉取 API、`/scripts` 入口、异步进度/显式取消、持久账本及显式核验已接通；URL 不落入账本或 Job，重启不自动重拉。文件清理/发布证据、HTTP 幂等与隐私、Web 路径校验、OpenAPI、类型检查/构建、受影响 vet 和 Windows x86_64 交叉构建及定向验证通过。Termux Chromium 已用本机 HTTP Git 仓库联验进度、丢响应后原请求恢复、目标内容发布、360/1280像素布局及 URL 不进入响应/浏览器存储；其他浏览器流程和平台原生验收另列。 |
 | D03.5 脚本调试 | `[x]` 已实现 | `/scripts` 选中文件后复用 Runner 执行 taskless Run；接通幂等提交、本人隔离的停止及256 KiB/1200行日志尾、source=debug 历史/原 Operation、跨挂载原请求恢复和轮询。共用全局超时/容量，不继承任务重试/延迟/代理/通知；未完成真实浏览器及平台原生验收另列。 |
 | D04 在线脚本 | `[x]` 已实现 | 在线目录刷新、任务模板导入、安装确认、异步安装/停止及本人日志恢复已接通；raw/仓库目标无覆盖，安装输出和日志有界。暂存路径隐藏及非零退出日志采集顺序有定向回归用例。真实浏览器与平台原生验收另列。 |
 
@@ -239,7 +239,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 以下是已有实现的交付核验，不需要重新开发上述功能，也不计入待开发项数。真实浏览器与平台原生验收只跟踪尚未通过的交付边界。
 
 - [ ] **平台原生验收（发布前）**：对声明支持的平台完成原生安装、升级、恢复和运行验收；包括 D11 的 Linux systemd/Windows SCM 安装与 CLI/面板控制、D12 的在线/离线服务更新及 Windows 安装内管理器 helper、原结果查询和清理。交叉编译成功不视为验收完成，待相应部署能力具备后执行。
-- [ ] **已实现能力的真实浏览器联验**：待验收项中的 D03.2 脚本变更预览、rename/delete、任务配置引用选择/确认及丢响应恢复已有 Termux Chromium 端到端覆盖：真实目录 rename/delete、rename 响应丢失后的原请求核验、显式任务配置路径映射，以及360/1280像素视口检查均通过；其余脚本入口和浏览器项仍待验。还包括 D03.4 仓库拉取/进度/取消/核验、D03.5 调试运行/停止/日志尾/丢响应恢复、D04 在线目录刷新/任务导入/安装确认/取消/日志恢复界面、D07 日志搜索/尾读/删除确认/保留策略、D09 面板配置读取/修改/修订冲突及丢响应后的原请求恢复、D10 账户安全页密码/TOTP/Telegram 配置与会话撤销后重新登录；代理管理、密码变更、任务选择与保存/草稿诊断；普通通知字段变更、默认策略、任务表单通知选择与分页/保存/执行、测试/任务/系统投递、页面事件、Run/系统详情、取消/显式重试及未知请求跨页面恢复；通知向导内创建/测试/成功确认及原请求恢复。复核360与1280像素布局及文本宽度；Bot 向导成功确认已在独立程序完成真实浏览器核验，不重复列入。已有界面用例、类型检查、构建和隔离服务 SPA/API 联验不代替真实浏览器。
+- [ ] **已实现能力的真实浏览器联验**：待验收项中的 D03.2 脚本变更预览、rename/delete、任务配置引用选择/确认及丢响应恢复已有 Termux Chromium 端到端覆盖：真实目录 rename/delete、rename 响应丢失后的原请求核验、显式任务配置路径映射，以及360/1280像素视口检查均通过；D03.4 仓库拉取也已用本机 HTTP Git 仓库验证进度、丢响应后的原请求恢复、目标发布及 URL 不进入响应/浏览器存储。其余脚本入口和浏览器项仍待验，包括 D03.5 调试运行/停止/日志尾/丢响应恢复、D04 在线目录刷新/任务导入/安装确认/取消/日志恢复界面、D07 日志搜索/尾读/删除确认/保留策略、D09 面板配置读取/修改/修订冲突及丢响应后的原请求恢复、D10 账户安全页密码/TOTP/Telegram 配置与会话撤销后重新登录；代理管理、密码变更、任务选择与保存/草稿诊断；普通通知字段变更、默认策略、任务表单通知选择与分页/保存/执行、测试/任务/系统投递、页面事件、Run/系统详情、取消/显式重试及未知请求跨页面恢复；通知向导内创建/测试/成功确认及原请求恢复。复核360与1280像素布局及文本宽度；Bot 向导成功确认已在独立程序完成真实浏览器核验，不重复列入。已有界面用例、类型检查、构建和隔离服务 SPA/API 联验不代替真实浏览器。
 
 不再列为待验收：三适配器基础配置/检测/丢失响应恢复、Bot 向导 pending/显式跳过、路由边界与360/1280布局，Telegram 浏览器绑定/撤销，以及 Bot 通知目标选择/修订/刷新不重绑/原请求恢复与布局均已通过。目标失效处理有真实 API 证据；详细记录见下方验证依据，不重复核验。Termux 浏览器结果不等于 Linux 原生验收。
 
@@ -259,6 +259,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D03.2 重命名/删除执行与恢复已实现 | `internal/files/change_operation.go`、`change_unix.go`、`change_windows.go`、`internal/httpapi/file_write.go`、`internal/store/migrations/033_script_changes.sql`、`web/src/components/ChangeEditor.vue`；`TestScriptChangeRenameDeleteAndPathReservation` 覆盖 rename/delete 与引用保护，`TestScriptChangeRecoveryRestoresUnpublishedStage`、`TestScriptChangeExplicitVerifyRecoversPublishedUnknown`、`TestScriptChangeRecoveryCleansLegacyTerminalReceipt` 覆盖暂存恢复、发布后显式核验、清理失败及旧 schema33 原回执兼容。`tests/web/e2e/scripts.spec.ts` 的真实浏览器流程覆盖 rename/delete、rename 丢响应后原请求恢复、任务配置路径显式映射与360/1280像素视口；Termux Chromium 定向用例通过。Windows 构建仅为交叉构建；其余浏览器流程和平台原生验收另列 |
 | D03.2 任务配置引用显式变更已实现 | `internal/tasks/file_reference_update.go`、`internal/httpapi/file_change_preview.go`、`internal/operations/preview.go`、`web/src/components/ChangeEditor.vue`、`web/src/scripts.ts`；服务/HTTP 用例覆盖 Operation 与引用版本绑定、任务映射及恢复用只读引用预览，OpenAPI 1.8.0 覆盖新路由及结果字段。Termux Chromium 已验证任务显式选择、预览、确认映射；其余浏览器流程和平台原生验收另列 |
 | D03.3 通用文件导入与传输已实现 | `internal/files/import.go`、`internal/files/import_job.go`、`internal/httpapi/script_import.go`、`internal/store/migrations/034_script_imports.sql`、`web/src/components/ScriptImporter.vue`、`web/src/scripts.ts`；归档路径/链接安全、单文件与归档入口、schema34 账本及 Job 恢复边界已接通，`TestImportArchivePathRejectsTraversalAndUnsafeNames`、`TestImportArchivesRejectLinksAndTraversal`、OpenAPI 1.9 定向合同、受影响 overlay 测试、vet、Web 类型检查和构建通过。真实浏览器及平台原生验收另列 |
+| D03.4 仓库拉取已实现 | `internal/files/repo.go`、`internal/httpapi/script_repo_pull.go`、`web/src/components/ScriptRepoPull.vue`、`web/src/components/OperationPanel.vue`、`tests/web/e2e/scripts.spec.ts`；定向 Go/HTTP、OpenAPI、类型检查、构建及 Termux Chromium 真实浏览器用例通过。本机 HTTP Git 仓库流程覆盖进度显示、响应丢失后原请求恢复、目标内容发布、URL 不出现在响应/浏览器存储及360/1280像素布局；终端回执在快速完成后仍保留。其他浏览器流程和平台原生验收另列 |
 | D04 在线脚本已实现 | `internal/onlinescripts/`、`internal/tasks/online_import.go`、`internal/httpapi/online_scripts.go`、`web/src/views/OnlineScriptsView.vue`、`docs/online-scripts-openapi.json`；目录刷新/安装 HTTP 流程、任务导入、raw 与仓库安装、主体日志读取有真实服务/HTTP 定向覆盖；新增暂存文件隐藏、非零退出日志排空回归验证。受影响 Go overlay 测试与 vet、Web 类型检查/构建、OpenAPI JSON/引用检查通过；真实浏览器与平台原生验收另列 |
 | D05 业务备份与恢复已实现 | `internal/store/business_backup.go`、`cmd/fls-goctl/backup.go`、`tests/go/internal/store/business_backup_test.go`、`tests/go/cmd/fls-goctl/main_test.go`；有效用例覆盖密钥绑定密文、脚本/日志往返、损坏摘要拒绝、已有目标不覆盖和发布前故障清理。Termux 独立二进制完成活动锁拒绝、创建/预览/恢复、源数据不变和恢复服务健康联验；受影响 overlay 测试/vet 与 Windows x86_64 交叉构建通过，不代表 Windows 原生验收。归档包含实例密钥但未加密。 |
 | D07 日志管理已实现 | `internal/logmanage/`、`internal/httpapi/logs.go`、`internal/store/migrations/036_log_retention.sql`、`web/src/views/LogsView.vue`、`docs/logs-openapi.json`；定向 HTTP 用例覆盖搜索/尾读、删除回执重放及运行中保护，保留策略行为用例确认只删除过期成功作业日志并保留 running/unknown 历史关联；Web 类型检查和契约字段检查通过。真实浏览器及平台原生验收另列。 |

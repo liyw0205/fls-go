@@ -18,6 +18,7 @@ const busy = ref(false)
 const error = ref('')
 const storageError = ref('')
 const reference = ref<StoredReference | null>(null)
+const receiptReady = ref(false)
 const generation = ref(0)
 let controller: AbortController | null = null
 
@@ -31,12 +32,17 @@ function safeMessage(cause: unknown) {
 }
 
 function loadPending() {
-  if (!session.instanceId || !session.session) { reference.value = null; return }
+  if (!session.instanceId || !session.session) { reference.value = null; receiptReady.value = false; return }
   try {
-    reference.value = listReferences(session.instanceId, session.session.subject).find(item => item.target === 'scripts.repo_pull'
-      && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown')) ?? null
+    // Keep the latest receipt visible after a fast job reaches a terminal state;
+    // otherwise a lost response can disappear before the user can inspect it.
+    const references = listReferences(session.instanceId, session.session.subject).filter(item => item.target === 'scripts.repo_pull')
+    reference.value = references.length ? references[references.length - 1]! : null
+    receiptReady.value = reference.value !== null
     storageError.value = ''
   } catch (cause) {
+    reference.value = null
+    receiptReady.value = false
     storageError.value = safeMessage(cause)
   }
 }
@@ -53,6 +59,7 @@ async function submit() {
   try { saveReference(context.instance, context.subject, next) }
   catch (cause) { storageError.value = safeMessage(cause); return }
   reference.value = next
+  receiptReady.value = false
   error.value = ''
   storageError.value = ''
   busy.value = true
@@ -74,7 +81,10 @@ async function submit() {
     }
     error.value = safeMessage(cause)
   } finally {
-    if (current === generation.value) busy.value = false
+    if (current === generation.value) {
+      busy.value = false
+      receiptReady.value = reference.value !== null
+    }
   }
 }
 
@@ -83,6 +93,7 @@ watch([() => session.instanceId, () => session.session], () => {
   controller?.abort()
   busy.value = false
   reference.value = null
+  receiptReady.value = false
   loadPending()
 }, { immediate: true, flush: 'sync' })
 watch(() => props.directory, () => { targetName.value = '' })
@@ -100,7 +111,7 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
       <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? '正在提交' : '开始拉取' }}</button>
     </form>
     <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
-    <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadPending" />
+    <OperationPanel v-if="reference && receiptReady" :request-id="reference.request_id" @reference-change="loadPending" />
   </section>
 </template>
 
