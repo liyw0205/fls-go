@@ -70,11 +70,14 @@ func awaitRunStatus(t *testing.T, s *Service, id, status string) Run {
 }
 
 func TestRunRetryRealIntervalAndIndependentEvidence(t *testing.T) {
+	for _, key := range []string{"FLS_TASK_ID", "FLS_TASK_NAME", "FLS_TASK_PROCESS_NAME", "PYTHONUNBUFFERED"} {
+		t.Setenv(key, "parent-value")
+	}
 	s, db, service, root := serviceFixture(t, 1)
 	marker := filepath.Join(root, "once")
-	env := map[string]string{"MARKER": marker, "TOKEN": "retry-private-fixture"}
-	writeScript(t, root, "once.sh", "if [ ! -f \"$MARKER\" ]; then echo first > \"$MARKER\"; exit 7; fi\nprintf retry-success\n")
-	task := runTask(t, service, 1, tasks.Input{Name: "Real retry", Command: "task once.sh", Retry: tasks.Retry{Attempts: 2, IntervalSeconds: 5}, Env: &env})
+	env := map[string]string{"MARKER": marker, "TOKEN": "retry-private-fixture", "FLS_TASK_ID": "task-value", "FLS_TASK_NAME": "task-value", "FLS_TASK_PROCESS_NAME": "task-value", "PYTHONUNBUFFERED": "0"}
+	writeScript(t, root, "once.sh", "printf 'task-id=%s\\ntask-name=%s\\nprocess-name=%s\\nunbuffered=%s\\n' \"$FLS_TASK_ID\" \"$FLS_TASK_NAME\" \"$FLS_TASK_PROCESS_NAME\" \"$PYTHONUNBUFFERED\"\nif [ ! -f \"$MARKER\" ]; then echo first > \"$MARKER\"; exit 7; fi\nprintf retry-success\n")
+	task := runTask(t, service, 1, tasks.Input{Name: "Real//retry::name", Command: "task once.sh", Retry: tasks.Retry{Attempts: 2, IntervalSeconds: 5}, Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +102,17 @@ func TestRunRetryRealIntervalAndIndependentEvidence(t *testing.T) {
 	finished := awaitRun(t, s, next.ID)
 	if finished.Status != "success" || finished.RetryAttempt != 1 || finished.MaxRetries != 2 || finished.RetryRunID != nil || finished.Command != "task once.sh" || finished.StartedAt == nil || finished.StartedAt.Before(next.CreatedAt.Add(5*time.Second)) || finished.DurationSeconds == nil || *finished.DurationSeconds >= 1 {
 		t.Fatal("retry snapshot/interval/execution clock", finished)
+	}
+	for _, run := range []Run{parent, finished} {
+		log := taskEnvironmentLog(t, s, run)
+		for _, want := range []string{"task-id=" + task.ID, "task-name=Real//retry::name", "process-name=fls-task-Real_retry_name", "unbuffered=1"} {
+			if !strings.Contains(log, want) {
+				t.Fatalf("task/retry lost reserved environment snapshot %q: %s", want, log)
+			}
+		}
+		if strings.Contains(log, "parent-value") || strings.Contains(log, "task-value") || strings.Contains(log, "Edited") {
+			t.Fatal("task/retry reread a conflicting environment or name", log)
+		}
 	}
 	current, err := service.Get(context.Background(), task.ID)
 	if err != nil || current.RunCount != 2 {

@@ -12,13 +12,15 @@ import (
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 	"fls-go/internal/store"
 )
 
 type SettingItem struct {
-	Key   string `json:"key"`
-	State string `json:"state"`
-	Value *int64 `json:"value,omitempty"`
+	Key   string          `json:"key"`
+	State string          `json:"state"`
+	Value *int64          `json:"value,omitempty"`
+	Types map[string]bool `json:"types,omitempty"`
 }
 
 type SettingsReport struct {
@@ -143,6 +145,33 @@ func settingsPlan(ctx context.Context, db queryer, config map[string]any, hash s
 		}
 		report.Items = append(report.Items, item)
 	}
+	if source, exists := config["task_types"]; exists {
+		report.Excluded--
+		item := SettingItem{Key: "task_types", State: "invalid"}
+		encoded, _ := json.Marshal(source)
+		types, err := panelsettings.ParseEnabledTypes(encoded)
+		if err == nil {
+			item.Types = types
+			if target, exists := values["enabled_types"]; exists {
+				current, err := panelsettings.ParseEnabledTypes(target)
+				if err == nil && equalTaskTypes(current, types) {
+					item.State = "identical"
+					report.Identical++
+				} else {
+					item.State = "conflict"
+					report.Conflicts++
+				}
+			} else {
+				item.State = "new"
+				encoded, _ := json.Marshal(types)
+				values["enabled_types"] = encoded
+				report.Pending++
+			}
+		} else {
+			report.Invalid++
+		}
+		report.Items = append(report.Items, item)
+	}
 	if report.Pending == 0 {
 		return report, raw, nil
 	}
@@ -151,6 +180,18 @@ func settingsPlan(ctx context.Context, db queryer, config map[string]any, hash s
 	}
 	encoded, err := json.Marshal(values)
 	return report, string(encoded), err
+}
+
+func equalTaskTypes(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if other, ok := b[key]; !ok || other != value {
+			return false
+		}
+	}
+	return true
 }
 
 func PreviewSettings(ctx context.Context, target *store.Store, sourceRoot, targetRoot string) (SettingsReport, error) {

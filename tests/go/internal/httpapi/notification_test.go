@@ -59,7 +59,8 @@ func configureNotificationHTTP(t *testing.T, handler http.Handler, base string) 
 	input := map[string]any{"current_password": apiCredential, "revision": 1, "telegram": notify.Telegram{APIBase: base, ChatID: "-12345", BotToken: "12345:synthetic_test_bot_token_123456"}}
 	w := request("PUT", "settings/auth/notification", input, map[string]string{"Cookie": cookie.String(), "X-CSRF-Token": session.CSRFToken})
 	assertAuthCode(t, w, 200, "")
-	if strings.Contains(w.Body.String(), "synthetic_test_bot") || len(w.Result().Cookies()) != 1 || w.Result().Cookies()[0].MaxAge != -1 {
+	assertSessionCookies(t, w.Result().Cookies(), false, -1)
+	if strings.Contains(w.Body.String(), "synthetic_test_bot") {
 		t.Fatal("configuration exposed secret or retained cookie")
 	}
 	cookie, _, session = apiLoginTest(t, handler, "cookie")
@@ -101,6 +102,7 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	assertAuthCode(t, w, 401, "invalid_challenge")
 	w = request("POST", "settings/auth/notification/confirm", map[string]string{"challenge_id": enrollment.ID, "code": code}, headers)
 	assertAuthCode(t, w, 200, "")
+	assertSessionCookies(t, w.Result().Cookies(), false, -1)
 	w = request("POST", "auth/login", map[string]any{"username": "admin", "password": apiCredential}, nil)
 	assertAuthCode(t, w, 429, "resend_cooldown")
 	if w.Header().Get("Retry-After") == "" {
@@ -128,9 +130,7 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	w = request("POST", "auth/verify", map[string]string{"challenge_id": challenge.ID, "code": code}, nil)
 	assertAuthCode(t, w, 200, "")
 	newCookies := w.Result().Cookies()
-	if len(newCookies) != 1 || newCookies[0].MaxAge != 30*24*60*60 {
-		t.Fatal("remember mode lost")
-	}
+	assertSessionCookies(t, newCookies, false, 30*24*60*60)
 	cookie = newCookies[0]
 	var data struct {
 		Session auth.Session `json:"session"`
@@ -146,6 +146,7 @@ func TestNotificationCookieEnrollmentLoginResendAndDisableHTTP(t *testing.T) {
 	assertAuthCode(t, w, 403, "csrf_failed")
 	w = request("POST", "settings/auth/notification/disable", map[string]any{"current_password": apiCredential, "revision": 3}, headers)
 	assertAuthCode(t, w, 200, "")
+	assertSessionCookies(t, w.Result().Cookies(), false, -1)
 	w = request("GET", "auth/session", nil, headers)
 	assertAuthCode(t, w, 401, "unauthenticated")
 }

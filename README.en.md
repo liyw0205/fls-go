@@ -4,6 +4,8 @@
 
 An independent rebuild of the FLS script task management panel, with a Go backend and a Vue 3 + TypeScript frontend. The web interface is embedded in the executable, so running the panel does not require Node.js. User scripts still require their respective Python, Node.js, or other runtimes.
 
+> `v0.1.0-dev.22` is an **experimental build-only prerelease**, cross-built locally without CI or version-specific native Linux/Windows lifecycle acceptance. Its release manifest deliberately retains `publishable:false` and the missing native checks. Do not use it for production workloads.
+
 ## Features
 
 - A Chinese responsive interface for desktop and mobile browsers.
@@ -17,10 +19,10 @@ An independent rebuild of the FLS script task management panel, with a Go backen
 - Run-history search, status/source filters, pagination, per-Run details, and complete same-filter CSV downloads.
 - Log management with account-scoped search, bounded tails, version-checked deletion, and automatic retention; active, unknown, and imported legacy logs are protected.
 - Original operation receipts, linked job progress, cancellation, and unknown bulk-job reconciliation.
-- A built-in MissAV link and panel-local favorites isolated by the current account.
 - SQLite storage, encrypted task environment values, and offline installation, updates, and uninstallation.
-
-MissAV currently provides an external site link and panel-local favorites only. Sign-in to the site and synchronization with its favorites are not implemented. Favorites store a page URL and a custom title; video content is not scraped.
+- Revision-checked script-type settings and opt-in legacy `task_types` migration; admitted runs retain their original execution policy.
+- Online script refresh/install history and locally retained original request references, including task imports; reads never resend operations.
+- Authenticated `/backups` integrity preview and explicitly confirmed restore to a generated new sibling root. Online archives and expanded payloads are each limited to64 MiB. Creation remains a stopped-service CLI operation; restores never activate or replace the live instance.
 
 Current releases are prereleases. The source backend provides manual and Cron task execution, stop, bounded queuing, random delays, execution timeouts, failure retries, pending-run cancellation on task disable/delete, filtered/paginated run history and CSV exports, run status, original execution receipts, and authenticated log downloads; published packages have the capabilities of their specific version. The task page supports execution, stop, and refresh recovery. A stop request is not proof of process exit; an uncertain write retains its original request for lookup instead of being automatically repeated. The run-history page retains filters and pagination, shows actual exit codes, timestamps and retry relationships, and offers complete same-filter CSV downloads, logs for started Runs, and per-Run detail pages. Details show the current Run snapshot separately from its persistently bound original execution receipt; stop receipts never replace or rewrite historical results. Deleting a task preserves its history. Cron triggers scheduled tasks automatically without backfilling missed executions after restart; save receipts and plan application status are separate. The separate log management page provides bounded tail reads, version-checked deletion, and per-account retention. Cross-page bulk selection is not available yet. Use an isolated directory, retain the loopback binding, and do not use this release for production workloads.
 
@@ -44,7 +46,7 @@ Download the archive for your platform and the matching `SHA256SUMS` from [GitHu
 | Windows x86_64 | `windows_amd64.zip` |
 | Windows ARM64 | `windows_arm64.zip`, build validation only |
 
-Termux requires the native Android archive, not a Linux archive. Use Linux archives inside proot. Termux and Windows ARM64 are not yet supported production deployments.
+Termux requires the native Android archive, not a Linux archive. Use Linux archives inside proot. All five dev.22 assets are build-only experimental packages, not native acceptance or supported production deployments.
 
 ## Install
 
@@ -59,14 +61,14 @@ curl -fsSL -o fls-go-install.sh https://raw.githubusercontent.com/liyw0205/fls-g
 fls-go serve --listen 127.0.0.1:5700
 ```
 
-The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.17` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
+The initial download needs `curl`; alternatively download the script from the repository and run it to install missing dependencies. When PATH configuration is added, run the printed `export PATH=...` command or open a new terminal before starting. Use `sh fls-go-install.sh install --version v0.1.0-dev.22` for a specific release, and add `--data-dir /absolute/path` for an isolated data directory. Checksums are not release signatures; verify the download source.
 
 ### Manual Installation
 
 For Linux, replace `VERSION` and `TARGET` with your downloaded version and platform. Run these commands from the download directory, confirming successful verification before extraction and installation. Only per-user installation is supported; it does not require root, start the service, or modify shell configuration.
 
 ```sh
-VERSION=0.1.0-dev.17
+VERSION=0.1.0-dev.22
 TARGET=linux_amd64
 sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"

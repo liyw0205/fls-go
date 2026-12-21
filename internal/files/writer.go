@@ -96,17 +96,24 @@ func (w *Writer) Write(ctx context.Context, request WriteRequest) (operations.Re
 		return w.unknown(durable, row, err)
 	}
 	row.Phase = "prepared"
-	if _, err := u.Publish(ctx); err != nil {
-		return w.unknown(durable, row, err)
+	// Publication follows the request context. Walking a deep path can take
+	// longer than the preparation receipt's deadline. Give the post-publish
+	// evidence its own bounded window, even if the client has disconnected.
+	cancel()
+	_, publishErr := u.Publish(ctx)
+	finalize, cancelFinalize := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelFinalize()
+	if publishErr != nil {
+		return w.unknown(finalize, row, publishErr)
 	}
-	receipt, err = w.finish(durable, row, receipt, UpdateApplied, "")
+	receipt, err = w.finish(finalize, row, receipt, UpdateApplied, "")
 	if err != nil {
-		return w.unknown(durable, row, err)
+		return w.unknown(finalize, row, err)
 	}
 	if err := u.Close(); err != nil {
 		return receipt, errors.Join(ErrUpdateUnknown, err)
 	}
-	return receipt, w.cleanup(durable, row, UpdateApplied)
+	return receipt, w.cleanup(finalize, row, UpdateApplied)
 }
 
 func writeCode(err error) string {

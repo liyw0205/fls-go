@@ -17,6 +17,7 @@ const initial = {
   random_delay_seconds: 0,
   max_active_runs: 4,
   max_queued_runs: 100,
+  enabled_types: Object.fromEntries(['py', 'sh', 'js', 'ts', 'ps1', 'bat', 'php', 'rb', 'pl', 'lua', 'jar'].map(type => [type, true])),
 }
 const instance = 'panel-settings-instance'
 const ok = (data: unknown, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) })
@@ -95,4 +96,56 @@ it('keeps an uncertain write locked across remount and unlocks only after origin
     await vi.waitFor(() => expect((second.root.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(false))
     expect(writes).toBe(1)
   } finally { second.close() }
+})
+
+it('tracks checkbox-only changes, reverts, saves and receipt snapshots independently', async () => {
+  const writes: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (input: string, options: RequestInit) => {
+    const url = new URL(input, 'http://panel.test')
+    if (url.pathname === '/api/v1/settings/panel' && options.method !== 'PUT') return ok(initial)
+    if (url.pathname === '/api/v1/settings/panel' && options.method === 'PUT') {
+      const draft = JSON.parse(options.body as string) as Record<string, unknown>
+      writes.push(draft)
+      const requestID = (options.headers as Headers).get('X-Request-ID')!
+      return ok(operationFixture({
+        request_id: requestID, kind: 'settings.panel.update', resource_type: 'settings', resource_id: 'panel', state: 'succeeded',
+        result: { settings: { ...draft, revision: Number(draft.revision) + 1 }, scheduler_apply: { state: 'pending', code: 'scheduler_pending' } },
+      }), requestID)
+    }
+    throw new Error(`unexpected request ${url.pathname}`)
+  }))
+
+  const view = mount()
+  try {
+    await vi.waitFor(() => expect(view.root.querySelectorAll('input[type="checkbox"]')).toHaveLength(11))
+    const checkbox = () => [...view.root.querySelectorAll<HTMLLabelElement>('.type-options label')]
+      .find(label => label.textContent === '.js')!.querySelector<HTMLInputElement>('input')!
+    const submit = () => view.root.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    const toggle = () => {
+      const input = checkbox()
+      input.checked = !input.checked
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    expect(checkbox().checked).toBe(true)
+    expect(submit().disabled).toBe(true)
+    toggle()
+    await vi.waitFor(() => expect(submit().disabled).toBe(false))
+    toggle()
+    await vi.waitFor(() => expect(submit().disabled).toBe(true))
+    toggle()
+    await vi.waitFor(() => expect(submit().disabled).toBe(false))
+    view.root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(view.root.textContent).toContain('面板配置已保存'))
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toMatchObject({ revision: 1, enabled_types: { js: false } })
+    expect(checkbox().checked).toBe(false)
+    expect(submit().disabled).toBe(true)
+    expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'succeeded' })
+    // Saving creates a new baseline whose nested map must also be independent.
+    toggle()
+    await vi.waitFor(() => expect(submit().disabled).toBe(false))
+    toggle()
+    await vi.waitFor(() => expect(submit().disabled).toBe(true))
+    expect(writes).toHaveLength(1)
+  } finally { view.close() }
 })

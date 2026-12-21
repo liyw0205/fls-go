@@ -104,7 +104,7 @@ func (s *Service) scheduleRetryTx(ctx context.Context, tx *sql.Tx, active *activ
 		return nil, err
 	}
 	run.RetryRunID = &id
-	return &activeRun{run: next, principal: active.principal, operationID: claim.Receipt.ID, logPath: logPath, env: append([]string(nil), active.env...), workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: active.delayLimit}, nil
+	return &activeRun{run: next, principal: active.principal, operationID: claim.Receipt.ID, logPath: logPath, env: append([]string(nil), active.env...), workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: active.delayLimit, enabledTypes: active.enabledTypes}, nil
 }
 
 func (s *Service) awaitRetry(active *activeRun) {

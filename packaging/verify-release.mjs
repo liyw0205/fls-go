@@ -5,7 +5,7 @@ import { resolve, join, relative } from 'node:path';
 import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
 import { assertNativeHost } from './native-host.mjs';
 
-export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','authentication','totp_authentication','credential_rotation','notification_authentication','operation_receipts','task_operation_preview','task_operation_reconcile','task_crud','task_bulk_jobs','job_cancel_recovery','schema_upgrade','account_credentials_migration','migration_checkpoint','isolated_database_recovery','install_no_start','update_preserves_data','uninstall_preserves_data','video_panel_favorites'];
+export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','authentication','totp_authentication','credential_rotation','notification_authentication','operation_receipts','task_operation_preview','task_operation_reconcile','task_crud','task_bulk_jobs','job_cancel_recovery','schema_upgrade','account_credentials_migration','migration_checkpoint','isolated_database_recovery','install_no_start','update_preserves_data','uninstall_preserves_data'];
 export function assertUpdateFixture(fixture,identity,archiveSHA) {
   assert.ok(fixture && /^[a-f0-9]{40}$/.test(fixture.commit) && fixture.commit!==identity.commit,'Missing independent upgrade fixture commit');
   assert.ok(/^[a-f0-9]{64}$/.test(fixture.archive_sha256) && fixture.archive_sha256!==archiveSHA,'Missing independent upgrade archive digest');
@@ -40,11 +40,21 @@ export function verifyArchive(root,identity,target,web,lockedDependencies,report
     assert.equal(Object.keys(report.binaries).length,2,'Both service and manager must exist');
     return manifest;
 }
-function releaseNotes(identity,rows,schema) {
-  const chinese=`# fls-go ${identity.tag}\n\n当前预发布提供健康诊断、SQLite 迁移与隔离恢复、加密秘密、用户名/密码本机初始化、Cookie/Bearer 会话、TOTP、凭证轮换和 Telegram 通知验证码。操作回执支持精确幂等、原请求查询和主体隔离；任务基础 CRUD、确认预览、加密环境变量、有界批量作业与显式取消已接入。中文 Web 提供初始化、登录、服务状态、原操作、任务和视频源页面。内置 MissAV 官网入口与面板本地收藏；官网账号登录、收藏同步、视频抓取和播放尚未实现。Linux/Termux 一键安装、更新、卸载会校验资产并配置依赖与 PATH；新安装默认使用 HOME/fls-data。schema ${schema}；跨 schema 更新须使用新包内、安装根外的管理器。调度、脚本执行、通知向导与其他 Bot 渠道、在线管理器更新和服务控制尚未交付。保持本机监听，不用于生产工作负载。\n\nThis prerelease provides health diagnostics, SQLite migrations and isolated recovery, encrypted secrets, local username/password setup, Cookie/Bearer sessions, TOTP, credential rotation, and Telegram verification codes. Operation receipts support exact idempotency, original request lookup, and principal isolation. Basic task CRUD, confirmation previews, encrypted environment values, bounded bulk jobs, and explicit cancellation are available. The Chinese web interface includes setup, login, service status, operations, tasks, and video sources. MissAV is an external link with panel-local favorites; upstream account login, favorite synchronization, video scraping, and playback are not implemented. The Linux/Termux installer verifies assets and configures dependencies and PATH; new installations default to HOME/fls-data. Schema ${schema}; cross-schema updates require the manager from the new package, outside the installation root. Scheduling, script execution, the notification wizard and other bot channels, online manager updates, and service control are not available. Keep the service on loopback; this prerelease is not for production workloads.\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\nBuild-only assets are experimental, not supported deployments.\n`;
-  return chinese;
+export function assertBuildOnlyMode(identity,options={}) {
+  if(options['allow-build-only']===true) {
+    assert.equal(identity.channel,'dev','Build-only publication is allowed only for dev releases');
+    assert.ok(!options['require-smoke'],'Build-only publication cannot require native smoke');
+    assert.ok(!options.reports,'Build-only publication cannot use native smoke reports');
+  }
+}
+export function releaseNotes(identity,rows,schema,options={}) {
+  const banner=options['allow-build-only']===true
+    ? '> 实验性仅构建预发布：仅完成构建与归档校验，不声称 CI 或平台原生生命周期烟测验收。标准发布门禁仍未通过（publishable: false），不属于受支持部署。\n> EXPERIMENTAL BUILD-ONLY PRERELEASE: build/archive verification only; no CI or native lifecycle smoke acceptance is claimed. The standard release gate remains unmet (publishable: false); these are not supported deployments.'
+    : '> 标准发布门禁仍适用；平台验证状态见下文。仅构建资产仍是实验性资产，不属于受支持部署。\n> Standard release gates apply; see per-target verification below. Build-only assets remain experimental, not supported deployments.';
+  return `# fls-go ${identity.tag}\n\n${banner}\n\n## 当前功能 / Current functionality\n\n- 中文响应式 Web、本机用户名/密码初始化、Cookie/Bearer 会话、TOTP、凭证轮换、Telegram 通知验证码及主体隔离的原操作回执。\n- 任务与合集管理、加密环境变量、确认预览、有界批量作业和取消；手动与 Cron 执行、停止、排队、延迟、超时和失败重试；运行历史、详情、CSV、日志下载及保留策略。\n- 脚本浏览与版本化编辑、重命名/删除、配置引用映射、文件/归档导入、Git 拉取和调试；在线脚本目录、显式刷新/安装/任务导入，以及按主体隔离的分页刷新/安装历史和原请求恢复。\n- 代理与依赖管理、面板设置、逐任务类型 enabled_types 运行策略；显式旧数据迁移支持任务、合集、环境、运行历史及可选设置/脚本/引用日志，task_types 设置可迁移为 enabled_types，不搬用旧作业或伪造新版回执。\n- 13 种普通通知渠道、任务/系统投递、业务历史及显式重试；Telegram、QQ、OneBot v11 基础 Bot 与通知目标、首次配置成功证据确认。\n- 离线 CLI 业务备份；Web 只读归档预览与明确确认后的新隔离目录恢复，归档及展开载荷各最多 64 MiB，不创建在线备份、不覆盖当前实例、不自动启动或激活。备份包含秘密且 ZIP 本身未加密，须私有保存。\n- Linux/Termux 一键安装、更新与卸载；管理器在线安装/更新，以及受支持主机上的 systemd/Windows SCM 服务控制。新安装默认使用 HOME/fls-data（Windows 使用 LOCALAPPDATA/fls-go）；schema ${schema}，跨 schema 更新须使用新包内、安装根外的管理器。\n- 视频源、MissAV 入口、本地收藏及 /api/v1/video/*、/videos 已移除；不可变迁移历史中的旧收藏表仍保留，没有产品访问入口。\n\nThe source provides a responsive Chinese web interface; local password setup, Cookie/Bearer sessions, TOTP, credential rotation, Telegram verification codes and principal-isolated original operation receipts. Tasks and collections include encrypted environments, previews, bounded bulk jobs and cancellation. Manual/Cron execution supports stop, queuing, delays, timeouts and failure retries, with run history/details, CSV, log downloads and retention. Script management includes versioned editing, rename/delete, configuration reference mapping, file/archive imports, Git pulls and debugging. Online scripts provide a catalog, explicit refresh/install/task import, subject-isolated paginated refresh/install history and original-request recovery.\n\nProxy/dependency management and panel settings include per-task-type enabled_types admission policy. Explicit legacy migration covers tasks, collections, environments and run history, with optional settings/scripts/referenced logs; legacy task_types can migrate to enabled_types. Old jobs are not adopted or rewritten as native receipts. Notifications include 13 ordinary channels, task/system delivery history, explicit retries, basic Telegram/QQ/OneBot v11 bots and notification targets, and confirmed onboarding evidence.\n\nBusiness backups are created offline with the CLI. The web interface offers read-only archive preview and explicitly confirmed restore to a new isolated directory: archive and expanded payload are each limited to 64 MiB. It does not create online backups, overwrite the active instance, start or activate the restore. Backup ZIPs contain secrets and are not encrypted; keep them private. Linux/Termux installation scripts verify downloads and preserve data; the manager also supports online install/update and systemd/Windows SCM control on applicable hosts. Schema ${schema}; use the new package's manager outside the installation root for cross-schema updates. Video sources, the MissAV link, local favorites and the /api/v1/video/* and /videos routes have been removed. Historical favorite tables remain only as immutable migration history, without product access.\n\n## 验证状态 / Verification\n\n${rows.map(row=>`${row.id}: ${row.verification.status}`).join('\n')}\n\n功能实现不等于各平台原生验收。保持本机监听、使用隔离目录，不用于生产工作负载。\nImplemented functionality is not native platform acceptance. Keep the service on loopback, use isolated directories, and do not use this release for production workloads.\n`;
 }
 export function verifyRelease(root,options) {
+  assertBuildOnlyMode(parseTag(options.tag),options);
   const identity=context(root,options.tag,options.commit);
   const webDist=resolve(root,options['web-dist']??'web/dist');
   const web=webSnapshot(root,webDist,identity);
@@ -76,16 +86,20 @@ export function verifyRelease(root,options) {
     rows.push({id:target.id,asset,format:target.format,size:content.length,sha256:sha256(content),verification,schema:manifest.schema});
   }
   if(options['require-smoke'])assert.equal(missing.length,0,'Native health/installer smoke is required: '+missing.join(','));
+  if(options['allow-build-only']===true) {
+    assert.ok(missing.length>0,'Build-only publication requires an unmet native smoke gate');
+    assert.ok(rows.every(row=>row.verification.status==='build_only' && row.verification.checks.length===0),'Build-only publication cannot claim native smoke');
+  }
   const excluded=identity.targets.filter(target=>!identity.selected.some(selected=>selected.id===target.id)).map(target=>({id:target.id,reason:target.reason??'Not supported for stable channel'}));
-  const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,web_sha256:web.sha256,schema:schemaCompatibility(root),targets:rows,excluded,publishable:missing.length===0,missing_native_smoke:missing};
+  const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,web_sha256:web.sha256,schema:schemaCompatibility(root),targets:rows,excluded,publishable:missing.length===0,missing_native_smoke:missing,...(options['allow-build-only']===true?{build_only_publication:true}:{})};
   writeExclusive(join(directory,'SHA256SUMS'),rows.map(row=>`${row.sha256}  ${row.asset}\n`).sort().join(''));
   writeExclusive(join(directory,'release-manifest.json'),JSON.stringify(manifest,null,2)+'\n');
-  writeExclusive(join(directory,'RELEASES.md'),releaseNotes(identity,rows,schemaCompatibility(root).max));
+  writeExclusive(join(directory,'RELEASES.md'),releaseNotes(identity,rows,schemaCompatibility(root).max,options));
   return manifest;
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/verify-release.mjs')) {
   try {
-    const {values}=parseArgs({options:{tag:{type:'string'},commit:{type:'string'},out:{type:'string'},reports:{type:'string'},'web-dist':{type:'string'},'require-smoke':{type:'boolean',default:false}},allowPositionals:false});
+    const {values}=parseArgs({options:{tag:{type:'string'},commit:{type:'string'},out:{type:'string'},reports:{type:'string'},'web-dist':{type:'string'},'require-smoke':{type:'boolean',default:false},'allow-build-only':{type:'boolean',default:false}},allowPositionals:false});
     const manifest=verifyRelease(ROOT,values);const directory=resolve(ROOT,values.out??'dist/release');
     githubOutputs({asset_paths:[...manifest.targets.map(row=>row.asset),'SHA256SUMS','release-manifest.json','RELEASES.md'].map(name=>relative(ROOT,join(directory,name)).replaceAll('\\','/')).join('\n')});
     console.log(JSON.stringify(manifest,null,2));

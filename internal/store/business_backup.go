@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,8 @@ const (
 
 var ErrBusinessBackup = errors.New("business backup is invalid, incomplete, unsafe, or incompatible")
 var ErrBusinessBackupPublished = errors.New("backup or restore was published but its parent directory could not be synced")
+var ErrBusinessBackupTooLarge = errors.New("backup exceeds the online preview limit")
+var ErrBusinessBackupRestoreUnknown = errors.New("restore completion cannot be proven")
 
 type BusinessBackupEntry struct {
 	Path      string `json:"path"`
@@ -223,6 +226,326 @@ func PreviewBusinessBackup(ctx context.Context, archivePath string) (BusinessBac
 	}
 	defer archiveFile.Close()
 	return verifyBusinessBackup(ctx, reader)
+}
+
+// CleanupBusinessBackupPreviews is only called while holding instance.lock,
+// before HTTP starts. Unknown names and unsafe files are left for maintenance.
+func CleanupBusinessBackupPreviews(runtimeRoot string) error {
+	root, err := openRuntimeRoot(runtimeRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(".backup-preview"); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	directory, err := privateDirectory(root, ".backup-preview", false)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	list, err := directory.Open(".")
+	if err != nil {
+		return err
+	}
+	defer list.Close()
+	entries, err := list.ReadDir(101)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if len(entries) > 100 {
+		return ErrBusinessBackup
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "scratch-") && len(name) == 8+32 && hexValue(name[8:], 16) {
+			if err := cleanupPreviewScratch(directory, name); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(name) != len("preview-")+32+len(".zip") || !strings.HasPrefix(name, "preview-") || !strings.HasSuffix(name, ".zip") || !hexValue(name[8:40], 16) {
+			return ErrBusinessBackup
+		}
+		file, err := privateFile(directory, name, os.O_RDONLY, MaxBusinessBackupBytes+(64<<20))
+		if err != nil {
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "scratch-") {
+			continue
+		}
+		if err := directory.Remove(entry.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanupPreviewScratch(parent *os.Root, name string) error {
+	directory, err := privateDirectory(parent, name, false)
+	if err != nil {
+		return err
+	}
+	file, err := directory.Open(".")
+	if err != nil {
+		directory.Close()
+		return err
+	}
+	entries, err := file.ReadDir(5)
+	file.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		directory.Close()
+		return err
+	}
+	if len(entries) > 4 {
+		directory.Close()
+		return ErrBusinessBackup
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "panel.sqlite", "panel.sqlite-journal", "panel.sqlite-wal", "panel.sqlite-shm":
+		default:
+			directory.Close()
+			return ErrBusinessBackup
+		}
+		f, err := privateFile(directory, entry.Name(), os.O_RDONLY, MaxCheckpointSize)
+		if err != nil {
+			directory.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			directory.Close()
+			return err
+		}
+	}
+	for _, entry := range entries {
+		if err := directory.Remove(entry.Name()); err != nil {
+			directory.Close()
+			return err
+		}
+	}
+	if err := directory.Close(); err != nil {
+		return err
+	}
+	return parent.Remove(name)
+}
+
+// PreviewBusinessBackupUpload stores an uploaded archive briefly in a private
+// runtime-owned directory, validates it with the same archive verifier, and
+// removes the temporary file before returning. It never extracts payloads into
+// the runtime root and never exposes the full manifest to an API caller.
+func PreviewBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64) (result BusinessBackup, resultErr error) {
+	return processBusinessBackupUpload(ctx, runtimeRoot, source, maxBytes, "", nil)
+}
+
+// RestoreBusinessBackupUpload never accepts a filesystem target from HTTP.
+// The target is a new generated root under a private sibling of runtimeRoot.
+func RestoreBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64, sha256, restoreID string) (BusinessBackup, error) {
+	if !hexValue(sha256, 32) || !strings.HasPrefix(restoreID, "restore-op_") || !hexValue(strings.TrimPrefix(restoreID, "restore-op_"), 16) {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	return processBusinessBackupUpload(ctx, runtimeRoot, source, maxBytes, sha256, func(reader *zip.Reader, manifest BusinessBackup) (BusinessBackup, error) {
+		root, err := openRuntimeRoot(runtimeRoot)
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		defer root.Close()
+		if filepath.Dir(root.Name()) == root.Name() {
+			return BusinessBackup{}, ErrUnsafePath
+		}
+		parent, err := openRuntimeRoot(filepath.Dir(root.Name()))
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		defer parent.Close()
+		isolated, err := privateDirectory(parent, filepath.Base(root.Name())+".restores", true)
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		defer isolated.Close()
+		list, err := isolated.Open(".")
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		entries, err := list.ReadDir(11)
+		list.Close()
+		if err != nil && !errors.Is(err, io.EOF) || len(entries) >= 10 {
+			return BusinessBackup{}, ErrBusinessBackup
+		}
+		return restoreVerifiedBackup(ctx, reader, manifest, isolated, restoreID, ".fls-go-"+restoreID+".part", nil)
+	})
+}
+
+func processBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64, expectedSHA string, action func(*zip.Reader, BusinessBackup) (BusinessBackup, error)) (result BusinessBackup, resultErr error) {
+	actionSucceeded := false
+	if source == nil || maxBytes < 22 || maxBytes > MaxBusinessBackupBytes+(64<<20) {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	root, err := openRuntimeRoot(runtimeRoot)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	defer root.Close()
+	directory, err := privateDirectory(root, ".backup-preview", true)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	defer directory.Close()
+	available, err := platform.AvailableBytes(directory)
+	if err != nil || available < uint64(maxBytes*2+(16<<20)) {
+		return BusinessBackup{}, errors.Join(errors.New("backup upload storage unavailable"), err)
+	}
+	id, err := backupID()
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	name := "preview-" + id + ".zip"
+	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	absolute := filepath.Join(directory.Name(), name)
+	defer func() {
+		_ = file.Close()
+		if err := directory.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = BusinessBackup{}
+			resultErr = errors.Join(resultErr, err)
+			if actionSucceeded {
+				resultErr = errors.Join(ErrBusinessBackupRestoreUnknown, resultErr)
+			}
+		}
+	}()
+	if err := protectSecret(absolute, file, true, false); err != nil {
+		return BusinessBackup{}, err
+	}
+	hash := sha256.New()
+	count, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(&contextReader{ctx: ctx, reader: source}, maxBytes+1))
+	if count > maxBytes {
+		return BusinessBackup{}, ErrBusinessBackupTooLarge
+	}
+	if err != nil || count < 22 {
+		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
+	}
+	if expectedSHA != "" && hex.EncodeToString(hash.Sum(nil)) != expectedSHA {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	if err := file.Sync(); err != nil {
+		return BusinessBackup{}, err
+	}
+	// Keep the uploaded descriptor pinned through validation and publication.
+	// Never reopen an archive by path after binding the submitted digest.
+	if err := preflightPreviewZIP(ctx, file, count, maxBackupEntries+1); err != nil {
+		return BusinessBackup{}, err
+	}
+	reader, err := zip.NewReader(file, count)
+	if err != nil {
+		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
+	}
+	scratchName := "scratch-" + id
+	scratch, err := privateDirectory(directory, scratchName, true)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	scratch.Close()
+	defer func() {
+		if err := cleanupPreviewScratch(directory, scratchName); err != nil {
+			result = BusinessBackup{}
+			resultErr = errors.Join(resultErr, err)
+			if actionSucceeded {
+				resultErr = errors.Join(ErrBusinessBackupRestoreUnknown, resultErr)
+			}
+		}
+	}()
+	scratchPath := filepath.Join(directory.Name(), scratchName)
+	manifest, err := verifyBusinessBackupLimit(ctx, reader, maxBytes, scratchPath)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	if action == nil {
+		return manifest, nil
+	}
+	result, resultErr = action(reader, manifest)
+	actionSucceeded = resultErr == nil
+	return result, resultErr
+}
+
+func preflightPreviewZIP(ctx context.Context, file io.ReaderAt, size int64, maxEntries int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if size < 22 {
+		return ErrBusinessBackup
+	}
+	var end [22]byte
+	if _, err := file.ReadAt(end[:], size-22); err != nil {
+		return errors.Join(ErrBusinessBackup, err)
+	}
+	u16 := binary.LittleEndian.Uint16
+	u32 := binary.LittleEndian.Uint32
+	if u32(end[:4]) != 0x06054b50 || u16(end[4:6]) != 0 || u16(end[6:8]) != 0 || u16(end[20:22]) != 0 {
+		return ErrBusinessBackup
+	}
+	count := int(u16(end[10:12]))
+	if count > maxEntries || count == 0xffff || int(u16(end[8:10])) != count {
+		return ErrBusinessBackup
+	}
+	start, length := int64(u32(end[16:20])), int64(u32(end[12:16]))
+	if start+length != size-22 || start < 0 || length < 0 {
+		return ErrBusinessBackup
+	}
+	position := start
+	actual := 0
+	for position < size-22 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		actual++
+		if actual > maxEntries || actual > count {
+			return ErrBusinessBackup
+		}
+		var header [46]byte
+		if _, err := file.ReadAt(header[:], position); err != nil {
+			return errors.Join(ErrBusinessBackup, err)
+		}
+		if u32(header[:4]) != 0x02014b50 || u16(header[34:36]) != 0 {
+			return ErrBusinessBackup
+		}
+		if u32(header[20:24]) == 0xffffffff || u32(header[24:28]) == 0xffffffff || u32(header[42:46]) == 0xffffffff {
+			return ErrBusinessBackup
+		}
+		extraLength := int(u16(header[30:32]))
+		extra := make([]byte, extraLength)
+		if extraLength > 0 {
+			if _, err := file.ReadAt(extra, position+46+int64(u16(header[28:30]))); err != nil {
+				return ErrBusinessBackup
+			}
+			for len(extra) > 0 {
+				if len(extra) < 4 {
+					return ErrBusinessBackup
+				}
+				length := int(u16(extra[2:4]))
+				if length > len(extra)-4 || u16(extra[:2]) == 1 {
+					return ErrBusinessBackup
+				}
+				extra = extra[4+length:]
+			}
+		}
+		position += 46 + int64(u16(header[28:30])) + int64(u16(header[30:32])) + int64(u16(header[32:34]))
+		if position > size-22 {
+			return ErrBusinessBackup
+		}
+	}
+	if actual != count {
+		return ErrBusinessBackup
+	}
+	return nil
 }
 
 func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination string) (BusinessBackup, error) {
@@ -508,6 +831,10 @@ func openBusinessBackup(archivePath string) (*os.File, *zip.Reader, error) {
 }
 
 func verifyBusinessBackup(ctx context.Context, reader *zip.Reader) (BusinessBackup, error) {
+	return verifyBusinessBackupLimit(ctx, reader, MaxBusinessBackupBytes)
+}
+
+func verifyBusinessBackupLimit(ctx context.Context, reader *zip.Reader, maxBytes int64, scratch ...string) (BusinessBackup, error) {
 	var result BusinessBackup
 	if len(reader.File) < 6 || len(reader.File) > maxBackupEntries+1 {
 		return result, ErrBusinessBackup
@@ -542,6 +869,9 @@ func verifyBusinessBackup(ctx context.Context, reader *zip.Reader) (BusinessBack
 	}
 	if result.FormatVersion != BusinessBackupFormat || result.SchemaVersion != schema.Current().Max || !hexValue(result.KeySHA256, 32) || result.TotalBytes < 100 || result.TotalBytes > MaxBusinessBackupBytes || result.Entries == nil || len(result.Entries) != len(reader.File)-1 {
 		return BusinessBackup{}, ErrBusinessBackup
+	}
+	if result.TotalBytes > maxBytes {
+		return BusinessBackup{}, ErrBusinessBackupTooLarge
 	}
 	if _, err := time.Parse(time.RFC3339Nano, result.CreatedAt); err != nil {
 		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
@@ -592,7 +922,7 @@ func verifyBusinessBackup(ctx context.Context, reader *zip.Reader) (BusinessBack
 			return BusinessBackup{}, ErrBusinessBackup
 		}
 	}
-	return verifyBusinessBackupPayloads(ctx, reader, result)
+	return verifyBusinessBackupPayloads(ctx, reader, result, scratch...)
 }
 
 func validBusinessBackupPath(name string) bool {
@@ -618,12 +948,18 @@ func validBusinessBackupPath(name string) bool {
 	return true
 }
 
-func verifyBusinessBackupPayloads(ctx context.Context, reader *zip.Reader, manifest BusinessBackup) (BusinessBackup, error) {
-	temporary, err := os.MkdirTemp("", "fls-go-backup-preview-")
-	if err != nil {
-		return BusinessBackup{}, err
+func verifyBusinessBackupPayloads(ctx context.Context, reader *zip.Reader, manifest BusinessBackup, scratch ...string) (BusinessBackup, error) {
+	var temporary string
+	var err error
+	if len(scratch) == 1 {
+		temporary = scratch[0]
+	} else {
+		temporary, err = os.MkdirTemp("", "fls-go-backup-preview-")
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		defer os.RemoveAll(temporary)
 	}
-	defer os.RemoveAll(temporary)
 	directory, err := os.Open(temporary)
 	if err != nil {
 		return BusinessBackup{}, err
@@ -684,7 +1020,7 @@ func verifyBusinessBackupPayloads(ctx context.Context, reader *zip.Reader, manif
 	if len(key) != 32 || hex.EncodeToString(keyHash[:]) != manifest.KeySHA256 {
 		return BusinessBackup{}, ErrBusinessBackup
 	}
-	if err := validateCheckpointDatabase(ctx, databasePath, manifest.SchemaVersion, manifest.KeySHA256); err != nil {
+	if err := validateBusinessBackupDatabase(ctx, databasePath, manifest.SchemaVersion, manifest.KeySHA256); err != nil {
 		return BusinessBackup{}, err
 	}
 	return manifest, nil
@@ -734,7 +1070,7 @@ func RestoreBusinessBackup(ctx context.Context, archivePath, target string) (res
 	return restoreBusinessBackup(ctx, archivePath, target, nil)
 }
 
-func restoreBusinessBackup(ctx context.Context, archivePath, target string, point func(string) error) (result BusinessBackup, resultErr error) {
+func restoreBusinessBackup(ctx context.Context, archivePath, target string, point func(string) error) (BusinessBackup, error) {
 	archive, reader, err := openBusinessBackup(archivePath)
 	if err != nil {
 		return BusinessBackup{}, err
@@ -757,6 +1093,15 @@ func restoreBusinessBackup(ctx context.Context, archivePath, target string, poin
 	if name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00:") {
 		return BusinessBackup{}, ErrUnsafePath
 	}
+	id, err := backupID()
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	return restoreVerifiedBackup(ctx, reader, manifest, parent, name, ".fls-go-restore-"+id+".part", point)
+}
+
+// Extraction checks every copied payload against the already verified manifest.
+func restoreVerifiedBackup(ctx context.Context, reader *zip.Reader, manifest BusinessBackup, parent *os.Root, name, stageName string, point func(string) error) (result BusinessBackup, resultErr error) {
 	available, err := platform.AvailableBytes(parent)
 	if err != nil || uint64(manifest.TotalBytes+(16<<20)) > available {
 		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
@@ -766,12 +1111,10 @@ func restoreBusinessBackup(ctx context.Context, archivePath, target string, poin
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return BusinessBackup{}, err
 	}
-	id, err := backupID()
-	if err != nil {
-		return BusinessBackup{}, err
-	}
-	stageName := ".fls-go-restore-" + id + ".part"
 	if err := parent.Mkdir(stageName, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return BusinessBackup{}, errors.Join(ErrBusinessBackupRestoreUnknown, err)
+		}
 		return BusinessBackup{}, err
 	}
 	published := false
@@ -781,7 +1124,9 @@ func restoreBusinessBackup(ctx context.Context, archivePath, target string, poin
 			_ = stage.Close()
 		}
 		if !published {
-			resultErr = errors.Join(resultErr, parent.RemoveAll(stageName))
+			if err := parent.RemoveAll(stageName); err != nil {
+				resultErr = errors.Join(resultErr, ErrBusinessBackupRestoreUnknown, err)
+			}
 		}
 	}()
 	stagePath := filepath.Join(parent.Name(), stageName)
@@ -849,10 +1194,13 @@ func restoreBusinessBackup(ctx context.Context, archivePath, target string, poin
 			return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
 		}
 	}
-	if err := validateCheckpointDatabase(ctx, filepath.Join(stagePath, "data", "panel.sqlite"), manifest.SchemaVersion, manifest.KeySHA256); err != nil {
+	if err := validateBusinessBackupDatabase(ctx, filepath.Join(stagePath, "data", "panel.sqlite"), manifest.SchemaVersion, manifest.KeySHA256); err != nil {
 		return BusinessBackup{}, err
 	}
 	if _, err := readCheckpointKey(stage, manifest.KeySHA256); err != nil {
+		return BusinessBackup{}, err
+	}
+	if err := rebindBusinessBackupLogs(ctx, stage, manifest); err != nil {
 		return BusinessBackup{}, err
 	}
 	for index := len(manifest.Entries) - 1; index >= 0; index-- {

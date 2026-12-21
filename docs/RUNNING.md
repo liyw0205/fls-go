@@ -4,6 +4,16 @@
 
 已实现、待验收和待开发状态统一见[重构路线图](REFACTOR-ROADMAP.md)。当前源码已实现旧运行历史、常规脚本及显式运行日志迁移，旧任务/合集32位 ID 访问兼容，已有定向测试、类型检查、构建及真实 CLI/HTTP 联验证据；schema20 到21升级和日志绑定下载已通过隔离联验，最长旧历史 ID 的360与1280像素展示已验收，不代表正式平台发布验收。
 
+## 旧版执行与日志兼容（本批补齐）
+
+常规任务（手动、Cron、失败重试）合并宿主、全局及任务级环境变量后，覆盖注入 `FLS_TASK_ID`、`FLS_TASK_NAME`、`FLS_TASK_PROCESS_NAME` 和 `PYTHONUNBUFFERED=1`。名称沿用旧版“任务名 → 命令 → 任务 ID”回退；进程标识值为 `fls-task-` 加旧版安全化名称（连续非法文件名字符合并为下划线，压缩空白，名称最多80个字符）。该值是脚本环境中的兼容标识，不表示操作系统进程名已被改写。重试沿用原运行环境快照；脚本调试保留 `FLS_SCRIPT_DEBUG_*`，清除任务三变量，不冒充任务执行。脚本若主动打印环境值，仍可能进入日志；服务不会把环境全文加入原操作回执。
+
+Linux/Android 上 `fls_kill` 兼容默认可用，支持 `-p/-f/-n/-d` 和帮助参数；无参数只显示用法并成功返回，不发送信号。Windows 和其他平台仍不支持。它会依参数查找和终止进程，应只对授权目标使用；保留现有 PID、端口和自进程保护，不放宽为任意错误参数。
+
+新增认证只读入口 `GET /log/{task_id}?lines=400`（**不带 `/api/v1` 前缀**）。返回 `{"ok":true,"data":{"run":...,"log":"..."}}`，不是旧版 HTML 日志页或旧 `/api/log/{task_id}` 的逐字兼容。选择当前主体该任务最近的 Run（按精确时间及 ID 排序，包含显式迁移归属），尾读最多256 KiB、1–1200行；仅接受单个 `lines` 参数，未知/重复/非法参数返回400。无本人运行记录返回404；未开始且无日志文件的排队、延迟或启动状态返回空正文与真实 Run，不回退到更早日志；文件丢失或身份不符返回现有日志错误。支持既有 Cookie/Bearer 会话，不接受 URL Token；`Cache-Control: no-store`，不创建 Operation、回执、文件或执行。其他主体无法读取。Run 选择与日志读取是独立只读快照，不承诺数据库和文件原子一致，不替代运行历史/原操作查询。契约见 [执行 API](runs-openapi.json)。
+
+旧数据导入报告新增 `not_migrated`（存储路径及排除原因）和 `manual_settings`（未迁移配置键名，不含值）。它们是兼容提示，不证明被排除文件存在，也不自动迁移旧进程、会话或回执。支持新旧导入账本重放：旧账本缺提示时只在内存补全，既有统计、源摘要和原记录不改写。旧 `task_types` 的逐扩展名允许运行开关现在由新版面板设置的 `enabled_types` 提供，可通过 CAS 写入并在新 Run 的认领事务中读取策略快照；旧文档缺该字段时采用内置默认（PS1/BAT 默认关闭，其余受支持类型默认开启）。扩展名别名按规范类型判断，已认领运行和运行中进程不会因后续设置编辑而改变。`online_script_source` 自定义目录地址和面板主题仍不迁移；日志保留采用按账户配置的终态日志天数，单文件大小上限和旧版每任务条数策略没有对应设置。`manual_settings` 只列键名，不能据此认为新版存在可编辑项。
+
 ## 从源码构建
 
 工具链版本见 `packaging/toolchains.json`：Go 1.26.12、Node 24.15.0、npm 11.17.0。先构建 Web，再构建依赖内嵌资产的 Go 程序：
@@ -29,13 +39,15 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 浏览器访问 `http://127.0.0.1:15700/`，首次进入初始化页，初始化后需登录；已启用第二因素时转入验证码页，不把挑战当成会话。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
 
-Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/logs`、`/videos`、`/proxies`、`/notifications`、`/bots`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本、代理、通知与机器人入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
+旧版常用页面地址提供有限的永久重定向：`/history`→`/runs`、`/env`→`/environment`、`/proxy`→`/proxies`、`/pull`→`/scripts`、`/deps`→`/dependencies`、`/notify`→`/notifications`、`/panel/status`→`/service`、`/config`→`/settings`，以及 `/task/new`、`/task/edit/{id}`、`/task/config/{id}`、`/collection/new`、`/collection/edit/{id}` 到对应新页面。会保留查询字符串。旧 `/api/*` 表单接口不做 URL 别名，因为方法、认证防护和 JSON/表单契约不同；`/backup`、`/about`、旧单任务 HTML `/log/{task_id}` 也没有页面别名。旧的在线脚本刷新、安装、任务导入与同步历史不迁移；新版刷新与安装作业使用统一 Job 和 Operation，并在在线脚本页提供对应主体隔离的分页历史；旧任务链接/导入细分记录、归档及逐接口等价流程不迁移。旧代理诊断、通知投递和配置应用回执同样只盘点，不改写成新版原生回执。
+
+业务备份创建仍仅使用离线 `fls-goctl backup create`：必须先停止源 HTTP 服务并取得 `instance.lock`，Web 不提供创建或归档下载。认证 `/backups` 页面提供只读归档预览，以及显式确认后恢复到服务器生成的新隔离目录；在线归档和展开载荷各最多64 MiB，仅接受无归档注释、非 ZIP64 的单磁盘 ZIP32，更大备份使用 CLI。`POST /api/v1/backups/preview` 不创建 Job/Operation，不发布运行根、不激活、不执行脚本，响应只有创建时间、格式、schema、载荷字节和条目数，不暴露密钥摘要、内部路径或内容；预览无需原请求身份或幂等键。`POST /api/v1/backups/restore` 则持久记录 `backups.restore` 原 Operation，只无覆盖发布到 `<runtimeRoot>.restores/restore-op_<原操作32位十六进制ID>`，不接受任意路径、不替换当前实例、不自动启动或激活。两入口共享实例级单个活动上传名额，Cookie POST 均要求同源 Origin/CSRF。接口见[备份预览与隔离恢复 OpenAPI](backups-openapi.json)，原请求恢复、暂存清理与维护边界见下文；这些新增能力不表示旧备份接口、作业或逐流程差异已全部补齐。
+
+Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、`/tasks`、`/tasks/new`、有效任务 ID 的编辑页及 `/tasks/{id}/config`、`/scripts`、`/runs`、合法 Run ID 的 `/runs/{id}`、`/logs`、`/proxies`、`/notifications`、`/bots`，以及 `/operations` 与有效操作 ID 详情。未知页面、非法任务/Run 页面、资产和 API 不回退为首页。新账户登录后进入可跳过的首次配置步骤；已有账户升级时不被强制进入。桌面侧栏与手机导航抽屉提供任务、脚本、代理、通知与机器人入口。原操作页支持请求/操作 ID 查询，显示原回执、事件与关联作业；未知批量作业可以核对原事务证据，运行中的作业可显式确认取消。运行详情分别读取 Run 和持久绑定的原执行回执，展示完整 Run 快照及原始回执、事件和结果；返回链接只接受严格校验的运行历史筛选参数。离开只停止读取，不取消作业。
 
 首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ/OneBot 管理，选择同主体有效绑定并取得当前修订的成功身份检测后，可显式确认配置，也可跳过；配置/测试本身不自动完成步骤。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
-视频源页当前只有 MissAV 官网入口和面板本地收藏。官网账号登录与收藏同步没有可验证的接口，因此不向用户收集官网凭证，也不显示官网登录状态。收藏按认证主体隔离，仅保存标题和规范化页面链接；服务端不请求这些链接，不抓取目录或封面，也不提供播放代理。浏览器使用页面链接新标签打开官网。
-
-视频 API 的机器可读契约见 [视频源 OpenAPI 3.1](video-openapi.json)。`GET /api/v1/video/sources` 返回源能力边界；`GET /api/v1/video/favorites` 支持 `page`、`page_size` 与 `q`，以及按 ID 查询、创建、重命名和删除。写操作要求原请求 ID 与幂等键，Cookie 会话另需同源 Origin 与 CSRF。URL 只接受 HTTPS 精确主机 `missav.ai`，拒绝凭证、端口、查询、片段、转义路径和保留账户路径；该校验不代表官网确认了视频存在。写响应丢失时只查询原操作，不自动重发；重命名/删除使用 revision，冲突后显式重新读取。
+原视频源能力（MissAV 入口、面板本地收藏及其 `/api/v1/video/*` API）已于 2026-12-20 移除，`/videos` 路由不再提供。schema10 的 `video_favorites` 表因迁移历史带校验和而保留，但没有任何 API、界面或业务写入；旧备份恢复后其中的历史收藏数据仍留在表中，不可通过产品访问。
 
 任务表单支持基础字段、代理及 `none/default/custom` 通知策略，保留其他高级设置和已加密环境变量，保存本身不执行脚本。通知选择支持默认策略展示、自定义渠道搜索/分页及跨页选择；保存前复读引用和修订，变化须显式刷新确认，停用/认证渠道不可选。预检锁定输入和重复提交，旧会话校验不触发新会话写入。允许的非敏感字段有界保存为按实例/主体隔离的草稿；命令、秘密及通知选择只在内存，刷新后需重新输入或读取原任务。版本冲突要求显式选择服务端版本或保留草稿继续；响应丢失后查询原请求，不自动换键重发。
 
@@ -112,7 +124,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 在线脚本 API
 
-认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
+认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。页面另显示按类型分页的刷新/安装 Job 历史，及浏览器已保存的刷新、导入、安装原请求引用。选择引用只查询主体隔离的原 Operation/Job；未知状态不会重发。Job 历史由 `/api/v1/jobs?kind=...` 提供，仍按主体隔离，不发起操作；导入任务通过本地原请求记录查回其 Operation。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -273,7 +285,7 @@ HTTP 发送最多15秒，响应最多16 KiB，不使用环境代理、不跟随�
 
 schema24 保留旧任务事件的 ID、密文和 Job 关联，允许系统事件的 `run_id` 为空。系统事件的公开 `system_event` 含 `event_id/type`，页面打开另含 `page`；类型为 `page_open` 或 `login_locked`，与任务 `event` 恰好有一个。系统正文使用服务器 UTC 时间、实际 TCP peer 与有界清理后的 User-Agent，分别按事件和投递身份加密，不进入原请求意图、回执或浏览器存储。使用全部启用且非认证绑定的普通渠道，不套用任务默认策略；每事件最多4096渠道，系统写入后的全局未认领事件最多4096，超限整个业务事务回滚，不静默截成前100项。网络发送、历史、unknown 保留及显式重试复用原链路，系统详情不生成 Run 链接。
 
-`page` 白名单为 `dashboard/onboarding/service/operations/operation/tasks/task-new/task-edit/task-config/scripts/collections/collection/runs/run/videos/proxies/notifications`；不接受 URL、任务 ID、IP/UA 或额外字段/查询参数。真实前端入口在认证路径变化时 POST；首次进入认证页面会记录，查询参数变化、局部刷新和 GET 不产生投递。发请求前保存原请求引用，存储失败不发送；未知页面请求保留并阻止该页面事件自动重发，但不锁住渠道编辑。会话/实例变化取消旧请求，只能从原请求回执核对结果，不自动换键。
+`page` 白名单为 `dashboard/onboarding/service/operations/operation/tasks/task-new/task-edit/task-config/scripts/collections/collection/runs/run/proxies/notifications`；不接受 URL、任务 ID、IP/UA 或额外字段/查询参数。真实前端入口在认证路径变化时 POST；首次进入认证页面会记录，查询参数变化、局部刷新和 GET 不产生投递。发请求前保存原请求引用，存储失败不发送；未知页面请求保留并阻止该页面事件自动重发，但不锁住渠道编辑。会话/实例变化取消旧请求，只能从原请求回执核对结果，不自动换键。
 
 HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒且只创建一次告警；计数/锁定与事件同事务提交，成功登录或锁定到期清除。来源键仅保存摘要，IP/UA 仅在加密正文；不信任转发头。来源状态最多256条，先清除到期锁，再淘汰最早的未锁定记录；不淘汰活动锁，全部锁定时拒绝新增来源记录。输入不合法、版本变化、MFA 配置/发送错误和尝试限流不算密码失败；MFA 验证码仍属于认证链路。锁定返回429 `login_locked` 与实际剩余秒数 `Retry-After`，页面显示等待时间；容量不足或事务失败不提交部分计数/事件。独立程序已验证 schema23 到24升级、真实页面/阈值投递、锁定跨重启、unknown 不自动重发和原正文显式重试；真实浏览器及平台验收仍待完成。
 
@@ -525,6 +537,8 @@ fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 
 模块由 Magisk/KernelSU App 安装，不支持恢复环境刷入。`customize.sh` 仅流式提取固定名 bootstrap，再由 Go 完整校验 ZIP；与 installer 执行的 `customize.sh` 一样，首次 bootstrap 的执行信任来自所选择的 ZIP，不能把执行后的自校验当作执行前认证。Go 用 `/proc/self/exe` 校验当前执行 inode 属于该完整 Android 包。暂存在私有模块目录，不放入独立 runtime/data 根，也不由 shell 展开 rootfs。
 
+此模块是 fls-go 的新部署格式，不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。`android_module_arm64` 仍处于禁用的 planned 发布目标，直到 Magisk/KernelSU App 原生安装、开机、升级/恢复验收通过。
+
 `install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
 
 ```sh
@@ -681,8 +695,9 @@ fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR --incl
 | `panel_time_offset_seconds` | 0..9223372036 | 时间 API 与 Cron 虚拟时钟；不重构历史时间 |
 | `task_timeout_seconds` | 0..9223372036 | 新执行的超时快照，0关闭 |
 | `random_delay_seconds` | 0..120 | 使用默认延迟策略的新执行 |
+| `task_types` | 必须是完整支持类型名到布尔值的对象 | 逐扩展名允许运行开关，写入面板设置 `enabled_types` |
 
-不猜缺失字段的默认值，不把字符串、浮点、布尔或 null 强制转为整数，不截断越界值；旧版时间校准保存非负偏移，负值不迁移。已有目标字段无论是否等于源值都不覆盖：相等报告 `identical`，不同或无效目标报告 `conflict`。主题、端口、日志策略、运行器类型、在线源、Bot 及认证秘密不由设置阶段迁移；通知渠道和默认策略仍由已有 JSON 阶段处理。所有新增设置字段一次更新，只递增一次修订；原有其他 JSON 字段保留。重复键或不安全源拒绝迁移。
+不猜缺失字段的默认值，不把字符串、浮点、布尔或 null 强制转为整数，不截断越界值；旧版时间校准保存非负偏移，负值不迁移。`task_types` 必须含11个受支持名称（py/sh/js/ts/ps1/bat/php/rb/pl/lua/jar）及布尔值，不接受未知类型或部分映射；新设置已有 `enabled_types` 时冲突项不覆盖。已有目标字段无论是否等于源值都不覆盖：相等报告 `identical`，不同或无效目标报告 `conflict`。主题、端口、日志策略、运行器类型、在线源、Bot 及认证秘密不由设置阶段迁移；通知渠道和默认策略仍由已有 JSON 阶段处理。所有新增设置字段一次更新，只递增一次修订；原有其他 JSON 字段保留。重复键或不安全源拒绝迁移。
 
 设置与独立的 `settings_complete` 完成账本同事务提交，失败保留原设置，未提交的设置不会留下完成记录。JSON、设置、脚本、日志依次按各自阶段提交，不承诺整体回滚；设置失败时后续文件阶段不执行，JSON 可能已成功，须核对完整报告。检查 `settings.applied/pending/imported/identical/conflicts/invalid/excluded` 及 `keys_before/keys_after/revision_before/revision_after`。同源完成阶段返回 `already_run:true`，修订与计数保留原完成证据，不恢复用户后来的修改。旧 JSON 已导入后可单独启用设置标志；原 JSON 摘要算法、schema20 历史归属和 schema21 日志绑定均不变。
 
@@ -860,3 +875,31 @@ schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schem
 `preview` 会校验归档内所有文件摘要，不写入运行根。恢复目标的父目录必须已存在，目标本身必须不存在；完整运行根先写入同父目录的私有暂存目录，再无覆盖发布。校验或写入失败时不会发布目标；如果清理暂存失败，保留该私有暂存目录以供检查，不要手工复用它。恢复实例使用源实例的凭证和密钥，不要同时启用源与恢复实例。
 
 创建/恢复若在发布后遇到目录同步错误，JSON 回执状态为 `unknown`，归档或目标可能已经存在。先检查回执中给出的路径和实际目录，再决定后续操作；命令不会覆盖已有路径。备份受数据库镜像 2 GiB、归档业务数据 8 GiB 和可用空间限制；Windows 交叉构建不替代原生平台验收。
+
+### 在线预览与隔离恢复
+
+认证页面 `/backups` 先上传并只读校验，再由用户确认恢复到新的独立目录；它不是旧 `/backup` 页面的兼容别名，不提供在线创建或下载。预览 `POST /api/v1/backups/preview` 只接受一个名为 `archive` 的 multipart 文件，拒绝多文件、其他字段和任何查询参数（含裸 `?`）。归档及展开载荷各最多64 MiB；在线入口要求单磁盘 ZIP32，无归档注释或 ZIP64，先有界核对实际中央目录条目再分配 ZIP 对象。所有文件摘要、SQLite 完整性、schema 及数据库/密钥配对通过后才返回五项脱敏摘要，不返回逐项清单、路径、正文或密钥摘要。预览不创建 Operation/Job，不授权恢复，也不保证恢复后的程序或平台可直接运行。
+
+上传 ZIP 存于当前实例私有 `.backup-preview/preview-<随机32位十六进制ID>.zip`；数据库校验仅使用同目录的私有 `scratch-<同ID>`，不将脚本或日志解包到当前运行根。正常完成清除该请求拥有的 ZIP 和 scratch 后才返回，清理异常不当成成功。启动在持 `instance.lock`、HTTP 监听前只清理固定合法名称并通过私有身份/类型检查的中断 ZIP 和 scratch；未知或不安全条目留待维护，不按临时名盲删。预览与恢复共用一个活动上传槽，另一个请求在读取正文前返回429 `backup_preview_busy` 和 `Retry-After: 5`，不无限排队；单次请求 I/O 窗口最多120秒，校验上下文更短。
+
+恢复接口 `POST /api/v1/backups/restore` 使用原始 `application/zip` 正文，不是 multipart/JSON；拒绝查询参数（含裸 `?`），不接收目标目录或激活选项。必须各带单个 `X-Request-ID`、`Idempotency-Key`（均为32位小写十六进制）、`X-Backup-SHA256`（归档原始字节的64位小写十六进制 SHA-256）和 `X-Confirm-Restore: new-isolated-root`。Cookie POST 另需精确同源 Origin/CSRF；Bearer 不混用 Cookie。服务在读取归档正文或发布前持久认领 `backups.restore` Operation，绑定提交主体及声明的归档摘要；首次提交核对实际上传摘要。原键/原请求重放只返回原历史回执，不消费正文、不重新校验当前归档、不重新解包或发布，即使原目标后来被删除也不会重建；改变声明摘要返回409幂等冲突。
+
+目标固定为当前运行根的同级私有目录 `<runtimeRoot>.restores/restore-op_<原Operation的32位十六进制ID>`，不是当前运行根内的目录。完整副本先写入该同级目录下的 `.fls-go-restore-op_<同ID>.part`，全部校验和同步后再无覆盖发布；不接受自定义路径，不覆盖已有目标，不改写当前业务数据/密钥/脚本/日志，不激活、不启动、不执行脚本或重载调度。结果中的 `restore_id` 等于 `restore-` 加原 Operation ID，`activated` 始终为 `false`，只有 `succeeded` 附带脱敏 `preview`。同级目录已有10个条目时拒绝新恢复；已发布根、保留的未知暂存及其他条目均占容量，不自动删除旧证据来腾出名额。恢复实例包含源凭证和密钥，不要与源实例同时对外启用。
+
+HTTP 200 仅表示取得 `succeeded` 或 `failed` 的原终态；`ok:true` 不等于恢复成功，必须检查 `data.state`。已知校验、已有目标、容量或其他确定未发布错误记为 `failed/backup_restore_failed`；发布是否发生、发布后同步、恢复清理或终态提交证据不确定时保留 `unknown` 或原待定状态。HTTP 202 返回 `prepared/accepted/running/unknown`，只是原回执，不证明成功。响应丢失、超时或离开页面后只 GET `/api/v1/operations/by-request/{原request_id}` 或 `/api/v1/operations/{原op_id}`；GET 只读原回执和事件，不恢复、不清理、不重试。不存在回执也不能证明没有发布。不要自动重执行，也不要为未知恢复创建新键绕过原请求。
+
+浏览器提交前按实例/主体保存有界原请求 ID、幂等键和状态引用；保存失败不发恢复请求。归档字节、摘要、文件名、内部路径和确认内容不进入普通持久存储。哈希绑定实际提交的同一个 `File`；预览后仍需独立人工确认。未知原请求跨刷新/重新登录保留并阻止新预览和恢复，页面恢复只查询原请求；离开只取消本地等待，不能证明服务端已停止或未发布。
+
+启动将未完成 Operation 标记为 `unknown`，**不会删除或发布恢复暂存，也不会删除已发布恢复根**。当前没有自动恢复、激活或恢复专用核对入口。遇到未知结果，应先停止当前服务，读取并记录原 request/Operation ID，检查 `<runtimeRoot>.restores` 下该原 ID 对应的目标和暂存，保留回执、目录及文件证据再人工决定后续操作；不能仅按名称删除暂存、复用目标或换新键重发。`.backup-preview` 的受限启动清理不覆盖这些恢复证据。
+
+### 恢复后的日志身份与 SQLite 安全限制
+
+归档数据库在第一次完整性检查前就在同一专用连接上设置1 MiB值/行与 SQL 长度上限、触发深度1、约4 MiB缓存和校验期限；检查只处理私有副本。哈希正确但数据库损坏、账本/schema/密钥不匹配或表达式超限时，预览返回422 `invalid_backup`，不当作暂时不可用的503。恢复成功回执必须包含五项预览，失败/未知回执不包含成功预览；别名查询保留原请求回执身份。
+
+复制日志会改变文件身份。恢复只在已校验、尚未发布的新运行根中重绑清单精确包含的 `log/<relative_path>`，保留日志 ID、内容摘要（含旧日志摘要）、时间、运行历史和原操作记录；未被归档复制的日志记录不猜测、不改写。预览只验证归档，不执行此重绑，因此预览成功仍可能在恢复专用检查时失败。
+
+上传数据库按不可信数据处理：重绑前逐项精确核对 `logs` 表、主键自动索引、资源索引及两个旧日志不可变触发器，要求匹配内置可信迁移 SQL；额外触发器/索引、替换视图或修改过的表定义会拒绝，而不是执行上传的 SQL。仅暂时移除并用内置 SQL 重建旧日志 UPDATE 保护，事务只更新精确匹配行的文件身份；专用连接关闭外键级联及可信 schema，不启动上传程序。扫描最多50000行，日志 ID 最多1 KiB、相对路径最多4 KiB（UTF-8 字节），保留绑定总量最多16 MiB；单个 SQLite 值/行与 SQL 长度最多1 MiB、触发深度1、缓存约4 MiB，并限制页面增长为现有页数加最多16 MiB且不超过2 GiB数据库上限，重绑上下文最多2分钟。超限/不安全数据库拒绝恢复，不截断成成功。这些保护不表示可安全直接运行归档内脚本，真实浏览器、故障生命周期和平台原生验收仍按路线图分别跟踪。
+
+### 本地 build-only 实验性预发布
+
+`v0.1.0-dev.22` 按明确授权在本地固定工具链构建，未运行 CI，也未取得该提交的 Linux/Windows 原生生命周期验收。发布清单明确记录 `build_only_publication:true`、`publishable:false` 和实际 `missing_native_smoke`；所有平台保持 `build_only`，不是受支持部署。显式 `--allow-build-only` 仅允许 `dev` 预发布，验包与发布两个阶段都必须选择；默认、rc 和 stable 原生验收门禁不放宽。该模式只上传经过版本/提交/Web摘要/文件清单/校验和验证的包，不伪造烟测报告，不能替代原生验收。

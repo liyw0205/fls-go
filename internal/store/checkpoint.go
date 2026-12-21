@@ -208,22 +208,26 @@ func validateCheckpointDatabase(ctx context.Context, path string, version int, k
 		return err
 	}
 	defer db.Close()
+	return validateCheckpointReader(ctx, db, version, keyDigest)
+}
+
+func validateCheckpointReader(ctx context.Context, reader migrationReader, version int, keyDigest string) error {
 	var mode, integrity string
-	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
+	if err := reader.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
+	if err := reader.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	applied, err := migrationVersion(ctx, db, migrations())
+	applied, err := migrationVersion(ctx, reader, migrations())
 	if err != nil || applied != version {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	digest, err := checkpointKey(ctx, db, version)
+	digest, err := checkpointKey(ctx, reader, version)
 	if err != nil || digest != keyDigest {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	rows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
+	rows, err := reader.QueryContext(ctx, "PRAGMA foreign_key_check")
 	if err != nil {
 		return err
 	}

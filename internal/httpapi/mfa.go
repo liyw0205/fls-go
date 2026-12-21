@@ -20,16 +20,25 @@ func writeCredentials(w http.ResponseWriter, r *http.Request, credentials auth.C
 			cookie.Expires = credentials.Session.ExpiresAt
 			cookie.MaxAge = 30 * 24 * 60 * 60
 		}
-		http.SetCookie(w, cookie)
+		setSessionCookies(w, cookie)
 	} else {
 		data["session_token"] = credentials.Token
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "data": data})
 }
 
+func setSessionCookies(w http.ResponseWriter, cookie *http.Cookie) {
+	// Disjoint paths send exactly one session credential to either endpoint family.
+	for _, path := range []string{"/api/v1", "/log"} {
+		copy := *cookie
+		copy.Path = path
+		http.SetCookie(w, &copy)
+	}
+}
+
 func authChanged(w http.ResponseWriter, r *http.Request, kind string) {
 	if kind == "cookie" {
-		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+		setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
 }

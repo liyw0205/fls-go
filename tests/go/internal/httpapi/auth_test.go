@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -84,12 +86,32 @@ func apiLoginTest(t *testing.T, handler http.Handler, mode string) (*http.Cookie
 	var cookie *http.Cookie
 	if mode == "cookie" {
 		cookies := response.Result().Cookies()
-		if len(cookies) != 1 || result.Data.Token != "" || strings.Contains(response.Body.String(), cookies[0].Value) {
+		assertSessionCookies(t, cookies, false, 0)
+		if result.Data.Token != "" || strings.Contains(response.Body.String(), cookies[0].Value) {
 			t.Fatal("cookie token leaked into JSON")
 		}
 		cookie = cookies[0]
 	}
 	return cookie, result.Data.Token, result.Data.Session
+}
+
+func assertSessionCookies(t *testing.T, cookies []*http.Cookie, secure bool, maxAge int) {
+	t.Helper()
+	if len(cookies) != 2 {
+		t.Fatalf("wanted API and log cookies, got %d", len(cookies))
+	}
+	for i, path := range []string{"/api/v1", "/log"} {
+		cookie := cookies[i]
+		if cookie.Name != sessionCookie || cookie.Path != path || cookie.Domain != "" || !cookie.HttpOnly || cookie.Secure != secure || cookie.SameSite != http.SameSiteLaxMode || cookie.MaxAge != maxAge {
+			t.Fatalf("incorrect cookie policy: %+v", cookie)
+		}
+		if cookie.Value != cookies[0].Value || !cookie.Expires.Equal(cookies[0].Expires) {
+			t.Fatal("API and log cookie credentials or expiry differ")
+		}
+		if maxAge > 0 && cookie.Expires.IsZero() || maxAge <= 0 && !cookie.Expires.IsZero() || maxAge < 0 && cookie.Value != "" || maxAge >= 0 && cookie.Value == "" {
+			t.Fatal("incorrect cookie lifetime or token")
+		}
+	}
 }
 
 func TestSetupHTTPPublicStatusAndSingleUse(t *testing.T) {
@@ -137,9 +159,7 @@ func TestCookieSessionCSRFOriginAndLogout(t *testing.T) {
 	headers["Origin"] = "http://example.test"
 	response = authRequest(t, handler, "POST", "http://example.test/api/v1/auth/logout", "", headers)
 	assertAuthCode(t, response, 200, "")
-	if cookies := response.Result().Cookies(); len(cookies) != 1 || cookies[0].MaxAge != -1 {
-		t.Fatal("cookie not cleared")
-	}
+	assertSessionCookies(t, response.Result().Cookies(), false, -1)
 	response = authRequest(t, handler, "GET", "http://example.test/api/v1/auth/session", "", headers)
 	assertAuthCode(t, response, 401, "unauthenticated")
 }
@@ -220,8 +240,42 @@ func TestHTTPSRememberCookieIsSecure(t *testing.T) {
 	response := authRequest(t, handler, "POST", "https://example.test/api/v1/auth/login", `{"username":"admin","password":"`+apiCredential+`","remember":true}`, map[string]string{"Origin": "https://example.test"})
 	assertAuthCode(t, response, 200, "")
 	cookies := response.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].MaxAge != 30*24*60*60 || cookies[0].Expires.IsZero() {
-		t.Fatal("insecure remember cookie")
+	assertSessionCookies(t, cookies, true, 30*24*60*60)
+	var data struct {
+		Session auth.Session `json:"session"`
+	}
+	mfaData(t, response, &data)
+	if !cookies[0].Expires.Equal(data.Session.ExpiresAt.UTC().Truncate(time.Second)) {
+		t.Fatal("remember cookie expiry differs from session")
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginURL, _ := url.Parse("https://example.test/api/v1/auth/login")
+	jar.SetCookies(loginURL, cookies)
+	for _, path := range []string{"/api/v1/auth/session", "/log/task-id", "/", "/api/v10/tasks", "/logs/task-id"} {
+		target, _ := url.Parse("https://example.test" + path)
+		selected := jar.Cookies(target)
+		want := 0
+		if path == "/api/v1/auth/session" || path == "/log/task-id" {
+			want = 1
+		}
+		if len(selected) != want || want == 1 && selected[0].Value != cookies[0].Value {
+			t.Fatalf("browser cookie selection for %s: %+v", path, selected)
+		}
+	}
+	response = authRequest(t, handler, "POST", "https://example.test/api/v1/auth/logout", "", map[string]string{
+		"Origin": "https://example.test", "Cookie": jar.Cookies(loginURL)[0].String(), "X-CSRF-Token": data.Session.CSRFToken,
+	})
+	assertAuthCode(t, response, 200, "")
+	assertSessionCookies(t, response.Result().Cookies(), true, -1)
+	jar.SetCookies(loginURL, response.Result().Cookies())
+	for _, path := range []string{"/api/v1/auth/session", "/log/task-id"} {
+		target, _ := url.Parse("https://example.test" + path)
+		if len(jar.Cookies(target)) != 0 {
+			t.Fatalf("logout retained browser cookie for %s", path)
+		}
 	}
 }
 

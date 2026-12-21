@@ -74,7 +74,9 @@ func New(config Config) (*Builder, error) {
 	}
 	return &Builder{
 		root: root, enabled: maps.Clone(config.EnabledTypes), runners: maps.Clone(config.Runners),
-		killCompat: config.FLSKillCompatibility, goos: config.GOOS,
+		// fls_kill 兼容在 Linux/Android 默认开启，与旧版任务脚本行为保持一致；
+		// FLSKillCompatibility 仅为兼容旧的显式配置保留。
+		killCompat: config.FLSKillCompatibility || config.GOOS == "linux" || config.GOOS == "android", goos: config.GOOS,
 		lookPath: config.LookPath,
 	}, nil
 }
@@ -88,6 +90,13 @@ func (b *Builder) Build(raw string) (Command, error) {
 		return b.buildTask(normalized)
 	}
 	return b.buildMixed(normalized)
+}
+
+// BuildWithEnabledTypes applies an immutable policy snapshot without mutating
+// the shared Builder. The worker uses the policy captured at Run admission.
+func (b *Builder) BuildWithEnabledTypes(raw string, enabled map[string]bool) (Command, error) {
+	copyBuilder := &Builder{root: b.root, enabled: maps.Clone(enabled), runners: b.runners, killCompat: b.killCompat, goos: b.goos, lookPath: b.lookPath}
+	return copyBuilder.Build(raw)
 }
 
 func (b *Builder) buildTask(line string) (Command, error) {
@@ -379,7 +388,9 @@ const flsKillFunction = `fls_kill() {
         _fls_pids="$_fls_pids $_fls_candidate"
     }
     _fls_usage() {
-        echo "fls_kill -p PORT | -f PATH | -n NAME | -d PID"
+        echo "fls_kill - FLS 内置进程清理命令"
+        echo "用法: fls_kill -p PORT | -f PATH | -n NAME | -d PID"
+        echo "示例: fls_kill -p 3000 / fls_kill -n apiService / fls_kill -d 12345"
     }
     if [ "$#" -eq 0 ]; then _fls_usage; return 0; fi
     while [ "$#" -gt 0 ]; do

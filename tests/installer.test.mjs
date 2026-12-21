@@ -33,6 +33,9 @@ function fixture(t, { version = '0.1.0-dev.15', cpu = 'x86_64', linked = false, 
   writeFileSync(join(bin, 'id'), '#!/bin/sh\nprintf "%s\\n" "${FAKE_UID:-1000}"\n', { mode: 0o700 });
   writeFileSync(join(root, 'curl.mjs'), `import { appendFileSync, copyFileSync } from 'node:fs';\nimport { join } from 'node:path';\nconst args=process.argv.slice(2), url=args.at(-1);\nappendFileSync(process.env.DOWNLOADS,url+'\\n');\nif(!args.includes('--fail')||!args.includes('--proto')||!args.includes('=https'))process.exit(90);\nif(process.env.DOWNLOAD_EXIT)process.exit(Number(process.env.DOWNLOAD_EXIT));\nconst name=url.includes('/releases?')?'release.json':url.split('/').at(-1);\ncopyFileSync(join(process.env.FIXTURE,name),args[args.indexOf('--output')+1]);\n`);
   writeFileSync(join(bin, 'curl'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'curl.mjs'))} "$@"\n`, { mode: 0o700 });
+  writeFileSync(join(root, 'jq.mjs'), "import { readFileSync } from 'node:fs';\nconst value=JSON.parse(readFileSync(process.argv.at(-1),'utf8'));\nif(process.argv.some(arg=>arg.includes('bin_dir'))) { if(typeof value.bin_dir==='string' && value.bin_dir.startsWith('/')) console.log(value.bin_dir); else process.exit(1); }\nelse { const release=Array.isArray(value)?value.find(item=>item.draft===false):null; if(typeof release?.tag_name==='string') console.log(release.tag_name); else process.exit(1); }\n");
+  writeFileSync(join(bin, 'jq'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'jq.mjs'))} "$@"\n`, { mode: 0o700 });
+  writeFileSync(join(bin, 'pkg'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   const calls = join(root, 'calls.json'), requests = join(root, 'requests');
   const prefix = join(root, 'prefix');
   mkdirSync(join(prefix, 'bin'), { recursive: true });
@@ -148,6 +151,20 @@ linux('Termux downloads only the native Android package and installs fls-go in P
   f.clean();
 });
 
+linux('legacy root-shell Termux_HOME and TERMUX_PREFIX are accepted', t => {
+  const f = fixture(t, { termux: true, cpu: 'aarch64' });
+  const rootHome = join(f.root, 'root-shell-home');
+  const rootPrefix = join(f.root, 'root-shell-prefix');
+  mkdirSync(rootHome, { recursive: true });
+  mkdirSync(join(rootPrefix, 'bin'), { recursive: true });
+  const env = { ...f.env, HOME: '/data/adb', PREFIX: '', TERMUX_HOME: rootHome, TERMUX_PREFIX: rootPrefix };
+  const result = spawnSync(f.shell, [script, 'install', '--version', '0.1.0-dev.15'], { env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(readFileSync(f.calls, 'utf8')).bin, join(rootPrefix, 'bin'));
+  assert.match(readFileSync(f.requests, 'utf8'), /termux_arm64\.tar\.gz/);
+  f.clean();
+});
+
 linux('Linux user PATH fallback is safe, effective and idempotent in new shells', t => {
   const f = fixture(t);
   for (let i = 0; i < 2; i++) assert.equal(f.run('install', '--version', '0.1.0-dev.15').status, 0);
@@ -209,6 +226,7 @@ function missingTools(f, missing, packageManager) {
     if (!missing.includes(name)) symlinkSync(actual, join(f.bin, name));
   }
   if (missing.includes('curl')) rmSync(join(f.bin, 'curl'));
+  if (missing.includes('jq')) rmSync(join(f.bin, 'jq'));
   writeFileSync(join(f.root, 'packages.mjs'), `import {appendFileSync,symlinkSync,writeFileSync} from 'node:fs';\nappendFileSync(process.env.PACKAGE_CALLS,JSON.stringify(process.argv.slice(2))+'\\n');\nif(process.env.PACKAGE_EXIT)process.exit(Number(process.env.PACKAGE_EXIT));\nif(process.argv.includes('install')||process.argv.includes('add')||process.argv.includes('-S'))for(const [name,actual] of Object.entries(JSON.parse(process.env.MISSING_TOOLS))) {if(name==='curl')writeFileSync(process.env.TOOLS+'/'+name,process.env.CURL_SHIM,{mode:448});else symlinkSync(actual,process.env.TOOLS+'/'+name);}\n`);
   writeFileSync(join(f.bin, packageManager), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(f.root, 'packages.mjs'))} "$@"\n`, { mode: 0o700 });
   Object.assign(f.env, { PATH: f.bin, FAKE_UID: '0', TOOLS: f.bin, PACKAGE_CALLS: join(f.root, 'packages.log'), MISSING_TOOLS: JSON.stringify(Object.fromEntries(missing.map(name => [name, name === 'curl' ? '' : execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()]))), CURL_SHIM: `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(f.root, 'curl.mjs'))} "$@"\n` });

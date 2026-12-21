@@ -31,7 +31,7 @@ function validate(value: unknown): value is StoredReference {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const ref = value as Record<string, unknown>
   return Object.keys(ref).every(field => fields.has(field)) && hex(ref.request_id) && hex(ref.idempotency_key)
-    && (ref.target === undefined || typeof ref.target === 'string' && /^(?:operations|jobs|tasks|collections|scripts|proxies|notifications|onboarding|bots|dependencies|runners|logs|environment|settings|service)\.[a-z][a-z0-9_.-]{0,63}$/.test(ref.target))
+    && (ref.target === undefined || ref.target === 'backups.restore' || typeof ref.target === 'string' && /^(?:operations|jobs|tasks|collections|scripts|proxies|notifications|onboarding|bots|dependencies|runners|logs|environment|settings|service)\.[a-z][a-z0-9_.-]{0,63}$/.test(ref.target))
     && (ref.status === undefined || typeof ref.status === 'string' && statuses.includes(ref.status))
     && (ref.operation_id === undefined || typeof ref.operation_id === 'string' && /^op_[0-9a-f]{32}$/.test(ref.operation_id))
     && (ref.service_instance_id === undefined || ref.target === 'service.control' && typeof ref.service_instance_id === 'string' && /^[0-9a-f]{32}$/.test(ref.service_instance_id))

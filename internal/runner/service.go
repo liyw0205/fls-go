@@ -61,6 +61,7 @@ type activeRun struct {
 	preparing, externallyCompleted  bool
 	retryCancelled                  bool
 	delayLimit                      int
+	enabledTypes                    map[string]bool
 }
 
 func NewService(database *store.Store, receipts *operations.Service, options Options) (*Service, error) {
@@ -285,6 +286,10 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	var delayLimit, delaySeconds int
 	var env []string
 	var notificationPolicy string
+	enabledTypes, err := panelsettings.ReadEnabledTypesTx(ctx, tx)
+	if err != nil {
+		return Submission{}, err
+	}
 	if debug {
 		name = "Script debug: " + filepath.Base(debugPath)
 		for len(name) > 200 {
@@ -300,7 +305,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		if err != nil {
 			return Submission{}, err
 		}
-		env = overlayEnvironment(env, map[string]string{
+		env = overlayEnvironment(withoutTaskEnvironment(env), map[string]string{
 			"FLS_SCRIPT_DEBUG_ID":   request.RequestID,
 			"FLS_SCRIPT_DEBUG_FILE": filepath.Join(s.builder.root, filepath.FromSlash(debugPath)),
 			"PYTHONUNBUFFERED":      "1",
@@ -355,6 +360,14 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		if err != nil {
 			return Submission{}, err
 		}
+		// Apply reserved task identity and unbuffered Python output after all
+		// environment layers, matching the legacy runner's accepted snapshot.
+		env = overlayEnvironment(env, map[string]string{
+			"FLS_TASK_ID":           taskID,
+			"FLS_TASK_NAME":         taskDisplayName(name, raw, taskID),
+			"FLS_TASK_PROCESS_NAME": taskProcessName(name, raw, taskID),
+			"PYTHONUNBUFFERED":      "1",
+		})
 	}
 	var cancelled []func()
 	queuedCount := len(s.queue)
@@ -480,7 +493,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		at, virtual := *run.ScheduledAt, *run.ScheduledVirtualAt
 		snapshot.ScheduledAt, snapshot.ScheduledVirtualAt = &at, &virtual
 	}
-	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: delayLimit}
+	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: delayLimit, enabledTypes: enabledTypes}
 	s.active[id] = active
 	s.wg.Add(1)
 	if queued {

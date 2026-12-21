@@ -56,11 +56,11 @@ func TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues(t *tes
 	var current struct {
 		Data panelsettings.Settings `json:"data"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data != (panelsettings.Settings{Revision: 1, TimezoneOffsetHours: 8, TaskTimeoutSeconds: 1800, MaxActiveRuns: 4, MaxQueuedRuns: 100}) {
+	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data.Revision != 1 || current.Data.TimezoneOffsetHours != 8 || current.Data.TaskTimeoutSeconds != 1800 || current.Data.MaxActiveRuns != 4 || current.Data.MaxQueuedRuns != 100 || current.Data.EnabledTypes["py"] != true || current.Data.EnabledTypes["ps1"] != false {
 		t.Fatalf("unexpected defaults: %s (%v)", response.Body.String(), err)
 	}
 
-	body := `{"revision":1,"timezone_offset_hours":-5,"panel_time_offset_seconds":90,"task_timeout_seconds":0,"random_delay_seconds":15,"max_active_runs":2,"max_queued_runs":8}`
+	body := `{"revision":1,"timezone_offset_hours":-5,"panel_time_offset_seconds":90,"task_timeout_seconds":0,"random_delay_seconds":15,"max_active_runs":2,"max_queued_runs":8,"enabled_types":{"py":true,"sh":true,"js":true,"ts":true,"ps1":true,"bat":true,"php":true,"rb":true,"pl":true,"lua":true,"jar":true}}`
 	headers := writeHeaders(token, 971)
 	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/settings/panel", body, headers)
 	assertAuthCode(t, response, http.StatusOK, "")
@@ -83,7 +83,7 @@ func TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues(t *tes
 
 	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/settings/panel", "", map[string]string{"Authorization": "Bearer " + token})
 	assertAuthCode(t, response, http.StatusOK, "")
-	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data != (panelsettings.Settings{Revision: 2, TimezoneOffsetHours: -5, PanelTimeOffsetSeconds: 90, RandomDelaySeconds: 15, MaxActiveRuns: 2, MaxQueuedRuns: 8}) {
+	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data.Revision != 2 || current.Data.TimezoneOffsetHours != -5 || current.Data.PanelTimeOffsetSeconds != 90 || current.Data.RandomDelaySeconds != 15 || current.Data.MaxActiveRuns != 2 || current.Data.MaxQueuedRuns != 8 || current.Data.EnabledTypes["ps1"] != true || current.Data.EnabledTypes["bat"] != true {
 		t.Fatalf("saved settings were not returned: %s (%v)", response.Body.String(), err)
 	}
 
@@ -94,7 +94,31 @@ func TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues(t *tes
 	}
 	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/settings/panel", `{"revision":2,"timezone_offset_hours":-5,"panel_time_offset_seconds":90,"task_timeout_seconds":0,"random_delay_seconds":121,"max_active_runs":2,"max_queued_runs":8}`, writeHeaders(token, 973))
 	assertAuthCode(t, response, http.StatusBadRequest, "invalid_request")
+	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/settings/panel", `{"revision":2,"timezone_offset_hours":-5,"panel_time_offset_seconds":90,"task_timeout_seconds":0,"random_delay_seconds":15,"max_active_runs":2,"max_queued_runs":8,"enabled_types":{"py":false}}`, writeHeaders(token, 974))
+	assertAuthCode(t, response, http.StatusBadRequest, "invalid_request")
 	if capacity.calls != 3 || reload.calls != 2 {
 		t.Fatal("invalid settings changed runtime policy")
+	}
+}
+
+func TestPanelSettingsLegacyDefaultsExposeSafeTaskTypes(t *testing.T) {
+	db, err := store.Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	settings, err := panelsettings.Read(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"py", "sh", "js", "ts", "php", "rb", "pl", "lua", "jar"} {
+		if !settings.EnabledTypes[kind] {
+			t.Fatalf("legacy default unexpectedly disables %s: %#v", kind, settings.EnabledTypes)
+		}
+	}
+	for _, kind := range []string{"ps1", "bat"} {
+		if settings.EnabledTypes[kind] {
+			t.Fatalf("legacy default unexpectedly enables %s", kind)
+		}
 	}
 }

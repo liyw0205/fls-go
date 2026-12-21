@@ -39,6 +39,8 @@ export interface RequestOptions {
   timeout?: number
   csrf?: string
   query?: Record<string, string | number | boolean>
+  // Raw uploads and these two headers belong exclusively to this restore contract.
+  backupRestore?: { sha256: string; confirm: 'new-isolated-root' }
 }
 
 export function newRequestRef(): RequestRef {
@@ -143,7 +145,11 @@ export class ApiClient {
     const url = apiPath(path, options.query, file)
     const method = options.method ?? 'GET'
     const write = method !== 'GET'
-    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && path !== 'operations/preview'
+    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && path !== 'operations/preview' && path !== 'backups/preview'
+    const restore = options.backupRestore
+    const rawRestore = path === 'backups/restore' && method === 'POST' && !file && restore !== undefined
+    if (restore !== undefined && (!rawRestore || options.query !== undefined || !/^[0-9a-f]{64}$/.test(restore.sha256)
+      || restore.confirm !== 'new-isolated-root' || !(options.body instanceof Blob) || options.body.size < 22 || options.body.size > 64 * 1024 * 1024)) throw new ApiError('invalid_request')
     if (business && !options.reference) throw new ApiError('invalid_request')
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !write && options.body !== undefined || options.reference && !isRef(options.reference)) throw new ApiError('invalid_request')
     if (options.signal?.aborted) throw new ApiError('cancelled', undefined, options.reference)
@@ -152,7 +158,13 @@ export class ApiClient {
     const headers = new Headers({ Accept: 'application/json' })
     let body: BodyInit | undefined
     if (options.body !== undefined) {
-      if (typeof FormData !== 'undefined' && options.body instanceof FormData) {
+      if (options.body instanceof Blob) {
+        if (!rawRestore) throw new ApiError('invalid_request')
+        body = options.body
+        headers.set('Content-Type', 'application/zip')
+        headers.set('X-Backup-SHA256', restore!.sha256)
+        headers.set('X-Confirm-Restore', restore!.confirm)
+      } else if (typeof FormData !== 'undefined' && options.body instanceof FormData) {
         body = options.body
       } else {
         try { body = JSON.stringify(options.body) } catch { throw new ApiError('invalid_request') }

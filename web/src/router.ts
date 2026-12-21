@@ -87,9 +87,9 @@ export function safeReturnPath(value: unknown): string {
       return taskPath
     return '/tasks'
   }
-  if (!/^(?:\/service|\/videos|\/proxies|\/notifications|\/bots|\/dependencies|\/logs|\/environment|\/settings|\/security|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
+  if (!/^(?:\/service|\/proxies|\/notifications|\/bots|\/dependencies|\/logs|\/backups|\/environment|\/settings|\/security|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
-  if (url.pathname === '/videos' || url.pathname === '/proxies' || url.pathname === '/notifications' || url.pathname === '/logs' || url.pathname === '/environment' || url.pathname === '/settings' || url.pathname === '/security') return url.pathname
+  if (url.pathname === '/proxies' || url.pathname === '/notifications' || url.pathname === '/logs' || url.pathname === '/backups' || url.pathname === '/environment' || url.pathname === '/settings' || url.pathname === '/security') return url.pathname
   const entries = Array.from(url.searchParams.entries())
   if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
   const entry = entries[0]!
@@ -121,10 +121,10 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/online-scripts', name: 'online-scripts', component: () => import('./views/OnlineScriptsView.vue'), meta: { title: '在线脚本', requiresAuth: true } },
       { path: '/dependencies', name: 'dependencies', component: () => import('./views/DependenciesView.vue'), meta: { title: '依赖与运行器', requiresAuth: true } },
       { path: '/logs', name: 'logs', component: () => import('./views/LogsView.vue'), meta: { title: '日志管理', requiresAuth: true } },
+      { path: '/backups', name: 'backups', component: () => import('./views/BackupView.vue'), meta: { title: '备份预览', requiresAuth: true } },
       { path: '/settings', name: 'panel-settings', component: () => import('./views/PanelSettingsView.vue'), meta: { title: '面板设置', requiresAuth: true } },
       { path: '/security', name: 'account-security', component: () => import('./views/AccountSecurityView.vue'), meta: { title: '账户安全', requiresAuth: true } },
       { path: '/environment', name: 'environment', component: () => import('./views/EnvironmentView.vue'), meta: { title: '全局环境变量', requiresAuth: true } },
-      { path: '/videos', name: 'videos', component: () => import('./views/VideoView.vue'), meta: { title: '视频源', requiresAuth: true } },
       { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
       { path: '/notifications', name: 'notifications', component: () => import('./views/NotificationsView.vue'), meta: { title: '通知', requiresAuth: true } },
       { path: '/bots', name: 'bots', component: () => import('./views/BotsView.vue'), meta: { title: '机器人', requiresAuth: true } },

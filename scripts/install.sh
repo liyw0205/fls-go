@@ -10,6 +10,10 @@ confirmed=false
 work=
 termux=false
 path_profile=false
+termux_prefix=${TERMUX_PREFIX:-${PREFIX:-}}
+termux_home=${TERMUX_HOME:-${HOME:-}}
+[ -z "${TERMUX_HOME:-}" ] || export HOME=$TERMUX_HOME
+[ -z "$termux_prefix" ] || export PREFIX=$termux_prefix
 
 fail() { printf '%s\n' "fls-go: $*" >&2; exit 1; }
 usage() {
@@ -41,12 +45,14 @@ done
 case "$data_dir" in ''|/*) ;; *) fail '--data-dir must be an absolute path' ;; esac
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
 case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
+[ -n "$termux_home" ] || termux_home=$HOME
+case "$termux_home" in /*) ;; *) fail 'TERMUX_HOME must be an absolute path' ;; esac
 [ "$(uname -s)" = Linux ] || fail 'This script supports Linux and Termux; use the release manager on Windows'
 environment_os=$(uname -o 2>/dev/null || true)
 if [ "$environment_os" = Android ] || { [ -z "$environment_os" ] && [ -n "${TERMUX_VERSION:-}" ]; }; then
   termux=true
-  case "${PREFIX:-}" in /*) ;; *) fail 'Termux requires an absolute PREFIX' ;; esac
-  [ -d "$PREFIX/bin" ] && [ -w "$PREFIX/bin" ] || fail 'Termux PREFIX/bin is not writable'
+  case "$termux_prefix" in /*) ;; *) fail 'Termux requires an absolute TERMUX_PREFIX or PREFIX' ;; esac
+  [ -d "$termux_prefix/bin" ] && [ -w "$termux_prefix/bin" ] || fail 'Termux PREFIX/bin is not writable'
 fi
 case "$(uname -m)" in
   x86_64|amd64) [ "$termux" = false ] || fail 'Only Termux arm64 is available'; target=linux_amd64 ;;

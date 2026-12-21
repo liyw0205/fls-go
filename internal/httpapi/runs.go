@@ -17,6 +17,26 @@ func registerRuns(router chi.Router, service *runner.Service) {
 		return
 	}
 	registerRunHistory(router, service)
+	// Legacy-compatible read-only log tail: GET /log/<task_id> returns the
+	// bounded tail of the most recent principal-owned Run for that task.
+	router.Get("/log/{task_id}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		session, ok := r.Context().Value(sessionKey{}).(auth.Session)
+		if !ok {
+			authError(w, auth.ErrUnauthenticated)
+			return
+		}
+		lines, ok := tailLogLines(w, r)
+		if !ok {
+			return
+		}
+		run, log, err := service.TailTaskLog(r.Context(), session.Subject, chi.URLParam(r, "task_id"), lines)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{"run": run, "log": log}})
+	})
 	router.Get("/api/v1/runs/{id}/operation", func(w http.ResponseWriter, r *http.Request) {
 		session, ok := r.Context().Value(sessionKey{}).(auth.Session)
 		if !ok {
@@ -157,23 +177,9 @@ func registerScriptDebug(router chi.Router, service *runner.Service) {
 			authError(w, auth.ErrUnauthenticated)
 			return
 		}
-		lines := 400
-		values, parseErr := url.ParseQuery(r.URL.RawQuery)
-		if parseErr != nil || r.URL.ForceQuery && r.URL.RawQuery == "" {
-			apiError(w, 400, "invalid_request", "Invalid log tail query")
+		lines, ok := tailLogLines(w, r)
+		if !ok {
 			return
-		}
-		if r.URL.RawQuery != "" {
-			if len(values) != 1 || len(values["lines"]) != 1 {
-				apiError(w, 400, "invalid_request", "Invalid log tail query")
-				return
-			}
-			parsed, err := strconv.Atoi(values.Get("lines"))
-			if err != nil || parsed < 1 || parsed > 1200 {
-				apiError(w, 400, "invalid_request", "Invalid log tail size")
-				return
-			}
-			lines = parsed
 		}
 		run, log, err := service.TailDebugLog(r.Context(), session.Subject, chi.URLParam(r, "id"), lines)
 		if err != nil {
@@ -202,4 +208,28 @@ func registerScriptDebug(router chi.Router, service *runner.Service) {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "request_id": request.RequestID, "data": submission})
 	})
+}
+
+// tailLogLines parses the optional bounded `lines` query parameter shared by
+// the legacy-compatible task log tail and the script-debug log tail.
+func tailLogLines(w http.ResponseWriter, r *http.Request) (int, bool) {
+	lines := 400
+	values, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil || r.URL.ForceQuery && r.URL.RawQuery == "" {
+		apiError(w, 400, "invalid_request", "Invalid log tail query")
+		return 0, false
+	}
+	if r.URL.RawQuery != "" {
+		if len(values) != 1 || len(values["lines"]) != 1 {
+			apiError(w, 400, "invalid_request", "Invalid log tail query")
+			return 0, false
+		}
+		parsed, err := strconv.Atoi(values.Get("lines"))
+		if err != nil || parsed < 1 || parsed > 1200 {
+			apiError(w, 400, "invalid_request", "Invalid log tail size")
+			return 0, false
+		}
+		lines = parsed
+	}
+	return lines, true
 }

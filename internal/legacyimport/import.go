@@ -37,22 +37,31 @@ var (
 )
 
 type Report struct {
-	SourceSHA256         string           `json:"source_sha256"`
-	AlreadyRun           bool             `json:"already_run"`
-	Applied              bool             `json:"applied"`
-	Collections          int              `json:"collections"`
-	Tasks                int              `json:"tasks"`
-	RunHistory           int              `json:"run_history"`
-	Proxies              int              `json:"proxies"`
-	NotificationChannels int              `json:"notification_channels"`
-	NotificationDefaults int              `json:"notification_defaults"`
-	GlobalEnv            int              `json:"global_env"`
-	Skipped              map[string]int   `json:"skipped"`
-	Warnings             []string         `json:"warnings"`
-	Scripts              *ScriptReport    `json:"scripts,omitempty"`
-	Logs                 *FileReport      `json:"logs,omitempty"`
-	Settings             *SettingsReport  `json:"settings,omitempty"`
-	Inventory            *InventoryReport `json:"inventory,omitempty"`
+	SourceSHA256         string            `json:"source_sha256"`
+	AlreadyRun           bool              `json:"already_run"`
+	Applied              bool              `json:"applied"`
+	Collections          int               `json:"collections"`
+	Tasks                int               `json:"tasks"`
+	RunHistory           int               `json:"run_history"`
+	Proxies              int               `json:"proxies"`
+	NotificationChannels int               `json:"notification_channels"`
+	NotificationDefaults int               `json:"notification_defaults"`
+	GlobalEnv            int               `json:"global_env"`
+	Skipped              map[string]int    `json:"skipped"`
+	Warnings             []string          `json:"warnings"`
+	Scripts              *ScriptReport     `json:"scripts,omitempty"`
+	Logs                 *FileReport       `json:"logs,omitempty"`
+	Settings             *SettingsReport   `json:"settings,omitempty"`
+	Inventory            *InventoryReport  `json:"inventory,omitempty"`
+	NotMigrated          []NotMigratedItem `json:"not_migrated,omitempty"`
+	ManualSettings       []string          `json:"manual_settings,omitempty"`
+}
+
+// NotMigratedItem describes a legacy storage unit that this importer does not
+// migrate, so operators can see exactly what was left behind.
+type NotMigratedItem struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 type source struct {
@@ -64,6 +73,7 @@ type source struct {
 	notifications  []notificationChannel
 	notifyDefaults []string
 	globalEnv      map[string]string
+	configKeys     []string
 	warnings       []string
 	skipped        map[string]int
 }
@@ -135,7 +145,7 @@ func Apply(ctx context.Context, target *store.Store, sourceRoot string) (Report,
 	if previous, found, err := previousImport(ctx, tx, input.hash); err != nil {
 		return Report{}, err
 	} else if found {
-		return previous, nil
+		return withMigrationNotes(previous, input), nil
 	}
 	var admins int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM auth_admin").Scan(&admins); err != nil {
@@ -203,7 +213,7 @@ func assess(ctx context.Context, target *store.Store, input source) (Report, err
 	if previous, found, err := previousImport(ctx, target.DB, input.hash); err != nil {
 		return Report{}, err
 	} else if found {
-		return previous, nil
+		return withMigrationNotes(previous, input), nil
 	}
 	plan, err := buildPlan(ctx, target.DB, input)
 	if err != nil {
@@ -239,14 +249,16 @@ func previousImport(ctx context.Context, db queryer, hash string) (Report, bool,
 		return Report{}, false, err
 	}
 	var stats struct {
-		Collections          int            `json:"collections"`
-		Tasks                int            `json:"tasks"`
-		RunHistory           int            `json:"run_history"`
-		Proxies              int            `json:"proxies"`
-		NotificationChannels int            `json:"notification_channels"`
-		NotificationDefaults int            `json:"notification_defaults"`
-		GlobalEnv            int            `json:"global_env"`
-		Skipped              map[string]int `json:"skipped"`
+		Collections          int               `json:"collections"`
+		Tasks                int               `json:"tasks"`
+		RunHistory           int               `json:"run_history"`
+		Proxies              int               `json:"proxies"`
+		NotificationChannels int               `json:"notification_channels"`
+		NotificationDefaults int               `json:"notification_defaults"`
+		GlobalEnv            int               `json:"global_env"`
+		Skipped              map[string]int    `json:"skipped"`
+		NotMigrated          []NotMigratedItem `json:"not_migrated"`
+		ManualSettings       []string          `json:"manual_settings"`
 	}
 	var warnings []string
 	if err := json.Unmarshal([]byte(statsJSON), &stats); err != nil {
@@ -257,7 +269,8 @@ func previousImport(ctx context.Context, db queryer, hash string) (Report, bool,
 	}
 	return Report{SourceSHA256: hash, AlreadyRun: true, Collections: stats.Collections, Tasks: stats.Tasks, RunHistory: stats.RunHistory,
 		Proxies: stats.Proxies, NotificationChannels: stats.NotificationChannels, NotificationDefaults: stats.NotificationDefaults,
-		GlobalEnv: stats.GlobalEnv, Skipped: stats.Skipped, Warnings: warnings}, true, nil
+		GlobalEnv: stats.GlobalEnv, Skipped: stats.Skipped, Warnings: warnings,
+		NotMigrated: stats.NotMigrated, ManualSettings: stats.ManualSettings}, true, nil
 }
 
 func buildPlan(ctx context.Context, db queryer, input source) (importPlan, error) {
@@ -325,7 +338,8 @@ func buildPlan(ctx context.Context, db queryer, input source) (importPlan, error
 func reportFor(input source, plan importPlan) Report {
 	return Report{SourceSHA256: input.hash, Collections: len(plan.collections), Tasks: len(plan.tasks), RunHistory: len(plan.runHistory),
 		Proxies: len(plan.proxies), NotificationChannels: len(plan.notifications), NotificationDefaults: len(plan.notifyDefaults),
-		GlobalEnv: len(plan.globalEnvKeys), Skipped: plan.skipped, Warnings: append([]string(nil), input.warnings...)}
+		GlobalEnv: len(plan.globalEnvKeys), Skipped: plan.skipped, Warnings: append([]string(nil), input.warnings...),
+		NotMigrated: notMigratedItems(), ManualSettings: manualSettingKeys(input.configKeys)}
 }
 
 func planCollections(ctx context.Context, db queryer, items []collection, skipped map[string]int) ([]collection, map[string]bool, error) {
@@ -622,6 +636,7 @@ func recordImport(ctx context.Context, tx *sql.Tx, input source, report Report) 
 		"collections": report.Collections, "tasks": report.Tasks, "run_history": report.RunHistory, "proxies": report.Proxies,
 		"notification_channels": report.NotificationChannels, "notification_defaults": report.NotificationDefaults,
 		"global_env": report.GlobalEnv, "skipped": report.Skipped,
+		"not_migrated": report.NotMigrated, "manual_settings": report.ManualSettings,
 	})
 	if err != nil {
 		return err
@@ -676,6 +691,10 @@ func readSource(sourceRoot string) (source, error) {
 			if err == nil {
 				historyTimezone = time.FixedZone("legacy", int(intValue(config["timezone_offset_hours"], 8, -23, 23))*3600)
 				input.notifications, input.notifyDefaults, input.warnings, input.skipped, err = parseLegacyConfig(config, input.warnings, input.skipped)
+				input.configKeys = input.configKeys[:0]
+				for key := range config {
+					input.configKeys = append(input.configKeys, key)
+				}
 			}
 		}
 		if err != nil {

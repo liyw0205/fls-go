@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"time"
 
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
+
+var scriptTypes = []string{"py", "sh", "js", "ts", "ps1", "bat", "php", "rb", "pl", "lua", "jar"}
 
 const (
 	DefaultTimeoutSeconds int64 = 1800
@@ -29,23 +32,25 @@ var (
 )
 
 type Settings struct {
-	Revision               int64 `json:"revision"`
-	TimezoneOffsetHours    int64 `json:"timezone_offset_hours"`
-	PanelTimeOffsetSeconds int64 `json:"panel_time_offset_seconds"`
-	TaskTimeoutSeconds     int64 `json:"task_timeout_seconds"`
-	RandomDelaySeconds     int64 `json:"random_delay_seconds"`
-	MaxActiveRuns          int   `json:"max_active_runs"`
-	MaxQueuedRuns          int   `json:"max_queued_runs"`
+	Revision               int64           `json:"revision"`
+	TimezoneOffsetHours    int64           `json:"timezone_offset_hours"`
+	PanelTimeOffsetSeconds int64           `json:"panel_time_offset_seconds"`
+	TaskTimeoutSeconds     int64           `json:"task_timeout_seconds"`
+	RandomDelaySeconds     int64           `json:"random_delay_seconds"`
+	MaxActiveRuns          int             `json:"max_active_runs"`
+	MaxQueuedRuns          int             `json:"max_queued_runs"`
+	EnabledTypes           map[string]bool `json:"enabled_types"`
 }
 
 type Input struct {
-	Revision               int64 `json:"revision"`
-	TimezoneOffsetHours    int64 `json:"timezone_offset_hours"`
-	PanelTimeOffsetSeconds int64 `json:"panel_time_offset_seconds"`
-	TaskTimeoutSeconds     int64 `json:"task_timeout_seconds"`
-	RandomDelaySeconds     int64 `json:"random_delay_seconds"`
-	MaxActiveRuns          int   `json:"max_active_runs"`
-	MaxQueuedRuns          int   `json:"max_queued_runs"`
+	Revision               int64           `json:"revision"`
+	TimezoneOffsetHours    int64           `json:"timezone_offset_hours"`
+	PanelTimeOffsetSeconds int64           `json:"panel_time_offset_seconds"`
+	TaskTimeoutSeconds     int64           `json:"task_timeout_seconds"`
+	RandomDelaySeconds     int64           `json:"random_delay_seconds"`
+	MaxActiveRuns          int             `json:"max_active_runs"`
+	MaxQueuedRuns          int             `json:"max_queued_runs"`
+	EnabledTypes           map[string]bool `json:"enabled_types,omitempty"`
 }
 
 type CapacityController interface {
@@ -103,6 +108,27 @@ func ReadRandomDelayTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return ParseRandomDelay(raw)
 }
 
+// ReadEnabledTypesTx reads only the optional execution policy so unrelated
+// consumers of other settings can retain their narrower validation contract.
+func ReadEnabledTypesTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	raw, err := readValueTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	values, err := parseObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if value, exists := values["enabled_types"]; exists {
+		configured, err := ParseEnabledTypes(value)
+		if err != nil {
+			return nil, operations.ErrCorrupt
+		}
+		return configured, nil
+	}
+	return defaultEnabledTypes(), nil
+}
+
 func readValueTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	var raw string
 	if err := tx.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE singleton=1").Scan(&raw); err != nil {
@@ -120,6 +146,13 @@ func Parse(raw string, revision int64) (Settings, error) {
 		Revision: revision, TimezoneOffsetHours: DefaultTimezoneHours,
 		TaskTimeoutSeconds: DefaultTimeoutSeconds, MaxActiveRuns: DefaultMaxActiveRuns,
 		MaxQueuedRuns: DefaultMaxQueuedRuns,
+	}
+	settings.EnabledTypes = defaultEnabledTypes()
+	if rawTypes, exists := values["enabled_types"]; exists {
+		settings.EnabledTypes, err = ParseEnabledTypes(rawTypes)
+		if err != nil {
+			return Settings{}, operations.ErrCorrupt
+		}
 	}
 	for key, target := range map[string]*int64{
 		"timezone_offset_hours":     &settings.TimezoneOffsetHours,
@@ -222,13 +255,57 @@ func valid(input Input) bool {
 		input.TaskTimeoutSeconds >= 0 && input.TaskTimeoutSeconds <= MaxTimeoutSeconds &&
 		input.RandomDelaySeconds >= 0 && input.RandomDelaySeconds <= 120 &&
 		input.MaxActiveRuns >= 1 && input.MaxActiveRuns <= MaxActiveRuns &&
-		input.MaxQueuedRuns >= 1 && input.MaxQueuedRuns <= MaxQueuedRuns
+		input.MaxQueuedRuns >= 1 && input.MaxQueuedRuns <= MaxQueuedRuns && validTypes(input.EnabledTypes)
+}
+
+func validTypes(types map[string]bool) bool {
+	if types == nil {
+		return true
+	} // Older clients/settings omit this optional policy.
+	if len(types) != len(scriptTypes) {
+		return false
+	}
+	for _, kind := range scriptTypes {
+		if _, ok := types[kind]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func defaultEnabledTypes() map[string]bool {
+	types := make(map[string]bool, len(scriptTypes))
+	for _, kind := range scriptTypes {
+		types[kind] = kind != "ps1" && kind != "bat"
+	}
+	return types
+}
+
+// ParseEnabledTypes validates an explicitly supplied execution policy. Omission
+// is handled by callers; null, partial maps, and null members are not policies.
+func ParseEnabledTypes(raw []byte) (map[string]bool, error) {
+	if operations.ValidateObject(raw) != nil {
+		return nil, ErrInvalid
+	}
+	var values map[string]*bool
+	if json.Unmarshal(raw, &values) != nil || len(values) != len(scriptTypes) {
+		return nil, ErrInvalid
+	}
+	types := make(map[string]bool, len(scriptTypes))
+	for _, kind := range scriptTypes {
+		value := values[kind]
+		if value == nil {
+			return nil, ErrInvalid
+		}
+		types[kind] = *value
+	}
+	return types, nil
 }
 
 func (s Settings) Input() Input {
 	return Input{Revision: s.Revision, TimezoneOffsetHours: s.TimezoneOffsetHours,
 		PanelTimeOffsetSeconds: s.PanelTimeOffsetSeconds, TaskTimeoutSeconds: s.TaskTimeoutSeconds,
-		RandomDelaySeconds: s.RandomDelaySeconds, MaxActiveRuns: s.MaxActiveRuns, MaxQueuedRuns: s.MaxQueuedRuns}
+		RandomDelaySeconds: s.RandomDelaySeconds, MaxActiveRuns: s.MaxActiveRuns, MaxQueuedRuns: s.MaxQueuedRuns, EnabledTypes: maps.Clone(s.EnabledTypes)}
 }
 
 func (s *Service) Initialize(ctx context.Context) error {
@@ -267,6 +344,14 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		if err := json.Unmarshal([]byte(raw), &values); err != nil {
 			return operations.Change{}, operations.ErrCorrupt
 		}
+		enabledTypes := input.EnabledTypes
+		if enabledTypes == nil {
+			current, err := Parse(raw, revision)
+			if err != nil {
+				return operations.Change{}, err
+			}
+			enabledTypes = current.EnabledTypes
+		}
 		for key, value := range map[string]any{
 			"timezone_offset_hours":     input.TimezoneOffsetHours,
 			"panel_time_offset_seconds": input.PanelTimeOffsetSeconds,
@@ -274,6 +359,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 			"random_delay_seconds":      input.RandomDelaySeconds,
 			"max_active_runs":           input.MaxActiveRuns,
 			"max_queued_runs":           input.MaxQueuedRuns,
+			"enabled_types":             enabledTypes,
 		} {
 			encoded, err := json.Marshal(value)
 			if err != nil {
@@ -295,7 +381,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		result, _ := json.Marshal(map[string]any{
 			"settings": Settings{Revision: revision + 1, TimezoneOffsetHours: input.TimezoneOffsetHours,
 				PanelTimeOffsetSeconds: input.PanelTimeOffsetSeconds, TaskTimeoutSeconds: input.TaskTimeoutSeconds,
-				RandomDelaySeconds: input.RandomDelaySeconds, MaxActiveRuns: input.MaxActiveRuns, MaxQueuedRuns: input.MaxQueuedRuns},
+				RandomDelaySeconds: input.RandomDelaySeconds, MaxActiveRuns: input.MaxActiveRuns, MaxQueuedRuns: input.MaxQueuedRuns, EnabledTypes: maps.Clone(enabledTypes)},
 			"scheduler_apply": map[string]string{"state": "pending", "code": "scheduler_pending"},
 		})
 		return operations.Change{ResourceID: stringPointer("panel"), Result: result}, nil

@@ -26,6 +26,43 @@ func TestRegisteredSPARoutesServeEmbeddedIndexOnly(t *testing.T) {
 	}
 }
 
+func TestLegacyPageRoutesRedirectOnlyToEquivalentPages(t *testing.T) {
+	handler := NewRouter("legacy-pages", time.Now(), nil, nil)
+	for _, item := range []struct{ source, target string }{
+		{"/history?q=python&page=2", "/runs?q=python&page=2"},
+		{"/env", "/environment"},
+		{"/proxy", "/proxies"},
+		{"/pull?p=jobs", "/scripts?p=jobs"},
+		{"/deps", "/dependencies"},
+		{"/notify", "/notifications"},
+		{"/panel/status", "/service"},
+		{"/config", "/settings"},
+		{"/task/new", "/tasks/new"},
+		{"/task/edit/" + strings.Repeat("a", 32), "/tasks/" + strings.Repeat("a", 32) + "/edit"},
+		{"/task/config/task_" + strings.Repeat("b", 32), "/tasks/task_" + strings.Repeat("b", 32) + "/config"},
+		{"/collection/new", "/collections"},
+		{"/collection/edit/collection_" + strings.Repeat("c", 32), "/collections/collection_" + strings.Repeat("c", 32)},
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, item.source, nil))
+		if response.Code != http.StatusMovedPermanently || response.Header().Get("Location") != item.target {
+			t.Errorf("legacy redirect %s: %d location=%q", item.source, response.Code, response.Header().Get("Location"))
+		}
+	}
+	for _, path := range []string{"/task/edit/invalid", "/task/config/" + strings.Repeat("A", 32), "/collection/edit/invalid", "/backup", "/about", "/logout", "/api/task/action/run/id"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("non-equivalent or invalid legacy URL %s: status=%d location=%q", path, response.Code, response.Header().Get("Location"))
+		}
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/history", nil))
+	if response.Code != http.StatusMethodNotAllowed {
+		t.Errorf("legacy page POST unexpectedly redirected: %d", response.Code)
+	}
+}
+
 func TestFaviconServesAnEmbeddedIconNotTheApplicationShell(t *testing.T) {
 	handler := NewRouter("spa", time.Now(), nil, nil)
 	response := httptest.NewRecorder()

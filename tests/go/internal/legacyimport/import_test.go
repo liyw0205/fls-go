@@ -16,6 +16,7 @@ import (
 
 	"fls-go/internal/files"
 	"fls-go/internal/operations"
+	"fls-go/internal/panelsettings"
 	"fls-go/internal/runner"
 	"fls-go/internal/store"
 )
@@ -816,6 +817,43 @@ func TestPreviewAndApplyImportsSupportedDataWithoutOverwriting(t *testing.T) {
 	deleted, err := runs.Get(ctx, "admin", detail.ID)
 	if err != nil || deleted.TaskID != nil || deleted.TaskName != detail.TaskName || deleted.Command != detail.Command || deleted.LegacySourceID == nil {
 		t.Fatalf("task deletion lost the legacy snapshot: %+v %v", deleted, err)
+	}
+}
+
+func TestOptionalSettingsImportIncludesLegacyTaskTypes(t *testing.T) {
+	ctx := context.Background()
+	target := openImportTarget(t)
+	sourceRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(sourceRoot, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]bool{"py": true, "sh": true, "js": false, "ts": false, "ps1": false, "bat": false, "php": true, "rb": false, "pl": false, "lua": false, "jar": false}
+	config, err := json.Marshal(map[string]any{"task_types": types, "task_timeout_seconds": 2400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceRoot, "data", "config.json"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewSettings(ctx, target, sourceRoot, t.TempDir())
+	if err != nil || preview.Pending != 2 {
+		t.Fatalf("settings preview: %#v %v", preview, err)
+	}
+	if len(preview.Items) != len(settingRules)+1 || preview.Items[len(preview.Items)-1].Key != "task_types" || preview.Items[len(preview.Items)-1].State != "new" {
+		t.Fatalf("task_types was not previewed as a supported setting: %#v", preview.Items)
+	}
+	result, err := ApplySettings(ctx, target, sourceRoot, t.TempDir())
+	if err != nil || !result.Applied || result.Imported != 2 {
+		t.Fatalf("settings apply: %#v %v", result, err)
+	}
+	var revision int64
+	var raw string
+	if err := target.DB.QueryRow("SELECT revision,value_json FROM settings WHERE singleton=1").Scan(&revision, &raw); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := panelsettings.Parse(raw, revision)
+	if err != nil || settings.EnabledTypes["js"] || !settings.EnabledTypes["py"] {
+		t.Fatalf("imported script type policy: %#v %v", settings.EnabledTypes, err)
 	}
 }
 

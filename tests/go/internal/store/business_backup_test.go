@@ -76,6 +76,42 @@ func TestBusinessBackupCapturesDatabaseKeyScriptsAndLogs(t *testing.T) {
 	if preview.KeySHA256 != created.KeySHA256 || preview.TotalBytes != created.TotalBytes || len(preview.Entries) != len(created.Entries) {
 		t.Fatalf("backup preview differs from export: created=%+v preview=%+v", created, preview)
 	}
+	upload, err := os.Open(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upload.Close()
+	webPreview, err := PreviewBusinessBackupUpload(ctx, source, upload, MaxBusinessBackupBytes+(64<<20))
+	if err != nil || webPreview.KeySHA256 != created.KeySHA256 || webPreview.TotalBytes != created.TotalBytes {
+		t.Fatalf("uploaded backup preview differs: %+v (%v)", webPreview, err)
+	}
+	previewRoot, err := os.ReadDir(filepath.Join(source, ".backup-preview"))
+	if err != nil || len(previewRoot) != 0 {
+		t.Fatalf("preview upload was not removed: %v (%v)", previewRoot, err)
+	}
+	if _, err := upload.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	// A small compressed archive must not bypass the expanded-payload quota.
+	info, err := upload.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() < created.TotalBytes {
+		if _, err := PreviewBusinessBackupUpload(ctx, source, upload, info.Size()); !errors.Is(err, ErrBusinessBackupTooLarge) {
+			t.Fatalf("compressed payload bypassed upload preview quota: %v", err)
+		}
+	}
+	stale := filepath.Join(source, ".backup-preview", "preview-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.zip")
+	if err := os.WriteFile(stale, []byte("interrupted upload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CleanupBusinessBackupPreviews(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("interrupted preview remains: %v", err)
+	}
 	restored := filepath.Join(t.TempDir(), "restored-runtime")
 	if _, err := RestoreBusinessBackup(ctx, archive, restored); err != nil {
 		t.Fatal("backup restore failed", err)

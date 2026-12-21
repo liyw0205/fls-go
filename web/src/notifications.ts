@@ -15,7 +15,7 @@ export interface ChannelPage { items: Channel[]; page: number; page_size: number
 export interface NotifyDefaults { ids: string[]; revision: number }
 export interface DeliverySnapshot { id: string; name: string; channel: string; revision: number }
 export interface DeliveryEvent { run_id: string; status: string; retry_attempt: number }
-export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '原操作', operation: '原操作详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', videos: '视频源', proxies: '代理', notifications: '通知', bots: '机器人' } as const
+export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '原操作', operation: '原操作详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理', notifications: '通知', bots: '机器人' } as const
 export type NotificationPage = keyof typeof notificationPages
 export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked'; page?: NotificationPage }
 export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent }

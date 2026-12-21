@@ -212,11 +212,12 @@ func requireSession(w http.ResponseWriter, r *http.Request, service *auth.Servic
 func authentication(service *auth.Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.URL.Path, "/api/v1/") || r.URL.Path == "/api/v1/health" {
+			if (!strings.HasPrefix(r.URL.Path, "/api/v1/") && !strings.HasPrefix(r.URL.Path, "/log/")) || r.URL.Path == "/api/v1/health" {
 				next.ServeHTTP(w, r)
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")
+			requestContext := r.Context()
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
 			r = r.WithContext(ctx)
@@ -226,6 +227,12 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 				session, _, _, ok := requireSession(w, r, service)
 				if !ok {
 					return
+				}
+				if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/backups/preview" || r.URL.Path == "/api/v1/backups/restore") {
+					// Keep authentication bounded to five seconds while the upload
+					// handler applies its separate deadline to the original context.
+					cancel()
+					r = r.WithContext(requestContext)
 				}
 				r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
 			}
@@ -342,7 +349,7 @@ func registerAuth(router chi.Router, service *auth.Service, events *notify.Servi
 			return
 		}
 		if kind == "cookie" {
-			http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+			setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
 	})

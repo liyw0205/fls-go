@@ -89,8 +89,8 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 	for name, value := range map[string]any{
 		"Snapshot": scheduler.Snapshot{}, "Entry": scheduler.Entry{}, "Dispatch": scheduler.Dispatch{},
 		"Failure": scheduler.Failure{TaskID: "id", TaskName: "name"}, "Submission": jobs.Submission{}, "Job": jobs.Job{}, "Operation": operations.Receipt{},
-		"TimeSettings": tasks.TimeSettings{},
-		"PanelSettings": panelsettings.Settings{}, "PanelSettingsInput": panelsettings.Input{},
+		"TimeSettings":  tasks.TimeSettings{},
+		"PanelSettings": panelsettings.Settings{}, "PanelSettingsInput": panelsettings.Input{EnabledTypes: map[string]bool{"py": true}},
 	} {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -102,8 +102,9 @@ func TestSchedulerOpenAPIContract(t *testing.T) {
 		}
 		schema := schemas[name].(map[string]any)
 		if name == "PanelSettingsInput" {
-			if !reflect.DeepEqual(schema["allOf"], []any{map[string]any{"$ref": "#/components/schemas/PanelSettings"}}) {
-				t.Fatal("panel settings input must match the read model")
+			properties := schema["properties"].(map[string]any)
+			if schema["additionalProperties"] != false || properties["enabled_types"] == nil || len(properties) != len(fields) {
+				t.Fatal("panel settings input schema mismatch")
 			}
 			continue
 		}

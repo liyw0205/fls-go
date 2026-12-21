@@ -25,7 +25,7 @@ var systemEventID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 func validPage(page string) bool {
 	switch page {
-	case "dashboard", "onboarding", "service", "operations", "operation", "tasks", "task-new", "task-edit", "task-config", "scripts", "collections", "collection", "runs", "run", "videos", "proxies", "notifications", "bots":
+	case "dashboard", "onboarding", "service", "operations", "operation", "tasks", "task-new", "task-edit", "task-config", "scripts", "collections", "collection", "runs", "run", "proxies", "notifications", "bots":
 		return true
 	}
 	return false

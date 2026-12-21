@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Bell, Bot, ClipboardList, FileCode, Film, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, Package, RefreshCw, ScrollText, Server, Settings2, Shield, X, Globe, KeyRound } from '@lucide/vue'
+import { Activity, Bell, Bot, ClipboardList, FileCode, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, Package, RefreshCw, ScrollText, Server, Settings2, Shield, X, Globe, KeyRound, Archive } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 
@@ -68,6 +68,7 @@ async function logout() {
         <RouterLink to="/tasks" :class="{ 'router-link-active': route.name === 'task-config' }" :aria-current="route.name === 'task-config' ? 'page' : undefined"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
         <RouterLink to="/scripts"><FileCode :size="20" aria-hidden="true" /><span>脚本文件</span></RouterLink>
         <RouterLink to="/online-scripts"><Globe :size="20" aria-hidden="true" /><span>在线脚本</span></RouterLink>
+        <RouterLink to="/backups"><Archive :size="20" aria-hidden="true" /><span>业务备份</span></RouterLink>
         <RouterLink to="/dependencies"><Package :size="20" aria-hidden="true" /><span>依赖与运行器</span></RouterLink>
         <RouterLink to="/logs"><ScrollText :size="20" aria-hidden="true" /><span>日志管理</span></RouterLink>
         <RouterLink to="/environment"><KeyRound :size="20" aria-hidden="true" /><span>全局环境变量</span></RouterLink>
@@ -78,7 +79,6 @@ async function logout() {
         <RouterLink to="/bots"><Bot :size="20" aria-hidden="true" /><span>机器人</span></RouterLink>
         <RouterLink to="/collections" :class="{ 'router-link-active': route.name === 'collection' }" :aria-current="route.name === 'collection' ? 'page' : undefined"><Folder :size="20" aria-hidden="true" /><span>合集</span></RouterLink>
         <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>
-        <RouterLink to="/videos"><Film :size="20" aria-hidden="true" /><span>视频源</span></RouterLink>
         <RouterLink to="/operations" :class="{ 'router-link-active': route.name === 'operation' }"><ClipboardList :size="20" aria-hidden="true" /><span>原操作</span></RouterLink>
       </nav>
       <div class="sidebar-instance caption-2"><span>当前实例</span><span class="mono">{{ session.instanceId ?? '未读取' }}</span></div>

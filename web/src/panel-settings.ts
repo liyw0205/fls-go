@@ -9,16 +9,24 @@ export interface PanelSettings {
   random_delay_seconds: number
   max_active_runs: number
   max_queued_runs: number
+  enabled_types: Record<'py' | 'sh' | 'js' | 'ts' | 'ps1' | 'bat' | 'php' | 'rb' | 'pl' | 'lua' | 'jar', boolean>
+}
+
+export const scriptTypes = ['py', 'sh', 'js', 'ts', 'ps1', 'bat', 'php', 'rb', 'pl', 'lua', 'jar'] as const
+
+export function clonePanelSettings(settings: PanelSettings): PanelSettings {
+  return { ...settings, enabled_types: { ...settings.enabled_types } }
 }
 
 const integer = (value: unknown, min: number, max: number): value is number =>
   Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max
 const fields = [
   'revision', 'timezone_offset_hours', 'panel_time_offset_seconds', 'task_timeout_seconds',
-  'random_delay_seconds', 'max_active_runs', 'max_queued_runs',
+  'random_delay_seconds', 'max_active_runs', 'max_queued_runs', 'enabled_types',
 ] as const
 
 export function isPanelSettings(value: unknown): value is PanelSettings {
+  const types = isObject(value) ? value.enabled_types : undefined
   return isObject(value) && Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key))
     && integer(value.revision, 1, Number.MAX_SAFE_INTEGER)
     && integer(value.timezone_offset_hours, -23, 23)
@@ -26,6 +34,8 @@ export function isPanelSettings(value: unknown): value is PanelSettings {
     && integer(value.task_timeout_seconds, 0, 9223372036)
     && integer(value.random_delay_seconds, 0, 120)
     && integer(value.max_active_runs, 1, 32) && integer(value.max_queued_runs, 1, 100)
+    && isObject(types) && Object.keys(types).length === scriptTypes.length
+    && scriptTypes.every(type => typeof types[type] === 'boolean')
 }
 
 export async function readPanelSettings(signal?: AbortSignal): Promise<PanelSettings> {

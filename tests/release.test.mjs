@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, basename, dirname } from 'node:path';
 import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs, npmCLI } from '../packaging/release-common.mjs';
 import { buildRelease } from '../packaging/build-release.mjs';
-import { verifyRelease, SMOKE_CHECKS } from '../packaging/verify-release.mjs';
+import { verifyRelease, SMOKE_CHECKS, assertBuildOnlyMode, releaseNotes } from '../packaging/verify-release.mjs';
 import { buildWeb } from '../packaging/build-web.mjs';
 import { buildSmokeCandidate } from '../packaging/smoke-candidate.mjs';
 import { smokeRelease, nativePlatform } from '../packaging/smoke-release.mjs';
@@ -52,6 +52,34 @@ test('strict Tag grammar and channel selection',()=>{
   assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
   for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[5].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[4].cgo=1,m=>m.targets[4].native_smoke=true,m=>m.targets[4].enabled=false,m=>m.targets[4].status='smoke_tested']) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
+  }
+});
+
+test('build-only verification is explicit, dev-only and cannot use native smoke options',()=>{
+  const options={'allow-build-only':true};
+  assert.doesNotThrow(()=>assertBuildOnlyMode(parseTag('v0.1.0-dev.22'),options));
+  for(const tag of ['v0.1.0-rc.1','v0.1.0']) {
+    assert.throws(()=>assertBuildOnlyMode(parseTag(tag),options),/only for dev/);
+    assert.throws(()=>verifyRelease(ROOT,{...options,tag,commit:'a'.repeat(40)}),/only for dev/);
+  }
+  assert.throws(()=>assertBuildOnlyMode(parseTag('v0.1.0-dev.22'),{...options,'require-smoke':true}),/cannot require native smoke/);
+  assert.throws(()=>assertBuildOnlyMode(parseTag('v0.1.0-dev.22'),{...options,reports:'dist/native-smoke'}),/cannot use native smoke reports/);
+  assert.doesNotThrow(()=>assertBuildOnlyMode(parseTag('v0.1.0-rc.1'),{'require-smoke':true}));
+});
+
+test('release notes describe current functionality with separate experimental publication banner',()=>{
+  const identity=parseTag('v0.1.0-dev.22');
+  const rows=[{id:'linux_arm64',verification:{status:'build_only'}}];
+  const standard=releaseNotes(identity,rows,33);
+  const experimental=releaseNotes(identity,rows,33,{'allow-build-only':true});
+  assert.match(standard,/Standard release gates apply/);
+  assert.doesNotMatch(standard,/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
+  assert.match(experimental,/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
+  assert.match(experimental,/publishable: false/);
+  assert.match(experimental,/no CI or native lifecycle smoke acceptance is claimed/);
+  for(const notes of [standard,experimental]) {
+    for(const pattern of [/Manual\/Cron execution/,/64 MiB/,/new isolated directory/,/task_types can migrate to enabled_types/,/paginated refresh\/install history/,/Video sources.*have been removed/,/schema 33/i,/linux_arm64: build_only/])assert.match(notes,pattern);
+    assert.doesNotMatch(notes,/Scheduling, script execution.*not available|调度、脚本执行.*尚未交付/);
   }
 });
 
@@ -121,9 +149,20 @@ test('five actual archives including native Termux reuse one Web build and rejec
   const directory=join(f.root,'dist/release');
   const verified=verifyRelease(f.root,options);
   assert.equal(verified.web_sha256,web.sha256);assert.equal(verified.publishable,false);
+  assert.equal(verified.build_only_publication,undefined);
   assert.deepEqual(verified.missing_native_smoke,['linux_amd64','linux_arm64','windows_amd64']);
   assert.throws(()=>verifyRelease(f.root,{...options,'require-smoke':true}),/smoke is required/);
   for(const name of ['SHA256SUMS','release-manifest.json','RELEASES.md'])assert.ok(existsSync(join(directory,name)));
+  await t.test('opt-in generates honest build-only manifest without changing standard outputs',()=>{
+    const experimentalDirectory=join(f.root,'dist/experimental');mkdirSync(experimentalDirectory);
+    for(const row of rows)cpSync(join(directory,row.asset),join(experimentalDirectory,row.asset));
+    const experimental=verifyRelease(f.root,{...options,out:'dist/experimental','allow-build-only':true});
+    assert.equal(experimental.build_only_publication,true);assert.equal(experimental.publishable,false);
+    assert.deepEqual(experimental.missing_native_smoke,verified.missing_native_smoke);
+    for(const row of experimental.targets)assert.deepEqual(row.verification,{status:'build_only',commit:f.commit,checks:[]});
+    assert.match(readFileSync(join(experimentalDirectory,'RELEASES.md'),'utf8'),/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
+    assert.equal(jsonFile(join(directory,'release-manifest.json')).build_only_publication,undefined);
+  });
   await t.test('missing archive, private artifact, empty and modified bytes are rejected',()=>{
     const name=rows[0].asset;const path=join(directory,name);const original=readFileSync(path);
     renameSync(path,path+'.removed');assert.throws(()=>verifyRelease(f.root,options));renameSync(path+'.removed',path);

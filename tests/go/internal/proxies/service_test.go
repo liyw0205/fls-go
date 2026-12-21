@@ -10,7 +10,6 @@ import (
 
 	"fls-go/internal/operations"
 	"fls-go/internal/store"
-	"fls-go/internal/tasks"
 )
 
 func request(n int) operations.Request {
@@ -104,8 +103,10 @@ func TestProxySecretsRevisionsReceiptsAndRollback(t *testing.T) {
 	if err != nil || decode(t, cleared).PasswordSet {
 		t.Fatal("clear", err)
 	}
-	taskService := tasks.New(database, ops)
-	if _, err := taskService.Create(ctx, request(5), tasks.Input{Name: "Bound", Command: "true", ProxyID: &proxy.ID}); err != nil {
+	// Seed a real FK without importing tasks -> files -> proxies back into
+	// the in-package proxy tests. This test exercises the proxy deletion guard.
+	if _, err := database.DB.ExecContext(ctx, `INSERT INTO tasks(id,name,command,proxy_id,created_at,updated_at)
+		VALUES('task_00000000000000000000000000000005','Bound','true',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, proxy.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.Delete(ctx, request(6), proxy.ID, 3); !errors.Is(err, ErrReferenced) {

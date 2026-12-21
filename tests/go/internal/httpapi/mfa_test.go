@@ -76,7 +76,8 @@ func TestCredentialRotationHTTPAndCookieClearing(t *testing.T) {
 	w = request("POST", "settings/password", input, headers)
 	assertAuthCode(t, w, 200, "")
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].MaxAge != -1 || strings.Contains(w.Body.String(), input["new_password"].(string)) {
+	assertSessionCookies(t, cookies, false, -1)
+	if strings.Contains(w.Body.String(), input["new_password"].(string)) {
 		t.Fatal("rotation did not safely clear cookie")
 	}
 	w = request("GET", "auth/session", nil, headers)
@@ -105,6 +106,7 @@ func TestTOTPCookieChallengeHTTPDoesNotGrantSession(t *testing.T) {
 	}
 	w = request("POST", "settings/totp/confirm", map[string]string{"enrollment_id": enrollment.ID, "code": code}, headers)
 	assertAuthCode(t, w, 200, "")
+	assertSessionCookies(t, w.Result().Cookies(), false, -1)
 	if strings.Contains(w.Body.String(), enrollment.Secret) {
 		t.Fatal("confirmation leaked secret")
 	}
@@ -135,7 +137,8 @@ func TestTOTPCookieChallengeHTTPDoesNotGrantSession(t *testing.T) {
 	w = request("POST", "auth/verify", input, nil)
 	assertAuthCode(t, w, 200, "")
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].MaxAge != 30*24*60*60 || !cookies[0].HttpOnly || strings.Contains(w.Body.String(), cookies[0].Value) {
+	assertSessionCookies(t, cookies, false, 30*24*60*60)
+	if strings.Contains(w.Body.String(), cookies[0].Value) {
 		t.Fatal("incorrect verified cookie")
 	}
 	var data struct {

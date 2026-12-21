@@ -179,13 +179,11 @@ func TestBuildMapsScriptTypeAliasesAndRunnerOverrides(t *testing.T) {
 	}
 }
 
-func TestFLSKillCompatibilityIsExplicitAndCoversLegacyFlags(t *testing.T) {
+func TestFLSKillCompatibilityDefaultsOnSupportedPlatformsAndCoversLegacyFlags(t *testing.T) {
 	builder, _ := testBuilder(t, Config{GOOS: "linux"})
-	_, err := builder.Build("fls_kill -d 1234")
-	if got := errorCode(t, err); got != "fls_kill_compatibility_disabled" {
-		t.Fatalf("disabled compatibility error = %q (%v)", got, err)
+	if _, err := builder.Build("fls_kill -d 1234"); err != nil {
+		t.Fatalf("Linux compatibility should be available by default: %v", err)
 	}
-	builder, _ = testBuilder(t, Config{GOOS: "linux", FLSKillCompatibility: true})
 	command, err := builder.Build("fls_kill -p 3000 -f app.js -n apiService -d 1234")
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +201,7 @@ func TestFLSKillCompatibilityIsExplicitAndCoversLegacyFlags(t *testing.T) {
 	if got := errorCode(t, err); got != "fls_kill_unsupported_platform" {
 		t.Fatalf("macOS compatibility error = %q (%v)", got, err)
 	}
-	android, _ := testBuilder(t, Config{GOOS: "android", FLSKillCompatibility: true})
+	android, _ := testBuilder(t, Config{GOOS: "android"})
 	if _, err = android.Build("fls_kill -d invalid"); err != nil {
 		t.Fatalf("Termux compatibility should be available on Android: %v", err)
 	}
@@ -282,13 +280,13 @@ sleep() { :; }
 			}
 		})
 	}
-	for _, input := range []string{"--help", "-h", "-p 0", "-p 65536", "-p invalid", "-f"} {
+	for _, input := range []string{"", "--help", "-h", "-p 0", "-p 65536", "-p invalid", "-f"} {
 		t.Run(input, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, shell, "-c", "kill() { exit 99; }\n"+flsKillFunction+"\nfls_kill "+input)
 			output, err := cmd.CombinedOutput()
-			if input == "--help" || input == "-h" {
+			if input == "" || input == "--help" || input == "-h" {
 				if err != nil || !strings.Contains(string(output), "PORT") {
 					t.Fatalf("help failed: %v: %s", err, output)
 				}
@@ -362,6 +360,28 @@ func TestBuilderOwnsConfigMaps(t *testing.T) {
 	command, err := builder.Build("task hello.py")
 	if err != nil || command.Args[0] != "/custom/python" {
 		t.Fatalf("external config mutation affected builder: %#v / %v", command, err)
+	}
+}
+
+func TestBuildWithEnabledTypesUsesImmutableAliasAwarePolicy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hello.mjs"), []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	builder, err := New(Config{ScriptRoot: root, GOOS: "linux", LookPath: func(string) (string, error) { return "/bin/runner", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := map[string]bool{"js": false}
+	if _, err := builder.BuildWithEnabledTypes("task hello.mjs", policy); err == nil {
+		t.Fatal("disabled alias type was accepted")
+	}
+	policy["js"] = true
+	if _, err := builder.BuildWithEnabledTypes("task hello.mjs", policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builder.Build("task hello.mjs"); err != nil {
+		t.Fatal("snapshot mutated shared builder", err)
 	}
 }
 

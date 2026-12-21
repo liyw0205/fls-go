@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"fls-go/internal/auth"
+	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
 	"fls-go/internal/dependencies"
 	"fls-go/internal/envmanage"
@@ -27,7 +28,6 @@ import (
 	"fls-go/internal/scheduler"
 	"fls-go/internal/servicecontrol"
 	"fls-go/internal/tasks"
-	"fls-go/internal/video"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -40,7 +40,6 @@ type Services struct {
 	Runner         *runner.Service
 	Jobs           *jobs.Service
 	Scheduler      *scheduler.Runtime
-	Video          *video.Service
 	Onboarding     *onboarding.Service
 	Proxies        *proxies.Service
 	Notify         *notify.Service
@@ -50,6 +49,7 @@ type Services struct {
 	Logs           *logmanage.Service
 	Environment    *envmanage.Service
 	PanelSettings  *panelsettings.Service
+	Backup         *backupweb.Service
 	ServiceControl *servicecontrol.Controller
 }
 

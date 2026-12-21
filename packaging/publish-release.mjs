@@ -6,17 +6,25 @@ import { ROOT, parseTag, context, platformMatrix, releaseTargets, assetName, rea
 import { SMOKE_CHECKS, assertUpdateFixture } from './verify-release.mjs';
 import { assertNativeHost } from './native-host.mjs';
 
-export function assertPublication(manifest, identity) {
+export function assertPublication(manifest, identity, options={}) {
   const parsed=parseTag(manifest.tag);
+  const buildOnly=options['allow-build-only']===true;
+  if(buildOnly) {
+    assert.equal(parsed.channel,'dev','Build-only publication is allowed only for dev releases');
+    assert.equal(manifest.build_only_publication,true,'Explicit experimental build-only manifest marker is required');
+    assert.equal(manifest.publishable,false,'Build-only publication must not claim the standard release gate passed');
+  } else assert.ok(!manifest.build_only_publication,'Experimental build-only publication requires --allow-build-only');
   const targets=identity?.targets??platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json')));
   const selected=identity?.selected??releaseTargets(targets,parsed.channel);
   assert.equal(manifest.format_version,1,'Unknown release manifest version');
   assert.deepEqual([manifest.version,manifest.channel],[parsed.version,parsed.channel],'Release identity mismatch');
-  assert.ok(manifest.publishable===true && /^[a-f0-9]{40}$/.test(manifest.commit),'Release gate has not passed');
+  assert.ok((buildOnly || manifest.publishable===true) && /^[a-f0-9]{40}$/.test(manifest.commit),'Release gate has not passed');
   if(identity)assert.deepEqual([manifest.tag,manifest.commit],[identity.tag,identity.commit],'Validated source identity mismatch');
   assert.ok(/^[a-f0-9]{64}$/.test(manifest.web_sha256),'Invalid Web digest');
   assert.deepEqual(manifest.schema,schemaCompatibility(),'Invalid release schema');
-  assert.deepEqual(manifest.missing_native_smoke,[],'Native smoke is missing');
+  const missing=buildOnly?selected.filter(target=>target.native_smoke).map(target=>target.id):[];
+  if(buildOnly)assert.ok(missing.length>0,'Build-only publication requires an unmet native smoke gate');
+  assert.deepEqual(manifest.missing_native_smoke,missing,'Native smoke is missing or incorrectly reported');
   assert.ok(Array.isArray(manifest.targets),'Missing target list');
   assert.deepEqual(manifest.targets.map(target=>target.id).sort(),selected.map(target=>target.id).sort(),'Missing or duplicate publication target');
   for(const row of manifest.targets) {
@@ -24,6 +32,10 @@ export function assertPublication(manifest, identity) {
     assert.deepEqual([row.asset,row.format,row.schema],[assetName(parsed,target),target.format,manifest.schema],'Invalid publication target');
     assert.ok(Number.isSafeInteger(row.size) && row.size>0 && row.size<=128*1024*1024 && /^[a-f0-9]{64}$/.test(row.sha256),'Invalid archive digest or size');
     assert.equal(row.verification?.commit,manifest.commit,'Stale platform verification');
+    if(buildOnly) {
+      assert.deepEqual(row.verification,{status:'build_only',commit:manifest.commit,checks:[]},'Build-only publication must contain only build-only verification, without native claims');
+      continue;
+    }
     assert.ok(['build_only','smoke_tested','supported'].includes(row.verification.status),'Invalid platform verification');
     if(row.verification.status!=='build_only')assertNativeHost(target,row.verification.native_host);
     if(target.native_smoke || parsed.channel==='stable') {
@@ -34,9 +46,9 @@ export function assertPublication(manifest, identity) {
     }
   }
 }
-export function localAssets(directory, identity) {
+export function localAssets(directory, identity, options={}) {
   const manifest=JSON.parse(readRegular(join(directory,'release-manifest.json'),4*1024*1024));
-  assertPublication(manifest,identity);
+  assertPublication(manifest,identity,options);
   const names=[...manifest.targets.map(target=>target.asset),'SHA256SUMS','release-manifest.json','RELEASES.md'].sort();
   assert.equal(new Set(names).size,names.length,'Duplicate release assets');
   assert.deepEqual(readdirSync(directory).sort(),names,'Unexpected publication artifact');
@@ -61,8 +73,8 @@ async function verifyRemote(api,release,assets) {
     assert.equal(sha256(await api.download(actual.id)),expected.sha256,'Remote download checksum mismatch');
   }
 }
-export async function prepareDraft(api,manifest,assets) {
-  assertPublication(manifest);
+export async function prepareDraft(api,manifest,assets,options={}) {
+  assertPublication(manifest,undefined,options);
   assert.equal(await api.tagCommit(manifest.tag),manifest.commit,'Remote Tag commit mismatch');
   let release=await api.byTag(manifest.tag);
   if(!release)release=await api.create({tag_name:manifest.tag,target_commitish:manifest.commit,name:'fls-go '+manifest.tag,draft:true,prerelease:manifest.channel!=='stable',make_latest:'false',body:assets.find(asset=>asset.name==='RELEASES.md').data.toString()});
@@ -85,8 +97,8 @@ export function latestStable(candidate,releases) {
   const current=tuple(candidate);
   return !releases.filter(release=>!release.draft && !release.prerelease).some(release=>{let other;try {if(parseTag(release.tag_name).channel!=='stable')return false;other=tuple(release.tag_name);}catch{return false;}for(let index=0;index<3;index++){if(other[index]!==current[index])return other[index]>current[index];}return false;});
 }
-export async function publishDraft(api,id,manifest,assets) {
-  assertPublication(manifest);
+export async function publishDraft(api,id,manifest,assets,options={}) {
+  assertPublication(manifest,undefined,options);
   assert.equal(await api.tagCommit(manifest.tag),manifest.commit,'Remote Tag commit mismatch');
   const release=await api.release(id);checkRelease(release,manifest);await verifyRemote(api,release,assets);
   if(!release.draft)return {id,state:'already_published'};
@@ -143,13 +155,13 @@ export function githubAPI(repository,token,{fetchImpl=fetch,sleep=ms=>new Promis
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/publish-release.mjs')) {
   try {
-    const {values}=parseArgs({options:{phase:{type:'string'},directory:{type:'string'},id:{type:'string'}},allowPositionals:false});
+    const {values}=parseArgs({options:{phase:{type:'string'},directory:{type:'string'},id:{type:'string'},'allow-build-only':{type:'boolean',default:false}},allowPositionals:false});
     assert.ok(['prepare','publish'].includes(values.phase),'Unknown publication phase');
     const identity=context(ROOT,process.env.TAG,process.env.COMMIT);
-    const {manifest,assets}=localAssets(resolve(values.directory??'dist/release'),identity);
+    const {manifest,assets}=localAssets(resolve(values.directory??'dist/release'),identity,values);
     assert.deepEqual([manifest.tag,manifest.commit],[process.env.TAG,process.env.COMMIT],'Publication does not match validated workflow identity');
     const api=githubAPI(process.env.GITHUB_REPOSITORY,process.env.GITHUB_TOKEN);
-    const result=values.phase==='prepare'?await prepareDraft(api,manifest,assets):await publishDraft(api,Number(values.id),manifest,assets);
+    const result=values.phase==='prepare'?await prepareDraft(api,manifest,assets,values):await publishDraft(api,Number(values.id),manifest,assets,values);
     if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,`release_id=${result.id}\n`);
     console.log(JSON.stringify(result));
   } catch(error){console.error(error.message);process.exitCode=1;}

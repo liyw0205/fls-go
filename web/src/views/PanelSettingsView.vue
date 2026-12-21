@@ -5,7 +5,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { isObject } from '../models'
-import { isPanelSettings, readPanelSettings, writePanelSettings, type PanelSettings } from '../panel-settings'
+import { clonePanelSettings, isPanelSettings, readPanelSettings, scriptTypes, writePanelSettings, type PanelSettings } from '../panel-settings'
 import { useSessionStore } from '../session'
 import OperationPanel from '../components/OperationPanel.vue'
 
@@ -24,7 +24,8 @@ const scope = () => session.instanceId && session.session
   ? { instance: session.instanceId, subject: session.session.subject, session: session.session } : null
 const hasUnresolved = computed(() => Boolean(originalReference.value && unresolved.has(originalReference.value.status ?? 'unknown')))
 const blocked = computed(() => loading.value || writing.value || !settings.value || !session.authenticated || Boolean(storageError.value) || hasUnresolved.value)
-const dirty = computed(() => settings.value !== null && initial.value !== null && fields.some(field => settings.value![field] !== initial.value![field]))
+const dirty = computed(() => settings.value !== null && initial.value !== null && (fields.some(field => settings.value![field] !== initial.value![field])
+  || scriptTypes.some(type => settings.value!.enabled_types[type] !== initial.value!.enabled_types[type])))
 const valid = computed(() => settings.value !== null && isPanelSettings(settings.value))
 const canSave = computed(() => !blocked.value && dirty.value && valid.value)
 const fields = ['timezone_offset_hours', 'panel_time_offset_seconds', 'task_timeout_seconds', 'random_delay_seconds', 'max_active_runs', 'max_queued_runs'] as const
@@ -73,8 +74,8 @@ async function load() {
   try {
     const found = await readPanelSettings(active.signal)
     if (epoch !== generation || active.signal.aborted || !sameContext(value)) return
-    settings.value = { ...found }
-    initial.value = { ...found }
+    settings.value = clonePanelSettings(found)
+    initial.value = clonePanelSettings(found)
   } catch (cause) {
     if (epoch === generation && !active.signal.aborted && sameContext(value)) error.value = safeMessage(cause)
   } finally {
@@ -101,15 +102,15 @@ async function save() {
   writing.value = true
   actionError.value = ''
   notice.value = ''
-  const request = writePanelSettings({ ...draft }, reference)
+  const request = writePanelSettings(clonePanelSettings(draft), reference)
   try {
     const receipt = await request
     if (epoch !== writeGeneration || !sameContext(value)) return
     updateReference(value.instance, value.subject, reference.request_id, { status: receipt.state, operation_id: receipt.id })
     originalReference.value = { ...reference, status: receipt.state, operation_id: receipt.id }
     if (isObject(receipt.result) && isPanelSettings(receipt.result.settings)) {
-      settings.value = { ...receipt.result.settings }
-      initial.value = { ...receipt.result.settings }
+      settings.value = clonePanelSettings(receipt.result.settings)
+      initial.value = clonePanelSettings(receipt.result.settings)
     } else {
       await load()
     }
@@ -241,6 +242,14 @@ onBeforeUnmount(() => {
           <p class="caption-2">降低并发不会中断运行中的任务；已排队任务保留，直到容量允许派发。</p>
         </section>
 
+        <section class="settings-group" aria-labelledby="script-types-title">
+          <h2 id="script-types-title" class="title-3">允许执行的脚本类型</h2>
+          <div class="type-options">
+            <label v-for="type in scriptTypes" :key="type" class="body-6"><input v-model="settings.enabled_types[type]" type="checkbox">.{{ type }}</label>
+          </div>
+          <p class="caption-2">仅影响之后新建的运行；别名扩展名按其对应类型判断。禁用不会中断已经运行的进程。</p>
+        </section>
+
         <div class="settings-actions">
           <button class="button-sm" type="submit" :disabled="!canSave"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存设置' }}</button>
           <span v-if="settings && !valid" class="error caption-2" role="alert">配置值超出允许范围。</span>
@@ -262,6 +271,8 @@ onBeforeUnmount(() => {
 .settings-grid input { width: 100%; }
 .settings-grid .caption-2 { display: block; margin-top: 6px; }
 .settings-actions { display: flex; align-items: center; gap: 12px; padding-top: 20px; }
+.type-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; max-width: 700px; }
+.type-options label { display: flex; align-items: center; gap: 7px; }
 .original-request { margin: 16px 0; overflow-wrap: anywhere; }
 .original-request details { margin-top: 8px; }
 .original-request summary { cursor: pointer; }

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -64,10 +65,10 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerLogManagement(router, logService)
 		registerEnvironment(router, services[0].Environment)
 		registerPanelSettings(router, services[0].PanelSettings)
+		registerBackup(router, services[0].Backup)
 		registerServiceControl(router, services[0].ServiceControl)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)
-		registerVideo(router, services[0].Video)
 	}
 	registerOperations(router, operationService, jobService, fileWriter)
 	if len(services) > 0 {
@@ -80,6 +81,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	}
 	router.Get("/healthz", healthHandler)
 	router.Get("/api/v1/health", healthHandler)
+	registerLegacyPageRedirects(router)
 	files := http.FileServer(http.FS(web.Assets()))
 	static := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawPath != "" || strings.Contains(r.URL.Path, "..") {
@@ -101,7 +103,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/security", "/videos", "/proxies", "/notifications", "/bots"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -118,9 +120,86 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 	return router
 }
 
+var legacyTaskID = regexp.MustCompile(`^(?:task_)?[a-f0-9]{32}$`)
+var legacyCollectionID = regexp.MustCompile(`^(?:collection_)?[a-f0-9]{32}$`)
+
+// Legacy redirects cover only stable page URLs with a clear current equivalent.
+// Old API routes are intentionally not aliased because their contracts differ.
+func registerLegacyPageRedirects(router chi.Router) {
+	aliases := map[string]string{
+		"/history":      "/runs",
+		"/env":          "/environment",
+		"/proxy":        "/proxies",
+		"/pull":         "/scripts",
+		"/deps":         "/dependencies",
+		"/notify":       "/notifications",
+		"/panel/status": "/service",
+		"/config":       "/settings",
+	}
+	redirect := func(target func(*http.Request) (string, bool)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			location, ok := target(r)
+			if !ok {
+				notFound(w, r)
+				return
+			}
+			http.Redirect(w, r, location, http.StatusMovedPermanently)
+		}
+	}
+	for source, destination := range aliases {
+		target := destination
+		handler := redirect(func(r *http.Request) (string, bool) {
+			return target + rawQuerySuffix(r), true
+		})
+		router.Get(source, handler)
+		router.Head(source, handler)
+	}
+	router.Get("/task/new", redirect(func(r *http.Request) (string, bool) {
+		return "/tasks/new" + rawQuerySuffix(r), true
+	}))
+	router.Head("/task/new", redirect(func(r *http.Request) (string, bool) {
+		return "/tasks/new" + rawQuerySuffix(r), true
+	}))
+	for _, suffix := range []string{"edit", "config"} {
+		legacySuffix := suffix
+		currentSuffix := suffix
+		handler := redirect(func(r *http.Request) (string, bool) {
+			id := chi.URLParam(r, "id")
+			if !legacyTaskID.MatchString(id) {
+				return "", false
+			}
+			return "/tasks/" + id + "/" + currentSuffix + rawQuerySuffix(r), true
+		})
+		router.Get("/task/"+legacySuffix+"/{id}", handler)
+		router.Head("/task/"+legacySuffix+"/{id}", handler)
+	}
+	router.Get("/collection/new", redirect(func(r *http.Request) (string, bool) {
+		return "/collections" + rawQuerySuffix(r), true
+	}))
+	router.Head("/collection/new", redirect(func(r *http.Request) (string, bool) {
+		return "/collections" + rawQuerySuffix(r), true
+	}))
+	handler := redirect(func(r *http.Request) (string, bool) {
+		id := chi.URLParam(r, "id")
+		if !legacyCollectionID.MatchString(id) {
+			return "", false
+		}
+		return "/collections/" + id + rawQuerySuffix(r), true
+	})
+	router.Get("/collection/edit/{id}", handler)
+	router.Head("/collection/edit/{id}", handler)
+}
+
+func rawQuerySuffix(r *http.Request) string {
+	if r.URL.RawQuery == "" {
+		return ""
+	}
+	return "?" + r.URL.RawQuery
+}
+
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/security", "/videos", "/proxies", "/notifications", "/bots":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {

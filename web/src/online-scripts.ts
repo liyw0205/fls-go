@@ -38,6 +38,8 @@ export interface OnlineCatalog {
 export interface OnlineRefreshSubmission { operation: Operation; job: Job }
 export interface OnlineInstallLog { job_id: string; status: Job['status']; text: string; truncated: boolean }
 export interface OnlineTaskImportResult { script_id: string; version: string; imported: number; skipped: number; enabled: boolean; tasks: Array<{ name: string; task_id?: string; state: 'imported' | 'already_imported' }> }
+export type OnlineScriptJobKind = 'scripts.online_refresh' | 'scripts.online_install'
+export interface OnlineJobPage { items: Job[]; page: number; page_size: number; total: number }
 
 const isTask = (value: unknown): value is OnlineTaskSummary => isObject(value)
   && safeText(value.name, 200, true) && safeText(value.cron, 100) && safeText(value.command, 65536, true)
@@ -76,6 +78,15 @@ export async function listOnlineScripts(page: number, pageSize: number, query: s
   return api.request('online-scripts', (value, status): value is OnlineCatalog => status === 200 && isCatalog(value, page, pageSize), {
     query: { page, page_size: pageSize, q: query }, signal,
   })
+}
+
+export async function listOnlineScriptJobs(kind: OnlineScriptJobKind, page: number, signal?: AbortSignal): Promise<OnlineJobPage> {
+  if (!['scripts.online_refresh', 'scripts.online_install'].includes(kind) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new ApiError('invalid_request')
+  return api.request('jobs', (value, status): value is OnlineJobPage => status === 200 && isObject(value)
+    && Object.keys(value).length === 4 && Array.isArray(value.items) && value.items.length <= 20 && value.items.every(isJob)
+    && value.items.every(job => job.kind === kind) && Number.isSafeInteger(value.page) && value.page === page
+    && value.page_size === 20 && Number.isSafeInteger(value.total) && Number(value.total) >= 0,
+  { query: { kind, page, page_size: 20 }, signal })
 }
 
 export async function refreshOnlineScripts(reference: RequestRef, signal?: AbortSignal): Promise<OnlineRefreshSubmission> {

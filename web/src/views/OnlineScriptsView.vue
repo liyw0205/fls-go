@@ -5,7 +5,8 @@ import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search } 
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import OperationPanel from '../components/OperationPanel.vue'
-import { importOnlineTasks, installOnlineScript, listOnlineScripts, refreshOnlineScripts, type OnlineCatalog, type OnlineScript } from '../online-scripts'
+import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
+import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 
@@ -13,6 +14,10 @@ const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
 const catalog = ref<OnlineCatalog | null>(null)
+const history = ref<OnlineJobPage | null>(null)
+const historyError = ref('')
+const historyLoading = ref(false)
+const historyKind = ref<OnlineScriptJobKind>('scripts.online_refresh')
 const error = ref('')
 const storageError = ref('')
 const loading = ref(false)
@@ -20,26 +25,36 @@ const writing = ref(false)
 const search = ref('')
 const reference = ref<StoredReference | null>(null)
 const installReference = ref<StoredReference | null>(null)
+const requestHistory = ref<StoredReference[]>([])
+const selectedHistoryRequest = ref<StoredReference | null>(null)
 const installConfirm = ref<OnlineScript | null>(null)
 const selectedTasks = ref<Record<string, number[]>>({})
 const enableTasks = ref<Record<string, boolean>>({})
 const lastImport = ref('')
 const selection = ref({ page: 1, q: '' })
 const pages = computed(() => Math.max(1, Math.ceil((catalog.value?.total ?? 0) / 20)))
+const historyPage = ref(1)
+const selectedHistoryOperation = ref('')
+const selectedHistoryKind = ref<OnlineScriptJobKind | ''>('')
+const taskImportTarget = 'scripts.online_tasks_import'
 const installActive = computed(() => installReference.value !== null && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(installReference.value.status ?? 'unknown'))
 let controller: AbortController | null = null
+let historyController: AbortController | null = null
 let generation = 0
+let historyGeneration = 0
+let disposed = false
 
 function target(page = 1, q = '') { return { path: '/online-scripts', query: { ...(page > 1 ? { page: String(page) } : {}), ...(q ? { q } : {}) } } }
 function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '在线脚本请求未确认，请查询原请求。' }
 function current(instance: string, subject: string, sessionSnapshot: unknown) {
-  return session.authenticated && session.instanceId === instance && session.session?.subject === subject && session.session === sessionSnapshot
+  return !disposed && session.authenticated && session.instanceId === instance && session.session?.subject === subject && session.session === sessionSnapshot
 }
 
 async function load() {
   generation++
   const epoch = generation
   controller?.abort()
+  loading.value = false
   catalog.value = null
   error.value = ''
   let page = 1
@@ -66,6 +81,7 @@ async function load() {
   const signal = controller.signal
   const valid = () => epoch === generation && !signal.aborted && current(instance, subject, sessionSnapshot)
   loading.value = true
+  void loadHistory()
   try {
     const value = await listOnlineScripts(page, 20, q, signal)
     if (!valid()) return
@@ -79,17 +95,57 @@ async function load() {
   finally { if (valid()) loading.value = false }
 }
 
+async function loadHistory() {
+  const historyEpoch = ++historyGeneration
+  historyController?.abort()
+  history.value = null
+  historyError.value = ''
+  historyLoading.value = false
+  selectedHistoryOperation.value = ''
+  selectedHistoryKind.value = ''
+  if (disposed || !session.authenticated) return
+  const instance = session.instanceId
+  const snapshot = session.session
+  if (!instance || !snapshot) return
+  historyController = new AbortController()
+  const signal = historyController.signal
+  const valid = () => historyEpoch === historyGeneration && !signal.aborted && current(instance, snapshot.subject, snapshot)
+  historyLoading.value = true
+  try {
+    const result = await listOnlineScriptJobs(historyKind.value, historyPage.value, signal)
+    if (valid()) history.value = result
+  } catch (cause) {
+    if (valid()) historyError.value = message(cause)
+  } finally { if (valid()) historyLoading.value = false }
+}
+
+function changeHistory(kind: OnlineScriptJobKind, page = 1) {
+  historyKind.value = kind
+  historyPage.value = page
+  void loadHistory()
+}
+
+function selectHistoryJob(job: Job) {
+  if (job.kind !== 'scripts.online_refresh' && job.kind !== 'scripts.online_install') return
+  selectedHistoryOperation.value = selectedHistoryOperation.value === job.operation_id ? '' : job.operation_id
+  selectedHistoryKind.value = selectedHistoryOperation.value ? job.kind : ''
+}
+
 function loadReference() {
   reference.value = null
   installReference.value = null
-  if (!session.instanceId || !session.session) return
+  requestHistory.value = []
+  storageError.value = ''
+  if (!session.authenticated || !session.instanceId || !session.session) { selectedHistoryRequest.value = null; return }
   try {
     const references = listReferences(session.instanceId, session.session.subject)
+    requestHistory.value = references.filter(item => ['scripts.online_install', 'scripts.online_refresh', taskImportTarget, 'online_scripts.tasks.import'].includes(item.target ?? '')).reverse()
+    selectedHistoryRequest.value = requestHistory.value.find(item => item.request_id === selectedHistoryRequest.value?.request_id) ?? null
     installReference.value = references.filter(item => item.target === 'scripts.online_install').at(-1) ?? null
-    reference.value = references.find(item => ['scripts.online_refresh', 'online_scripts.tasks.import'].includes(item.target ?? '')
+    reference.value = references.find(item => ['scripts.online_refresh', taskImportTarget, 'online_scripts.tasks.import'].includes(item.target ?? '')
       && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown')) ?? null
     storageError.value = ''
-  } catch (cause) { storageError.value = message(cause) }
+  } catch (cause) { selectedHistoryRequest.value = null; storageError.value = message(cause) }
 }
 
 async function submitInstall() {
@@ -103,6 +159,7 @@ async function submitInstall() {
   try { saveReference(instance, subject, next) }
   catch (cause) { storageError.value = message(cause); return }
   installReference.value = next
+  loadReference()
   installConfirm.value = null
   writing.value = true
   error.value = ''
@@ -115,6 +172,8 @@ async function submitInstall() {
     const updated = { ...next, operation_id: result.operation.id, status: result.operation.state }
     updateReference(instance, subject, next.request_id, updated)
     installReference.value = updated
+    loadReference()
+    void loadHistory()
   } catch (cause) {
     if (!current(instance, subject, sessionSnapshot)) return
     error.value = cause instanceof ApiError && cause.code === 'stale_version' ? '在线脚本目录已变化，请刷新后重新安装。' : message(cause)
@@ -122,6 +181,7 @@ async function submitInstall() {
       try {
         updateReference(instance, subject, next.request_id, { status: 'rejected' })
         installReference.value = { ...next, status: 'rejected' }
+        loadReference()
       } catch (storageCause) { storageError.value = message(storageCause) }
     }
   } finally {
@@ -135,10 +195,11 @@ async function submitTaskImport(script: OnlineScript) {
   const instance = session.instanceId
   const sessionSnapshot = session.session
   const subject = sessionSnapshot.subject
-  const next: StoredReference = { ...newRequestRef(), target: 'online_scripts.tasks.import', status: 'unknown' }
+  const next: StoredReference = { ...newRequestRef(), target: taskImportTarget, status: 'unknown' }
   try { saveReference(instance, subject, next) }
   catch (cause) { storageError.value = message(cause); return }
   reference.value = next
+  loadReference()
   writing.value = true
   error.value = ''
   lastImport.value = ''
@@ -150,6 +211,7 @@ async function submitTaskImport(script: OnlineScript) {
     if (!current(instance, subject, sessionSnapshot)) return
     const result = operation.result as { imported: number; skipped: number }
     updateReference(instance, subject, next.request_id, { operation_id: operation.id, status: operation.state })
+    loadReference()
     reference.value = null
     lastImport.value = `已导入 ${result.imported} 个任务，跳过 ${result.skipped} 个重复任务。`
     selectedTasks.value[script.id] = []
@@ -157,7 +219,7 @@ async function submitTaskImport(script: OnlineScript) {
     if (!current(instance, subject, sessionSnapshot)) return
     error.value = cause instanceof ApiError && cause.code === 'stale_version' ? '在线脚本目录已变化，请刷新后重新选择任务。' : message(cause)
     if (cause instanceof ApiError && ['invalid_request', 'stale_version', 'not_found'].includes(cause.code ?? '')) {
-      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); reference.value = null }
+      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); loadReference() }
       catch (storageCause) { storageError.value = message(storageCause) }
     }
   } finally {
@@ -174,6 +236,7 @@ async function submitRefresh() {
   try { saveReference(instance, subject, next) }
   catch (cause) { storageError.value = message(cause); return }
   reference.value = next
+  loadReference()
   writing.value = true
   error.value = ''
   const requestController = new AbortController()
@@ -184,12 +247,13 @@ async function submitRefresh() {
     if (!current(instance, subject, sessionSnapshot)) return
     updateReference(instance, subject, next.request_id, { operation_id: value.operation.id, status: value.operation.state })
     reference.value = { ...next, operation_id: value.operation.id, status: value.operation.state }
+    loadReference()
     await load()
   } catch (cause) {
     if (!current(instance, subject, sessionSnapshot)) return
     error.value = message(cause)
     if (cause instanceof ApiError && ['invalid_request', 'refresh_active', 'queue_full', 'service_stopping'].includes(cause.code ?? '')) {
-      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); reference.value = null }
+      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); loadReference() }
       catch (storageCause) { storageError.value = message(storageCause) }
     }
   } finally {
@@ -198,10 +262,29 @@ async function submitRefresh() {
 }
 
 function searchCatalog() { void router.replace(target(1, search.value.trim())) }
-watch(() => route.fullPath, () => { void load() }, { immediate: true })
-watch([() => session.instanceId, () => session.session], () => { controller?.abort(); writing.value = false; loadReference(); void load() }, { flush: 'sync' })
+watch(() => route.fullPath, () => { void load() })
+watch([() => session.instanceId, () => session.session], () => {
+  controller?.abort()
+  historyController?.abort()
+  historyGeneration++
+  history.value = null
+  historyError.value = ''
+  historyLoading.value = false
+  historyKind.value = 'scripts.online_refresh'
+  historyPage.value = 1
+  selectedHistoryOperation.value = ''
+  selectedHistoryKind.value = ''
+  selectedHistoryRequest.value = null
+  installConfirm.value = null
+  selectedTasks.value = {}
+  enableTasks.value = {}
+  lastImport.value = ''
+  writing.value = false
+  loadReference()
+  void load()
+}, { flush: 'sync', immediate: true })
 watch(() => reference.value?.status, status => { if (status && !['pending', 'accepted', 'queued', 'running', 'unknown'].includes(status)) reference.value = null })
-onBeforeUnmount(() => { generation++; controller?.abort() })
+onBeforeUnmount(() => { disposed = true; generation++; historyGeneration++; controller?.abort(); historyController?.abort() })
 defineExpose({ refresh: load })
 </script>
 
@@ -224,6 +307,28 @@ defineExpose({ refresh: load })
     <p v-if="reference" class="body-6">刷新作业状态可在原操作中查询；结果未知时不会自动重发。</p>
     <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadReference" />
     <OperationPanel v-if="installReference" :request-id="installReference.request_id" job-log @reference-change="loadReference" />
+    <details class="job-history" open :aria-busy="historyLoading"><summary class="title-3">在线脚本作业历史</summary>
+      <div class="history-tabs"><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_refresh'" @click="changeHistory('scripts.online_refresh')">目录刷新</button><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_install'" @click="changeHistory('scripts.online_install')">脚本安装</button></div>
+      <p v-if="historyError" class="error body-6" role="alert">{{ historyError }}</p>
+      <p v-else-if="historyLoading" class="body-6" role="status">正在读取在线脚本作业记录</p>
+      <p v-else-if="!history || !history.items.length" class="body-6">暂无在线脚本作业记录</p>
+      <ol v-else class="history-list"><li v-for="job in history.items" :key="job.id">
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryOperation === job.operation_id" @click="selectHistoryJob(job)">{{ job.kind === 'scripts.online_refresh' ? '目录刷新' : '脚本安装' }} · {{ job.status }} · {{ new Date(job.created_at).toLocaleString() }}</button>
+      </li></ol>
+      <OperationPanel v-if="selectedHistoryOperation" :operation-id="selectedHistoryOperation" :job-log="selectedHistoryKind === 'scripts.online_install'" />
+      <nav v-if="history && history.total > 20" class="catalog-pagination body-6" aria-label="在线脚本作业历史分页">
+        <button class="button-sm" type="button" :disabled="historyLoading || historyPage <= 1" @click="changeHistory(historyKind, historyPage - 1)">上一页</button><span>{{ historyPage }}</span>
+        <button class="button-sm" type="button" :disabled="historyLoading || historyPage * 20 >= history.total" @click="changeHistory(historyKind, historyPage + 1)">下一页</button>
+      </nav>
+    </details>
+    <details class="job-history"><summary class="title-3">此浏览器记录的原请求（含任务导入）</summary>
+      <p class="caption-2">这里只显示本实例/账户保存过的请求标识；查询原回执不会重新导入、刷新或安装。</p>
+      <ul v-if="requestHistory.length" class="history-list"><li v-for="item in requestHistory" :key="item.request_id">
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ item.target }} · {{ item.status ?? 'unknown' }} · {{ item.request_id }}</button>
+      </li></ul>
+      <p v-else class="body-6">此浏览器没有已保存的在线脚本原请求记录。</p>
+      <OperationPanel v-if="selectedHistoryRequest" :request-id="selectedHistoryRequest.request_id" :job-log="selectedHistoryRequest.target === 'scripts.online_install'" @reference-change="loadReference" />
+    </details>
     <template v-if="catalog && !error && !loading">
       <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q ? '没有符合条件的在线脚本' : '目录为空' }}</p>
       <ul class="online-list" aria-label="在线脚本列表">
@@ -244,7 +349,7 @@ defineExpose({ refresh: load })
           </ul>
           <div v-if="script.tasks.length" class="task-import-actions">
             <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />导入后立即启用</label>
-            <button class="button-sm" type="button" :disabled="!(selectedTasks[script.id]?.length) || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === 'online_scripts.tasks.import' ? '正在导入' : '导入所选任务' }}</button>
+            <button class="button-sm" type="button" :disabled="!(selectedTasks[script.id]?.length) || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
           </div>
         </li>
       </ul>
@@ -265,6 +370,11 @@ defineExpose({ refresh: load })
 .catalog-search .field { flex: 1; min-width: 0; margin: 0; }
 .online-list, .task-list { margin: 0; padding: 0; list-style: none; }
 .online-list > li { border-top: 1px solid #dfe2e7; padding: 20px 0; }
+.job-history { margin-top: 24px; border-top: 1px solid #dfe2e7; padding-top: 16px; }
+.job-history summary { cursor: pointer; }
+.history-list { margin: 12px 0; padding-left: 20px; }
+.history-list li { padding: 12px 0; border-top: 1px solid #eceef1; }
+.history-entry { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
 .script-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; }
 .script-heading h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .script-type { color: #60646c; }

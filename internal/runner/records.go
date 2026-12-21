@@ -338,14 +338,59 @@ func (s *Service) TailDebugLog(ctx context.Context, principal, id string, lines 
 	if run.StartedAt == nil && run.Status == "start_failed" && (run.Message == "log_create_failed" || run.Message == "log_identity_failed") {
 		return run, "", nil
 	}
-	file, err := s.OpenLog(ctx, principal, *run.LogID)
+	text, err := s.tailLog(ctx, principal, run, lines)
 	if err != nil {
 		return Run{}, "", err
+	}
+	return run, text, nil
+}
+
+// TailTaskLog returns the bounded log tail of the most recent Run that belongs
+// to the authenticated principal and was submitted for the task. It is a pure
+// read: no receipt, Operation or log record is written.
+func (s *Service) TailTaskLog(ctx context.Context, principal, taskID string, lines int) (Run, string, error) {
+	if lines < 1 || lines > 1200 {
+		return Run{}, "", ErrInvalid
+	}
+	if !validResource(principal) || !validResource(taskID) {
+		return Run{}, "", ErrInvalid
+	}
+	// Reuse the history snapshot and exact-instant ordering, including imported
+	// log bindings. String ordering of RFC3339Nano timestamps is not sufficient.
+	page, err := s.List(ctx, principal, Query{TaskID: taskID}, 1, 1)
+	if err != nil {
+		return Run{}, "", err
+	}
+	if len(page.Items) == 0 {
+		return Run{}, "", operations.ErrNotFound
+	}
+	run := page.Items[0]
+	if run.LogID == nil || run.StartedAt == nil && (run.Status == "queued" || run.Status == "delaying" || run.Status == "starting") {
+		return run, "", nil
+	}
+	if run.StartedAt == nil && run.Status == "start_failed" && (run.Message == "log_create_failed" || run.Message == "log_identity_failed") {
+		return run, "", nil
+	}
+	text, err := s.tailLog(ctx, principal, run, lines)
+	if err != nil {
+		return Run{}, "", err
+	}
+	return run, text, nil
+}
+
+// tailLog reads at most 256 KiB / lines lines from a verified run log.
+func (s *Service) tailLog(ctx context.Context, principal string, run Run, lines int) (string, error) {
+	if run.LogID == nil {
+		return "", nil
+	}
+	file, err := s.OpenLog(ctx, principal, *run.LogID)
+	if err != nil {
+		return "", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return Run{}, "", ErrLog
+		return "", ErrLog
 	}
 	const maxTailBytes = 256 << 10
 	start := info.Size() - maxTailBytes
@@ -353,11 +398,11 @@ func (s *Service) TailDebugLog(ctx context.Context, principal, id string, lines 
 		start = 0
 	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return Run{}, "", ErrLog
+		return "", ErrLog
 	}
 	data, err := io.ReadAll(io.LimitReader(logReader{ctx, file}, maxTailBytes))
 	if err != nil {
-		return Run{}, "", err
+		return "", err
 	}
 	if start > 0 {
 		if newline := strings.IndexByte(string(data), '\n'); newline >= 0 {
@@ -385,7 +430,7 @@ func (s *Service) TailDebugLog(ctx context.Context, principal, id string, lines 
 		}
 		text = text[start:]
 	}
-	return run, text, nil
+	return text, nil
 }
 
 type logReader struct {

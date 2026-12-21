@@ -26,6 +26,15 @@ function publication(t) {
   return {directory,...localAssets(directory)};
 }
 
+function buildOnlyPublication(t) {
+  const p=publication(t);
+  p.manifest.publishable=false;p.manifest.build_only_publication=true;
+  p.manifest.missing_native_smoke=['linux_amd64','linux_arm64','windows_amd64'];
+  for(const row of p.manifest.targets)row.verification={status:'build_only',commit:p.manifest.commit,checks:[]};
+  writeFileSync(join(p.directory,'release-manifest.json'),JSON.stringify(p.manifest));
+  return {directory:p.directory,...localAssets(p.directory,undefined,{'allow-build-only':true})};
+}
+
 async function mockAPI(t, manifest) {
   const state={release:null,items:[],calls:[],fetches:[],uploads:0,failUpload:0,wrongTag:false,redirect:false,hostileRedirect:false,annotated:true,transient:0,extraReleases:[]};
   const server=createServer(async(req,res)=>{
@@ -79,6 +88,53 @@ test('publication gate rejects incomplete targets, stale identity and invalid ch
   writeFileSync(path,'tampered');assert.throws(()=>localAssets(p.directory),/checksum/);writeFileSync(path,original);
   writeFileSync(join(p.directory,'doc.txt'),'private');assert.throws(()=>localAssets(p.directory),/Unexpected/);rmSync(join(p.directory,'doc.txt'));
   if(process.platform!=='win32') {rmSync(path);symlinkSync(join(p.directory,'RELEASES.md'),path);assert.throws(()=>localAssets(p.directory),/linked/);}
+});
+
+test('experimental publication requires opt-in, honest missing smoke and all rows build-only',t=>{
+  const p=buildOnlyPublication(t);const options={'allow-build-only':true};
+  assert.throws(()=>assertPublication(p.manifest),/requires --allow-build-only/);
+  assert.throws(()=>localAssets(p.directory),/requires --allow-build-only/);
+  assert.throws(()=>assertPublication(p.manifest,undefined,{'allow-build-only':false}),/requires --allow-build-only/);
+  assert.doesNotThrow(()=>assertPublication(p.manifest,undefined,options));
+  for(const mutate of [m=>delete m.build_only_publication,m=>m.build_only_publication=false,m=>m.publishable=true,m=>m.missing_native_smoke=[],m=>m.missing_native_smoke.push('termux_arm64'),m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.status='smoke_tested',m=>m.targets[0].verification.status='supported',m=>m.targets[0].verification.checks=SMOKE_CHECKS,m=>m.targets[0].verification.native_host=nativeHostFixture('linux','amd64'),m=>m.targets[0].verification.update_fixture={},m=>m.targets[0].verification.schema_upgrade={},m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].sha256='invalid']) {
+    const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest,undefined,options));
+  }
+  const path=join(p.directory,p.manifest.targets[0].asset);
+  writeFileSync(path,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/checksum/);
+});
+
+test('build-only option never relaxes rc/stable gates or standard native evidence',t=>{
+  const p=buildOnlyPublication(t);const options={'allow-build-only':true};
+  for(const tag of ['v0.1.0-rc.1','v0.1.0']) {
+    const manifest={...p.manifest,...parseTag(tag)};
+    assert.throws(()=>assertPublication(manifest,undefined,options),/only for dev/);
+    assert.throws(()=>assertPublication(manifest),/requires --allow-build-only/);
+  }
+  const standard=publication(t).manifest;
+  assert.throws(()=>assertPublication(standard,undefined,options),/manifest marker/);
+  for(const row of standard.targets)row.verification={status:'build_only',commit:standard.commit,checks:[]};
+  assert.throws(()=>assertPublication(standard),/Native smoke has not passed/);
+  const stable={...standard,...parseTag('v0.1.0')};
+  const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled);
+  for(const row of stable.targets)row.asset=assetName(stable,targets.find(target=>target.id===row.id));
+  assert.throws(()=>assertPublication(stable,{...stable,targets,selected:targets}),/Native smoke has not passed/);
+});
+
+test('both draft preparation and publication require explicit experimental opt-in',async t=>{
+  const p=buildOnlyPublication(t);const {api,state}=await mockAPI(t,p.manifest);const options={'allow-build-only':true};
+  await assert.rejects(prepareDraft(api,p.manifest,p.assets),/requires --allow-build-only/);
+  assert.equal(state.calls.length,0,'Default rejection contacted GitHub');
+  const draft=await prepareDraft(api,p.manifest,p.assets,options);
+  assert.equal(draft.state,'verified_draft');assert.equal(state.release.draft,true);
+  assert.equal(state.release.prerelease,true);assert.equal(state.release.make_latest,'false');
+  const writes=state.calls.length;
+  await assert.rejects(publishDraft(api,draft.id,p.manifest,p.assets),/requires --allow-build-only/);
+  assert.equal(state.calls.length,writes,'Default rejection contacted GitHub');
+  const published=await publishDraft(api,draft.id,p.manifest,p.assets,options);
+  assert.equal(published.state,'published');assert.equal(published.latest,false);
+  assert.equal(state.release.prerelease,true);assert.equal(state.release.make_latest,'false');
+  assert.equal(state.release.draft,false);assert.equal(p.manifest.publishable,false);
+  assert.deepEqual(p.manifest.missing_native_smoke,['linux_amd64','linux_arm64','windows_amd64']);
 });
 
 test('draft is completed, download-verified and only then published; reruns do not mutate public release',async t=>{

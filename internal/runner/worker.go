@@ -36,7 +36,7 @@ func (s *Service) execute(active *activeRun) {
 		s.failBeforeStart(active, file, "log_identity_failed")
 		return
 	}
-	command, err := s.builder.Build(active.run.Command)
+	command, err := s.builder.BuildWithEnabledTypes(active.run.Command, active.enabledTypes)
 	if err != nil {
 		code := "command_build_failed"
 		var diagnostic *BuildError
