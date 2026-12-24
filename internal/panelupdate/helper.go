@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -148,7 +147,7 @@ func startService(unit, exe string, plan helperPlan) {
 		_ = raw
 	}
 	cmd := exec.Command(exe, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachProcess(cmd)
 	devNull, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if devNull != nil {
 		cmd.Stdout = devNull

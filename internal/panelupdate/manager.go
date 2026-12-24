@@ -17,7 +17,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -330,7 +329,7 @@ func (m *Manager) run(id, tag string, s Source) {
 		return
 	}
 	cmd := exec.Command(helper, "__panel-update-helper", planPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachProcess(cmd)
 	cmd.Env = append(os.Environ(), "HOME=/root")
 	// Preserve HOME from current process.
 	cmd.Env = os.Environ()
@@ -342,7 +341,7 @@ func (m *Manager) run(id, tag string, s Source) {
 
 	// Gracefully shut down current process after a brief delay for HTTP response to flush.
 	time.Sleep(500 * time.Millisecond)
-	syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	terminateSelf()
 }
 
 func (m *Manager) downloadSmall(ctx context.Context, u string) ([]byte, error) {
