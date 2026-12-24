@@ -188,7 +188,12 @@ function selectHistoryJob(job: Job) {
   selectedHistoryKind.value = selectedHistoryOperation.value ? job.kind : ''
 }
 
+let lastLoadedRefStatus = ''
 function loadReference() {
+  if (reference.value && reference.value.status === 'succeeded' && lastLoadedRefStatus !== reference.value.request_id) {
+    lastLoadedRefStatus = reference.value.request_id
+    void load()
+  }
   reference.value = null
   installReference.value = null
   requestHistory.value = []

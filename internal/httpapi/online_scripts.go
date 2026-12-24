@@ -40,7 +40,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					reqID := uuidForAutoRefresh()
-					opsReq := operations.Request{RequestID: reqID, Key: reqID}
+					opsReq := operations.Request{RequestID: reqID, Key: reqID, Principal: "admin"}
 					_, _ = service.Submit(ctx, queue, opsReq)
 				}()
 			})
