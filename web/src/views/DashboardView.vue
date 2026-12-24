@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
-import SectionTabs from '../components/SectionTabs.vue'
 import { ApiError } from '../api'
 import { isTaskID } from '../models'
 import {
@@ -262,8 +261,6 @@ defineExpose({ refresh })
         <RefreshCw :size="20" aria-hidden="true" />
       </button>
     </header>
-
-    <SectionTabs section="overview" />
 
     <div class="dashboard-state" aria-live="polite">
       <p v-if="refreshing && hasContent" class="caption-2">正在刷新，当前显示的是上次加载的内容。</p>

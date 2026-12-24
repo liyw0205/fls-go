@@ -8,7 +8,6 @@ import { controlService, readServiceControl, type ServiceControlState } from '..
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import OperationPanel from '../components/OperationPanel.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const session = getActivePinia() ? useSessionStore() : null
@@ -139,7 +138,6 @@ onBeforeUnmount(() => controller?.abort())
     <h1 class="heading-6">服务状态</h1>
     <button class="button-sm" type="button" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />刷新</button>
   </div>
-  <SectionTabs section="overview" />
   <section class="service-panel" aria-label="服务状态" :aria-busy="loading">
     <p class="status body-5" role="status" :data-state="state">
       <span class="status-indicator" aria-hidden="true"></span>

@@ -3,7 +3,6 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { CheckCircle2, ChevronLeft, ChevronRight, Clock3, Info, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, RefreshCw, XCircle } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
 import { api, ApiError, newRequestRef } from '../api'
@@ -722,7 +721,6 @@ defineExpose({ refresh })
         <RouterLink to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
       </div>
     </div>
-    <SectionTabs section="automation" />
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
     <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
     <p v-if="loading" class="loading-state body-6" role="status">正在加载任务</p>

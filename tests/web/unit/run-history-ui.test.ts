@@ -93,7 +93,7 @@ it('renders immutable execution evidence, deleted-task nulls and real links with
   expect(detailLink).not.toBeNull()
   expect(new URL(detailLink!.href).pathname).toBe(`/runs/${run.id}`)
   expect(new URL(detailLink!.href).searchParams.get('return')).toBe('/runs')
-  expect(view.root.querySelector('.section-tabs a[href="/runs"][aria-current="page"]')).not.toBeNull()
+  expect(view.root.querySelector('.section-tabs')).toBeNull()
   expect(localStorage.length).toBe(0)
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
 })

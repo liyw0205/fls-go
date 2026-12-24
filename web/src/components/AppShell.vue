@@ -24,7 +24,7 @@ const exactActive = computed(() => {
     collections: 'collections', collection: 'collections',
     runs: 'runs', run: 'runs',
     scripts: 'scripts', 'online-scripts': 'online-scripts', dependencies: 'dependencies',
-    logs: 'ops', operations: 'ops', operation: 'ops', environment: 'environment', backups: 'backups',
+    logs: 'logs', environment: 'environment', backups: 'backups',
     notifications: 'notifications', bots: 'bots',
     proxies: 'proxies', 'proxy-overview': 'proxy-overview',
     'panel-settings': 'settings', 'account-security': 'security',
@@ -98,7 +98,7 @@ async function logout() {
         </section>
         <section class="nav-group" aria-labelledby="nav-ops-title">
           <h2 id="nav-ops-title" class="nav-group-title">运维</h2>
-          <RouterLink to="/logs" :class="{ 'router-link-active': exactActive === 'ops' }" :aria-current="exactActive === 'ops' ? 'page' : undefined"><ScrollText :size="19" aria-hidden="true" /><span>日志与运维</span></RouterLink>
+          <RouterLink to="/logs" :class="{ 'router-link-active': exactActive === 'ops' }" :aria-current="exactActive === 'ops' ? 'page' : undefined"><ScrollText :size="19" aria-hidden="true" /><span>日志管理</span></RouterLink>
           <RouterLink to="/environment" :class="{ 'router-link-active': exactActive === 'environment' }" :aria-current="exactActive === 'environment' ? 'page' : undefined"><Boxes :size="19" aria-hidden="true" /><span>环境变量</span></RouterLink>
           <RouterLink to="/backups" :class="{ 'router-link-active': exactActive === 'backups' }" :aria-current="exactActive === 'backups' ? 'page' : undefined"><DatabaseBackup :size="19" aria-hidden="true" /><span>备份与恢复</span></RouterLink>
         </section>

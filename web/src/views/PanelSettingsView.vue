@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ClipboardList, RefreshCw, Save } from '@lucide/vue'
-import { useRoute } from 'vue-router'
-import AccountSecurityView from './AccountSecurityView.vue'
-import ProxiesView from './ProxiesView.vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { isObject } from '../models'
@@ -18,7 +15,24 @@ import ToastStack from '../components/ToastStack.vue'
 const session = useSessionStore()
 const router = useRouter()
 const route = useRoute()
-const pageTab = ref<'panel'|'security'|'proxies'|'update'|'about'>(route.query.tab === 'security' ? 'security' : route.query.tab === 'proxies' ? 'proxies' : route.query.tab === 'update' ? 'update' : route.query.tab === 'about' ? 'about' : 'panel')
+type SettingsSubView = 'panel' | 'update' | 'about'
+function resolveSubView(q: Record<string, unknown>): SettingsSubView {
+  const v = String(q.tab ?? '')
+  return v === 'update' || v === 'about' ? v : 'panel'
+}
+const pageTab = ref<SettingsSubView>(resolveSubView(route.query))
+if (route.query.tab === 'security' || route.query.tab === 'proxies') void router.replace(route.query.tab === 'security' ? { path: '/security' } : { path: '/proxies' })
+
+watch(() => [route.query.tab, route.path], ([tab]) => {
+  if (tab === 'security') { void router.replace({ path: '/security' }); return }
+  if (tab === 'proxies') { void router.replace({ path: '/proxies' }); return }
+  pageTab.value = resolveSubView(route.query)
+})
+function switchSubView(next: SettingsSubView) {
+  pageTab.value = next
+  void router.replace(next === 'panel' ? { path: '/settings' } : { path: '/settings', query: { tab: next } })
+}
+
 const settings = ref<PanelSettings | null>(null)
 const originalReference = ref<StoredReference | null>(null)
 const loading = ref(false)
@@ -184,8 +198,12 @@ onBeforeUnmount(() => {
 <template>
   <section class="panel-settings-page" aria-labelledby="settings-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <div><h1 id="settings-title" class="heading-6">面板设置</h1></div>
-      <button class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
+      <div><h1 id="settings-title" class="heading-6">{{ pageTab === 'update' ? '面板更新' : pageTab === 'about' ? '关于' : '面板设置' }}</h1></div>
+      <div class="settings-quick-nav">
+        <button type="button" class="button-sm" :aria-pressed="pageTab === 'update'" @click="switchSubView(pageTab === 'update' ? 'panel' : 'update')">{{ pageTab === 'update' ? '面板设置' : '面板更新' }}</button>
+        <button type="button" class="button-sm" :aria-pressed="pageTab === 'about'" @click="switchSubView(pageTab === 'about' ? 'panel' : 'about')">{{ pageTab === 'about' ? '面板设置' : '关于' }}</button>
+        <button v-if="pageTab === 'panel'" class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
+      </div>
     </div>
 
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
@@ -201,14 +219,8 @@ onBeforeUnmount(() => {
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" class="button-sm" type="button" @click="syncReference">刷新操作记录</button>
 
-    <nav class="page-tabs" role="tablist" aria-label="系统设置分类">
-      <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="pageTab = 'panel'">面板设置</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'security'" @click="pageTab = 'security'">账户安全</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'proxies'" @click="pageTab = 'proxies'">代理</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'update'" @click="pageTab = 'update'">面板更新</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'about'" @click="pageTab = 'about'">关于</button>
-    </nav>
-    <div v-show="pageTab === 'panel'">
+
+    <div v-if="pageTab === 'panel'">
     <p v-if="loading" class="body-6" role="status">正在加载面板配置</p>
     <section class="settings-group diagnostics-group" aria-labelledby="diagnostics-title">
       <div class="diagnostics-heading">
@@ -283,8 +295,6 @@ onBeforeUnmount(() => {
       </fieldset>
     </form>
       </div>
-    <div v-show="pageTab === 'security'"><AccountSecurityView /></div>
-    <div v-show="pageTab === 'proxies'"><ProxiesView embedded /></div>
     <div v-if="pageTab === 'update'"><PanelUpdateCard /></div>
     <div v-if="pageTab === 'about'"><AboutCard /></div>
   </section>
@@ -293,6 +303,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .panel-settings-page { min-width: 0; }
 .section-heading > div { min-width: 0; }
+.settings-quick-nav { display: flex; align-items: center; gap: 8px; }
 .section-heading p { margin: 4px 0 0; }
 .settings-form fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .settings-group { padding: 18px 20px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22); }

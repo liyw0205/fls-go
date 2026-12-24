@@ -5,7 +5,6 @@ import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search } 
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import OperationPanel from '../components/OperationPanel.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
 import { setOnlineScriptSource, listOnlineSources, addCustomScriptSource, removeCustomScriptSource, type CustomScriptSource } from '../service-proxies'
 import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
@@ -387,7 +386,6 @@ defineExpose({ refresh: load })
       <h1 id="online-scripts-title" class="heading-6">在线脚本</h1>
       <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
     </div>
-    <SectionTabs section="scripts" />
     <nav class="page-tabs" role="tablist" aria-label="在线脚本功能">
       <button type="button" role="tab" :aria-selected="activeTab === 'catalog'" @click="activeTab = 'catalog'">脚本目录</button>
       <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">处理历史</button>

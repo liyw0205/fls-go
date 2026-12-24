@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
 import { peekCache, putCache } from '../page-cache'
@@ -178,8 +177,6 @@ defineExpose({ refresh })
         <a v-if="!invalidFilter" class="export-link button-sm" :href="exportURL" aria-label="导出 CSV" title="导出 CSV"><Download :size="20" aria-hidden="true" />导出 CSV</a>
       </div>
     </div>
-
-    <SectionTabs section="automation" />
 
     <div v-if="invalidFilter" class="invalid-state">
       <p class="error body-6" role="alert">筛选条件无效，请清除筛选后重试。</p>

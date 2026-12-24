@@ -8,7 +8,6 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 
 const session = useSessionStore()
 const runtimes = ref<Runtime[]>([])
@@ -171,7 +170,6 @@ defineExpose({ refresh })
 <template>
   <section class="dependencies" aria-labelledby="dependencies-title" :aria-busy="loading || writing">
     <div class="section-heading"><h1 id="dependencies-title" class="heading-6">运行环境</h1><button class="icon-button" type="button" title="重新检测" aria-label="重新检测" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
-    <SectionTabs section="scripts" />
     <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
     <p v-if="loading" class="body-6" role="status">正在检查运行环境并加载 Python 包</p>
     <nav class="page-tabs" role="tablist" aria-label="运行环境功能">

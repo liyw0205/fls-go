@@ -8,7 +8,6 @@ import { isObject, listTasks, type Operation, type Task, type TaskPage } from '.
 import type { TaskBulkAction } from '../task-bulk'
 import { useSessionStore } from '../session'
 import CollectionEditor from '../components/CollectionEditor.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 
 const route = useRoute()
@@ -139,7 +138,6 @@ defineExpose({ refresh })
         <template v-if="collection && detailID"><button type="button" class="icon-button" title="编辑合集" aria-label="编辑合集" @click="edit('update', collection)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" title="删除合集" aria-label="删除合集" @click="edit('delete', collection)"><Trash2 aria-hidden="true" /></button></template>
       </div>
     </div>
-    <SectionTabs section="automation" />
     <CollectionEditor :mode="mode" :collection="editing" @cancel="mode = null" @reload="refresh" @saved="saved" />
     <p v-if="detailID && collection?.remark" class="collection-remark body-6">{{ collection.remark }}</p>
     <p v-if="detailID && collection" class="collection-metadata body-6">{{ collection.task_count }} 项成员 <span class="mono">{{ collection.id }}</span></p>

@@ -4,7 +4,6 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, FileText, Folder, RefreshCw, Search } from '@lucide/vue'
 import { ApiError } from '../api'
 import DirectoryCreator from '../components/DirectoryCreator.vue'
-import SectionTabs from '../components/SectionTabs.vue'
 import ChangeEditor from '../components/ChangeEditor.vue'
 import FileEditor from '../components/FileEditor.vue'
 import ScriptImporter from '../components/ScriptImporter.vue'
@@ -74,7 +73,6 @@ defineExpose({ refresh: refreshPage })
 <template>
   <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading">
     <div class="section-heading"><h1 id="scripts-title" class="heading-6">脚本文件</h1><button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
-    <SectionTabs section="scripts" />
     <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径">
       <template v-for="(crumb, index) in result.breadcrumbs" :key="crumb.path"><span v-if="index" aria-hidden="true">/</span><RouterLink :to="target(crumb.path)" :aria-current="crumb.path === result.path ? 'location' : undefined">{{ crumb.name }}</RouterLink></template>
     </nav>

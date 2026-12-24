@@ -87,11 +87,10 @@ test('creates, edits, moves members and deletes only the collection through real
   await expect(page.getByText(/1 项成员/)).toBeVisible()
   for (const width of [1440, 1280, 1024, 430, 390, 360]) {
     await page.setViewportSize({ width, height: 900 })
-    const navigation = page.locator('.main-navigation').getByRole('link', { name: '任务', exact: true, includeHidden: true })
+    const navigation = page.locator('.main-navigation').getByRole('link', { name: '合集', exact: true, includeHidden: true })
     await expect(navigation).toHaveClass(/router-link-active/)
     await expect(navigation).toHaveAttribute('aria-current', 'page')
-    const sectionTab = page.locator('.section-tabs').getByRole('link', { name: '合集', exact: true })
-    await expect(sectionTab).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('.section-tabs')).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`collection-members-${width}.png`), fullPage: true })
   }
