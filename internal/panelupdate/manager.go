@@ -87,9 +87,7 @@ func (m *Manager) setPhase(phase, errMsg string) {
 	defer m.mu.Unlock()
 	m.state.Phase = phase
 	m.state.ChangedAt = time.Now().UTC()
-	if errMsg != "" {
-		m.state.Error = errMsg
-	}
+	m.state.Error = errMsg
 	if phase == "succeeded" || phase == "failed" || phase == "rolled_back" {
 		m.state.FinishedAt = time.Now().UTC()
 	}

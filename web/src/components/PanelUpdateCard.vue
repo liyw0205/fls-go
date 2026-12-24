@@ -24,6 +24,7 @@ const reconnectFailed = ref(false)
 
 let timer: ReturnType<typeof setInterval> | undefined
 let pollEpoch = 0
+let failedStreak = 0
 
 const selectedRelease = computed(() => releases.value.find(r => r.tag_name === selectedVersion.value) ?? null)
 const active = computed(() => ['downloading', 'verifying', 'restarting'].includes(state.value.phase) || reconnecting.value)
@@ -96,7 +97,12 @@ function startPolling() {
     try {
       const st = await getUpdateState()
       if (myEpoch !== pollEpoch) return
+      if (st.phase !== 'failed' && st.phase !== 'rolled_back') failedStreak = 0
       state.value = st
+      if (reconnecting.value) {
+        // Once reconnecting is in progress, let beginReconnect verify the new version via /health.
+        return
+      }
       if (st.phase === 'restarting') {
         beginReconnect()
       } else if (st.phase === 'succeeded') {
@@ -105,8 +111,11 @@ function startPolling() {
         notice.value = '面板已更新到 ' + st.version
         setTimeout(() => window.location.reload(), 1200)
       } else if (st.phase === 'failed' || st.phase === 'rolled_back') {
-        stopPolling()
-        error.value = st.error || '更新未完成'
+        failedStreak++
+        if (failedStreak >= 3) {
+          stopPolling()
+          error.value = st.error || '更新未完成'
+        }
       }
     } catch {
       // Service may be restarting right now.
@@ -119,6 +128,7 @@ function stopPolling() { if (timer) { clearInterval(timer); timer = undefined } 
 function beginReconnect() {
   if (reconnecting.value) return
   reconnecting.value = true
+  error.value = ''
   const started = Date.now()
   const check = setInterval(async () => {
     if (Date.now() - started > 60000) {
