@@ -7,7 +7,8 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import OperationPanel from '../components/OperationPanel.vue'
 import SectionTabs from '../components/SectionTabs.vue'
 import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
-import { setOnlineScriptSource } from '../service-proxies'
+import { setOnlineScriptSource, listOnlineSources, addCustomScriptSource, removeCustomScriptSource, type CustomScriptSource } from '../service-proxies'
+import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
 import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -50,32 +51,64 @@ let generation = 0
 let historyGeneration = 0
 let disposed = false
 
-const sourceInfo = computed(() => catalog.value?.source.presets?.length ? { url: catalog.value.source.url, presets: catalog.value.source.presets } : null)
-const selectedSourceUrl = ref('')
-const customSourceMode = ref(false)
-const customSourceUrl = ref('')
+const customSources = ref<CustomScriptSource[]>([])
+let customSourcesLoaded = false
+const officialSources = [
+  { name: '默认源（FLS 官方 fls-scripts）', url: 'https://cdn.jsdelivr.net/gh/liyw0205/fls-scripts@main/index.json' },
+]
+const allSourceOptions = computed(() => [...officialSources, ...customSources.value])
+const selectedSourceUrl = ref(officialSources[0]!.url)
+const showSourceAdd = ref(false)
+const newSourceName = ref('')
+const newSourceUrl = ref('')
 const switchingSource = ref(false)
-let sourceInitialized = false
 
-watch(sourceInfo, info => {
-  if (!info || sourceInitialized) return
-  sourceInitialized = true
-  const matched = info.presets.find(p => p.url === info.url)
-  selectedSourceUrl.value = matched ? info.url : '__custom'
-  customSourceMode.value = !matched
-  if (!matched) customSourceUrl.value = info.url
-}, { immediate: true })
+async function loadCustomSources() {
+  try {
+    const info = await listOnlineSources()
+    customSources.value = info.custom || []
+    customSourcesLoaded = true
+    const cur = info.url
+    if (allSourceOptions.value.some(s => s.url === cur)) selectedSourceUrl.value = cur
+  } catch { /* non-blocking */ }
+}
+watch(() => catalog.value?.source.url, url => { if (url) selectedSourceUrl.value = url })
+function onSourceSelectFocus() { if (!customSourcesLoaded) void loadCustomSources() }
 
 async function onSourceChange() {
-  customSourceMode.value = selectedSourceUrl.value === '__custom'
-  if (customSourceMode.value) return
   await applySource(selectedSourceUrl.value)
 }
 
-async function applyCustomSource() {
-  const u = customSourceUrl.value.trim()
-  if (!u) { error.value = '请输入自定义源 URL（https:// 开头的 index.json 地址）'; return }
-  await applySource(u)
+async function addAndUseSource() {
+  if (switchingSource.value) return
+  switchingSource.value = true
+  error.value = ''
+  try {
+    customSources.value = await addCustomScriptSource(newSourceName.value.trim(), newSourceUrl.value.trim())
+    selectedSourceUrl.value = newSourceUrl.value.trim()
+    newSourceName.value = ''
+    newSourceUrl.value = ''
+    showSourceAdd.value = false
+    await applySource(selectedSourceUrl.value)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '添加自定义源失败'
+  } finally {
+    switchingSource.value = false
+  }
+}
+
+async function deleteSelectedCustom() {
+  if (switchingSource.value) return
+  switchingSource.value = true
+  try {
+    customSources.value = await removeCustomScriptSource(selectedSourceUrl.value)
+    selectedSourceUrl.value = officialSources[0]!.url
+    await applySource(selectedSourceUrl.value)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '删除自定义源失败'
+  } finally {
+    switchingSource.value = false
+  }
 }
 
 async function applySource(url: string) {
@@ -84,8 +117,6 @@ async function applySource(url: string) {
   error.value = ''
   try {
     await setOnlineScriptSource(url)
-    selectedSourceUrl.value = url
-    await load()
     await submitRefresh()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '切换在线脚本源失败'
@@ -363,19 +394,26 @@ defineExpose({ refresh: load })
       <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">本机记录</button>
     </nav>
     <p v-if="catalog" class="catalog-meta body-6">{{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
-    <div v-if="sourceInfo" class="source-selector-box">
-      <div class="source-select-row">
-        <label for="online-source-select" class="source-label">在线脚本源</label>
-        <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @change="onSourceChange">
-          <option v-for="p in sourceInfo.presets" :key="p.id" :value="p.url">{{ p.name }}</option>
-          <option value="__custom">自定义源…</option>
-        </select>
+    <div class="source-bar">
+      <label for="online-source-select" class="source-label">脚本目录源</label>
+      <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @focus="onSourceSelectFocus" @click="onSourceSelectFocus" @change="onSourceChange">
+        <option v-for="(s, i) in officialSources" :key="'official-'+i" :value="s.url">{{ s.name }}</option>
+        <option v-for="(s, i) in customSources" :key="'custom-'+i" :value="s.url">自定义：{{ s.name }}</option>
+        <option v-if="selectedSourceUrl && !allSourceOptions.some(s => s.url === selectedSourceUrl)" :value="selectedSourceUrl">自定义源：{{ selectedSourceUrl }}</option>
+      </select>
+      <button v-if="customSources.some(c => c.url === selectedSourceUrl)" type="button" class="button-sm" title="删除当前自定义源" :disabled="switchingSource" @click="deleteSelectedCustom">删除</button>
+      <button type="button" class="button-sm" :aria-expanded="showSourceAdd" @click="showSourceAdd = !showSourceAdd">添加源</button>
+    </div>
+    <div v-if="showSourceAdd" class="source-add-box">
+      <div class="source-add-fields">
+        <input v-model="newSourceName" type="text" placeholder="源名称（如：某某的脚本仓库）" aria-label="自定义源名称" maxlength="40" />
+        <input v-model="newSourceUrl" type="url" placeholder="目录地址，如 https://example.com/index.json" aria-label="自定义源目录地址" />
+        <button type="button" class="button-sm primary-button" :disabled="switchingSource || !newSourceName.trim() || !newSourceUrl.trim()" @click="addAndUseSource">保存并使用</button>
       </div>
-      <div v-if="customSourceMode" class="custom-source-row">
-        <input v-model="customSourceUrl" type="url" placeholder="https://example.com/index.json" aria-label="自定义源地址" :disabled="switchingSource" />
-        <button type="button" class="button-sm primary-button" :disabled="switchingSource" @click="applyCustomSource">应用并刷新</button>
-      </div>
-      <p v-if="!catalog?.source.last_synced_at && catalog?.total === 0" class="caption-2 source-empty-hint">目录尚未同步，系统正在尝试首次拉取；也可点击右上角刷新按钮立即拉取。</p>
+      <p class="caption-2">用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。</p>
+    </div>
+    <div class="online-proxy-row">
+      <ProxyScopeSelect scope="online_scripts" label="脚本源/安装代理" hint="下载脚本目录、拉取脚本文件和克隆仓库时使用的代理（可选网络代理或 GitHub 加速代理）" />
     </div>
     <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ catalog.source.sync_message }}</p>
     <form class="catalog-search" role="search" @submit.prevent="searchCatalog">
@@ -521,11 +559,13 @@ defineExpose({ refresh: load })
 .catalog-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; border-top: 1px solid #dfe2e7; padding-top: 16px; }
 .empty-catalog { color: #60646c; }
 @media (max-width: 420px) { .catalog-search { align-items: stretch; flex-direction: column; } .catalog-search button { align-self: flex-end; } }
-.source-selector-box { margin: 10px 0 14px; padding: 12px; border: 1px solid var(--line, #dfe2e7); border-radius: 8px; background: #fafbff; display: grid; gap: 8px; max-width: 720px; }
-.source-select-row { display: flex; align-items: center; gap: 10px; }
-.source-label { font-weight: 600; white-space: nowrap; font-size: 13px; }
-.source-select-row select { flex: 1; min-width: 0; }
-.custom-source-row { display: flex; gap: 8px; }
-.custom-source-row input { flex: 1; min-width: 0; }
-.source-empty-hint { margin: 0; color: #6b7280; }
+.source-bar { display: flex; align-items: center; gap: 8px; max-width: 100%; margin: 6px 0 10px; flex-wrap: nowrap; }
+.source-label { font-size: 13px; font-weight: 500; color: #4b5563; flex-shrink: 0; }
+.source-bar select { flex: 0 1 320px; min-width: 120px; max-width: 55vw; height: 32px; padding: 0 8px; }
+.source-bar button { flex-shrink: 0; white-space: nowrap; }
+.source-add-box { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #dfe2e7; border-radius: 6px; background: #fafbfc; max-width: 640px; }
+.source-add-fields { display: flex; gap: 8px; flex-wrap: wrap; }
+.source-add-fields input { flex: 1 1 180px; min-width: 0; height: 32px; }
+.source-add-box .caption-2 { margin: 6px 0 0; color: #6b7280; }
+.online-proxy-row { margin: 0 0 12px; padding: 8px 0; border-top: 1px dashed #e5e7eb; }
 </style>

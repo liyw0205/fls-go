@@ -6,7 +6,7 @@ import {
   type UpdateInfo, type UpdateRelease, type UpdateSource, type UpdateState,
 } from '../panel-update'
 import { renderMarkdown } from '../markdown'
-import ServiceProxyBindings from './ServiceProxyBindings.vue'
+import ProxyScopeSelect from './ProxyScopeSelect.vue'
 
 const info = ref<UpdateInfo | null>(null)
 const releases = ref<UpdateRelease[]>([])
@@ -18,8 +18,6 @@ const selectedSource = ref(localStorage.getItem('fls-go-update-source') || 'gh-p
 const customSelectedUrl = ref(localStorage.getItem('fls-go-custom-source-url') || '')
 const acknowledged = ref(false)
 const loading = ref(false)
-const busyTesting = ref(false)
-const testingCurrent = ref(false)
 const currentStatusText = ref('')
 const error = ref('')
 const notice = ref('')
@@ -79,48 +77,65 @@ async function loadAll() {
   }
 }
 
-async function testOne(id: string, url = '') {
-  currentStatusText.value = '测速中…'
-  try {
-    const res = await testUpdateSource(id, url)
-    currentStatusText.value = res.ok ? `可用 · ${res.latency_ms} ms` : (res.error || '不可用')
-  } catch {
-    currentStatusText.value = '测速失败'
-  }
-}
 
-async function testCurrent() {
+const showSpeedModal = ref(false)
+const testingCurrent = ref(false)
+const busyTesting = ref(false)
+interface SpeedRow { id: string; name: string; status: 'pending' | 'running' | 'ok' | 'fail'; latency_ms?: number; error?: string }
+const speedRows = ref<SpeedRow[]>([])
+
+
+async function runSpeedTests(onlyCurrent: boolean) {
+  showSpeedModal.value = true
+  if (onlyCurrent) {
+    speedRows.value = [{ id: selectedSource.value, name: sourceOptions.value.find(x => x.id === selectedSource.value)?.name || (selectedSource.value === '__custom_new' ? '自定义源' : selectedSource.value), status: 'running' }]
+  } else {
+    speedRows.value = sourceOptions.value.map(s => ({ id: s.id, name: s.name, status: 'pending' }))
+  }
   testingCurrent.value = true
-  try {
-    const url = currentSourceUrl()
-    if (url) { await testOne('custom:' + url, url); return }
-    await testOne(selectedSource.value)
-  } finally {
-    testingCurrent.value = false
-  }
-}
-
-async function testAll() {
   busyTesting.value = true
-  // Show summary in status area without stretching cards.
-  let okCount = 0, total = 0, bestId = selectedSource.value, bestMs = Infinity
-  for (const s of sourceOptions.value) {
-    total++
-    currentStatusText.value = `测速中 (${okCount}/${total})…`
-    const res = await testUpdateSource(s.id).catch(() => null)
-    if (res?.ok) {
-      okCount++
-      if (res.latency_ms < bestMs) { bestMs = res.latency_ms; bestId = s.id }
+
+  const runRow = async (row: SpeedRow) => {
+    row.status = 'running'
+    const customUrl = row.id === '__custom_new' || row.id === selectedSource.value && isCustomRow(row) ? currentSourceUrl() : ''
+    try {
+      const res = await testUpdateSource(row.id, customUrl)
+      if (res.ok) {
+        row.status = 'ok'; row.latency_ms = res.latency_ms
+      } else {
+        row.status = 'fail'; row.error = res.error || '连接失败'
+      }
+    } catch (e) {
+      row.status = 'fail'; row.error = e instanceof Error ? e.message : '测速超时'
     }
   }
-  currentStatusText.value = `测速完成：${okCount}/${total} 个可用` + (bestMs < Infinity ? `，最快 ${bestMs} ms` : '')
-  if (bestMs < Infinity) selectSource(bestId)
+  function isCustomRow(row: SpeedRow) { return row.id.startsWith('custom:') || row.id === '__custom_new' }
+
+  if (onlyCurrent) {
+    await runRow(speedRows.value[0]!)
+  } else {
+    // Run with concurrency of 3 so live results appear progressively
+    const queue = [...speedRows.value]
+    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length) {
+        const next = queue.shift()
+        if (next) await runRow(next)
+      }
+    })
+    await Promise.all(workers)
+  }
+  testingCurrent.value = false
   busyTesting.value = false
+}
+
+function chooseSpeedRow(row: SpeedRow) {
+  if (row.status !== 'ok') return
+  selectSource(row.id)
+  showSpeedModal.value = false
 }
 
 function selectSource(id: string) {
   selectedSource.value = id
-  currentStatusText.value = ''
   localStorage.setItem('fls-go-update-source', id)
   const u = currentSourceUrl()
   if (u) localStorage.setItem('fls-go-custom-source-url', u)
@@ -236,8 +251,8 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
             <option v-for="s in sourceOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
             <option value="__custom_new">自定义加速源…</option>
           </select>
-          <button type="button" class="button-sm source-btn" :disabled="testingCurrent || active" @click="testCurrent">{{ testingCurrent ? '测速中' : '测速' }}</button>
-          <button type="button" class="button-sm source-btn" :disabled="busyTesting || active" @click="testAll">{{ busyTesting ? '测速中…' : '全部测速' }}</button>
+          <button type="button" class="button-sm source-btn" :disabled="testingCurrent || active" @click="runSpeedTests(true)">{{ testingCurrent ? '测速中' : '测速' }}</button>
+          <button type="button" class="button-sm source-btn" :disabled="busyTesting || active" @click="runSpeedTests(false)">{{ busyTesting ? '测速中…' : '全部测速' }}</button>
         </div>
         <input
           v-if="selectedSource === '__custom_new'"
@@ -270,10 +285,7 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
         <p v-if="reconnectFailed" class="error body-6">自动重连超时，请稍后手动刷新页面确认状态。</p>
       </div>
 
-      <details class="proxy-settings-details">
-        <summary class="body-6">为面板更新单独指定代理（当前未设置或可在「代理管理」配置）</summary>
-        <ServiceProxyBindings compact />
-      </details>
+      <ProxyScopeSelect scope="panel_update" label="面板更新代理" allow-github />
       <label class="checkbox-field body-6">
         <input type="checkbox" v-model="acknowledged" :disabled="active" />
         <span>我确认更新后重启服务（更新失败会自动回滚到当前版本）</span>
@@ -291,6 +303,33 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
             <button type="button" class="icon-button" aria-label="关闭更新日志" @click="showChangelog = false"><X :size="20" /></button>
           </header>
           <div class="markdown-body" v-html="renderMarkdown(selectedRelease.body || '该版本暂无更新说明')"></div>
+        </section>
+      </div>
+      <div v-if="showSpeedModal" class="changelog-backdrop" @click.self="showSpeedModal = false">
+        <section class="changelog-dialog speed-dialog" role="dialog" aria-modal="true" aria-label="加速源测速">
+          <header class="changelog-dialog-header">
+            <h3 class="heading-6">下载加速源测速</h3>
+            <button type="button" class="icon-button" aria-label="关闭测速窗口" :disabled="busyTesting" @click="showSpeedModal = false"><X :size="20" /></button>
+          </header>
+          <div class="speed-body">
+            <p class="caption-2 speed-tip">测速通过请求更新包前 256 字节验证真实下载可用性并计算延迟。测完后点击「使用」可直接选用。</p>
+            <ul class="speed-list">
+              <li v-for="row in speedRows" :key="row.id" class="speed-item">
+                <span class="speed-name">{{ row.name }}</span>
+                <span class="speed-state" :class="row.status">
+                  <template v-if="row.status === 'pending'">等待中</template>
+                  <template v-else-if="row.status === 'running'">测速中…</template>
+                  <template v-else-if="row.status === 'ok'">可用 · {{ row.latency_ms }} ms</template>
+                  <template v-else>失败：{{ row.error }}</template>
+                </span>
+                <button v-if="row.status === 'ok'" type="button" class="button-sm" @click="chooseSpeedRow(row)">使用</button>
+              </li>
+            </ul>
+            <div class="speed-footer">
+              <button type="button" class="button-sm" :disabled="busyTesting" @click="runSpeedTests(false)">重新全部测速</button>
+              <button type="button" class="button-sm primary-button" :disabled="busyTesting" @click="showSpeedModal = false">关闭</button>
+            </div>
+          </div>
         </section>
       </div>
     </Teleport>
@@ -315,6 +354,17 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 .proxy-settings-details { margin: 4px 0; }
 .proxy-settings-details summary { cursor: pointer; color: var(--primary, #2563eb); }
 .proxy-settings-details :deep(.service-proxy-box) { margin-top: 10px; margin-bottom: 0; }
+.speed-dialog { width: min(620px, 100%); }
+.speed-body { padding: 16px 20px 20px; }
+.speed-tip { margin: 0 0 12px; color: #4b5563; }
+.speed-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.speed-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 8px; }
+.speed-name { flex: 1; font-weight: 500; }
+.speed-state { font-size: 13px; }
+.speed-state.ok { color: #047857; }
+.speed-state.fail { color: #b91c1c; }
+.speed-state.running { color: #2563eb; }
+.speed-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 </style>
 
 <style>

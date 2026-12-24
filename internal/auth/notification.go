@@ -267,7 +267,7 @@ func (s *Service) prepareNotification(ctx context.Context, tx *sql.Tx, challenge
 // send, never an automatic retry; only a matching generation may become sent.
 func (s *Service) deliverNotification(ctx context.Context, credentials Credentials, pending notificationSend) (Credentials, error) {
 	status := "sent"
-	if err := s.sender.Send(ctx, pending.Channel.Config, "fls-go verification code: "+pending.Code+". Expires in 5 minutes."); err != nil {
+	if err := s.sender.Send(notify.WithTelegramScope(ctx, "auth_telegram"), pending.Channel.Config, "fls-go verification code: "+pending.Code+". Expires in 5 minutes."); err != nil {
 		status = "unknown"
 		if errors.Is(err, notify.ErrFailed) || errors.Is(err, notify.ErrConfig) {
 			status = "failed"

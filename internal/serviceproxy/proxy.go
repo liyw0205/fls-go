@@ -26,7 +26,7 @@ var ErrProxyUnavailable = errors.New("绑定的代理不存在或已停用")
 // Bindings maps scope names to proxy IDs (empty string means direct connection).
 type Bindings map[string]string
 
-var Scopes = []string{"panel_update", "online_scripts", "notify", "bots"}
+var Scopes = []string{"panel_update", "online_scripts", "notify", "bots", "auth_telegram"}
 
 type Manager struct {
 	db *store.Store

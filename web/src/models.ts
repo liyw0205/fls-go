@@ -1,4 +1,5 @@
 import { api, ApiError, newRequestRef, type RequestRef } from './api'
+import { invalidateCache } from './page-cache'
 
 export interface Setup {
   required: boolean
@@ -333,20 +334,30 @@ export function defaultTaskInput(): TaskInput {
 }
 
 export async function createTask(input: TaskInput, reference: RequestRef, signal?: AbortSignal): Promise<TaskWrite> {
+  try {
+
   if (!isWriteInput(input)) throw new ApiError('invalid_request')
   const value = await api.request('tasks', (value, status): value is Operation => taskWriteFromReceipt(value, status, reference, 'create') !== null, { method: 'POST', body: bodyOf(input), reference, signal })
   const result = taskWriteFromReceipt(value, 201, reference, 'create')
   if (!result) throw new ApiError('unknown', undefined, reference)
   return result
+
+  } finally { invalidateCache("tasks:") }
 }
 
+
 export async function updateTask(id: string, revision: number, input: TaskInput, reference: RequestRef, signal?: AbortSignal): Promise<TaskWrite> {
+  try {
+
   if (!taskID(id) || !Number.isSafeInteger(revision) || revision < 1 || !isWriteInput(input)) throw new ApiError('invalid_request')
   const value = await api.request(`tasks/${id}`, (value, status): value is Operation => taskWriteFromReceipt(value, status, reference, 'update')?.task.id === id, { method: 'PUT', body: { ...bodyOf(input), revision }, reference, signal })
   const result = taskWriteFromReceipt(value, 200, reference, 'update')
   if (!result || result.task.id !== id) throw new ApiError('unknown', undefined, reference)
   return result
+
+  } finally { invalidateCache("tasks:") }
 }
+
 
 export interface TaskDraftFields {
   name: string

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -157,7 +158,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{
-			"url": u, "presets": onlinescripts.PresetSources(),
+			"url": u, "presets": onlinescripts.PresetSources(), "custom": service.CustomSources(r.Context()),
 		}})
 	})
 	router.Put("/api/v1/online-scripts/source", func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +188,41 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 		}
 		u, _ := service.SourceURL(r.Context())
 		writeJSON(w, 202, map[string]any{"ok": true, "request_id": request.RequestID, "data": map[string]any{"submission": submission, "url": u}})
+	})
+	router.Post("/api/v1/online-scripts/sources", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			apiError(w, 400, "invalid_request", "Query not supported")
+			return
+		}
+		var in struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			apiError(w, 400, "invalid_request", "无效请求")
+			return
+		}
+		list, err := service.SaveCustomSource(r.Context(), in.Name, in.URL)
+		if err != nil {
+			apiError(w, 400, "invalid_source", "源名称需 1-40 字，地址需为有效的 https:// URL（无查询参数）")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": list})
+	})
+	router.Delete("/api/v1/online-scripts/sources", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			apiError(w, 400, "invalid_request", "无效请求")
+			return
+		}
+		list, err := service.DeleteCustomSource(r.Context(), strings.TrimSpace(in.URL))
+		if err != nil {
+			apiError(w, 500, "delete_failed", "删除失败")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": list})
 	})
 }
 

@@ -99,6 +99,19 @@ export function safeReturnPath(value: unknown): string {
   return '/service'
 }
 
+
+const routeLoaders: Record<string, () => Promise<unknown>> = {
+  '/operations': () => import('./views/OperationsView.vue'),
+  '/collections': () => import('./views/CollectionsView.vue'),
+  '/runs': () => import('./views/RunsView.vue'),
+  '/scripts': () => import('./views/ScriptsView.vue'),
+  '/online-scripts': () => import('./views/OnlineScriptsView.vue'),
+  '/dependencies': () => import('./views/DependenciesView.vue'),
+  '/settings': () => import('./views/PanelSettingsView.vue'),
+  '/security': () => import('./views/AccountSecurityView.vue'),
+  '/proxies': () => import('./views/ProxiesView.vue'),
+}
+
 export function createPanelRouter(pinia: Pinia, history: RouterHistory = createWebHistory()) {
   const router = createRouter({
     history,
@@ -141,6 +154,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     if (session.setup?.required && to.name !== 'setup') return { name: 'setup' }
     if (session.setup?.migration_required && to.name !== 'login') return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'setup' && session.setup && (!session.setup.required || session.setup.migration_required)) return { name: 'login' }
+    if (to.meta.requiresAuth && session.authenticated && routeLoaders[to.path]) void routeLoaders[to.path]!().catch(() => {})
     if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
     if (session.authenticated && session.session?.must_change_password) {

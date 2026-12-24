@@ -9,6 +9,7 @@ import TaskRunControls from '../components/TaskRunControls.vue'
 import { api, ApiError, newRequestRef } from '../api'
 import { isCollectionID } from '../collections'
 import { isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
+import { peekCache, putCache } from '../page-cache'
 import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import {
@@ -415,9 +416,13 @@ async function refresh() {
   storageError.value = ''
   runError.value = ''
   error.value = ''
-  loading.value = true
+  const cacheKey = 'tasks:' + JSON.stringify(query.value)
+  const cached = peekCache<TaskPage>(cacheKey)
+  if (cached && !result.value) result.value = cached
+  loading.value = result.value === null
   try {
     const page = await listTasks(query.value, signal)
+    putCache(cacheKey, page)
     if (!isScopeCurrent(scope, epoch, signal)) return
     result.value = page
     if (page.items.length === 0 && page.total > 0 && query.value.page > 1) {

@@ -21,7 +21,7 @@ func SetProxyProvider(fn proxyProviderFunc) {
 	proxyHook.Unlock()
 }
 
-func proxyFuncFor(scope string) func(*http.Request) (*url.URL, error) {
+func proxyFuncFor(defaultScope string) func(*http.Request) (*url.URL, error) {
 	proxyHook.RLock()
 	fn := proxyHook.fn
 	proxyHook.RUnlock()
@@ -31,6 +31,10 @@ func proxyFuncFor(scope string) func(*http.Request) (*url.URL, error) {
 	return func(r *http.Request) (*url.URL, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
+		scope := defaultScope
+		if v, ok := r.Context().Value(telegramScopeKey{}).(string); ok && v != "" {
+			scope = v
+		}
 		tr, err := fn(ctx, scope)
 		if err != nil || tr == nil || tr.Proxy == nil {
 			return nil, err
@@ -53,10 +57,19 @@ func applyProxyToSender(s *ChannelSender) {
 }
 
 func applyProxyToTelegram(ts *TelegramSender) {
-	proxyHook.RLock()
-	hasHook := proxyHook.fn != nil
-	proxyHook.RUnlock()
-	if hasHook {
-		ts.client.Transport = &http.Transport{Proxy: proxyFuncFor("notify")}
+	if ts == nil || ts.client == nil {
+		return
 	}
+	if tr, ok := ts.client.Transport.(*http.Transport); ok {
+		c := tr.Clone()
+		c.Proxy = proxyFuncFor("notify")
+		ts.client.Transport = c
+	}
+}
+
+type telegramScopeKey struct{}
+
+// WithTelegramScope tags a Telegram verification request with a proxy binding scope.
+func WithTelegramScope(ctx context.Context, scope string) context.Context {
+	return context.WithValue(ctx, telegramScopeKey{}, scope)
 }

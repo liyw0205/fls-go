@@ -632,11 +632,124 @@ type PresetSource struct {
 
 func PresetSources() []PresetSource {
 	return []PresetSource{
-		{ID: "default", Name: "默认源（fls-scripts jsDelivr CDN）", URL: defaultSourceURL},
-		{ID: "ghproxy-cdn", Name: "GitHub 直连源（raw.githubusercontent）", URL: "https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
-		{ID: "ghproxy-mirror", Name: "gh-proxy 加速源", URL: "https://gh-proxy.com/https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
-		{ID: "ghfast-mirror", Name: "ghfast.top 加速源", URL: "https://ghfast.top/https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
+		{ID: "default", Name: "默认源（FLS 官方 fls-scripts）", URL: defaultSourceURL},
 	}
+}
+
+type CustomScriptSource struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (s *Service) CustomSources(ctx context.Context) []CustomScriptSource {
+	return s.customSourcesFrom(ctx, s.db.DB)
+}
+
+func (s *Service) customSourcesFrom(ctx context.Context, q queryRower) []CustomScriptSource {
+	var raw string
+	if err := q.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE singleton=1").Scan(&raw); err != nil {
+		return []CustomScriptSource{}
+	}
+	var all map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &all) != nil {
+		return []CustomScriptSource{}
+	}
+	out := []CustomScriptSource{}
+	if b, ok := all["online_script_sources"]; ok {
+		_ = json.Unmarshal(b, &out)
+	}
+	if out == nil {
+		out = []CustomScriptSource{}
+	}
+	return out
+}
+
+func (s *Service) SaveCustomSource(ctx context.Context, name, sourceURL string) ([]CustomScriptSource, error) {
+	name = strings.TrimSpace(name)
+	sourceURL = strings.TrimSpace(sourceURL)
+	if len(name) < 1 || len(name) > 40 || validateSourceURL(sourceURL) != nil {
+		return nil, ErrInvalid
+	}
+	tx, err := s.db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw string
+	var rev int64
+	if err := tx.QueryRowContext(ctx, "SELECT revision,value_json FROM settings WHERE singleton=1").Scan(&rev, &raw); err != nil {
+		return nil, err
+	}
+	var all map[string]any
+	if json.Unmarshal([]byte(raw), &all) != nil || all == nil {
+		all = map[string]any{}
+	}
+	list := s.customSourcesFrom(ctx, tx)
+	next := []CustomScriptSource{}
+	replaced := false
+	for _, c := range list {
+		if c.URL == sourceURL {
+			next = append(next, CustomScriptSource{Name: name, URL: sourceURL})
+			replaced = true
+		} else {
+			next = append(next, c)
+		}
+	}
+	if !replaced {
+		if len(next) >= 30 {
+			return nil, errors.New("自定义源数量已达上限（30 个）")
+		}
+		next = append(next, CustomScriptSource{Name: name, URL: sourceURL})
+	}
+	all["online_script_sources"] = next
+	data, _ := json.Marshal(all)
+	if _, err := tx.ExecContext(ctx, "UPDATE settings SET value_json=?, revision=? WHERE singleton=1", string(data), rev+1); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+func (s *Service) DeleteCustomSource(ctx context.Context, sourceURL string) ([]CustomScriptSource, error) {
+	tx, err := s.db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw string
+	var rev int64
+	if err := tx.QueryRowContext(ctx, "SELECT revision,value_json FROM settings WHERE singleton=1").Scan(&rev, &raw); err != nil {
+		return nil, err
+	}
+	var all map[string]any
+	if json.Unmarshal([]byte(raw), &all) != nil || all == nil {
+		all = map[string]any{}
+	}
+	next := []CustomScriptSource{}
+	for _, c := range s.customSourcesFrom(ctx, tx) {
+		if c.URL != sourceURL {
+			next = append(next, c)
+		}
+	}
+	if len(next) == 0 {
+		delete(all, "online_script_sources")
+	} else {
+		all["online_script_sources"] = next
+	}
+	data, _ := json.Marshal(all)
+	if _, err := tx.ExecContext(ctx, "UPDATE settings SET value_json=?, revision=? WHERE singleton=1", string(data), rev+1); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return next, nil
 }
 
 // SourceURL returns the currently configured catalog URL.

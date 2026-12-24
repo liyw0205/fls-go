@@ -13,6 +13,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
+import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
 
 const props = defineProps<{ onboarding?: boolean; disabled?: boolean; configurationAvailable?: boolean; embedded?: boolean }>()
 const emit = defineEmits<{ busyChange: [busy: boolean]; configure: [configuration: BotConfiguration] }>()
@@ -250,6 +251,9 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
       <div v-if="pending" class="original body-6"><p>{{ uncertain.has(pending.status ?? 'unknown') ? '上次机器人操作结果尚未确认，请不要重复操作' : '上次机器人操作已恢复' }}</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />查看操作记录</button><RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink><details><summary>操作记录</summary><OperationPanel :request-id="pending.request_id" :record-reference="false" @reference-change="recover" /></details></div>
 
     <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">刷新操作记录</button>
+    <div v-if="current && selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
+      <ProxyScopeSelect scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
+    </div>
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">
         <div class="config-heading">

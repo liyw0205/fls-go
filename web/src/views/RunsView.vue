@@ -6,6 +6,7 @@ import RunHistoryFilters from '../components/RunHistoryFilters.vue'
 import SectionTabs from '../components/SectionTabs.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
+import { peekCache, putCache } from '../page-cache'
 import { hasRunLog, type RunPage, type RunSource, type RunStatus } from '../runs'
 import { useSessionStore } from '../session'
 
@@ -113,9 +114,13 @@ async function refresh() {
   const currentController = new AbortController()
   controller = currentController
   const signal = currentController.signal
-  loading.value = true
+  const cacheKey = 'runs:' + JSON.stringify(currentQuery)
+  const cached = peekCache<Awaited<ReturnType<typeof listRunHistory>>>(cacheKey)
+  if (cached && !result.value) result.value = cached
+  loading.value = result.value === null
   try {
     const page = await listRunHistory(currentQuery, signal)
+    putCache(cacheKey, page)
     if (!isScopeCurrent(scope, epoch, signal)) return
     const lastPage = Math.max(1, Math.ceil(page.total / page.page_size))
     if (currentQuery.page > lastPage) {

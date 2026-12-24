@@ -34,6 +34,7 @@ import type { NotificationConfiguration } from '../onboarding'
 import { listBots, type BotState } from '../bots'
 import { botCommandKinds, botCommandKindLabels, listBotCommandJobs } from '../bot-records'
 import type { Job } from '../models'
+import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
 
 const props = defineProps<{ onboarding?: boolean; disabled?: boolean; show?: 'channels' | 'deliveries' }>()
 const emit = defineEmits<{ configure: [evidence: NotificationConfiguration]; busyChange: [busy: boolean] }>()
@@ -236,6 +237,7 @@ defineExpose({ refresh })
   <section class="notifications-page" aria-labelledby="notifications-title" :aria-busy="loading || writing">
     <div v-if="!show" class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component></div>
     <div v-show="(props.show ?? 'channels') === 'channels'">
+    <div class="notify-proxy-config"><ProxyScopeSelect scope="notify" label="通知发送代理" hint="通知渠道发送消息时使用的网络代理（如 Webhook、推送服务等；选择 http/socks5 类型代理）" /></div>
     <div class="toolbar"><div class="field"><label for="notify-search">搜索渠道</label><input id="notify-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button type="button" class="icon-button" title="搜索渠道" aria-label="搜索渠道" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><div class="toolbar-side"><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="openChooser"><Plus aria-hidden="true" />新建渠道</button><button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div></div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
@@ -415,4 +417,5 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .delivery-detail { padding: 16px 0; }
 .delivery-detail .actions { margin-bottom: 16px; }
 @media (max-width: 760px) { .fields, .notify-type-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .notify-type-grid { gap: 10px; } .channel-list > li { flex-wrap: wrap; } .channel-list .row-info { flex-basis: 100%; } .notify-dialog-heading { padding: 12px 14px; } .notify-dialog-body { padding: 12px 14px; } .notify-dialog-footer { padding: 10px 14px; } }
+.notify-proxy-config { margin-bottom: 10px; }
 </style>

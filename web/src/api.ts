@@ -127,6 +127,7 @@ export class ApiClient {
   invalidateSession(): void {
     this.generation++
     this.csrf = null
+    clearPageCache()
   }
 
   async request<T>(path: string, validate: (value: unknown, status: number) => value is T, options: RequestOptions = {}): Promise<T> {
@@ -222,3 +223,5 @@ export class ApiClient {
 }
 
 export const api = new ApiClient()
+
+import { clearAll as clearPageCache } from './page-cache'
