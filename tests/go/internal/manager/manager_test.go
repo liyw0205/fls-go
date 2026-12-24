@@ -236,7 +236,7 @@ func buildFixtures(t *testing.T) fixtures {
 		"go.mod":                     "module fls-go\n\ngo 1.26.0\n",
 		".gitignore":                 "/web/dist/\n",
 		"web/assets.go":              "package web\nimport (\"embed\";\"crypto/sha256\";\"fmt\";\"io/fs\";\"strings\")\n//go:embed dist\nvar embedded embed.FS\nfunc Digest() string {h:=sha256.New();fs.WalkDir(embedded,\"dist\",func(p string,e fs.DirEntry,err error)error {if err!=nil{return err};if e.IsDir(){return nil};b,_:=embedded.ReadFile(p);h.Write([]byte(strings.TrimPrefix(p,\"dist/\")));h.Write([]byte{0});h.Write(b);h.Write([]byte{0});return nil});return fmt.Sprintf(\"%x\",h.Sum(nil))}\n",
-		"internal/buildinfo/info.go": "package buildinfo\nimport \"fls-go/web\"\nvar Version=\"unreleased\"\nvar Commit=\"unknown\"\nvar BuildTime=\"unknown\"\nfunc Info() map[string]string {return map[string]string{\"version\":Version,\"commit\":Commit,\"build_time\":BuildTime,\"web\":web.Digest()}}\n",
+		"internal/buildinfo/info.go": "package buildinfo\nimport \"fls-go/web\"\nvar Version=\"unreleased\"\nvar Commit=\"unknown\"\nvar BuildTime=\"unknown\"\nvar SchemaMinVar=\"0\"\nvar SchemaMaxVar=\"38\"\nfunc Info() map[string]string {return map[string]string{\"version\":Version,\"commit\":Commit,\"build_time\":BuildTime,\"web\":web.Digest(),\"schema\":SchemaMinVar+SchemaMaxVar}}\n",
 		"cmd/fls-go/main.go":         "package main\nimport (\"encoding/json\";\"os\";\"fls-go/internal/buildinfo\")\nfunc main(){json.NewEncoder(os.Stdout).Encode(buildinfo.Info())}\n",
 	}
 	for name, data := range files {
@@ -292,8 +292,6 @@ func buildFixtures(t *testing.T) fixtures {
 				SHA256 string `json:"sha256"`
 			}{name, int64(len(data)), digest(data)})
 		}
-		data, _ := json.Marshal(manifest)
-		archive.Files["manifest.json"] = releasearchive.Entry{Data: data, Mode: 0644}
 		pkg, err := validatePackage(archive, host)
 		if err != nil {
 			t.Fatal(err)
@@ -476,48 +474,43 @@ func TestOfflineLifecycle(t *testing.T) {
 		for name, entry := range f.first.Archive.Files {
 			candidate.Files[name] = entry
 		}
-		var candidateManifest Manifest
-		if err := json.Unmarshal(candidate.Files["manifest.json"].Data, &candidateManifest); err != nil {
-			t.Fatal(err)
-		}
-		candidateManifest.Tag = ""
-		candidateData, err := json.Marshal(candidateManifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		candidate.Files["manifest.json"] = releasearchive.Entry{Data: candidateData, Mode: 0644}
 		if _, err := validatePackage(candidate, f.host); err != nil {
 			t.Fatalf("untagged dev candidate was rejected: %v", err)
 		}
-		for _, mutate := range []func(*Manifest){func(m *Manifest) { m.Format = 2 }, func(m *Manifest) { m.Version = "9.9.9-dev.1"; m.Tag = "v" + m.Version }, func(m *Manifest) { m.Commit = strings.Repeat("0", 40) }, func(m *Manifest) { m.Schema.Max = schema.Current().Max + 1 }, func(m *Manifest) { m.WebSHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.WebFiles[0].SHA256 = strings.Repeat("0", 64) }, func(m *Manifest) { m.Toolchains.Go = "1.26.3" }, func(m *Manifest) { m.Platform.Arch = "invalid" }, func(m *Manifest) { delete(m.Files, "RUNNING.md") }} {
-			data, _ := json.Marshal(f.first.Manifest)
-			var manifest Manifest
-			json.Unmarshal(data, &manifest)
-			mutate(&manifest)
-			archive := releasearchive.Archive{Root: f.first.Archive.Root, Files: make(map[string]releasearchive.Entry)}
-			for name, entry := range f.first.Archive.Files {
-				archive.Files[name] = entry
-			}
-			data, _ = json.Marshal(manifest)
-			archive.Files["manifest.json"] = releasearchive.Entry{Data: data, Mode: 0644}
-			if _, err := validatePackage(archive, f.host); err == nil {
-				t.Fatal("accepted manifest mutation")
-			}
+		// Archive root mismatch (binary reports a different version/platform) must be rejected.
+		wrongRoot := releasearchive.Archive{Root: "fls-go_9.9.9_" + f.host, Files: map[string]releasearchive.Entry{}}
+		for name, entry := range f.first.Archive.Files {
+			wrongRoot.Files[name] = entry
 		}
+		if _, err := validatePackage(wrongRoot, f.host); err == nil {
+			t.Fatal("accepted mismatched archive root")
+		}
+		// Missing or extra (e.g. stale manifest.json) member must be rejected.
+		missingFile := releasearchive.Archive{Root: f.first.Archive.Root, Files: map[string]releasearchive.Entry{}}
+		for name, entry := range f.first.Archive.Files {
+			missingFile.Files[name] = entry
+		}
+		delete(missingFile.Files, "RUNNING.md")
+		if _, err := validatePackage(missingFile, f.host); err == nil {
+			t.Fatal("accepted missing RUNNING.md")
+		}
+		extraFile := releasearchive.Archive{Root: f.first.Archive.Root, Files: map[string]releasearchive.Entry{}}
+		for name, entry := range f.first.Archive.Files {
+			extraFile.Files[name] = entry
+		}
+		extraFile.Files["manifest.json"] = releasearchive.Entry{Data: []byte("{}"), Mode: 0644}
+		if _, err := validatePackage(extraFile, f.host); err == nil {
+			t.Fatal("accepted manifest.json in package")
+		}
+		// Binary from another version swapped without matching archive root must be rejected.
 		archive := releasearchive.Archive{Root: f.first.Archive.Root, Files: make(map[string]releasearchive.Entry)}
 		for name, entry := range f.first.Archive.Files {
 			archive.Files[name] = entry
 		}
 		name := binaryName("fls-go", f.host)
 		archive.Files[name] = f.second.Archive.Files[name]
-		data, _ := json.Marshal(f.first.Manifest)
-		var manifest Manifest
-		json.Unmarshal(data, &manifest)
-		manifest.Files[name] = f.second.Manifest.Files[name]
-		data, _ = json.Marshal(manifest)
-		archive.Files["manifest.json"] = releasearchive.Entry{Data: data, Mode: 0644}
 		if _, err := validatePackage(archive, f.host); err == nil {
-			t.Fatal("accepted binary with self-consistent hash but wrong actual identity")
+			t.Fatal("accepted binary with mismatched archive identity")
 		}
 		for _, data := range [][]byte{nil, []byte("not an object"), f.first.Archive.Files[name].Data[:128]} {
 			if _, _, err := releasearchive.EmbeddedWeb(data); err == nil {

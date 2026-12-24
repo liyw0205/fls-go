@@ -34,7 +34,7 @@ type Archive struct {
 }
 
 func AllowedFiles(root string) []string {
-	files := []string{"manifest.json", "THIRD_PARTY_NOTICES", "RUNNING.md", "LICENSE"}
+	files := []string{"THIRD_PARTY_NOTICES", "RUNNING.md", "LICENSE"}
 	if strings.Contains(root, "_windows_") {
 		return append(files, "fls-go.exe")
 	}

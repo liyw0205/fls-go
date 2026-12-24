@@ -135,9 +135,6 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"root": archive.Root})
 	}
 	var manifest map[string]any
-	if err := json.Unmarshal(archive.Files["manifest.json"].Data, &manifest); err != nil {
-		return err
-	}
 	assets := make(map[string][]byte)
 	if *webDir == "" {
 		return errors.New("Web dist is required for binary verification")

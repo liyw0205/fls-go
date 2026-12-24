@@ -65,7 +65,11 @@ func InstallDeployment(ctx context.Context, options DeploymentOptions) (result D
 	if err != nil {
 		return result, err
 	}
-	manifestSHA := sha256.Sum256(pkg.Archive.Files["manifest.json"].Data)
+	binKey := "fls-go"
+	if pkg.Manifest.Platform.OS == "windows" {
+		binKey = "fls-go.exe"
+	}
+	manifestSHA := sha256.Sum256(pkg.Archive.Files[binKey].Data)
 	wanted := Deployment{Program: pkg.Archive.Root, ProgramSHA256: hex.EncodeToString(manifestSHA[:]), RuntimeSHA256: runtimeSHA, Listen: options.Listen}
 	observed, err := Control(ctx, options.Root, "status", "")
 	if err != nil {

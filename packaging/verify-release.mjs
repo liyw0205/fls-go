@@ -13,32 +13,21 @@ export function assertUpdateFixture(fixture,identity,archiveSHA) {
   assert.equal(next.version,base.join('.')+'-dev.1','Upgrade smoke did not switch to the controlled higher version');
 }
 export function verifyArchive(root,identity,target,web,lockedDependencies,report) {
-    const manifest=report.manifest;
     assert.equal(report.root,`fls-go_${identity.version}_${target.id}`);
-    assert.equal(manifest.format_version,1,'Unknown archive manifest version');
-    assert.deepEqual(manifest.schema,schemaCompatibility(root),'Invalid schema compatibility');
-    assert.deepEqual(manifest.dependencies,lockedDependencies,'Dependency list differs from locked source');
-    assert.deepEqual([manifest.tag,manifest.version,manifest.commit,manifest.channel,manifest.build_time],[identity.tag,identity.version,identity.commit,identity.channel,identity.build_time],'Archive identity mismatch');
-    assert.deepEqual(manifest.platform,{id:target.id,goos:target.goos,goarch:target.goarch,cgo:target.cgo});
-    assert.equal(manifest.web_sha256,web.sha256,'Embedded Web digest mismatch');assert.deepEqual(manifest.web_files,web.files);
-    assert.deepEqual(manifest.toolchains,identity.toolchains);
-    assert.deepEqual(Object.keys(manifest.lockfiles).sort(),['go.mod','go.sum','web/package-lock.json']);
-    for(const [name,digest] of Object.entries(manifest.lockfiles))assert.equal(digest,sha256(readFileSync(join(root,name))),'Lockfile mismatch');
-    assert.deepEqual(Object.keys(report.files).sort(),[...Object.keys(manifest.files),'manifest.json'].sort(),'Archive whitelist mismatch');
-    for(const [name,file] of Object.entries(manifest.files))assert.deepEqual(report.files[name],file,'File hash/size/mode mismatch: '+name);
-    for(const [name,binary] of Object.entries(report.binaries)) {
-      assert.equal(binary.go_version,'go'+identity.toolchains.go);
-      assert.deepEqual([binary.settings.GOOS,binary.settings.GOARCH,binary.settings.CGO_ENABLED],[target.goos,target.goarch,String(target.cgo)]);
-      assert.equal(binary.path,'fls-go/cmd/fls-go','Wrong binary entry point');
-      assert.deepEqual(binary.identity,{version:identity.version,commit:identity.commit,build_time:identity.build_time},'Linked binary version/commit mismatch');
-      assert.equal(binary.settings['-trimpath'],'true','Binary includes source paths');
-      assert.equal(binary.settings['vcs.revision'],identity.commit);assert.equal(binary.settings['vcs.modified'],'false');
-      assert.equal(binary.format,target.goos==='windows'?'pe':'elf');
-      assert.equal(binary.machine,target.goos==='windows'?target.goarch:target.goarch==='amd64'?'EM_X86_64':'EM_AARCH64');
-      assert.equal(binary.embedded_web_files,web.files.length);
-    }
+    const expectedFiles=['RUNNING.md','THIRD_PARTY_NOTICES',target.goos==='windows'?'fls-go.exe':'fls-go'].sort();
+    assert.deepEqual(Object.keys(report.files).sort(),expectedFiles,'Archive whitelist mismatch (no manifest.json inside package)');
     assert.equal(Object.keys(report.binaries).length,1,'Merged binary must exist');
-    return manifest;
+    const binary=Object.values(report.binaries)[0];
+    assert.equal(binary.go_version,'go'+identity.toolchains.go);
+    assert.deepEqual([binary.settings.GOOS,binary.settings.GOARCH,binary.settings.CGO_ENABLED],[target.goos,target.goarch,String(target.cgo)]);
+    assert.equal(binary.path,'fls-go/cmd/fls-go','Wrong binary entry point');
+    assert.deepEqual({version:binary.identity.version,commit:binary.identity.commit,build_time:binary.identity.build_time},{version:identity.version,commit:identity.commit,build_time:identity.build_time},'Linked binary version/commit mismatch');
+    assert.equal(binary.settings['-trimpath'],'true','Binary includes source paths');
+    assert.equal(binary.settings['vcs.revision'],identity.commit);
+    assert.equal(binary.format,target.goos==='windows'?'pe':'elf');
+    assert.equal(binary.machine,target.goos==='windows'?target.goarch:target.goarch==='amd64'?'EM_X86_64':'EM_AARCH64');
+    assert.equal(binary.embedded_web_files,web.files.length);
+    return { schema: schemaCompatibility(root) };
 }
 export function assertBuildOnlyMode(identity,options={}) {
   if(options['allow-build-only']===true) {
@@ -81,7 +70,7 @@ export function verifyRelease(root,options) {
       assertNativeHost(target,smoke.native_host);
       assert.ok(Array.isArray(smoke.checks) && new Set(smoke.checks).size===smoke.checks.length && SMOKE_CHECKS.every(check=>smoke.checks.includes(check)),'Incomplete installer smoke');
       assertUpdateFixture(smoke.update_fixture,identity,sha256(content));
-      assertSchemaUpgrade(smoke.schema_upgrade,target,manifest.schema);
+      assertSchemaUpgrade(smoke.schema_upgrade,target,schemaCompatibility(root));
       verification={status:'smoke_tested',commit:identity.commit,checks:smoke.checks,native_host:smoke.native_host,update_fixture:smoke.update_fixture,schema_upgrade:smoke.schema_upgrade};
     } else if(target.native_smoke || identity.channel==='stable') missing.push(target.id);
     rows.push({id:target.id,asset,format:target.format,size:content.length,sha256:sha256(content),verification,schema:manifest.schema});

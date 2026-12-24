@@ -79,7 +79,7 @@ func TestWriteRejectsMissingForbiddenAndPermissions(t *testing.T) {
 			format := "tar.gz"
 			switch kind {
 			case "missing":
-				delete(archive.Files, "manifest.json")
+				delete(archive.Files, "RUNNING.md")
 			case "doc":
 				archive.Files["doc/PROGRESS.md"] = Entry{Data: []byte("private"), Mode: 0644}
 			case "mode":

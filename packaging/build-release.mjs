@@ -49,7 +49,6 @@ export function buildReleasePackages(root, options, identity) {
       const files=[...names,'THIRD_PARTY_NOTICES','RUNNING.md'];
       if(existsSync(join(root,'LICENSE'))) {writeFileSync(join(staging,'LICENSE'),readFileSync(join(root,'LICENSE')));files.push('LICENSE');}
       const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,build_time:identity.build_time,platform:{id:target.id,goos:target.goos,goarch:target.goarch,cgo:target.cgo},schema:schemaCompatibility(root),web_sha256:web.sha256,web_files:web.files,toolchains:identity.toolchains,lockfiles,dependencies:dependencies(root,modules),files:Object.fromEntries(files.sort().map(name=>[name,{size:readFileSync(join(staging,name)).length,sha256:sha256(readFileSync(join(staging,name))),mode:names.includes(name)?0o755:0o644}]))};
-      writeFileSync(join(staging,'manifest.json'),JSON.stringify(manifest,null,2)+'\n');
       const archive=join(out,assetName(identity,target));
       const temporary=join(out,`.archive-${target.id}-${process.pid}.${target.format}`);
       try {command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});writeExclusive(archive,readFileSync(temporary));}

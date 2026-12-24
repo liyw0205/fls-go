@@ -378,6 +378,7 @@ if [ "$action" = update ] && systemd_system_available && [ -f "$unit_file" ]; th
   systemctl stop fls-go.service || true
 fi
 "$manager" "$@"
+rm -f "$installation_root/current/manifest.json"
 configure_path
 if should_start_systemd || [ "$had_systemd_service" = true ] && [ "$start_mode" != no ]; then
   start_systemd_service

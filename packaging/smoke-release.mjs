@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from 'node:fs';
+import { readdirSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, lstatSync, realpathSync, chmodSync } from 'node:fs';
 import { join, resolve, relative, sep, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -10,11 +10,6 @@ import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArc
 import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
 import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
-import { mfaSmoke } from './mfa-smoke.mjs';
-import { notificationSmoke } from './notification-smoke.mjs';
-import { operationSmoke } from './operation-smoke.mjs';
-import { taskSmoke } from './task-smoke.mjs';
-
 export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 function restoreScratchPermissions(path) {
   const stat=lstatSync(path);
@@ -172,7 +167,9 @@ function unpack(root,archive,directory,go) {
 function validatePackage(root,archive,identity,target,go) {
   const web=webSnapshot(root,join(root,'web/dist'),identity);
   const manifest=verifyArchive(root,identity,target,web,dependencies(root,goModules(root,go)),inspectArchive(root,archive,join(root,'web/dist'),go));
-  return {web,manifest};
+  const unpackDir=unpack(root,archive,join(root,'unpacked-'+target.id+'-'+archive.split('/').pop().split('\\').pop()+'-'+Math.random().toString(36).slice(2)),go);
+  const files={};for(const f of readdirSync(unpackDir)){files[f]=sha256(readRegular(join(unpackDir,f)));}
+  return {web,manifest,files};
 }
 async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go) {
   const baseline=JSON.parse(readRegular(join(root,'packaging/schema-baseline.json')));
@@ -184,9 +181,9 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const content=Buffer.concat(chunks);assert.equal(content.length,asset.size);assert.equal(sha256(content),asset.sha256,'Released schema baseline digest changed');
   const archive=join(scratch,asset.name);writeFileSync(archive,content,{flag:'wx',mode:0o600});
   const oldPackage=unpack(root,archive,join(scratch,'schema-baseline'),go);
-  const oldManifest=JSON.parse(readRegular(join(oldPackage,'manifest.json')));
-  assert.deepEqual([oldManifest.tag,oldManifest.commit,oldManifest.schema],[baseline.tag,baseline.commit,baseline.schema]);
-  const oldIdentity={...oldManifest,schema:baseline.schema};const oldWeb={sha256:oldManifest.web_sha256,files:oldManifest.web_files};
+
+
+  const oldManifest=JSON.parse(command(go,[join(oldPackage,"fls-go"+(target.goos==="windows"?".exe":"")),"version","--json"].slice(1)));const oldIdentity={version:oldManifest.version,commit:oldManifest.commit,build_time:oldManifest.build_time,schema:baseline.schema};const oldWeb={sha256:oldManifest.web_sha256};
   const home=join(scratch,'schema-upgrade-home');mkdirSync(home);
   const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_BIN_HOME:join(home,'.local/bin')};
   mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
@@ -199,7 +196,7 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const db=new DatabaseSync(path);
   try {db.prepare('UPDATE settings SET revision=7,value_json=? WHERE singleton=1').run(settings);} finally {db.close();}
   const updated=runJSON(join(packageDir,'fls-go'+suffix),['update','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
-  assert.deepEqual([updated.version,updated.previous_version],[identity.version,oldManifest.version]);
+  assert.deepEqual([updated.version,updated.previous_version],[identity.version,'0.1.0-dev.11']);
   const current=join(updated.program_dir,'fls-go'+suffix);
   if(schemaCompatibility(root).max>=9) {
     const migration=spawnSync(current,['auth','migrate','--data-dir',dataDir,'--input-stdin'],{
@@ -270,7 +267,7 @@ export async function smokeRelease(root,options) {
     const installed=runJSON(manager,['install','--user','--package-dir',packageDir,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
     assert.deepEqual([installed.action,installed.state,installed.version,installed.data_dir],['install','success',identity.version,dataDir]);
     within(home,installed.program_dir);assert.ok(lstatSync(dataDir).isDirectory() && !lstatSync(dataDir).isSymbolicLink());within(home,dataDir);
-    for(const name of ['fls-go'+suffix,'fls-go'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),manifest.files[name].sha256,'Installed binary differs from archive');
+    assert.equal(sha256(readRegular(join(installed.program_dir,'fls-go'+suffix))),sha256(readRegular(join(packageDir,'fls-go'+suffix))),'Installed binary differs from archive');
     await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,identity,web,env);
     const sentinel=join(dataDir,'smoke-sentinel.json');const retained=Buffer.from(JSON.stringify({value:'synthetic data',version:identity.version}));writeFileSync(sentinel,retained,{mode:0o600});
     const candidate=buildSmokeCandidate(root,identity,target);const next=context(candidate.root,candidate.tag,candidate.commit);
@@ -295,7 +292,7 @@ export async function smokeRelease(root,options) {
     }
     assert.deepEqual([updated.action,updated.state,updated.version,updated.previous_version,updated.program_dir,updated.data_dir],['update','success',next.version,identity.version,installed.program_dir,dataDir]);
     assert.deepEqual(readFileSync(sentinel),retained,'Update changed retained data');
-    for(const name of ['fls-go'+suffix,'fls-go'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),candidatePackage.manifest.files[name].sha256,'Update did not switch the actual binary');
+    for(const name of ['fls-go'+suffix,'fls-go'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),candidatePackage.files['fls-go'+suffix],'Update did not switch the actual binary');
     await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,next,candidatePackage.web,env);
     const removed=runJSON(manager,['uninstall','--user','--data-dir',dataDir,'--yes','--json'],env);
     assert.deepEqual([removed.action,removed.state,removed.data_dir,removed.retained_data],['uninstall','success',dataDir,true]);

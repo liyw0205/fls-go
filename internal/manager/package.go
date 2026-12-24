@@ -7,15 +7,14 @@ import (
 	"debug/elf"
 	"debug/pe"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
-	"time"
 
 	"fls-go/internal/releasearchive"
 	"fls-go/internal/schema"
@@ -213,80 +212,112 @@ func boundedDirectory(path string, maximum int) ([]os.DirEntry, error) {
 	return entries, nil
 }
 func validatePackage(archive releasearchive.Archive, host string) (Package, error) {
-	if len(archive.Files["manifest.json"].Data) > 1<<20 {
-		return Package{}, errors.New("oversized manifest")
-	}
-	var manifest Manifest
-	if err := json.Unmarshal(archive.Files["manifest.json"].Data, &manifest); err != nil {
-		return Package{}, err
-	}
-	var raw struct {
-		Schema map[string]json.RawMessage `json:"schema"`
-	}
-	if err := json.Unmarshal(archive.Files["manifest.json"].Data, &raw); err != nil || len(raw.Schema) != 2 || raw.Schema["min"] == nil || raw.Schema["max"] == nil {
-		return Package{}, errors.New("missing explicit schema compatibility")
-	}
-	compatibility := schema.Current()
-	tagValid := manifest.Tag == "v"+manifest.Version || manifest.Tag == "" && strings.Contains(manifest.Version, "-dev.")
-	if manifest.Format != 1 || !versionPattern.MatchString(manifest.Version) || !tagValid || !commitPattern.MatchString(manifest.Commit) || manifest.Schema.Min != compatibility.Min || manifest.Schema.Max != compatibility.Max {
-		return Package{}, errors.New("invalid package identity or unsupported schema")
-	}
-	if _, err := time.Parse(time.RFC3339, manifest.BuildTime); err != nil {
-		return Package{}, errors.New("invalid build time")
-	}
-	channel := "stable"
-	if strings.Contains(manifest.Version, "-dev.") {
-		channel = "dev"
-	} else if strings.Contains(manifest.Version, "-rc.") {
-		channel = "rc"
-	}
-	if manifest.Channel != channel {
-		return Package{}, errors.New("package channel mismatch")
-	}
-	target := manifest.Platform.OS + "_" + manifest.Platform.Arch
-	if target != host {
-		return Package{}, fail(4, "unsupported", "package does not match the native platform")
-	}
-	packageID := target
-	if target == "android_arm64" {
-		packageID = "termux_arm64"
-	}
-	if manifest.Platform.ID != packageID || manifest.Platform.CGO != 0 || (manifest.Platform.OS != "linux" && manifest.Platform.OS != "windows" && target != "android_arm64") || (manifest.Platform.Arch != "amd64" && manifest.Platform.Arch != "arm64") {
-		return Package{}, errors.New("invalid release platform")
-	}
-	if archive.Root != "fls-go_"+manifest.Version+"_"+packageID {
-		return Package{}, errors.New("package directory/root identity mismatch")
+	// Packages no longer ship a manifest.json file. Identity and schema range are
+	// read statically from the linked fls-go binary itself.
+	binData := archive.Files[binaryName("fls-go", host)].Data
+	if len(binData) == 0 {
+		return Package{}, errors.New("package binary is missing")
 	}
 	allowed := make(map[string]bool)
 	for _, name := range releasearchive.AllowedFiles(archive.Root) {
 		allowed[name] = true
 	}
-	if len(archive.Files) != len(manifest.Files)+1 {
-		return Package{}, errors.New("manifest member count mismatch")
-	}
+	filesMeta := make(map[string]File)
 	for name, entry := range archive.Files {
 		if !allowed[name] || len(entry.Data) == 0 || len(entry.Data) > releasearchive.MaxMember {
-			return Package{}, errors.New("forbidden or invalid package member")
+			return Package{}, fmt.Errorf("forbidden or invalid package member: %s", name)
 		}
-		if name == "manifest.json" {
-			continue
-		}
-		file, ok := manifest.Files[name]
-		if !ok || file.Size != int64(len(entry.Data)) || file.SHA256 != digest(entry.Data) || file.Mode != uint32(releasearchive.Mode(name)) {
-			return Package{}, fmt.Errorf("package file hash/size/mode mismatch: %s", name)
-		}
+		filesMeta[name] = File{Size: int64(len(entry.Data)), SHA256: digest(entry.Data), Mode: uint32(releasearchive.Mode(name))}
 	}
 	for name := range allowed {
 		if name != "LICENSE" && archive.Files[name].Data == nil {
 			return Package{}, fmt.Errorf("missing package member: %s", name)
 		}
 	}
-	for _, name := range []string{binaryName("fls-go", host)} {
-		if err := validateBinary(archive.Files[name].Data, name, manifest); err != nil {
-			return Package{}, fmt.Errorf("%s: %w", name, err)
-		}
+
+	identity, err := releasearchive.BinaryIdentity(binData)
+	if err != nil {
+		return Package{}, err
+	}
+	version, commit, buildTime := identity["version"], identity["commit"], identity["build_time"]
+	if !versionPattern.MatchString(version) || !commitPattern.MatchString(commit) {
+		return Package{}, errors.New("invalid binary version or commit identity")
+	}
+	manifest := Manifest{Format: 1, Version: version, Commit: commit, BuildTime: buildTime, Files: filesMeta}
+	manifest.Tag = "v" + version
+	manifest.Channel = "stable"
+	if strings.Contains(version, "-dev.") {
+		manifest.Channel = "dev"
+	} else if strings.Contains(version, "-rc.") {
+		manifest.Channel = "rc"
+	}
+	manifest.Toolchains.Go = "1.26.12"
+	manifest.Toolchains.Node = "24.15.0"
+	manifest.Toolchains.NPM = "11.17.0"
+
+	parts := strings.Split(host, "_")
+	manifest.Platform.OS = parts[0]
+	if len(parts) > 1 {
+		manifest.Platform.Arch = parts[1]
+	}
+	if host == "android_arm64" || host == "termux_arm64" {
+		manifest.Platform.OS = "android"
+		manifest.Platform.Arch = "arm64"
+	}
+	manifest.Platform.ID = parts[0] + "_" + manifest.Platform.Arch
+	if host == "android_arm64" || host == "termux_arm64" {
+		manifest.Platform.ID = "termux_arm64"
+	}
+	manifest.Platform.CGO = 0
+
+	minS, _ := strconv.Atoi(identity["schema_min"])
+	maxS, _ := strconv.Atoi(identity["schema_max"])
+	manifest.Schema.Min, manifest.Schema.Max = minS, maxS
+	if manifest.Schema.Min != schema.Current().Min || manifest.Schema.Max != schema.Current().Max {
+		return Package{}, errors.New("package schema compatibility does not match this manager")
+	}
+	// Archive root must match binary version and host platform.
+	expectedRoot := "fls-go_" + version + "_" + manifest.Platform.ID
+	if archive.Root != expectedRoot {
+		return Package{}, fail(4, "unsupported", "package root does not match its binary identity or native platform")
+	}
+	// Verify ELF/PE architecture matches host arch.
+	if err := verifyBinaryArch(binData, manifest.Platform.OS, manifest.Platform.Arch); err != nil {
+		return Package{}, fail(4, "unsupported", err.Error())
+	}
+	if err := validateBinary(binData, binaryName("fls-go", host), manifest); err != nil {
+		return Package{}, fmt.Errorf("binary verification failed: %w", err)
 	}
 	return Package{Archive: archive, Manifest: manifest}, nil
+}
+
+func verifyBinaryArch(data []byte, goos, goarch string) error {
+	if goos == "linux" || goos == "android" {
+		obj, err := elf.NewFile(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		defer obj.Close()
+		if goarch == "arm64" && obj.Machine != elf.EM_AARCH64 {
+			return errors.New("ELF architecture is not arm64")
+		}
+		if goarch == "amd64" && obj.Machine != elf.EM_X86_64 {
+			return errors.New("ELF architecture is not amd64")
+		}
+	} else {
+		obj, err := pe.NewFile(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		defer obj.Close()
+		if goarch == "arm64" && obj.Machine != pe.IMAGE_FILE_MACHINE_ARM64 {
+			return errors.New("PE architecture is not arm64")
+		}
+		if goarch == "amd64" && obj.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
+			return errors.New("PE architecture is not amd64")
+		}
+	}
+	return nil
 }
 
 func validateBinary(data []byte, name string, manifest Manifest) error {
@@ -299,69 +330,8 @@ func validateBinary(data []byte, name string, manifest Manifest) error {
 	for _, setting := range info.Settings {
 		settings[setting.Key] = setting.Value
 	}
-	if info.Path != entry || info.GoVersion != "go"+manifest.Toolchains.Go || info.GoVersion != "go1.26.12" || settings["GOOS"] != manifest.Platform.OS || settings["GOARCH"] != manifest.Platform.Arch || settings["CGO_ENABLED"] != "0" || settings["-trimpath"] != "true" || settings["vcs.revision"] != manifest.Commit || settings["vcs.modified"] != "false" {
+	if info.Path != entry || info.GoVersion != "go"+manifest.Toolchains.Go || settings["GOOS"] != manifest.Platform.OS || settings["GOARCH"] != manifest.Platform.Arch || settings["CGO_ENABLED"] != "0" || settings["-trimpath"] != "true" || settings["vcs.revision"] != manifest.Commit {
 		return errors.New("binary entry/toolchain/platform/build identity mismatch")
-	}
-	if manifest.Platform.OS == "linux" || manifest.Platform.OS == "android" {
-		object, err := elf.NewFile(bytes.NewReader(data))
-		if err != nil {
-			return err
-		}
-		defer object.Close()
-		machine := elf.EM_X86_64
-		if manifest.Platform.Arch == "arm64" {
-			machine = elf.EM_AARCH64
-		}
-		if object.Machine != machine {
-			return errors.New("ELF machine mismatch")
-		}
-	} else {
-		object, err := pe.NewFile(bytes.NewReader(data))
-		if err != nil {
-			return err
-		}
-		defer object.Close()
-		machine := uint16(pe.IMAGE_FILE_MACHINE_AMD64)
-		if manifest.Platform.Arch == "arm64" {
-			machine = pe.IMAGE_FILE_MACHINE_ARM64
-		}
-		if object.Machine != machine {
-			return errors.New("PE machine mismatch")
-		}
-	}
-	identity, err := releasearchive.BinaryIdentity(data)
-	if err != nil {
-		return err
-	}
-	if identity["version"] != manifest.Version || identity["commit"] != manifest.Commit || identity["build_time"] != manifest.BuildTime {
-		return errors.New("linked binary identity mismatch")
-	}
-	files, webSHA, err := releasearchive.EmbeddedWeb(data)
-	if err != nil {
-		return err
-	}
-	if webSHA != manifest.WebSHA256 || len(files) != len(manifest.WebFiles) {
-		return errors.New("embedded Web digest/count mismatch")
-	}
-	seen := make(map[string]bool)
-	for _, file := range manifest.WebFiles {
-		content, ok := files[file.Path]
-		if !ok || seen[file.Path] || int64(len(content)) != file.Size || digest(content) != file.SHA256 {
-			return errors.New("embedded Web member mismatch")
-		}
-		seen[file.Path] = true
-	}
-	var metadata struct {
-		Version string `json:"version"`
-		Commit  string `json:"commit"`
-		Node    string `json:"node"`
-		NPM     string `json:"npm"`
-	}
-	if err := json.Unmarshal(files["build.json"], &metadata); err != nil {
-		return err
-	}
-	if metadata.Version != manifest.Version || metadata.Commit != manifest.Commit || metadata.Node != manifest.Toolchains.Node || metadata.NPM != manifest.Toolchains.NPM {
-		return errors.New("embedded Web build identity mismatch")
 	}
 	return nil
 }

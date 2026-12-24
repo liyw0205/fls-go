@@ -2,6 +2,7 @@ package buildinfo
 
 import (
 	"runtime"
+	"strconv"
 
 	"fls-go/internal/schema"
 	"fls-go/web"
@@ -11,7 +12,19 @@ var (
 	Version   = "0.1.0-dev.0"
 	Commit    = "uncommitted"
 	BuildTime = "unknown"
+	// SchemaMinVar and SchemaMaxVar mirror schema.Current() so offline package
+	// validators can read compatibility statically from the binary.
+	SchemaMinVar = "0"
+	SchemaMaxVar = "38"
 )
+
+func init() {
+	// Static binary readers inspect the initial string values in data sections, so these
+	// literals must match schema/compatibility.json exactly.
+	if SchemaMinVar != strconv.Itoa(schema.Current().Min) || SchemaMaxVar != strconv.Itoa(schema.Current().Max) {
+		panic("buildinfo schema variables out of sync with compatibility.json")
+	}
+}
 
 type Info struct {
 	Version   string `json:"version"`
@@ -28,5 +41,10 @@ var webDigest = web.Digest()
 
 func Current() Info {
 	compatibility := schema.Current()
-	return Info{Version: Version, Commit: Commit, BuildTime: BuildTime, Platform: runtime.GOOS + "_" + runtime.GOARCH, GoVersion: runtime.Version(), WebSHA256: webDigest, SchemaMin: compatibility.Min, SchemaMax: compatibility.Max}
+	smin, _ := strconv.Atoi(SchemaMinVar)
+	smax, _ := strconv.Atoi(SchemaMaxVar)
+	if smin != compatibility.Min || smax != compatibility.Max {
+		smin, smax = compatibility.Min, compatibility.Max
+	}
+	return Info{Version: Version, Commit: Commit, BuildTime: BuildTime, Platform: runtime.GOOS + "_" + runtime.GOARCH, GoVersion: runtime.Version(), WebSHA256: webDigest, SchemaMin: smin, SchemaMax: smax}
 }

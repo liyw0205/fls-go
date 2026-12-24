@@ -79,7 +79,7 @@ func BinaryIdentity(data []byte) (map[string]string, error) {
 	}
 	addresses, readAddress := object.addresses, object.read
 	result := make(map[string]string)
-	for key, name := range map[string]string{"version": "Version", "commit": "Commit", "build_time": "BuildTime"} {
+	for key, name := range map[string]string{"version": "Version", "commit": "Commit", "build_time": "BuildTime", "schema_min": "SchemaMinVar", "schema_max": "SchemaMaxVar"} {
 		address, ok := addresses["fls-go/internal/buildinfo."+name]
 		if !ok {
 			return nil, fmt.Errorf("missing linked identity: %s", name)

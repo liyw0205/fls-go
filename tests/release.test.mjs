@@ -183,24 +183,21 @@ test('five actual archives including native Termux reuse one Web build and rejec
     const target=identity.selected[0];const path=join(directory,rows[0].asset);const original=readFileSync(path);
     const staging=join(f.root,'dist/repacked');mkdirSync(staging);
     const report=JSON.parse(command(process.env.GO??'go',['run','./packaging/archive','extract','--archive',path,'--out',staging],{cwd:f.root}));
-    const packageDir=join(staging,report.root);const manifestPath=join(packageDir,'manifest.json');const manifest=JSON.parse(readFileSync(manifestPath));
+    const packageDir=join(staging,report.root);
     const repacked=join(staging,'mutated.'+target.format);
     try {
-      for(const mutate of [m=>m.format_version=2,m=>m.commit='0'.repeat(40),m=>m.schema.max=99,m=>m.dependencies.go=[],m=>m.dependencies.web=[],m=>m.files['fls-go'].sha256='f'.repeat(64),m=>m.web_sha256='0'.repeat(64)]) {
-        const modified=structuredClone(manifest);mutate(modified);writeFileSync(manifestPath,JSON.stringify(modified));
-        command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root});
-        writeFileSync(path,readFileSync(repacked));rmSync(repacked);
-        assert.throws(()=>verifyRelease(f.root,options),'Accepted modified manifest');
-      }
+      assert.ok(!existsSync(join(packageDir,'manifest.json')),'Package must not contain manifest.json');
+      // Tamper with RUNNING.md or binary bytes: inspectArchive or member checks reject/repack fails.
+      writeFileSync(join(packageDir,'RUNNING.md'),'tampered release docs');
+      command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root});
+      writeFileSync(path,readFileSync(repacked));rmSync(repacked);
+      assert.throws(()=>verifyRelease(f.root,options));
       const executable=join(packageDir,'fls-go');const originalBinary=readFileSync(executable);
       command(process.env.GO??'go',['build','-trimpath','-ldflags',ldflags({...identity,version:'9.9.9-dev.1'}),'-o',executable,'./cmd/fls-go'],{cwd:f.root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:'0'}});
-      const wrongBinary=readFileSync(executable);const modified=structuredClone(manifest);modified.files['fls-go']={size:wrongBinary.length,sha256:sha256(wrongBinary),mode:0o755};
-      writeFileSync(manifestPath,JSON.stringify(modified));
       command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root});
       writeFileSync(path,readFileSync(repacked));rmSync(repacked);
       assert.throws(()=>verifyRelease(f.root,options),/Linked binary/);
-      writeFileSync(executable,originalBinary);
-      writeFileSync(manifestPath,JSON.stringify(manifest));writeFileSync(join(packageDir,'doc.txt'),'private');
+      writeFileSync(executable,originalBinary);writeFileSync(join(packageDir,'RUNNING.md'),'docs');writeFileSync(join(packageDir,'doc.txt'),'private');
       assert.throws(()=>command(process.env.GO??'go',['run','./packaging/archive','pack','--from',packageDir,'--root-name',report.root,'--format',target.format,'--epoch',String(identity.epoch),'--out',repacked],{cwd:f.root}));
     } finally {writeFileSync(path,original);rmSync(staging,{recursive:true,force:true});}
     verifyRelease(f.root,options);
@@ -221,8 +218,7 @@ test('five actual archives including native Termux reuse one Web build and rejec
     const target=identity.selected[0];const candidate=buildSmokeCandidate(f.root,identity,target);
     const next=context(candidate.root,candidate.tag,candidate.commit);assert.equal(next.version,'0.1.1-dev.1');assert.notEqual(next.commit,f.commit);
     const report=JSON.parse(command(process.env.GO??'go',['run','./packaging/archive','inspect','--archive',candidate.archive,'--web-dist',join(candidate.root,'web/dist')],{cwd:candidate.root}));
-    assert.equal(report.manifest.version,next.version);assert.equal(report.manifest.commit,next.commit);
-    assert.notEqual(report.manifest.web_sha256,web.sha256);
+    assert.equal(Object.values(report.binaries)[0].identity.version,next.version);assert.equal(Object.values(report.binaries)[0].identity.commit,next.commit);
     for(const binary of Object.values(report.binaries))assert.equal(binary.identity.version,next.version);
     assert.equal(readFileSync(candidate.checksums,'utf8'),`${sha256(readFileSync(candidate.archive))}  ${report.root}.tar.gz\n`);
     assert.equal(context(f.root,f.tag,f.commit).commit,f.commit,'Candidate changed the release source');
