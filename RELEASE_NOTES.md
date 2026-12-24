@@ -15,7 +15,7 @@
 
 | 版本类型 | 文件名示例 | 适合人群 |
 |---|---|---|
-| Full 完整包 | `fls-go_0.1.0-dev.27_linux_amd64.tar.gz` | 使用 systemd 托管、需要完整文档与清单的常规部署 |
-| Lite 轻量版 | `fls-go_0.1.0-dev.27_linux_amd64_lite` | 只要单个二进制、手动替换或快速安装 |
+| Full 完整包 | `fls-go_0.1.0-dev.28_linux_amd64.tar.gz` | 使用 systemd 托管、需要完整文档与清单的常规部署 |
+| Lite 轻量版 | `fls-go_0.1.0-dev.28_linux_amd64_lite` | 只要单个二进制、手动替换或快速安装 |
 
 Lite 版本同样支持在面板「系统设置 → 面板更新」中进行一键在线更新。
