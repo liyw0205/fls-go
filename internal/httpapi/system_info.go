@@ -1,14 +1,12 @@
 package httpapi
 
 import (
-	"fmt"
 	"net/http"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -111,46 +109,11 @@ func collectSystemInfo(started time.Time, dataDir string) systemInfoPayload {
 		}
 	}
 
-	// Memory
-	var memInfo syscall.Sysinfo_t
-	if err := syscall.Sysinfo(&memInfo); err == nil {
-		unit := uint64(memInfo.Unit)
-		if unit == 0 {
-			unit = 1
-		}
-		total := memInfo.Totalram * unit
-		free := memInfo.Freeram * unit
-		info.MemTotalBytes = total
-		if total >= free {
-			info.MemUsedBytes = total - free
-		}
-		if total > 0 {
-			info.MemUsage = roundPct(100 * float64(info.MemUsedBytes) / float64(total))
-		}
-	}
-	// Process RSS
-	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", os.Getpid())); err == nil {
-		f := strings.Fields(string(raw))
-		if len(f) >= 2 {
-			pages, _ := strconv.ParseUint(f[1], 10, 64)
-			info.ProcRSSBytes = pages * uint64(os.Getpagesize())
-		}
-	}
-	// Disk usage of data directory
 	dir := dataDir
 	if dir == "" {
 		dir = "."
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err == nil {
-		total := st.Blocks * uint64(st.Bsize)
-		free := st.Bavail * uint64(st.Bsize)
-		info.DiskTotalBytes = total
-		info.DiskFreeBytes = free
-		if total >= free {
-			info.DiskUsedBytes = total - free
-		}
-	}
+	fillMemAndDisk(&info, dir)
 	return info
 }
 
