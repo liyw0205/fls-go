@@ -26,22 +26,28 @@ export const isState = (v: unknown): v is UpdateState => isObj(v) && typeof v.ph
 
 export const getUpdateInfo = () => api.request('panel-update', isInfo, { timeout: 30000 })
 export const getUpdateReleases = () => api.request('panel-update/releases', isReleaseList, { timeout: 30000 })
-export const getUpdateSources = () => api.request('panel-update/sources', isSources)
+export interface SourceListPayload { sources: UpdateSource[]; custom: string[] }
+export const getUpdateSources = async (): Promise<SourceListPayload> => {
+  const r = await fetch('/api/v1/panel-update/sources', { headers: { Accept: 'application/json' } })
+  const j = await r.json()
+  if (!r.ok || !j.ok) throw new Error('获取下载源失败')
+  return { sources: j.data as UpdateSource[], custom: (j.custom as string[]) || [] }
+}
 export const getUpdateState = (signal?: AbortSignal) => api.request('panel-update/state', isState, { signal, timeout: 5000 })
 
-export async function testUpdateSource(source: string): Promise<SourceTestResult> {
+export async function testUpdateSource(source: string, customUrl = ''): Promise<SourceTestResult> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: window.location.origin }
   if (api.csrf) headers['X-CSRF-Token'] = api.csrf
-  const r = await fetch('/api/v1/panel-update/sources/test', { method: 'POST', headers, body: JSON.stringify({ source }) })
+  const r = await fetch('/api/v1/panel-update/sources/test', { method: 'POST', headers, body: JSON.stringify({ source, custom_url: customUrl }) })
   const j = await r.json()
   if (!r.ok || !j.ok) throw new Error(j?.error?.message || '测速失败')
   return j.data
 }
 
-export async function startUpdate(version: string, source: string): Promise<UpdateState> {
+export async function startUpdate(version: string, source: string, customUrl = ''): Promise<UpdateState> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: window.location.origin }
   if (api.csrf) headers['X-CSRF-Token'] = api.csrf
-  const r = await fetch('/api/v1/panel-update/start', { method: 'POST', headers, body: JSON.stringify({ version, source, confirm_restart: true }) })
+  const r = await fetch('/api/v1/panel-update/start', { method: 'POST', headers, body: JSON.stringify({ version, source, custom_url: customUrl, confirm_restart: true }) })
   const j = await r.json()
   if (!r.ok || !j.ok) throw new Error(j?.error?.message || '无法开始更新')
   return j.data

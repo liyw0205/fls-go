@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,7 +39,14 @@ func Sources() []Source {
 	return out
 }
 
-func findSource(id string) (Source, error) {
+func findSourceWithCustom(id, customURL string) (Source, error) {
+	if strings.HasPrefix(id, "custom:") {
+		raw := strings.TrimSpace(strings.TrimPrefix(id, "custom:"))
+		if raw == "" {
+			raw = strings.TrimSpace(customURL)
+		}
+		return normalizeCustomSource(raw)
+	}
 	if id == "" {
 		return sources[0], nil
 	}
@@ -48,6 +56,27 @@ func findSource(id string) (Source, error) {
 	}
 	return s, nil
 }
+
+func normalizeCustomSource(raw string) (Source, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return Source{}, errors.New("请输入加速源地址")
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && (strings.HasPrefix(u.Host, "127.") || strings.HasPrefix(u.Host, "localhost")))) {
+		return Source{}, errors.New("加速源地址无效，必须是 https:// 开头的网址")
+	}
+	clean := u.Scheme + "://" + u.Host + "/"
+	if u.Path != "" && u.Path != "/" {
+		clean = u.Scheme + "://" + u.Host + strings.TrimRight(u.Path, "/") + "/"
+	}
+	return Source{ID: "custom:" + clean, Name: "自定义加速源 (" + u.Host + ")", Base: clean}, nil
+}
+
+func findSource(id string) (Source, error) { return findSourceWithCustom(id, "") }
 
 // githubAPIBase allows tests to override the GitHub API host.
 var githubAPIBase = "https://api.github.com"

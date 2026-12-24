@@ -21,11 +21,12 @@ import (
 )
 
 type Manager struct {
-	mu         sync.Mutex
-	state      State
-	dataDir    string
-	currentBin string
-	listenAddr string
+	mu            sync.Mutex
+	state         State
+	dataDir       string
+	currentBin    string
+	listenAddr    string
+	customSources []string
 
 	cacheMu       sync.Mutex
 	cacheReleases []Release
@@ -48,6 +49,10 @@ func New(dataDir, currentBin string) *Manager {
 			},
 		},
 	}
+	// Load saved custom mirror list.
+	if raw, err := os.ReadFile(m.customSourcesFile()); err == nil {
+		_ = json.Unmarshal(raw, &m.customSources)
+	}
 	// Restore last finished state if any.
 	raw, err := os.ReadFile(m.stateFile())
 	if err == nil {
@@ -61,6 +66,10 @@ func New(dataDir, currentBin string) *Manager {
 		}
 	}
 	return m
+}
+
+func (m *Manager) customSourcesFile() string {
+	return filepath.Join(m.dataDir, "panel-update-sources.json")
 }
 
 func (m *Manager) stateFile() string {
@@ -158,8 +167,12 @@ func semverLess(a, b string) bool {
 	return extractNum(pa) < extractNum(pb)
 }
 
-func (m *Manager) TestSource(ctx context.Context, sourceID string) (SourceTestResult, error) {
-	s, err := findSource(sourceID)
+func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...string) (SourceTestResult, error) {
+	var cu string
+	if len(customURL) > 0 {
+		cu = customURL[0]
+	}
+	s, err := findSourceWithCustom(sourceID, cu)
 	if err != nil {
 		return SourceTestResult{}, err
 	}
@@ -209,11 +222,20 @@ func assetName(tag string) string {
 	return fmt.Sprintf("fls-go_%s_%s", strings.TrimPrefix(tag, "v"), suffix)
 }
 
-func (m *Manager) Start(tag, sourceID string) (State, error) {
+func (m *Manager) Start(tag, sourceID string, customURL ...string) (State, error) {
 	if !validTag(tag) {
 		return State{}, errors.New("无效的版本号")
 	}
-	s, err := findSource(sourceID)
+	var cu string
+	if len(customURL) > 0 {
+		cu = customURL[0]
+	}
+	s, err := findSourceWithCustom(sourceID, cu)
+	if err == nil && s.ID == "custom:"+s.Base {
+		if saved, e := m.AddCustomSource(s.Base); e == nil {
+			s = saved
+		}
+	}
 	if err != nil {
 		return State{}, err
 	}
@@ -472,3 +494,30 @@ var _ = bytes.NewBuffer
 
 func (m *Manager) SetListenAddr(addr string) { m.listenAddr = addr }
 func (m *Manager) ListenAddr() string        { return m.listenAddr }
+
+func (m *Manager) AddCustomSource(raw string) (Source, error) {
+	s, err := normalizeCustomSource(raw)
+	if err != nil {
+		return Source{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found := false
+	for _, c := range m.customSources {
+		if c == s.Base {
+			found = true
+			break
+		}
+	}
+	if !found && len(m.customSources) < 20 {
+		m.customSources = append(m.customSources, s.Base)
+		_ = writeJSONAtomic(m.customSourcesFile(), m.customSources)
+	}
+	return s, nil
+}
+
+func (m *Manager) CustomSources() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.customSources...)
+}

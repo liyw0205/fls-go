@@ -59,8 +59,18 @@ async function submit() {
     submitting.value = false
     if (!active) return
     const destination = safeReturnPath(route.query.return)
-    if (session.challenge) await router.replace({ name: 'verify', query: { return: destination } })
-    else if (session.authenticated) await router.replace(destination)
+    if (session.challenge) {
+      await router.replace({ name: 'verify', query: { return: destination } })
+    } else if (session.authenticated) {
+      const target = session.session?.must_change_password ? '/security?initial_password=1' : destination
+      await router.replace(target)
+      // Fallback: if guard resolution stalls or keeps us on /login, hard-navigate with the established cookie.
+      window.setTimeout(() => {
+        if (session.authenticated && (window.location.pathname === '/login' || window.location.pathname === '/')) {
+          window.location.replace(target)
+        }
+      }, 1500)
+    }
   } catch { /* Store owns the safe error text. */ }
   finally {
     submitting.value = false
