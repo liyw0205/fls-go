@@ -28,6 +28,7 @@ import (
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/servicecontrol"
+	"fls-go/internal/serviceproxy"
 	"fls-go/internal/tasks"
 	"github.com/go-chi/chi/v5"
 )
@@ -54,6 +55,7 @@ type Services struct {
 	Backup         *backupweb.Service
 	ServiceControl *servicecontrol.Controller
 	PanelUpdate    *panelupdate.Manager
+	ServiceProxies *serviceproxy.Manager
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

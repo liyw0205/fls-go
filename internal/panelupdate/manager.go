@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fls-go/internal/serviceproxy"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ type Manager struct {
 	currentBin    string
 	listenAddr    string
 	customSources []string
+	proxyMgr      *serviceproxy.Manager
 
 	cacheMu       sync.Mutex
 	cacheReleases []Release
@@ -49,6 +51,14 @@ func New(dataDir, currentBin string) *Manager {
 			},
 		},
 	}
+	m.downloadClient.Transport = roundTripperFuncUpdate(func(r *http.Request) (*http.Response, error) {
+		if m.proxyMgr != nil {
+			if c, err := m.proxyMgr.HTTPClient(r.Context(), "panel_update", 5*time.Minute); err == nil && c != nil && c.Transport != nil {
+				return c.Transport.RoundTrip(r)
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})
 	// Load saved custom mirror list.
 	if raw, err := os.ReadFile(m.customSourcesFile()); err == nil {
 		_ = json.Unmarshal(raw, &m.customSources)
@@ -521,3 +531,9 @@ func (m *Manager) CustomSources() []string {
 	defer m.mu.Unlock()
 	return append([]string(nil), m.customSources...)
 }
+
+func (m *Manager) SetProxyManager(pm *serviceproxy.Manager) { m.proxyMgr = pm }
+
+type roundTripperFuncUpdate func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFuncUpdate) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

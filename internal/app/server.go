@@ -34,6 +34,7 @@ import (
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/servicecontrol"
+	"fls-go/internal/serviceproxy"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
@@ -103,6 +104,28 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	onlineScriptService, err := onlinescripts.New(database, nil)
+	proxyMgr := serviceproxy.New(database)
+	onlineScriptService.SetProxyManager(proxyMgr)
+	notify.SetProxyProvider(func(ctx context.Context, scope string) (*http.Transport, error) {
+		c, err := proxyMgr.HTTPClient(ctx, scope, 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if tr, ok := c.Transport.(*http.Transport); ok {
+			return tr, nil
+		}
+		return nil, errors.New("unsupported transport")
+	})
+	bots.SetProxyProvider(func(ctx context.Context, scope string) (*http.Transport, error) {
+		c, err := proxyMgr.HTTPClient(ctx, scope, 15*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if tr, ok := c.Transport.(*http.Transport); ok {
+			return tr, nil
+		}
+		return nil, errors.New("unsupported transport")
+	})
 	if err != nil {
 		return err
 	}
@@ -342,8 +365,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	defer backupService.Close()
 	currentExecutable, _ := os.Executable()
 	updateMgr := panelupdate.New(cfg.DataDir, currentExecutable)
+	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

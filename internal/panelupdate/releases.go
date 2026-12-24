@@ -78,7 +78,6 @@ func normalizeCustomSource(raw string) (Source, error) {
 
 func findSource(id string) (Source, error) { return findSourceWithCustom(id, "") }
 
-// githubAPIBase allows tests to override the GitHub API host.
 var githubAPIBase = "https://api.github.com"
 
 func githubAPIClient() *http.Client {
@@ -115,6 +114,12 @@ func (m *Manager) fetchReleases(ctx context.Context) ([]Release, error) {
 	m.cacheMu.Unlock()
 
 	client := githubAPIClient()
+	if m.proxyMgr != nil {
+		if c, err := m.proxyMgr.HTTPClient(ctx, "panel_update", 25*time.Second); err == nil && c != nil {
+			c.CheckRedirect = client.CheckRedirect
+			client = c
+		}
+	}
 	releases := make([]Release, 0, 100)
 	for page := 1; page <= 1 && len(releases) < 100; page++ {
 		u := fmt.Sprintf("%s/repos/liyw0205/fls-go/releases?per_page=20&page=%d", githubAPIBase, page)

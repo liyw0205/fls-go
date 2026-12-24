@@ -106,7 +106,7 @@ func (c boundedClient) Do(request *http.Request) (*http.Response, error) {
 }
 func protocol(config State, token string, barrier *pollBarrier, options ...telegram.Option) (*telegram.Bot, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport.Proxy = botProxyURLFunc()
 	client := &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	base := []telegram.Option{telegram.WithSkipGetMe(), telegram.WithServerURL(strings.TrimSuffix(config.APIBase, "/")), telegram.WithHTTPClient(11*time.Second, boundedClient{client, barrier}), telegram.WithErrorsHandler(func(error) {}), telegram.WithWorkers(1), telegram.WithNotAsyncHandlers(), telegram.WithUpdatesChannelCap(1), telegram.WithInitialOffset(config.Cursor - 1), telegram.WithAllowedUpdates(telegram.AllowedUpdates{"message"})}
 	return telegram.New(token, append(base, options...)...)

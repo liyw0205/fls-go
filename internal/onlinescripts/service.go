@@ -23,6 +23,7 @@ import (
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/scheduler"
+	"fls-go/internal/serviceproxy"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
 )
@@ -46,6 +47,7 @@ var (
 
 type Service struct {
 	db            *store.Store
+	proxyMgr      *serviceproxy.Manager
 	client        *http.Client
 	installClient *http.Client
 	runtimeRoot   string
@@ -122,6 +124,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, query string) (C
 	if err := json.Unmarshal([]byte(cache.String), &envelope); err != nil || envelope.Items == nil && cache.String != `{}` || len(envelope.Items) > maxSourceItems {
 		return Catalog{}, ErrCorrupt
 	}
+	source.Presets = PresetSources()
 	var state struct {
 		Status  string `json:"status"`
 		Message string `json:"message"`
@@ -220,7 +223,23 @@ func (s *Service) Handler(ctx context.Context, job jobs.Job, progress jobs.Progr
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "FLS-Go/online-scripts")
-	response, err := s.client.Do(request)
+	client := s.client
+	if s.proxyMgr != nil {
+		if pc, perr := s.refreshHTTPClient(ctx); perr == nil {
+			// For GitHub acceleration prefix proxies of type "github", rewrite the URL if applicable.
+			if prefix, gerr := s.proxyMgr.GitPrefix(ctx, "online_scripts"); gerr == nil && prefix != "" {
+				if strings.HasPrefix(sourceURL, "https://github.com/") || strings.HasPrefix(sourceURL, "https://raw.githubusercontent.com/") {
+					if req2, e2 := http.NewRequestWithContext(ctx, http.MethodGet, prefix+sourceURL, nil); e2 == nil {
+						req2.Header.Set("Accept", "application/json")
+						req2.Header.Set("User-Agent", "FLS-Go/online-scripts")
+						request = req2
+					}
+				}
+			}
+			client = pc
+		}
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return s.recordRefreshState(ctx, input.SourceID, "cancelled", "Online script refresh cancelled", "cancelled")
@@ -602,4 +621,65 @@ func progressJSON(progress jobs.Progress, value any) error {
 		return err
 	}
 	return progress(encoded)
+}
+
+// PresetSources returns the built-in default sources and common CDN mirrors.
+type PresetSource struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+func PresetSources() []PresetSource {
+	return []PresetSource{
+		{ID: "default", Name: "默认源（fls-scripts jsDelivr CDN）", URL: defaultSourceURL},
+		{ID: "ghproxy-cdn", Name: "GitHub 直连源（raw.githubusercontent）", URL: "https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
+		{ID: "ghproxy-mirror", Name: "gh-proxy 加速源", URL: "https://gh-proxy.com/https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
+		{ID: "ghfast-mirror", Name: "ghfast.top 加速源", URL: "https://ghfast.top/https://raw.githubusercontent.com/liyw0205/fls-scripts/main/index.json"},
+	}
+}
+
+// SourceURL returns the currently configured catalog URL.
+func (s *Service) SourceURL(ctx context.Context) (string, error) {
+	var u string
+	err := s.db.DB.QueryRowContext(ctx, "SELECT url FROM online_sources WHERE id=?", defaultSourceID).Scan(&u)
+	return u, err
+}
+
+// SetSourceURL updates the catalog URL. If it changed, callers should submit a refresh.
+func (s *Service) SetSourceURL(ctx context.Context, raw string) (changed bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = defaultSourceURL
+	}
+	if validateSourceURL(raw) != nil {
+		return false, ErrInvalid
+	}
+	cur, err := s.SourceURL(ctx)
+	if err != nil {
+		return false, err
+	}
+	if cur == raw {
+		return false, nil
+	}
+	_, err = s.db.DB.ExecContext(ctx, "UPDATE online_sources SET url=?, updated_at=? WHERE id=?", raw, time.Now().UTC().Format(time.RFC3339Nano), defaultSourceID)
+	return err == nil, err
+}
+
+// autoRefreshMu prevents duplicate concurrent auto-refreshes on page load.
+func (s *Service) ShouldAutoRefresh(ctx context.Context) bool {
+	var synced sql.NullString
+	err := s.db.DB.QueryRowContext(ctx, "SELECT last_synced_at FROM online_sources WHERE id=?", defaultSourceID).Scan(&synced)
+	return err == nil && !synced.Valid
+}
+
+func (s *Service) refreshHTTPClient(ctx context.Context) (*http.Client, error) {
+	if s.proxyMgr != nil {
+		c, err := s.proxyMgr.HTTPClient(ctx, "online_scripts", 30*time.Second)
+		if err == nil {
+			return c, nil
+		}
+		return s.client, err
+	}
+	return s.client, nil
 }

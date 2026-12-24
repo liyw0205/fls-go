@@ -1,9 +1,15 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 
 	"fls-go/internal/auth"
 	"fls-go/internal/jobs"
@@ -26,6 +32,18 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 		if _, ok := r.Context().Value(sessionKey{}).(auth.Session); !ok {
 			authError(w, auth.ErrUnauthenticated)
 			return
+		}
+		if service.ShouldAutoRefresh(r.Context()) {
+			autoRefreshOnce.Do(func() {
+				go func() {
+					time.Sleep(1500 * time.Millisecond)
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					reqID := uuidForAutoRefresh()
+					opsReq := operations.Request{RequestID: reqID, Key: reqID}
+					_, _ = service.Submit(ctx, queue, opsReq)
+				}()
+			})
 		}
 		result, err := service.List(r.Context(), page, size, r.URL.Query().Get("q"))
 		if err != nil {
@@ -132,6 +150,52 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "request_id": request.RequestID, "data": submission})
 	})
+	router.Get("/api/v1/online-scripts/source", func(w http.ResponseWriter, r *http.Request) {
+		u, err := service.SourceURL(r.Context())
+		if err != nil {
+			apiError(w, 500, "source_failed", "读取在线脚本源失败")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]any{
+			"url": u, "presets": onlinescripts.PresetSources(),
+		}})
+	})
+	router.Put("/api/v1/online-scripts/source", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			apiError(w, 400, "invalid_request", "Query not supported")
+			return
+		}
+		var in struct {
+			URL string `json:"url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			apiError(w, 400, "invalid_request", "无效请求")
+			return
+		}
+		reqID := uuidForAutoRefresh()
+		request := operations.Request{RequestID: reqID, Key: reqID}
+		changed, err := service.SetSourceURL(r.Context(), in.URL)
+		if err != nil {
+			onlineScriptError(w, err)
+			return
+		}
+		_ = changed
+		submission, err := service.Submit(r.Context(), queue, request)
+		if err != nil {
+			onlineScriptError(w, err)
+			return
+		}
+		u, _ := service.SourceURL(r.Context())
+		writeJSON(w, 202, map[string]any{"ok": true, "request_id": request.RequestID, "data": map[string]any{"submission": submission, "url": u}})
+	})
+}
+
+var autoRefreshOnce sync.Once
+
+func uuidForAutoRefresh() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func onlineScriptError(w http.ResponseWriter, err error) {

@@ -6,6 +6,7 @@ import {
   type UpdateInfo, type UpdateRelease, type UpdateSource, type UpdateState,
 } from '../panel-update'
 import { renderMarkdown } from '../markdown'
+import ServiceProxyBindings from './ServiceProxyBindings.vue'
 
 const info = ref<UpdateInfo | null>(null)
 const releases = ref<UpdateRelease[]>([])
@@ -269,6 +270,10 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
         <p v-if="reconnectFailed" class="error body-6">自动重连超时，请稍后手动刷新页面确认状态。</p>
       </div>
 
+      <details class="proxy-settings-details">
+        <summary class="body-6">为面板更新单独指定代理（当前未设置或可在「代理管理」配置）</summary>
+        <ServiceProxyBindings compact />
+      </details>
       <label class="checkbox-field body-6">
         <input type="checkbox" v-model="acknowledged" :disabled="active" />
         <span>我确认更新后重启服务（更新失败会自动回滚到当前版本）</span>
@@ -307,6 +312,9 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 .changelog-hint { margin: 4px 0 0; }
 .progress-card { padding: 12px; border: 1px solid var(--line, #dfe2e7); border-radius: 8px; background: #f8f9fc; }
 .progress-card progress { width: 100%; height: 10px; }
+.proxy-settings-details { margin: 4px 0; }
+.proxy-settings-details summary { cursor: pointer; color: var(--primary, #2563eb); }
+.proxy-settings-details :deep(.service-proxy-box) { margin-top: 10px; margin-bottom: 0; }
 </style>
 
 <style>

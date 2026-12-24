@@ -32,7 +32,9 @@ func NewChannelSender() *ChannelSender {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
-	return &ChannelSender{client: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, telegram: NewTelegramSender()}
+	s := &ChannelSender{client: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, telegram: NewTelegramSender()}
+	applyProxyToSender(s)
+	return s
 }
 
 func endpoint(raw string) (*url.URL, error) {

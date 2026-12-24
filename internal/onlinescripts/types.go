@@ -27,12 +27,13 @@ type Script struct {
 }
 
 type Source struct {
-	ID           string     `json:"id"`
-	URL          string     `json:"url"`
-	Version      string     `json:"version"`
-	SyncStatus   string     `json:"sync_status"`
-	SyncMessage  string     `json:"sync_message"`
-	LastSyncedAt *time.Time `json:"last_synced_at"`
+	ID           string         `json:"id"`
+	URL          string         `json:"url"`
+	Version      string         `json:"version"`
+	SyncStatus   string         `json:"sync_status"`
+	SyncMessage  string         `json:"sync_message"`
+	LastSyncedAt *time.Time     `json:"last_synced_at"`
+	Presets      []PresetSource `json:"presets,omitempty"`
 }
 
 type Catalog struct {

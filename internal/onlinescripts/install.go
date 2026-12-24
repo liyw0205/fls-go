@@ -23,6 +23,7 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runner"
+	"fls-go/internal/serviceproxy"
 )
 
 const (
@@ -440,7 +441,22 @@ func (s *Service) downloadRaw(ctx context.Context, input installInput, parent *o
 	}
 	request.Header.Set("Accept", "application/octet-stream, text/plain;q=0.9, */*;q=0.1")
 	request.Header.Set("User-Agent", "FLS-Go/online-script-install")
-	response, err := s.installClient.Do(request)
+	dlClient := *s.installClient
+	if s.proxyMgr != nil {
+		if prefix, gerr := s.proxyMgr.GitPrefix(ctx, "online_scripts"); gerr == nil && prefix != "" {
+			if strings.HasPrefix(input.Link, "https://github.com/") {
+				if req2, e2 := http.NewRequestWithContext(ctx, http.MethodGet, prefix+input.Link, nil); e2 == nil {
+					req2.Header.Set("Accept", "application/octet-stream, text/plain;q=0.9, */*;q=0.1")
+					req2.Header.Set("User-Agent", "FLS-Go/online-script-install")
+					request = req2
+				}
+			}
+		}
+		if pc, perr := s.proxyMgr.HTTPClient(ctx, "online_scripts", 60*time.Second); perr == nil && pc != nil && pc.Transport != nil {
+			dlClient.Transport = pc.Transport
+		}
+	}
+	response, err := dlClient.Do(request)
 	if err != nil {
 		return err
 	}
@@ -534,7 +550,16 @@ func (s *Service) cloneRepo(ctx context.Context, input installInput, jobID strin
 	if err := ctx.Err(); err != nil {
 		return repo, err
 	}
-	_, err = runManaged(ctx, []string{git, "clone", "--", input.Link, workingDir}, s.scriptsRootPath(), installEnvironment(), log)
+	link := input.Link
+	env := s.installEnvWithProxy(ctx)
+	if s.proxyMgr != nil {
+		if prefix, gerr := s.proxyMgr.GitPrefix(ctx, "online_scripts"); gerr == nil && prefix != "" {
+			if strings.HasPrefix(link, "https://github.com/") {
+				link = prefix + link
+			}
+		}
+	}
+	_, err = runManaged(ctx, []string{git, "clone", "--", link, workingDir}, s.scriptsRootPath(), env, log)
 	return repo, err
 }
 
@@ -559,7 +584,7 @@ func (s *Service) runInstallCommand(ctx context.Context, input installInput, rep
 	} else if parent := path.Dir(input.LinkName); parent != "." {
 		workingDir = filepath.Join(workingDir, filepath.FromSlash(parent))
 	}
-	return runManaged(ctx, command, workingDir, installEnvironment(), log)
+	return runManaged(ctx, command, workingDir, s.installEnvWithProxy(ctx), log)
 }
 
 func (s *Service) scriptsRootPath() string { return filepath.Join(s.runtimeRoot, "scripts") }
@@ -737,4 +762,46 @@ func validHex(value string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Service) SetProxyManager(m *serviceproxy.Manager) {
+	s.proxyMgr = m
+}
+
+func (s *Service) installEnvWithProxy(ctx context.Context) []string {
+	env := installEnvironment()
+	if s.proxyMgr == nil {
+		return env
+	}
+	pc, perr := s.proxyMgr.HTTPClient(ctx, "online_scripts", 60*time.Second)
+	if perr != nil || pc == nil || pc.Transport == nil {
+		return env
+	}
+	tr, ok := pc.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		return env
+	}
+	req, rerr := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	if rerr != nil {
+		return env
+	}
+	pu, perr2 := tr.Proxy(req)
+	if perr2 != nil || pu == nil {
+		return env
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		env = setEnvValue(env, k, pu.String())
+	}
+	return env
+}
+
+func setEnvValue(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, prefix+val)
 }

@@ -7,6 +7,7 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import OperationPanel from '../components/OperationPanel.vue'
 import SectionTabs from '../components/SectionTabs.vue'
 import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
+import { setOnlineScriptSource } from '../service-proxies'
 import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -48,6 +49,50 @@ let historyController: AbortController | null = null
 let generation = 0
 let historyGeneration = 0
 let disposed = false
+
+const sourceInfo = computed(() => catalog.value?.source.presets?.length ? { url: catalog.value.source.url, presets: catalog.value.source.presets } : null)
+const selectedSourceUrl = ref('')
+const customSourceMode = ref(false)
+const customSourceUrl = ref('')
+const switchingSource = ref(false)
+let sourceInitialized = false
+
+watch(sourceInfo, info => {
+  if (!info || sourceInitialized) return
+  sourceInitialized = true
+  const matched = info.presets.find(p => p.url === info.url)
+  selectedSourceUrl.value = matched ? info.url : '__custom'
+  customSourceMode.value = !matched
+  if (!matched) customSourceUrl.value = info.url
+}, { immediate: true })
+
+async function onSourceChange() {
+  customSourceMode.value = selectedSourceUrl.value === '__custom'
+  if (customSourceMode.value) return
+  await applySource(selectedSourceUrl.value)
+}
+
+async function applyCustomSource() {
+  const u = customSourceUrl.value.trim()
+  if (!u) { error.value = '请输入自定义源 URL（https:// 开头的 index.json 地址）'; return }
+  await applySource(u)
+}
+
+async function applySource(url: string) {
+  if (switchingSource.value || writing.value) return
+  switchingSource.value = true
+  error.value = ''
+  try {
+    await setOnlineScriptSource(url)
+    selectedSourceUrl.value = url
+    await load()
+    await submitRefresh()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '切换在线脚本源失败'
+  } finally {
+    switchingSource.value = false
+  }
+}
 
 function target(page = 1, q = '') { return { path: '/online-scripts', query: { ...(page > 1 ? { page: String(page) } : {}), ...(q ? { q } : {}) } } }
 function openScript(script: OnlineScript) {
@@ -313,6 +358,20 @@ defineExpose({ refresh: load })
       <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">本机记录</button>
     </nav>
     <p v-if="catalog" class="catalog-meta body-6">{{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
+    <div v-if="sourceInfo" class="source-selector-box">
+      <div class="source-select-row">
+        <label for="online-source-select" class="source-label">在线脚本源</label>
+        <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @change="onSourceChange">
+          <option v-for="p in sourceInfo.presets" :key="p.id" :value="p.url">{{ p.name }}</option>
+          <option value="__custom">自定义源…</option>
+        </select>
+      </div>
+      <div v-if="customSourceMode" class="custom-source-row">
+        <input v-model="customSourceUrl" type="url" placeholder="https://example.com/index.json" aria-label="自定义源地址" :disabled="switchingSource" />
+        <button type="button" class="button-sm primary-button" :disabled="switchingSource" @click="applyCustomSource">应用并刷新</button>
+      </div>
+      <p v-if="!catalog?.source.last_synced_at && catalog?.total === 0" class="caption-2 source-empty-hint">目录尚未同步，系统正在尝试首次拉取；也可点击右上角刷新按钮立即拉取。</p>
+    </div>
     <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ catalog.source.sync_message }}</p>
     <form class="catalog-search" role="search" @submit.prevent="searchCatalog">
       <div class="field"><label for="online-script-search">搜索脚本</label><input id="online-script-search" v-model="search" type="search" autocomplete="off" :disabled="loading" /></div>
@@ -457,4 +516,11 @@ defineExpose({ refresh: load })
 .catalog-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; border-top: 1px solid #dfe2e7; padding-top: 16px; }
 .empty-catalog { color: #60646c; }
 @media (max-width: 420px) { .catalog-search { align-items: stretch; flex-direction: column; } .catalog-search button { align-self: flex-end; } }
+.source-selector-box { margin: 10px 0 14px; padding: 12px; border: 1px solid var(--line, #dfe2e7); border-radius: 8px; background: #fafbff; display: grid; gap: 8px; max-width: 720px; }
+.source-select-row { display: flex; align-items: center; gap: 10px; }
+.source-label { font-weight: 600; white-space: nowrap; font-size: 13px; }
+.source-select-row select { flex: 1; min-width: 0; }
+.custom-source-row { display: flex; gap: 8px; }
+.custom-source-row input { flex: 1; min-width: 0; }
+.source-empty-hint { margin: 0; color: #6b7280; }
 </style>

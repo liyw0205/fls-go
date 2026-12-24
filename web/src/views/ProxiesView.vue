@@ -10,6 +10,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ProxyChecks from '../components/ProxyChecks.vue'
+import ServiceProxyBindings from '../components/ServiceProxyBindings.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
@@ -157,6 +158,7 @@ defineExpose({ refresh })
       <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="activeTab = 'proxies'">代理列表</button>
       <button type="button" role="tab" :aria-selected="activeTab === 'diagnostics'" @click="activeTab = 'diagnostics'">连接检测</button>
     </nav>
+    <ServiceProxyBindings v-if="activeTab === 'proxies'" />
     <div v-show="activeTab === 'proxies'">
     <div class="proxy-toolbar"><div class="field"><label for="proxy-search">搜索代理</label><input id="proxy-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button class="icon-button" type="button" title="搜索代理" aria-label="搜索代理" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>

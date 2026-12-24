@@ -69,7 +69,9 @@ type TelegramSender struct{ client *http.Client }
 func NewTelegramSender() *TelegramSender {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &TelegramSender{client: &http.Client{Transport: transport, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	ts := &TelegramSender{client: &http.Client{Transport: transport, Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	applyProxyToTelegram(ts)
+	return ts
 }
 
 func (s *TelegramSender) Send(ctx context.Context, c Telegram, text string) error {

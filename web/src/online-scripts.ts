@@ -29,7 +29,7 @@ export interface OnlineScript {
 }
 
 export interface OnlineCatalog {
-  source: { id: string; url: string; version: string; sync_status: string; sync_message: string; last_synced_at: string | null }
+  source: { id: string; url: string; version: string; sync_status: string; sync_message: string; last_synced_at: string | null; presets?: { id: string; name: string; url: string }[] }
   items: OnlineScript[]
   page: number
   page_size: number

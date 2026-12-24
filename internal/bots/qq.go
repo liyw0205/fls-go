@@ -165,6 +165,7 @@ func (s *Service) qqProtocol(state State, secret string, observe bool) *qqapi.Cl
 	if transport == nil {
 		native := http.DefaultTransport.(*http.Transport).Clone()
 		native.Proxy = nil
+		native.Proxy = botProxyURLFunc()
 		transport = native
 	}
 	var onGateway func()
@@ -430,3 +431,7 @@ func sendQQMessage(ctx context.Context, client *qqapi.Client, chat, text, replyI
 	}
 	return change
 }
+
+type roundTripperFuncBot func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFuncBot) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
