@@ -23,7 +23,7 @@ func startFileWriteHTTP(t *testing.T, root string) (string, func()) {
 	ctx, cancel := context.WithCancel(t.Context())
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {
-		done <- Run(ctx, Config{Listen: "127.0.0.1:0", DataDir: root}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+		done <- Run(ctx, Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: root}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 	}()
 	stopped := false
 	stop := func() {

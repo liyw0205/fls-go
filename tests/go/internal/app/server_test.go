@@ -29,7 +29,7 @@ func TestSetupUsesActualListenerNotConnectedSocket(t *testing.T) {
 			done := make(chan error, 1)
 			dir := t.TempDir()
 			go func() {
-				done <- Run(ctx, Config{Listen: bind, DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+				done <- Run(ctx, Config{ManualSetup: true, Listen: bind, DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 			}()
 			t.Cleanup(func() {
 				cancel()
@@ -95,7 +95,7 @@ func TestServerLifecycleAndSharedLock(t *testing.T) {
 		ready := make(chan string, 1)
 		done := make(chan error, 1)
 		go func() {
-			done <- Run(ctx, Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+			done <- Run(ctx, Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 		}()
 		t.Cleanup(cancel)
 		select {
@@ -133,7 +133,7 @@ func TestServerLifecycleAndSharedLock(t *testing.T) {
 	if _, err := platform.AcquireLock(filepath.Join(dir, "instance.lock")); !errors.Is(err, platform.ErrBusy) {
 		t.Fatalf("management can lock running service: %v", err)
 	}
-	if err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); !errors.Is(err, platform.ErrBusy) {
+	if err := Run(context.Background(), Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); !errors.Is(err, platform.ErrBusy) {
 		t.Fatalf("duplicate service: %v", err)
 	}
 	cancel()
@@ -162,7 +162,7 @@ func TestFailedListenReleasesLock(t *testing.T) {
 	}
 	defer listener.Close()
 	dir := t.TempDir()
-	if err := Run(context.Background(), Config{Listen: listener.Addr().String(), DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+	if err := Run(context.Background(), Config{ManualSetup: true, Listen: listener.Addr().String(), DataDir: dir}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
 		t.Fatal("bound occupied port")
 	}
 	lock, err := platform.AcquireLock(filepath.Join(dir, "instance.lock"))
@@ -177,7 +177,7 @@ func TestFailedRuntimeDirectory(t *testing.T) {
 	if err := os.WriteFile(path, []byte("untouched"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: path}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+	if err := Run(context.Background(), Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: path}, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
 		t.Fatal("accepted file as data-dir")
 	}
 	data, err := os.ReadFile(path)
@@ -196,7 +196,7 @@ func TestDatabaseFailureDoesNotStartServiceAndReleasesLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := make(chan string, 1)
-	err := Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+	err := Run(context.Background(), Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 	if err == nil || len(ready) != 0 {
 		t.Fatal("database failure exposed a healthy service", err)
 	}
@@ -229,7 +229,7 @@ VALUES('pending-files',?,(SELECT max(version) FROM schema_migrations),?,?,'2026-
 				t.Fatal(err)
 			}
 			ready := make(chan string, 1)
-			err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+			err = Run(context.Background(), Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 			if !errors.Is(err, phase.pending) || len(ready) != 0 {
 				t.Fatal("pending file import exposed a service", err)
 			}
@@ -254,7 +254,7 @@ func TestMissingSecretKeyDoesNotListenAndReleasesLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := make(chan string, 1)
-	err = Run(context.Background(), Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+	err = Run(context.Background(), Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 	if !errors.Is(err, store.ErrSecretKey) || len(ready) != 0 {
 		t.Fatal("unrecoverable secrets exposed a healthy service", err)
 	}

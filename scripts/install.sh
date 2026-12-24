@@ -7,6 +7,8 @@ action=install
 version=latest
 data_dir=
 confirmed=false
+start_mode=auto
+listen_addr=${FLS_GO_LISTEN:-127.0.0.1:5700}
 work=
 termux=false
 path_profile=false
@@ -17,11 +19,12 @@ termux_home=${TERMUX_HOME:-${HOME:-}}
 
 fail() { printf '%s\n' "fls-go: $*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Usage: sh install.sh [install|update|uninstall] [--version vVERSION|latest] [--data-dir ABSOLUTE_PATH] [--yes]' \
+  printf '%s\n' 'Usage: sh install.sh [install|update|uninstall] [--version vVERSION|latest] [--data-dir ABSOLUTE_PATH] [--listen HOST:PORT] [--start|--no-start] [--yes]' \
     'Linux amd64/arm64 and native Termux arm64. Binary: fls-go; default data: $HOME/fls-data.' \
     'Missing curl, tar, gzip, sha256sum, awk and jq are installed with the system package manager.' \
-    'Services stay stopped and existing installation paths/data are retained.' \
-    'Stop fls-go before updating or uninstalling. --yes is required for these actions.' \
+    'On root with systemd, install automatically registers and starts fls-go.service; use --no-start to leave it stopped.' \
+    'New installations generate a random initial admin password and print it after start.' \
+    'Update/uninstall stop the managed systemd service automatically and require --yes.' \
     'latest includes prereleases. Use --version to select a specific release.'
 }
 cleanup() { if [ -n "$work" ]; then rm -rf -- "$work"; fi; }
@@ -37,6 +40,9 @@ while [ "$#" -gt 0 ]; do
     --version) [ "$#" -ge 2 ] || fail 'Missing --version value'; version=$2; shift 2 ;;
     --data-dir) [ "$#" -ge 2 ] || fail 'Missing --data-dir value'; data_dir=$2; shift 2 ;;
     --yes) confirmed=true; shift ;;
+    --listen) [ "$#" -ge 2 ] || fail 'Missing --listen value'; listen_addr=$2; shift 2 ;;
+    --start) start_mode=yes; shift ;;
+    --no-start) start_mode=no; shift ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; fail "Unknown argument: $1" ;;
   esac
@@ -45,6 +51,9 @@ done
 case "$data_dir" in ''|/*) ;; *) fail '--data-dir must be an absolute path' ;; esac
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
 case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
+case "$listen_addr" in *[!A-Za-z0-9.:_-]*|*:*) ;; esac
+case "$listen_addr" in *:*) ;; *) fail '--listen must be in HOST:PORT form' ;; esac
+case "$listen_addr" in *' '*|*';'*|*'$'*|*'\'*|*'\n'*) fail 'Invalid --listen value' ;; esac
 [ -n "$termux_home" ] || termux_home=$HOME
 case "$termux_home" in /*) ;; *) fail 'TERMUX_HOME must be an absolute path' ;; esac
 [ "$(uname -s)" = Linux ] || fail 'This script supports Linux and Termux; use the release manager on Windows'
@@ -188,6 +197,65 @@ configure_path() {
   printf '%s\n' 'PATH configured for new shells. In this shell run:' "export PATH=$(shell_quote "$bin_dir"):\"\$PATH\""
 }
 
+systemd_system_available() {
+  [ "$termux" = false ] || return 1
+  [ -d "$systemd_runtime_dir" ] || return 1
+  command -v systemctl >/dev/null 2>&1 || return 1
+  [ "$(id -u)" = 0 ]
+}
+unit_dir=${FLS_GO_SYSTEMD_DIR:-/etc/systemd/system}
+unit_file=$unit_dir/fls-go.service
+systemd_runtime_dir=${FLS_GO_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}
+
+should_start_systemd() {
+  [ "$start_mode" != no ] || return 1
+  [ "$action" = install ] || [ "$action" = update ] || return 1
+  systemd_system_available || return 1
+  [ "$start_mode" = yes ] && return 0
+  [ "$start_mode" = auto ] || return 1
+}
+
+start_systemd_service() {
+  resolved_data=${data_dir:-$HOME/fls-data}
+  if [ -f "$installation_root/installation.json" ]; then
+    recorded=$(jq -r '.data_dir // empty' "$installation_root/installation.json" 2>/dev/null || true)
+    [ -z "$recorded" ] || resolved_data=$recorded
+  fi
+  mkdir -p "$resolved_data"
+  mkdir -p "$unit_dir"
+  cat > "$unit_file.tmp" <<UNITEOF
+[Unit]
+Description=FLS Go Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=$installation_root
+Environment=HOME=$HOME
+ExecStart=$installation_root/current/fls-go serve --listen $listen_addr --data-dir $resolved_data
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+  mv "$unit_file.tmp" "$unit_file"
+  systemctl daemon-reload || fail 'systemd daemon-reload failed'
+  systemctl enable fls-go.service || fail 'Failed to enable fls-go.service'
+  systemctl restart fls-go.service || fail 'Failed to start fls-go.service'
+  sleep 2
+  printf '\n%s\n' '========================================' 'fls-go service is running' "URL: http://$listen_addr/" '========================================'
+  if [ -f "$resolved_data/initial-credentials.json" ]; then
+    printf '%s\n' 'Initial administrator credentials:' "  Username: $(sed -n 's/.*"username":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "  Password: $(sed -n 's/.*"password":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "Saved in: $resolved_data/initial-credentials.json (readable by root only)" 'Please log in and change your password in Account Security.'
+  else
+    printf '%s\n' "Data directory: $resolved_data" "If this is a new install, check: $resolved_data/initial-credentials.json"
+  fi
+}
+
 if [ "$action" != uninstall ]; then ensure_dependencies; select_bin; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/fls-go-install.XXXXXXXX") || fail 'Cannot create a private temporary directory'
 chmod 700 "$work"
@@ -195,6 +263,12 @@ work=$(cd "$work" && pwd -P)
 cd "$work"
 
 if [ "$action" = uninstall ]; then
+  if systemd_system_available && [ -f "$unit_file" ]; then
+    systemctl stop fls-go.service || true
+    systemctl disable fls-go.service || true
+    rm -f "$unit_file"
+    systemctl daemon-reload || true
+  fi
   manager=$installation_root/current/fls-goctl
   if [ ! -x "$manager" ]; then
     if [ "$termux" = true ]; then manager=$PREFIX/bin/fls-goctl; else manager=$HOME/.local/bin/fls-goctl; fi
@@ -239,6 +313,15 @@ chmod 700 "$manager"
 set -- "$action" --user --archive "$work/$archive" --checksums "$work/SHA256SUMS" --no-start --json
 if [ "$confirmed" = true ]; then set -- "$@" --yes; fi
 if [ -n "$data_dir" ]; then set -- "$@" --data-dir "$data_dir"; fi
+had_systemd_service=false
+if [ "$action" = update ] && systemd_system_available && [ -f "$unit_file" ]; then
+  had_systemd_service=true
+  systemctl stop fls-go.service || true
+fi
 "$manager" "$@"
 configure_path
-printf '%s\n' 'Service remains stopped. Start with: fls-go serve --listen 127.0.0.1:5700' "Binary: $bin_dir/fls-go" 'New installations use $HOME/fls-data; updates retain the recorded data directory.'
+if should_start_systemd || [ "$had_systemd_service" = true ] && [ "$start_mode" != no ]; then
+  start_systemd_service
+else
+  printf '%s\n' 'Service remains stopped. Start with: fls-go serve --listen '"$listen_addr" "Binary: $bin_dir/fls-go" 'New installations use $HOME/fls-data; updates retain the recorded data directory.'
+fi

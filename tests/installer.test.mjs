@@ -281,3 +281,44 @@ linux('dependency installation failure prevents downloads and non-root Linux use
   assert.equal(f.run('install').status, 0);
   f.clean();
 });
+
+linux('root install on systemd auto-starts service with random initial password and prints credentials', t => {
+  const f = fixture(t)
+  f.env.FAKE_UID = '0'
+  const runtimeDir = join(f.root, 'run-systemd')
+  const unitDir = join(f.root, 'etc-systemd')
+  const binReal = join(f.home, '.local/bin')
+  mkdirSync(runtimeDir, { recursive: true })
+  // Mock systemctl calls
+  writeFileSync(join(f.bin, 'systemctl'), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${quote(join(f.root, 'systemctl.log'))}\nif [ "$1" = restart ] || [ "$1" = start ]; then\n  mkdir -p ${quote(join(f.home, 'fls-data'))}\n  printf '{"username":"admin","password":"GeneratedPass12345"}\\n' > ${quote(join(f.home, 'fls-data/initial-credentials.json'))}\nfi\nexit 0\n`, { mode: 0o700 })
+  Object.assign(f.env, {
+    FLS_GO_SYSTEMD_DIR: unitDir,
+    FLS_GO_SYSTEMD_RUNTIME_DIR: runtimeDir,
+    FLS_GO_BIN_DIR: binReal,
+  })
+  const result = f.run('install', '--version', 'v0.1.0-dev.15', '--listen', '0.0.0.0:5700')
+  assert.equal(result.status, 0, result.stderr)
+  const unit = readFileSync(join(unitDir, 'fls-go.service'), 'utf8')
+  assert.match(unit, /--listen 0\.0\.0\.0:5700/)
+  assert.ok(unit.includes(`ExecStart=${f.home}/.local/lib/fls-go/current/fls-go serve`))
+  assert.match(result.stdout, /fls-go service is running/)
+  assert.match(result.stdout, /Username: admin/)
+  assert.match(result.stdout, /Password: GeneratedPass12345/)
+  const calls = readFileSync(join(f.root, 'systemctl.log'), 'utf8')
+  assert.ok(calls.includes('enable'))
+  assert.ok(calls.includes('restart'))
+  f.clean()
+})
+
+linux('install --no-start keeps service stopped even on root systemd', t => {
+  const f = fixture(t)
+  f.env.FAKE_UID = '0'
+  const runtimeDir = join(f.root, 'run-systemd')
+  const unitDir = join(f.root, 'etc-systemd')
+  mkdirSync(runtimeDir, { recursive: true })
+  writeFileSync(join(f.bin, 'systemctl'), '#!/bin/sh\nexit 99\n', { mode: 0o700 })
+  Object.assign(f.env, { FLS_GO_SYSTEMD_DIR: unitDir, FLS_GO_SYSTEMD_RUNTIME_DIR: runtimeDir })
+  const result = f.run('install', '--version', 'v0.1.0-dev.15', '--no-start')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Service remains stopped/)
+})

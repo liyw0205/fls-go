@@ -367,7 +367,8 @@ onBeforeUnmount(() => {
     <template v-if="account">
       <section v-if="account.credentials_version === 2" class="security-group" aria-labelledby="password-title">
         <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />密码</h2>
-        <p class="caption-2">修改密码后，所有已登录设备都会退出。</p>
+        <p v-if="session.session?.must_change_password" class="error body-6" role="status">你正在使用系统生成的初始密码登录。请先在这里设置一个新密码后再使用面板。</p>
+          <p class="caption-2">修改密码后，所有已登录设备都会退出。</p>
         <form class="security-form" @submit.prevent="submitPassword">
           <div class="security-grid">
             <div class="field"><label for="current-password">当前密码</label><input id="current-password" v-model="passwordCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>

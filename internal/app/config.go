@@ -18,6 +18,7 @@ type Config struct {
 	Listen           string
 	DataDir          string
 	InstallationRoot string
+	ManualSetup      bool
 }
 
 func DefaultDataDir() (string, error) {
@@ -69,6 +70,7 @@ func parseConfig(args []string, executable string) (Config, error) {
 	cfg := Config{}
 	flags.StringVar(&cfg.Listen, "listen", listen, "listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", defaultDir, "isolated runtime root")
+	flags.BoolVar(&cfg.ManualSetup, "manual-setup", false, "require manual account setup on 127.0.0.1 instead of generating a random initial password")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}

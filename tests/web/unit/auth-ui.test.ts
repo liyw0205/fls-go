@@ -345,3 +345,22 @@ it('logs out through the real revocation endpoint and immediately clears memory'
   expect(api.csrf).toBeNull()
   expect(view.root.querySelector<HTMLInputElement>('#login-password')?.value ?? '').toBe('')
 })
+
+it('routes a session on the initial generated password to account security until changed', async () => {
+  const pinia = createPinia()
+  const store = useSessionStore(pinia)
+  store.initialized = true
+  store.instanceId = record.instance_id
+  store.setup = setupRecord()
+  store.status = 'ready'
+  store.session = { ...sessionRecord(), must_change_password: true }
+  api.csrf = store.session.csrf_token
+  stores.push(store)
+  const router = createPanelRouter(pinia, createMemoryHistory())
+  await router.push('/tasks')
+  expect(router.currentRoute.value.name).toBe('account-security')
+  expect(router.currentRoute.value.query.initial_password).toBe('1')
+  // Account security itself is reachable and does not loop.
+  await router.push({ name: 'account-security', query: { initial_password: '1' } })
+  expect(router.currentRoute.value.name).toBe('account-security')
+})

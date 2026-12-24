@@ -115,7 +115,7 @@ func serverRunHTTPCronPoliciesAndRestart(t *testing.T, command, expectedStatus s
 		done = make(chan error, 1)
 		ready := make(chan string, 1)
 		go func() {
-			done <- Run(ctx, Config{Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
+			done <- Run(ctx, Config{ManualSetup: true, Listen: "127.0.0.1:0", DataDir: dir}, slog.New(slog.NewJSONHandler(addressLog{ready}, nil)))
 		}()
 		select {
 		case address := <-ready:

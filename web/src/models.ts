@@ -18,6 +18,7 @@ export interface Session {
   verification: 'not_configured' | 'verified'
   csrf_token: string
   expires_at: string
+  must_change_password?: boolean
 }
 
 export interface Challenge {
@@ -127,7 +128,7 @@ export function isSetupInitialized(value: unknown, status: number): value is { i
 }
 
 export function isSession(value: unknown): value is Session {
-  return isObject(value) && value.subject === 'admin' && ['not_configured', 'verified'].includes(String(value.verification)) && hex(value.csrf_token, 64) && date(value.expires_at)
+  return isObject(value) && value.subject === 'admin' && ['not_configured', 'verified'].includes(String(value.verification)) && hex(value.csrf_token, 64) && date(value.expires_at) && (value.must_change_password === undefined || typeof value.must_change_password === 'boolean')
 }
 
 export function isChallenge(value: unknown): value is Challenge {

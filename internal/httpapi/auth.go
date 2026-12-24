@@ -300,7 +300,11 @@ func registerAuth(router chi.Router, service *auth.Service, events *notify.Servi
 		if !decodeAuth(w, r, &input) {
 			return
 		}
-		if err := service.SetupAccount(r.Context(), input.Username, input.Password); err != nil {
+		err := service.SetupAccount(r.Context(), input.Username, input.Password)
+		if errors.Is(err, auth.ErrInitialized) && localSetup(r) {
+			err = service.ReplaceInitialAccount(r.Context(), input.Username, input.Password)
+		}
+		if err != nil {
 			authError(w, err)
 			return
 		}

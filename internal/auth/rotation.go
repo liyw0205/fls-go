@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 )
 
 func (s *Service) RotateCredential(ctx context.Context, token, kind, current, next, code string, revision int64) error {
@@ -50,7 +52,13 @@ func (s *Service) RotateCredential(ctx context.Context, token, kind, current, ne
 	if err = invalidateSessions(ctx, tx, revision); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if s.dataDir != "" {
+		_ = os.Remove(filepath.Join(s.dataDir, InitialCredentialsFileName))
+	}
+	return nil
 }
 
 func (s *Service) RotatePassword(ctx context.Context, token, kind, current, next, code string, revision int64) error {

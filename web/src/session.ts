@@ -66,7 +66,7 @@ export const useSessionStore = defineStore('session', () => {
     if ('session' in result) {
       if (Date.parse(result.session.expires_at) <= Date.now()) throw new ApiError('unauthenticated')
       // Copy only contracted fields; unexpected response secrets are not retained.
-      session.value = { subject: result.session.subject, verification: result.session.verification, csrf_token: result.session.csrf_token, expires_at: result.session.expires_at }
+      session.value = { subject: result.session.subject, verification: result.session.verification, csrf_token: result.session.csrf_token, expires_at: result.session.expires_at, ...(result.session.must_change_password !== undefined ? { must_change_password: result.session.must_change_password } : {}) }
       api.csrf = session.value.csrf_token
       challenge.value = null
       status.value = 'ready'

@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"time"
 
 	"fls-go/internal/notify"
@@ -34,6 +36,7 @@ type Service struct {
 	now     func() time.Time
 	limiter attemptLimiter
 	sender  notify.Sender
+	dataDir string
 }
 
 type SetupStatus struct {
@@ -45,10 +48,11 @@ type SetupStatus struct {
 }
 
 type Session struct {
-	Subject      string    `json:"subject"`
-	Verification string    `json:"verification"`
-	CSRFToken    string    `json:"csrf_token"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	Subject            string    `json:"subject"`
+	Verification       string    `json:"verification"`
+	CSRFToken          string    `json:"csrf_token"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	MustChangePassword bool      `json:"must_change_password,omitempty"`
 }
 
 type Credentials struct {
@@ -59,8 +63,8 @@ type Credentials struct {
 	Challenge *Challenge
 }
 
-func New(ctx context.Context, database *store.Store, _ string) (*Service, error) {
-	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now, sender: notify.NewTelegramSender()}
+func New(ctx context.Context, database *store.Store, dataDir string) (*Service, error) {
+	s := &Service{db: database.DB, store: database, work: make(chan struct{}, 2), now: time.Now, sender: notify.NewTelegramSender(), dataDir: dataDir}
 	if _, err := s.Status(ctx); err != nil {
 		return nil, err
 	}
@@ -116,6 +120,9 @@ func (s *Service) SetupAccount(ctx context.Context, username, credential string)
 	}
 	if count != 1 {
 		return ErrInitialized
+	}
+	if s.dataDir != "" {
+		_ = os.Remove(filepath.Join(s.dataDir, InitialCredentialsFileName))
 	}
 	return nil
 }
@@ -232,6 +239,7 @@ func (s *Service) login(ctx context.Context, username, credential string, rememb
 	if err := tx.Commit(); err != nil {
 		return Credentials{}, err
 	}
+	_, credentials.Session.MustChangePassword = s.initialPasswordActive(ctx)
 	if notification {
 		return s.deliverNotification(ctx, credentials, pending)
 	}
@@ -273,6 +281,7 @@ func (s *Service) Authenticate(ctx context.Context, token, kind string) (Session
 	if verified {
 		session.Verification = "verified"
 	}
+	_, session.MustChangePassword = s.initialPasswordActive(ctx)
 	session.ExpiresAt = time.Unix(expires, 0).UTC()
 	return session, nil
 }

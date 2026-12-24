@@ -80,6 +80,15 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if err != nil {
 		return err
 	}
+	if !cfg.ManualSetup {
+		username, password, generated, err := authentication.EnsureInitialAccount(ctx, cfg.DataDir)
+		if err != nil {
+			return err
+		}
+		if generated {
+			logger.Info("initial admin account generated", "username", username, "password", password, "file", filepath.Join(cfg.DataDir, auth.InitialCredentialsFileName))
+		}
+	}
 	receipts := operations.New(database)
 	taskService := tasks.New(database, receipts)
 	proxyService := proxies.New(database, receipts)
