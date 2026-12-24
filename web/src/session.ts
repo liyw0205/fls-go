@@ -28,6 +28,7 @@ export const useSessionStore = defineStore('session', () => {
   const setupUncertain = ref(false)
   const authenticated = computed(() => session.value !== null && Date.parse(session.value.expires_at) > Date.now())
   let generation = 0
+  let activeLogins = 0
   let initializing: Promise<void> | null = null
   let loggingOut: Promise<void> | null = null
   let expiry: ReturnType<typeof setTimeout> | undefined
@@ -43,6 +44,9 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   api.onUnauthorized = () => {
+    // Ignore stray 401s from anonymous prefetch/other views while a login is in progress;
+    // the login request itself owns the outcome of the session transition.
+    if (activeLogins > 0) return
     clear()
     error.value = new ApiError('unauthenticated').message
   }
@@ -156,6 +160,7 @@ export const useSessionStore = defineStore('session', () => {
   async function login(username: string, password: string, remember = false): Promise<void> {
     const credentials: AccountCredentials = { username, password }
     if (!isAccountCredentials(credentials)) throw new ApiError('invalid_request')
+    activeLogins++
     const epoch = begin()
     challenge.value = null
     try {
@@ -169,6 +174,8 @@ export const useSessionStore = defineStore('session', () => {
         throw cause instanceof ApiError ? cause : new ApiError('read_error')
       }
       failed(epoch, cause)
+    } finally {
+      activeLogins = Math.max(0, activeLogins - 1)
     }
   }
 

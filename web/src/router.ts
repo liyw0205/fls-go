@@ -168,9 +168,12 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       return true
     }
     // Every protected route honors the flow; read failures never block existing panel routes.
-    if (session.authenticated && to.meta.requiresAuth) {
-      if (onboarding.phase === 'idle') await onboarding.load()
-      if (!onboarding.complete && (onboarding.phase === 'ready' || onboarding.phase === 'blocked')) {
+    if (session.authenticated && to.meta.requiresAuth && to.name !== 'onboarding') {
+      // Race guard: never block navigation longer than 3s waiting for onboarding state.
+      if (onboarding.phase === 'idle') {
+        await Promise.race([onboarding.load(), new Promise(resolve => setTimeout(resolve, 3000))])
+      }
+      if (session.authenticated && !onboarding.complete && (onboarding.phase === 'ready' || onboarding.phase === 'blocked')) {
         return { name: 'onboarding', query: { return: safeReturnPath(to.fullPath) } }
       }
     }

@@ -27,10 +27,11 @@ const passwordError = computed(() => {
   return length >= 8 && length <= 32 ? '' : '密码长度需为 8 至 32 个字符。'
 })
 let active = true
+let viewLoginSettled = false
 onBeforeUnmount(() => {
   active = false
   clearSecrets()
-  if (submitting.value) session.clear()
+  if (submitting.value && !viewLoginSettled) session.clear()
 })
 watch(busy, value => { if (value) { usernameTouched.value = true; passwordTouched.value = true; secret.touched = true } })
 watch(() => session.setup?.migration_required, value => { if (value) clearSecrets() })
@@ -54,6 +55,7 @@ async function submit() {
   submitting.value = true
   try {
     await session.login(credentials.username, credentials.password, remember.value)
+    viewLoginSettled = true
     username.value = ''
     password.value = ''
     submitting.value = false
@@ -62,14 +64,14 @@ async function submit() {
     if (session.challenge) {
       await router.replace({ name: 'verify', query: { return: destination } })
     } else if (session.authenticated) {
-      const target = session.session?.must_change_password ? '/security?initial_password=1' : destination
-      await router.replace(target)
-      // Fallback: if guard resolution stalls or keeps us on /login, hard-navigate with the established cookie.
+      const target = session.session?.must_change_password ? '/security?initial_password=1' : (destination === '/login' || destination === '/verify' ? '/service' : destination)
+      // Register fallback timer BEFORE awaiting router.replace so a slow guard cannot block it.
       window.setTimeout(() => {
-        if (session.authenticated && (window.location.pathname === '/login' || window.location.pathname === '/')) {
+        if (session.authenticated && window.location.pathname === '/login') {
           window.location.replace(target)
         }
-      }, 1500)
+      }, 900)
+      void router.replace(target)
     }
   } catch { /* Store owns the safe error text. */ }
   finally {
