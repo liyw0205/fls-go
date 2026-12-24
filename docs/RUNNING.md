@@ -37,7 +37,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 ./bin/fls-go serve --listen 127.0.0.1:15700 --data-dir "$PWD/.test-fls-go/manual"
 ```
 
-浏览器访问 `http://127.0.0.1:15700/`，首次进入初始化页，初始化后需登录；已启用第二因素时转入验证码页，不把挑战当成会话。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
+浏览器访问 `http://127.0.0.1:15700/`。`serve` 首次启动时若未初始化管理员，会自动生成 `admin` 及随机初始密码，保存在仅属主可读的 `<data-dir>/initial-credentials.json` 并打印一次启动日志，可直接登录，不再受回环地址限制；使用初始密码登录会进入账户安全页提示修改密码，改密后旧会话失效并删除初始密码文件。使用 `--manual-setup` 可保留本机手动初始化流程。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
 
 旧版常用页面地址提供有限的永久重定向：`/history`→`/runs`、`/env`→`/environment`、`/proxy`→`/proxies`、`/pull`→`/scripts`、`/deps`→`/dependencies`、`/notify`→`/notifications`、`/panel/status`→`/service`、`/config`→`/settings`，以及 `/task/new`、`/task/edit/{id}`、`/task/config/{id}`、`/collection/new`、`/collection/edit/{id}` 到对应新页面。会保留查询字符串。旧 `/api/*` 表单接口不做 URL 别名，因为方法、认证防护和 JSON/表单契约不同；`/backup`、`/about`、旧单任务 HTML `/log/{task_id}` 也没有页面别名。旧的在线脚本刷新、安装、任务导入与同步历史不迁移；新版刷新与安装作业使用统一 Job 和 Operation，并在在线脚本页提供对应主体隔离的分页历史；旧任务链接/导入细分记录、归档及逐接口等价流程不迁移。旧代理诊断、通知投递和配置应用回执同样只盘点，不改写成新版原生回执。
 
@@ -366,7 +366,7 @@ Telegram 使用原 Bot Token 向绑定聊天发送；QQ 使用官方主动消息
 
 ## 认证基础 API
 
-首次启动不生成或读取 `secrets/bootstrap.token`。`POST /api/v1/auth/setup` 使用 `username/password` 完成一次初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；对外监听或代理初始化返回 403 `local_setup_required`。创建响应丢失后只查询初始化状态，不自动再次创建。
+首次启动不生成或读取 `secrets/bootstrap.token`；默认 `serve` 会自动生成随机初始管理员密码（可用 `--manual-setup` 关闭自动创建）。`POST /api/v1/auth/setup` 使用 `username/password` 完成手动初始化，不自动登录；并发初始化只允许一次成功，之后返回 409。手动初始化仍要求精确同源 Origin、实际监听地址和 TCP 来源均为 loopback，并拒绝转发头；在初始密码尚未被修改前，本机 loopback 调用可用新密码替换自动生成的初始密码。创建响应丢失后只查询初始化状态，不自动再次创建。
 
 ### 首次配置步骤
 
