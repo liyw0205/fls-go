@@ -19,7 +19,7 @@ import (
 func TestModuleZIPRejectsUnsafeLayoutAndPayloads(t *testing.T) {
 	manifest := ModuleManifest{FormatVersion: 2, ID: "fls-go", Architecture: "aarch64", Version: "0.1.0-dev.1", Commit: strings.Repeat("a", 40), BuildTime: "2026-12-18T00:00:00Z", RuntimeSHA256: strings.Repeat("b", 64), NativePackage: "fls-go_0.1.0-dev.1_termux_arm64.tar.gz", LinuxPackage: "fls-go_0.1.0-dev.1_linux_arm64.tar.gz", Files: make(map[string]manager.File)}
 	files := moduleTemplates(manifest)
-	for _, name := range []string{"fls-goctl", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage} {
+	for _, name := range []string{"fls-go", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage} {
 		files[name] = []byte("fixture payload " + name)
 	}
 	for name, data := range files {

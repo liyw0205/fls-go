@@ -42,8 +42,8 @@ export function buildReleasePackages(root, options, identity) {
   for(const target of selected) {
     const staging=mkdtempSync(join(out,'.stage-'));
     try {
-      const names=target.goos==='windows'?['fls-go.exe','fls-goctl.exe']:['fls-go','fls-goctl'];
-      for(const [index,name] of names.entries()) command(go,['build','-trimpath','-ldflags',ldflags(identity),'-o',join(staging,name),index===0?'./cmd/fls-go':'./cmd/fls-goctl'],{cwd:root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:String(target.cgo),SOURCE_DATE_EPOCH:String(identity.epoch)}});
+      const names=target.goos==='windows'?['fls-go.exe']:['fls-go'];
+      for(const [index,name] of names.entries()) command(go,['build','-trimpath','-ldflags',ldflags(identity),'-o',join(staging,name),'./cmd/fls-go'],{cwd:root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:String(target.cgo),SOURCE_DATE_EPOCH:String(identity.epoch)}});
       writeFileSync(join(staging,'THIRD_PARTY_NOTICES'),thirdParty);
       writeFileSync(join(staging,'RUNNING.md'),readFileSync(join(root,'docs/RUNNING.md')));
       const files=[...names,'THIRD_PARTY_NOTICES','RUNNING.md'];

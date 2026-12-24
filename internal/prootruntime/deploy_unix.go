@@ -162,7 +162,7 @@ func preparedProgramMatches(path string, wanted Deployment) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	for _, name := range []string{"fls-go", "fls-goctl"} {
+	for _, name := range []string{"fls-go"} {
 		if err := executable(filepath.Join(directory, name)); err != nil {
 			return false, err
 		}

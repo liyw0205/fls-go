@@ -36,7 +36,7 @@ const (
 )
 
 func moduleMode(name string) os.FileMode {
-	if name == "fls-goctl" || name == moduleUpdateBinary || strings.HasSuffix(name, ".sh") {
+	if name == "fls-go" || name == moduleUpdateBinary || strings.HasSuffix(name, ".sh") {
 		return 0755
 	}
 	return 0644
@@ -56,7 +56,7 @@ func moduleTemplates(manifest ModuleManifest) map[string][]byte {
 }
 
 func moduleNames(manifest ModuleManifest) []string {
-	names := []string{"module.prop", "customize.sh", "service.sh", "action.sh", "uninstall.sh", moduleUpdateBinary, moduleUpdaterScript, "fls-goctl", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage}
+	names := []string{"module.prop", "customize.sh", "service.sh", "action.sh", "uninstall.sh", moduleUpdateBinary, moduleUpdaterScript, "fls-go", "runtime.tar.gz", manifest.NativePackage, manifest.LinuxPackage}
 	sort.Strings(names)
 	return names
 }
@@ -65,7 +65,7 @@ func moduleFileLimit(name string) int64 {
 	if name == "runtime.tar.gz" {
 		return maxRuntimeArchiveSize
 	}
-	if name == "fls-goctl" || strings.HasSuffix(name, ".tar.gz") {
+	if name == "fls-go" || strings.HasSuffix(name, ".tar.gz") {
 		return releasearchive.MaxArchive
 	}
 	return 1 << 20
@@ -181,8 +181,8 @@ func verifyModuleStage(ctx context.Context, stage string, manifest ModuleManifes
 	if !sameModulePackages(native.Manifest, linux.Manifest) || native.Manifest.Version != manifest.Version || native.Manifest.Commit != manifest.Commit || native.Manifest.BuildTime != manifest.BuildTime {
 		return errors.New("module program identities differ")
 	}
-	bootstrap := native.Archive.Files["fls-goctl"].Data
-	if moduleDigest(bootstrap) != manifest.Files["fls-goctl"].SHA256 || int64(len(bootstrap)) != manifest.Files["fls-goctl"].Size {
+	bootstrap := native.Archive.Files["fls-go"].Data
+	if moduleDigest(bootstrap) != manifest.Files["fls-go"].SHA256 || int64(len(bootstrap)) != manifest.Files["fls-go"].Size {
 		return errors.New("bootstrap differs from the native complete package")
 	}
 	_, err = UnpackRuntime(ctx, filepath.Join(stage, "runtime.tar.gz"), filepath.Join(stage, "source"), manifest.Architecture, manifest.Files["runtime.tar.gz"].SHA256)
@@ -270,7 +270,7 @@ func PackModule(ctx context.Context, options ModuleOptions) (result ModuleResult
 		return result, err
 	}
 	files := moduleTemplates(manifest)
-	files["fls-goctl"] = native.Archive.Files["fls-goctl"].Data
+	files["fls-go"] = native.Archive.Files["fls-go"].Data
 	for name, data := range files {
 		path := filepath.Join(stage, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

@@ -107,7 +107,7 @@ func InstallModule(ctx context.Context, options ModuleOptions) (result ModuleRes
 	if err := verifyModuleStage(ctx, stage, manifest); err != nil {
 		return result, err
 	}
-	if err := runningModuleBootstrap(ctx, manifest.Files["fls-goctl"].SHA256); err != nil {
+	if err := runningModuleBootstrap(ctx, manifest.Files["fls-go"].SHA256); err != nil {
 		return result, err
 	}
 	if err := lock.Verify(root, ".module.lock"); err != nil {
@@ -117,7 +117,7 @@ func InstallModule(ctx context.Context, options ModuleOptions) (result ModuleRes
 	if err != nil {
 		return result, err
 	}
-	receipt := moduleReceipt{FormatVersion: 1, Root: options.Root, BundleSHA256: digest, ManifestSHA256: moduleDigest(manifestBytes), BootstrapSHA256: manifest.Files["fls-goctl"].SHA256, ExpectedSHA256: options.ExpectedSHA256, Listen: options.Listen}
+	receipt := moduleReceipt{FormatVersion: 1, Root: options.Root, BundleSHA256: digest, ManifestSHA256: moduleDigest(manifestBytes), BootstrapSHA256: manifest.Files["fls-go"].SHA256, ExpectedSHA256: options.ExpectedSHA256, Listen: options.Listen}
 	var pending moduleReceipt
 	pendingErr := readPrivateJSON(root, ".module-pending.json", 4096, &pending)
 	if pendingErr == nil {
@@ -151,7 +151,7 @@ func InstallModule(ctx context.Context, options ModuleOptions) (result ModuleRes
 		return result, err
 	}
 	result.State, result.Stage = "unknown", "module_publish"
-	for _, name := range []string{"module.json", "module.prop", "fls-goctl", "customize.sh", "service.sh", "action.sh", "uninstall.sh"} {
+	for _, name := range []string{"module.json", "module.prop", "fls-go", "customize.sh", "service.sh", "action.sh", "uninstall.sh"} {
 		data, err := moduleRead(filepath.Join(stage, name), moduleFileLimit(name))
 		if err != nil {
 			return result, err
@@ -259,7 +259,7 @@ func moduleRoot(ctx context.Context, directory string, allowPending bool) (strin
 	if err := validateModuleManifest(manifest); err != nil {
 		return "", err
 	}
-	if manifest.Files["fls-goctl"].SHA256 != receipt.BootstrapSHA256 {
+	if manifest.Files["fls-go"].SHA256 != receipt.BootstrapSHA256 {
 		return "", errors.New("installed module bootstrap identity changed")
 	}
 	return receipt.Root, nil

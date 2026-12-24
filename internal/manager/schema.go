@@ -66,7 +66,7 @@ func checkDatabaseSchema(runtimeRoot string, compatible schema.Range) error {
 	}
 	version := uint64(binary.BigEndian.Uint32(header[60:64]))
 	if version < uint64(compatible.Min) || version > uint64(compatible.Max) {
-		return errors.New("existing database schema is outside the package compatibility range; use the verified candidate's external fls-goctl")
+		return errors.New("existing database schema is outside the package compatibility range; use the verified candidate's external fls-go binary")
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ import { ROOT, jsonFile, webSnapshot } from '../packaging/release-common.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'fls-go-smoke-'));
 const binary = join(root, process.platform === 'win32' ? 'fls-go.exe' : 'fls-go');
-const manager = join(root, process.platform === 'win32' ? 'fls-goctl.exe' : 'fls-goctl');
+const manager = binary;
 const children = new Set();
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
@@ -48,7 +48,7 @@ async function stop(child, signal) {
 }
 
 try {
-  for (const [path, entry] of [[binary, './cmd/fls-go'], [manager, './cmd/fls-goctl']]) run(process.env.GO ?? 'go', ['build', '-trimpath', '-o', path, entry]);
+  for (const [path, entry] of [[binary, './cmd/fls-go']]) run(process.env.GO ?? 'go', ['build', '-trimpath', '-o', path, entry]);
   const version = JSON.parse(run(binary, ['version', '--json']));
   assert.deepEqual(JSON.parse(run(manager, ['version', '--json'])), version);
   const dataDir = join(root, 'runtime');

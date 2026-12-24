@@ -29,7 +29,7 @@ func (m *Manager) scheduleReplacement(options Options) (Result, bool, error) {
 	if !containsPath(filepath.Join(m.Paths.Root, "current"), executable) {
 		return Result{}, false, nil
 	}
-	if !samePath(executable, filepath.Join(m.Paths.Root, "current", "fls-goctl.exe")) {
+	if !samePath(executable, filepath.Join(m.Paths.Root, "current", "fls-go.exe")) {
 		return Result{}, true, errors.New("only the installed manager can delegate replacement")
 	}
 	preflight := options
@@ -47,7 +47,7 @@ func (m *Manager) scheduleReplacement(options Options) (Result, bool, error) {
 		return Result{}, true, err
 	}
 	managerBytes, err := readFile(executable, releasearchive.MaxMember)
-	expected, ok := state.Current.Files["fls-goctl.exe"]
+	expected, ok := state.Current.Files["fls-go.exe"]
 	if err != nil || !ok || int64(len(managerBytes)) != expected.Size || digest(managerBytes) != expected.SHA256 {
 		return Result{}, true, errors.New("active manager does not match the installed snapshot")
 	}
@@ -223,12 +223,12 @@ func RunUpdateHelper(planPath string) int {
 		if err := windows.QueryFullProcessImageName(parent, 0, &buffer[0], &length); err != nil {
 			return err
 		}
-		want := filepath.Join(plan.Installation.Root, "current", "fls-goctl.exe")
+		want := filepath.Join(plan.Installation.Root, "current", "fls-go.exe")
 		if !samePath(windows.UTF16ToString(buffer[:length]), want) {
 			return errors.New("update parent identity mismatch")
 		}
 		ownBytes, err := readFile(executable, releasearchive.MaxMember)
-		expected, ok := plan.Installation.Current.Files["fls-goctl.exe"]
+		expected, ok := plan.Installation.Current.Files["fls-go.exe"]
 		if err != nil || !ok || digest(ownBytes) != expected.SHA256 {
 			return errors.New("update helper executable differs from its installed snapshot")
 		}
@@ -287,7 +287,7 @@ func (m *Manager) cleanupReplacement(installation *Installation, operationID str
 		}
 	}
 	image, err := readRootFile(root, "helper.exe", releasearchive.MaxMember)
-	if err != nil || digest(image) != plan.Installation.Current.Files["fls-goctl.exe"].SHA256 {
+	if err != nil || digest(image) != plan.Installation.Current.Files["fls-go.exe"].SHA256 {
 		return
 	}
 	if err := root.Remove("helper.exe"); err != nil {

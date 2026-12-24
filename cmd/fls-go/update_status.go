@@ -23,7 +23,7 @@ func updateStatusCommand(args []string, out, stderr io.Writer) int {
 	result := manager.Result{Action: "update", State: "failed", Platform: buildinfo.Current().Platform, Service: "none", RetainedData: true}
 	if err != nil || flags.NArg() != 0 || *operation == "" || *system && *user {
 		result.Error = "provide --operation ID and optionally --system or --user"
-		return report(result, 2, *jsonOutput || jsonRequested, out, stderr)
+		return reportManagerResult(result, 2, *jsonOutput || jsonRequested, out, stderr)
 	}
 	var controller *manager.Manager
 	if *system {
@@ -33,8 +33,8 @@ func updateStatusCommand(args []string, out, stderr io.Writer) int {
 	}
 	if err != nil {
 		result.Error = err.Error()
-		return report(result, 3, *jsonOutput, out, stderr)
+		return reportManagerResult(result, 3, *jsonOutput, out, stderr)
 	}
 	result, code := controller.UpdateStatus(*operation)
-	return report(result, code, *jsonOutput, out, stderr)
+	return reportManagerResult(result, code, *jsonOutput, out, stderr)
 }

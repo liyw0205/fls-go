@@ -13,6 +13,8 @@ import (
 
 	"fls-go/internal/app"
 	"fls-go/internal/buildinfo"
+	"fls-go/internal/manager"
+	"fls-go/internal/panelupdate"
 	"fls-go/internal/platform"
 )
 
@@ -23,8 +25,17 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, stderr io.Writer) int {
+	if len(args) == 2 && args[0] == "__panel-update-helper" {
+		return panelupdate.RunHelper(args[1])
+	}
+	if len(args) != 0 && args[0] == "__update-helper" {
+		if len(args) != 2 {
+			return 2
+		}
+		return manager.RunUpdateHelper(args[1])
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
-		fmt.Fprintln(out, "fls-go serve [--listen HOST:PORT] [--data-dir PATH]\nfls-go version [--json]\nfls-go auth migrate [--data-dir PATH] [--input-stdin]\nfls-go import-legacy --source-dir PATH --data-dir PATH [--include-scripts] [--include-logs] [--include-settings] [--apply]")
+		printHelp(out)
 		return 0
 	}
 	if args[0] == "version" {
@@ -41,31 +52,69 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(out, buildinfo.Current().Version)
 		return 0
 	}
-	if args[0] == "auth" {
+	switch args[0] {
+	case "auth":
 		return runAuth(ctx, args[1:], os.Stdin, out, stderr)
-	}
-	if args[0] == "import-legacy" {
+	case "import-legacy":
 		return runLegacyImport(ctx, args[1:], out, stderr)
-	}
-	if args[0] != "serve" {
+	case "backup":
+		return backupCommand(args[1:], out, stderr)
+	case "database":
+		return databaseCommand(args[1:], out, stderr)
+	case "proot":
+		return prootCommand(args[1:], out, stderr)
+	case "update-status":
+		return updateStatusCommand(args[1:], out, stderr)
+	case "service":
+		return runService(args[1:], hasFlag(args[1:], "--json"), out, stderr)
+	case "install", "update", "uninstall":
+		return runLifecycle(args[0], args[1:], out, stderr)
+	case "serve":
+		if windowsServiceMode() {
+			return runWindowsService(args, stderr)
+		}
+		cfg, err := app.ParseConfig(args[1:])
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		err = app.Run(ctx, cfg, slog.New(slog.NewJSONHandler(stderr, nil)))
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			if errors.Is(err, platform.ErrBusy) {
+				return 6
+			}
+			return 1
+		}
+		return 0
+	default:
 		fmt.Fprintln(stderr, "unknown command")
 		return 2
 	}
-	if windowsServiceMode() {
-		return runWindowsService(args, stderr)
-	}
-	cfg, err := app.ParseConfig(args[1:])
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	err = app.Run(ctx, cfg, slog.New(slog.NewJSONHandler(stderr, nil)))
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		if errors.Is(err, platform.ErrBusy) {
-			return 6
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, arg := range args {
+		if arg == name {
+			return true
 		}
-		return 1
 	}
-	return 0
+	return false
+}
+
+func printHelp(out io.Writer) {
+	fmt.Fprintln(out, "fls-go serve [--listen HOST:PORT] [--data-dir PATH] [--manual-setup]")
+	fmt.Fprintln(out, "fls-go version [--json]")
+	fmt.Fprintln(out, "fls-go auth migrate [--data-dir PATH] [--input-stdin]")
+	fmt.Fprintln(out, "fls-go import-legacy --source-dir PATH --data-dir PATH [--include-scripts] [--include-logs] [--include-settings] [--apply]")
+	fmt.Fprintln(out, "fls-go install|update --package-dir PATH | --archive PATH --checksums PATH | --repo OWNER/REPO [--version TAG] [--channel stable|prerelease] [--system] [--user] [--no-start] [--yes] [--dry-run] [--json]")
+	fmt.Fprintln(out, "fls-go uninstall --yes [--user|--system] [--dry-run] [--json]")
+	fmt.Fprintln(out, "fls-go service install|uninstall|status|start|stop|restart [--json]")
+	fmt.Fprintln(out, "fls-go update-status --operation ID [--user|--system] [--json]")
+	fmt.Fprintln(out, "fls-go backup create --data-dir PATH --output ARCHIVE [--json]")
+	fmt.Fprintln(out, "fls-go backup preview --archive ARCHIVE [--json]")
+	fmt.Fprintln(out, "fls-go backup restore --archive ARCHIVE --target-dir NEW_PATH --yes [--json]")
+	fmt.Fprintln(out, "fls-go database verify --data-dir PATH --checkpoint ID [--json]")
+	fmt.Fprintln(out, "fls-go database recover --data-dir PATH --checkpoint ID --target-dir NEW_PATH --yes [--json]")
+	fmt.Fprintln(out, "fls-go proot --help 查看容器/模块打包与部署子命令（运行 fls-goctl 原 proot 子命令参数相同）")
 }

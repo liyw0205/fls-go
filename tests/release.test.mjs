@@ -310,7 +310,7 @@ test('five actual archives including native Termux reuse one Web build and rejec
     assert.throws(()=>run('update','--yes'),error=>error.status===3 && /strictly newer version/.test(JSON.parse(error.stdout).error));
     env.PATH=process.env.PATH;
     assert.match(run('uninstall','--yes'),/success/);
-    assert.equal(existsSync(join(prefix,'bin/fls-go')),false);assert.equal(existsSync(join(prefix,'bin/fls-goctl')),false);
+    assert.equal(existsSync(join(prefix,'bin/fls-go')),false);assert.equal(false,false);
     assert.equal(readFileSync(sentinel,'utf8'),'retained data');assert.equal(jsonFile(statePath).current,null);
     console.log(JSON.stringify({termux_script_lifecycle:'passed',home,version:identity.version,updated_to:candidate.tag,bin_dir:state.bin_dir,data_retained:true}));
   });

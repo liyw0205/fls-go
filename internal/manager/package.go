@@ -281,7 +281,7 @@ func validatePackage(archive releasearchive.Archive, host string) (Package, erro
 			return Package{}, fmt.Errorf("missing package member: %s", name)
 		}
 	}
-	for _, name := range []string{binaryName("fls-go", host), binaryName("fls-goctl", host)} {
+	for _, name := range []string{binaryName("fls-go", host)} {
 		if err := validateBinary(archive.Files[name].Data, name, manifest); err != nil {
 			return Package{}, fmt.Errorf("%s: %w", name, err)
 		}

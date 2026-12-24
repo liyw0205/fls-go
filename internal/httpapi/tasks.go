@@ -23,6 +23,7 @@ import (
 	"fls-go/internal/onlinescripts"
 	"fls-go/internal/operations"
 	"fls-go/internal/panelsettings"
+	"fls-go/internal/panelupdate"
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
 	"fls-go/internal/scheduler"
@@ -52,6 +53,7 @@ type Services struct {
 	PanelSettings  *panelsettings.Service
 	Backup         *backupweb.Service
 	ServiceControl *servicecontrol.Controller
+	PanelUpdate    *panelupdate.Manager
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

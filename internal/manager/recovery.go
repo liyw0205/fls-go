@@ -53,7 +53,7 @@ func verifySnapshotFiles(root *os.Root, path string, snapshot *Snapshot, partial
 	if !partial && len(entries) != len(snapshot.Files) {
 		return errors.New("program directory contains unowned or missing members")
 	}
-	allowed := map[string]bool{platform.BindingName: true, "manifest.json": true, "THIRD_PARTY_NOTICES": true, "RUNNING.md": true, "LICENSE": true, "fls-go": true, "fls-goctl": true, "fls-go.exe": true, "fls-goctl.exe": true}
+	allowed := map[string]bool{platform.BindingName: true, "manifest.json": true, "THIRD_PARTY_NOTICES": true, "RUNNING.md": true, "LICENSE": true, "fls-go": true, "fls-go.exe": true}
 	for _, entry := range entries {
 		expected, ok := snapshot.Files[entry.Name()]
 		if !ok || !allowed[entry.Name()] {
@@ -106,7 +106,7 @@ func readJournal(root *os.Root) (*Journal, error) {
 		return nil, fail(6, "unknown", "invalid journal action/snapshots")
 	}
 	for _, snapshot := range []*Snapshot{journal.Previous, journal.Next} {
-		if snapshot != nil && (!versionPattern.MatchString(snapshot.Version) || !commitPattern.MatchString(snapshot.Commit) || len(snapshot.Files) < 6 || len(snapshot.Files) > 33) {
+		if snapshot != nil && (!versionPattern.MatchString(snapshot.Version) || !commitPattern.MatchString(snapshot.Commit) || len(snapshot.Files) < 5 || len(snapshot.Files) > 33) {
 			return nil, fail(6, "unknown", "invalid journal snapshot identity")
 		}
 	}

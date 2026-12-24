@@ -103,7 +103,7 @@ func TestVersionOrder(t *testing.T) {
 func TestDirectionalPathOwnership(t *testing.T) {
 	root := t.TempDir()
 	current := filepath.Join(root, "programs", "current")
-	if !containsPath(current, filepath.Join(current, "fls-goctl")) || containsPath(current, filepath.Join(root, "fls-goctl")) || containsPath(current, filepath.Join(root, "programs", "current-other", "fls-goctl")) {
+	if !containsPath(current, filepath.Join(current, "fls-go")) || containsPath(current, filepath.Join(root, "fls-go")) || containsPath(current, filepath.Join(root, "programs", "current-other", "fls-go")) {
 		t.Fatal("external manager was confused with installed executable")
 	}
 	if !overlaps(root, current) || !overlaps(current, root) || overlaps(current, filepath.Join(root, "data")) {
@@ -238,7 +238,6 @@ func buildFixtures(t *testing.T) fixtures {
 		"web/assets.go":              "package web\nimport (\"embed\";\"crypto/sha256\";\"fmt\";\"io/fs\";\"strings\")\n//go:embed dist\nvar embedded embed.FS\nfunc Digest() string {h:=sha256.New();fs.WalkDir(embedded,\"dist\",func(p string,e fs.DirEntry,err error)error {if err!=nil{return err};if e.IsDir(){return nil};b,_:=embedded.ReadFile(p);h.Write([]byte(strings.TrimPrefix(p,\"dist/\")));h.Write([]byte{0});h.Write(b);h.Write([]byte{0});return nil});return fmt.Sprintf(\"%x\",h.Sum(nil))}\n",
 		"internal/buildinfo/info.go": "package buildinfo\nimport \"fls-go/web\"\nvar Version=\"unreleased\"\nvar Commit=\"unknown\"\nvar BuildTime=\"unknown\"\nfunc Info() map[string]string {return map[string]string{\"version\":Version,\"commit\":Commit,\"build_time\":BuildTime,\"web\":web.Digest()}}\n",
 		"cmd/fls-go/main.go":         "package main\nimport (\"encoding/json\";\"os\";\"fls-go/internal/buildinfo\")\nfunc main(){json.NewEncoder(os.Stdout).Encode(buildinfo.Info())}\n",
-		"cmd/fls-goctl/main.go":      "package main\nimport (\"encoding/json\";\"os\";\"fls-go/internal/buildinfo\")\nfunc main(){json.NewEncoder(os.Stdout).Encode(buildinfo.Info())}\n",
 	}
 	for name, data := range files {
 		writeTestFile(t, filepath.Join(source, name), []byte(data), 0600)
@@ -263,7 +262,7 @@ func buildFixtures(t *testing.T) fixtures {
 		manifest.Toolchains.Go = strings.TrimPrefix(commandForTest(t, source, nil, goTool, "env", "GOVERSION"), "go")
 		manifest.Toolchains.Node = "24.15.0"
 		manifest.Toolchains.NPM = "11.17.0"
-		for _, name := range []string{binaryName("fls-go", host), binaryName("fls-goctl", host)} {
+		for _, name := range []string{binaryName("fls-go", host)} {
 			path := filepath.Join(output, version, name)
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
@@ -404,7 +403,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		if next.PreviousVersion != first.Version || next.Version != f.second.Manifest.Version {
 			t.Fatal(next)
 		}
-		for _, name := range []string{binaryName("fls-go", f.host), binaryName("fls-goctl", f.host)} {
+		for _, name := range []string{binaryName("fls-go", f.host)} {
 			data, err := os.ReadFile(filepath.Join(next.ProgramDir, name))
 			if err != nil || digest(data) != f.second.Manifest.Files[name].SHA256 {
 				t.Fatal("actual binary was not switched", err)

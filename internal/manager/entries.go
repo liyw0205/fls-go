@@ -23,7 +23,7 @@ func checkEntries(paths Paths, state *Installation) error {
 		return err
 	}
 	defer root.Close()
-	for _, name := range []string{"fls-go", "fls-goctl"} {
+	for _, name := range []string{"fls-go"} {
 		if err := checkEntry(root, paths, state, name); err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func syncEntries(paths Paths, state *Installation, want bool) error {
 		return err
 	}
 	defer root.Close()
-	for _, name := range []string{"fls-go", "fls-goctl"} {
+	for _, name := range []string{"fls-go"} {
 		if err := checkEntry(root, paths, state, name); err != nil {
 			return err
 		}

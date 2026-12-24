@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,22 +13,22 @@ import (
 
 func TestVersionAndUnsupportedCommands(t *testing.T) {
 	var out, stderr bytes.Buffer
-	if code := run([]string{"version", "--json"}, &out, &stderr); code != 0 {
+	if code := run(context.Background(), []string{"version", "--json"}, &out, &stderr); code != 0 {
 		t.Fatal(code, stderr.String())
 	}
 	var value map[string]any
 	if err := json.Unmarshal(out.Bytes(), &value); err != nil || value["version"] == "" {
 		t.Fatal(out.String(), err)
 	}
-	if code := run([]string{"service"}, &out, &stderr); code != 2 {
+	if code := run(context.Background(), []string{"service"}, &out, &stderr); code != 2 {
 		t.Fatalf("service accepted a missing action: %d", code)
 	}
 	for _, action := range []string{"install", "update", "uninstall", "update-status", "proot"} {
-		if code := run([]string{action}, &out, &stderr); code != 2 {
+		if code := run(context.Background(), []string{action}, &out, &stderr); code != 2 {
 			t.Errorf("%s accepted missing input or confirmation: %d", action, code)
 		}
 	}
-	if code := run([]string{"version", "--invalid"}, &out, &stderr); code != 2 {
+	if code := run(context.Background(), []string{"version", "--invalid"}, &out, &stderr); code != 2 {
 		t.Fatal("accepted invalid argument")
 	}
 }
@@ -69,7 +70,7 @@ func TestProotRejectsMismatchedActionArguments(t *testing.T) {
 		{"stop", "--program-dir", "unused"}, {"status", "unexpected"},
 	} {
 		var out, stderr bytes.Buffer
-		if code := run(append([]string{"proot"}, args...), &out, &stderr); code != 2 {
+		if code := run(context.Background(), append([]string{"proot"}, args...), &out, &stderr); code != 2 {
 			t.Fatal("accepted mismatched proot arguments", args, code, out.String(), stderr.String())
 		}
 	}
@@ -80,7 +81,7 @@ func TestDatabaseArgumentFailuresAndBusy(t *testing.T) {
 		var out, stderr bytes.Buffer
 		arguments := append([]string{"database"}, args...)
 		arguments = append(arguments, "--json")
-		if code := run(arguments, &out, &stderr); code != 2 {
+		if code := run(context.Background(), arguments, &out, &stderr); code != 2 {
 			t.Fatal(arguments, code, stderr.String())
 		}
 		var value databaseResult
@@ -101,7 +102,7 @@ func TestDatabaseArgumentFailuresAndBusy(t *testing.T) {
 			args = append(args, "--target-dir", target, "--yes")
 		}
 		var out, stderr bytes.Buffer
-		if code := run(args, &out, &stderr); code != 6 {
+		if code := run(context.Background(), args, &out, &stderr); code != 6 {
 			t.Fatal("database command accepted active source", code, out.String(), stderr.String())
 		}
 		var value databaseResult
@@ -119,7 +120,7 @@ func TestBusinessBackupRequiresExplicitInputsAndStoppedInstance(t *testing.T) {
 		var out, stderr bytes.Buffer
 		arguments := append([]string{"backup"}, args...)
 		arguments = append(arguments, "--json")
-		if code := run(arguments, &out, &stderr); code != 2 {
+		if code := run(context.Background(), arguments, &out, &stderr); code != 2 {
 			t.Fatal(arguments, code, stderr.String())
 		}
 		var value backupResult
@@ -135,7 +136,7 @@ func TestBusinessBackupRequiresExplicitInputsAndStoppedInstance(t *testing.T) {
 	defer lock.Close()
 	archive := filepath.Join(t.TempDir(), "backup.zip")
 	var out, stderr bytes.Buffer
-	if code := run([]string{"backup", "create", "--data-dir", root, "--output", archive, "--json"}, &out, &stderr); code != 6 {
+	if code := run(context.Background(), []string{"backup", "create", "--data-dir", root, "--output", archive, "--json"}, &out, &stderr); code != 6 {
 		t.Fatal("backup ran while the instance lock was held", code, out.String(), stderr.String())
 	}
 	var value backupResult
@@ -159,7 +160,7 @@ func TestManagementJSONFailures(t *testing.T) {
 		{[]string{"service", "invalid", "--json"}, 2, "failed", "invalid"},
 	} {
 		var out, stderr bytes.Buffer
-		if code := run(item.args, &out, &stderr); code != item.code {
+		if code := run(context.Background(), item.args, &out, &stderr); code != item.code {
 			t.Fatal(item, code, stderr.String())
 		}
 		var value map[string]any

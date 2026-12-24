@@ -36,13 +36,13 @@ type Archive struct {
 func AllowedFiles(root string) []string {
 	files := []string{"manifest.json", "THIRD_PARTY_NOTICES", "RUNNING.md", "LICENSE"}
 	if strings.Contains(root, "_windows_") {
-		return append(files, "fls-go.exe", "fls-goctl.exe")
+		return append(files, "fls-go.exe")
 	}
-	return append(files, "fls-go", "fls-goctl")
+	return append(files, "fls-go")
 }
 
 func Mode(name string) fs.FileMode {
-	if name == "fls-go" || name == "fls-goctl" || name == "fls-go.exe" || name == "fls-goctl.exe" {
+	if name == "fls-go" || name == "fls-go.exe" {
 		return 0755
 	}
 	return 0644

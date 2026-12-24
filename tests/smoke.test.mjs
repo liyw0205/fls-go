@@ -134,8 +134,8 @@ test('Node ELF/PE observations are bounded and malformed headers fail closed',t=
 test('real native health, embedded bytes and cleanup after a failed check', {skip:process.env.FLS_NATIVE_SMOKE_TESTS!=='1',timeout:120000},async t=>{
   const scratch=mkdtempSync(join(tmpdir(),'fls-native-smoke-test-'));t.after(()=>rmSync(scratch,{recursive:true,force:true}));
   const toolchains=jsonFile(join(ROOT,'packaging/toolchains.json'));const go=goTool(ROOT,toolchains.go);
-  const suffix=process.platform==='win32'?'.exe':'';const binary=join(scratch,'fls-go'+suffix);const manager=join(scratch,'fls-goctl'+suffix);
-  for(const [path,entry] of [[binary,'./cmd/fls-go'],[manager,'./cmd/fls-goctl']])command(go,['build','-trimpath','-o',path,entry]);
+  const suffix=process.platform==='win32'?'.exe':'';const binary=join(scratch,'fls-go'+suffix);const manager=binary;
+  for(const [path,entry] of [[binary,'./cmd/fls-go']])command(go,['build','-trimpath','-o',path,entry]);
   const version=runJSON(binary,['version','--json']);const metadata=jsonFile(join(ROOT,'web/dist/build.json'));
   const web=webSnapshot(ROOT,join(ROOT,'web/dist'),{version:metadata.version,commit:metadata.commit,toolchains});
   const identity={version:version.version,commit:version.commit,build_time:version.build_time};

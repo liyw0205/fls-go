@@ -68,6 +68,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerPanelSettings(router, services[0].PanelSettings)
 		registerBackup(router, services[0].Backup)
 		registerServiceControl(router, services[0].ServiceControl)
+		registerPanelUpdate(router, services[0].PanelUpdate, listenAddrFromServices(services))
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
 		registerJobs(router, services[0].Jobs)
 	}
@@ -245,4 +246,11 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(value)
+}
+
+func listenAddrFromServices(s []Services) string {
+	if len(s) > 0 && s[0].PanelUpdate != nil {
+		return s[0].PanelUpdate.ListenAddr()
+	}
+	return ""
 }

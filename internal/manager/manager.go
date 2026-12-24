@@ -601,7 +601,7 @@ func (m *Manager) execute(options Options, result *Result) error {
 			return err
 		}
 		if containsPath(filepath.Join(paths.Root, "current"), executable) {
-			return fail(4, "unsupported", "Windows offline replacement requires an external fls-goctl, not the installed active executable")
+			return fail(4, "unsupported", "Windows offline replacement requires an external fls-go binary, not the installed active executable")
 		}
 	}
 	if options.Action != "uninstall" {

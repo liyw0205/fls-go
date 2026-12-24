@@ -22,10 +22,10 @@ function fixture(t, { version = '0.1.0-dev.15', cpu = 'x86_64', linked = false, 
   mkdirSync(packageDir);
   const managerSource = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'manager.mjs'))} "$@"\n`;
   writeFileSync(join(root, 'manager.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.CALLS, JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),bin:process.env.FLS_GO_BIN_DIR}));\nconsole.log(JSON.stringify({state:'succeeded',retained_data:true}));\nprocess.exit(Number(process.env.MANAGER_EXIT ?? 0));\n`);
-  const manager = join(packageDir, 'fls-goctl');
+  const manager = join(packageDir, 'fls-go');
   if (linked) symlinkSync(join(root, 'outside'), manager);
   else writeFileSync(manager, managerSource, { mode: 0o700 });
-  execFileSync('tar', ['-czf', join(root, archive), '-C', root, `${packageName}/fls-goctl`]);
+  execFileSync('tar', ['-czf', join(root, archive), '-C', root, `${packageName}/fls-go`]);
   const digest = createHash('sha256').update(readFileSync(join(root, archive))).digest('hex');
   writeFileSync(join(root, 'SHA256SUMS'), `${digest}  ${archive}\n`);
   writeFileSync(join(root, 'release.json'), JSON.stringify([{ draft: false, prerelease: true, tag_name: `v${version}` }]));
@@ -84,7 +84,7 @@ linux('update requires confirmation and propagates manager failure without a suc
 });
 
 linux('uninstall is offline, confirmed, outside installation root and does not purge data', t => {
-  const f = fixture(t), installed = join(f.home, '.local/bin/fls-goctl');
+  const f = fixture(t), installed = join(f.home, '.local/bin/fls-go');
   mkdirSync(dirname(installed), { recursive: true });
   writeFileSync(installed, f.managerSource, { mode: 0o700 });
   assert.notEqual(f.run('uninstall').status, 0);

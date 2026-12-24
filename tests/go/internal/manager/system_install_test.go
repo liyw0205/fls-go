@@ -53,7 +53,7 @@ func TestSystemInstallKeepsRuntimeWritableOnlyByTheServiceIdentity(t *testing.T)
 		t.Fatal("unprivileged service cannot read its runtime binding", err)
 	}
 	entries, err := os.ReadDir(m.Paths.Bin)
-	if err != nil || len(entries) != 2 {
+	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
 	}
 }

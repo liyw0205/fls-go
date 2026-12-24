@@ -209,7 +209,7 @@ func (c Config) Process(output *os.File) (platform.ProcessSpec, string, error) {
 	if err := validateRuntimeFiles(c.RuntimeDir); err != nil {
 		return platform.ProcessSpec{}, "", err
 	}
-	for _, name := range []string{"fls-go", "fls-goctl"} {
+	for _, name := range []string{"fls-go"} {
 		if err := executable(filepath.Join(c.ProgramDir, name)); err != nil {
 			return platform.ProcessSpec{}, "", err
 		}

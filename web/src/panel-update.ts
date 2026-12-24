@@ -1,0 +1,48 @@
+import { api } from './api'
+
+export interface UpdateSource { id: string; name: string; base: string }
+export interface UpdateInfo { current: string; latest: string; available: boolean; current_tag: string; installable: boolean; reason?: string }
+export interface UpdateRelease { tag_name: string; body: string; prerelease: boolean; published_at: string; html_url: string }
+export interface UpdateState {
+  id: string
+  phase: 'idle' | 'downloading' | 'verifying' | 'restarting' | 'succeeded' | 'failed' | 'rolled_back'
+  version: string
+  bytes: number
+  total: number
+  error?: string
+}
+export interface SourceTestResult { source: string; ok: boolean; latency_ms: number; error?: string }
+
+export const updatePhaseLabels: Record<string, string> = {
+  idle: '空闲', downloading: '正在下载更新包', verifying: '正在校验程序文件',
+  restarting: '正在替换并重启面板', succeeded: '更新完成', failed: '更新失败', rolled_back: '已回滚到原版本',
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
+export const isInfo = (v: unknown): v is UpdateInfo => isObj(v) && typeof v.current === 'string' && typeof v.latest === 'string' && typeof v.available === 'boolean'
+export const isReleaseList = (v: unknown): v is UpdateRelease[] => Array.isArray(v) && v.every(x => isObj(x) && typeof x.tag_name === 'string' && typeof x.body === 'string')
+export const isSources = (v: unknown): v is UpdateSource[] => Array.isArray(v) && v.every(x => isObj(x) && typeof x.id === 'string')
+export const isState = (v: unknown): v is UpdateState => isObj(v) && typeof v.phase === 'string' && typeof v.bytes === 'number' && typeof v.total === 'number'
+
+export const getUpdateInfo = () => api.request('panel-update', isInfo, { timeout: 30000 })
+export const getUpdateReleases = () => api.request('panel-update/releases', isReleaseList, { timeout: 30000 })
+export const getUpdateSources = () => api.request('panel-update/sources', isSources)
+export const getUpdateState = (signal?: AbortSignal) => api.request('panel-update/state', isState, { signal, timeout: 5000 })
+
+export async function testUpdateSource(source: string): Promise<SourceTestResult> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: window.location.origin }
+  if (api.csrf) headers['X-CSRF-Token'] = api.csrf
+  const r = await fetch('/api/v1/panel-update/sources/test', { method: 'POST', headers, body: JSON.stringify({ source }) })
+  const j = await r.json()
+  if (!r.ok || !j.ok) throw new Error(j?.error?.message || '测速失败')
+  return j.data
+}
+
+export async function startUpdate(version: string, source: string): Promise<UpdateState> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: window.location.origin }
+  if (api.csrf) headers['X-CSRF-Token'] = api.csrf
+  const r = await fetch('/api/v1/panel-update/start', { method: 'POST', headers, body: JSON.stringify({ version, source, confirm_restart: true }) })
+  const j = await r.json()
+  if (!r.ok || !j.ok) throw new Error(j?.error?.message || '无法开始更新')
+  return j.data
+}

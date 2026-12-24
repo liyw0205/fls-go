@@ -8,6 +8,7 @@ version=latest
 data_dir=
 confirmed=false
 start_mode=auto
+variant=full
 listen_addr=${FLS_GO_LISTEN:-127.0.0.1:5700}
 work=
 termux=false
@@ -43,10 +44,12 @@ while [ "$#" -gt 0 ]; do
     --listen) [ "$#" -ge 2 ] || fail 'Missing --listen value'; listen_addr=$2; shift 2 ;;
     --start) start_mode=yes; shift ;;
     --no-start) start_mode=no; shift ;;
+    --variant) [ "$#" -ge 2 ] || fail 'Missing --variant value'; variant=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; fail "Unknown argument: $1" ;;
   esac
 done
+[ "$variant" = full ] || [ "$variant" = lite ] || fail 'Invalid variant; expected full or lite'
 [ "$action" = install ] || [ "$confirmed" = true ] || fail 'Use --yes to confirm update/uninstall; stop the service first'
 case "$data_dir" in ''|/*) ;; *) fail '--data-dir must be an absolute path' ;; esac
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
@@ -269,11 +272,11 @@ if [ "$action" = uninstall ]; then
     rm -f "$unit_file"
     systemctl daemon-reload || true
   fi
-  manager=$installation_root/current/fls-goctl
+  manager=$installation_root/current/fls-go
   if [ ! -x "$manager" ]; then
-    if [ "$termux" = true ]; then manager=$PREFIX/bin/fls-goctl; else manager=$HOME/.local/bin/fls-goctl; fi
+    if [ "$termux" = true ]; then manager=$PREFIX/bin/fls-go; else manager=$HOME/.local/bin/fls-go; fi
   fi
-  [ -x "$manager" ] || fail 'Installed fls-goctl was not found'
+  [ -x "$manager" ] || fail 'Installed fls-go was not found'
   set -- uninstall --user --no-start --yes --json
   if [ -n "$data_dir" ]; then set -- "$@" --data-dir "$data_dir"; fi
   "$manager" "$@"
@@ -293,6 +296,62 @@ printf '%s\n' "$version" | LC_ALL=C awk '
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?$/ { valid=1 }
   END { exit !(NR == 1 && valid) }
 ' || fail 'Invalid version; expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-dev.NUMBER'
+if [ "$variant" = lite ]; then
+  lite_name=fls-go_${version}_${target}_lite
+  [ "$target" = termux_arm64 ] || true
+  lite_base=https://github.com/$REPOSITORY/releases/download/v$version
+  download "$lite_base/SHA256SUMS-lite" "$work/SHA256SUMS-lite"
+  expected=$(LC_ALL=C awk -v name="$lite_name" '
+    { sub(/\r$/, ""); if ($2 == name) { count++; if (NF == 2 && length($1) == 64 && $1 !~ /[^0-9a-f]/) hash=$1 } }
+    END { if (count != 1 || hash == "") exit 1; print hash }
+  ' "$work/SHA256SUMS-lite") || fail 'SHA256SUMS-lite is missing or invalid'
+  download "$lite_base/$lite_name" "$work/fls-go"
+  actual=$(sha256sum "$work/fls-go")
+  [ "${actual%% *}" = "$expected" ] || fail 'Lite binary SHA256 mismatch'
+  chmod 700 "$work/fls-go"
+  mkdir -p "$HOME/.local/lib/fls-go" "$bin_dir"
+  # Direct user installation with a wrapper into data dir.
+  resolved_data=${data_dir:-$HOME/fls-data}
+  mkdir -p "$resolved_data" "$HOME/.local/lib/fls-go/lite"
+  cp "$work/fls-go" "$HOME/.local/lib/fls-go/lite/fls-go"
+  chmod 755 "$HOME/.local/lib/fls-go/lite/fls-go"
+  ln -sf "$HOME/.local/lib/fls-go/lite/fls-go" "$bin_dir/fls-go" 2>/dev/null || cp "$HOME/.local/lib/fls-go/lite/fls-go" "$bin_dir/fls-go"
+  if systemd_system_available && [ "$start_mode" != no ]; then
+    mkdir -p "$unit_dir"
+    cat > "$unit_file" <<UNITEOF
+[Unit]
+Description=FLS Go Panel (Lite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+WorkingDirectory=$HOME
+Environment=HOME=$HOME
+ExecStart=$HOME/.local/lib/fls-go/lite/fls-go serve --listen $listen_addr --data-dir $resolved_data
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+    systemctl daemon-reload
+    systemctl enable fls-go.service
+    systemctl restart fls-go.service
+    sleep 2
+    printf '%s\n' 'Lite fls-go service is running' "URL: http://$listen_addr/"
+    if [ -f "$resolved_data/initial-credentials.json" ]; then
+      printf '%s\n' 'Initial administrator credentials:' "  Username: $(sed -n 's/.*"username":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "  Password: $(sed -n 's/.*"password":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")"
+    fi
+  else
+    printf '%s\n' 'Lite binary installed. Start with:' "$bin_dir/fls-go serve --listen $listen_addr --data-dir $resolved_data"
+  fi
+  exit 0
+fi
+
 archive=fls-go_${version}_${target}.tar.gz
 base=https://github.com/$REPOSITORY/releases/download/v$version
 download "$base/$archive" "$work/$archive"
@@ -305,7 +364,7 @@ actual=$(sha256sum "$work/$archive")
 [ "${actual%% *}" = "$expected" ] || fail 'Archive SHA256 mismatch; nothing was installed'
 
 # Extract only the manager into the private directory; it validates the full archive.
-member=fls-go_${version}_${target}/fls-goctl
+member=fls-go_${version}_${target}/fls-go
 tar -xzf "$work/$archive" --no-same-owner -C "$work" -- "$member"
 manager=$work/$member
 [ -f "$manager" ] && [ ! -L "$manager" ] || fail 'The release manager must be a regular file'

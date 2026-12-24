@@ -21,7 +21,7 @@ function git(root, args) {
   return command('git', args, { cwd: root }).trim();
 }
 
-export function buildModuleCandidate(root, { commit, runId, runtimeDir }) {
+export function buildModuleCandidate(root, { commit, runId, runtimeDir, profile = 'all' }) {
   assert.match(commit ?? '', /^[a-f0-9]{40}$/, 'Candidate commit must be a full Git object ID');
   assert.match(runId ?? '', /^[1-9][0-9]*$/, 'Candidate run ID must be positive');
   assert.equal(git(root, ['rev-parse', 'HEAD']), commit, 'Candidate checkout differs from its source commit');
@@ -62,13 +62,15 @@ export function buildModuleCandidate(root, { commit, runId, runtimeDir }) {
   const runtimeManifest = jsonFile(join(runtimeDir, 'manifest.json'));
   assert.equal(runtimeManifest.architecture, 'aarch64');
   const installed = new Set(runtimeManifest.sources?.debian_apt?.installed?.packages?.map(item => item.name));
-  assert.ok(PROFILE_PACKAGES.all.every(name => installed.has(name)), 'Runtime does not contain the locked all profile');
+  const profilePackages = profile === 'all' ? PROFILE_PACKAGES.all : PROFILE_PACKAGES[profile];
+  assert.ok(profilePackages?.length > 0, 'Unknown runtime profile');
+  assert.ok(profilePackages.every(name => installed.has(name)), 'Runtime does not contain the locked ' + profile + ' profile');
 
   const runtimeArchive = join(build, 'runtime.tar.gz');
-  const cli = join(build, 'fls-goctl');
+  const cli = join(build, 'fls-go');
   mkdirSync(build, { recursive: true });
   mkdirSync(artifact, { recursive: true });
-  command(go, ['build', '-trimpath', '-o', cli, './cmd/fls-goctl'], {
+  command(go, ['build', '-trimpath', '-o', cli, './cmd/fls-go'], {
     cwd: root,
     env: { ...process.env, GOOS: 'linux', GOARCH: 'arm64', CGO_ENABLED: '0', SOURCE_DATE_EPOCH: String(epoch) },
   });
@@ -89,7 +91,7 @@ export function buildModuleCandidate(root, { commit, runId, runtimeDir }) {
     const extracted = JSON.parse(command(go, ['run', './packaging/archive', 'extract', '--archive', archive, '--out', destination]));
     packageDirectories[row.target] = join(destination, extracted.root);
   }
-  const moduleArchive = join(artifact, `fls-go_${version}_android_module_arm64.zip`);
+  const moduleArchive = join(artifact, `fls-go_${version}_android_module_arm64_${profile}.zip`);
   const packed = JSON.parse(command(cli, [
     'proot', 'pack-module', '--native-package-dir', packageDirectories.termux_arm64,
     '--package-dir', packageDirectories.linux_arm64, '--archive', runtimeArchive,
@@ -111,7 +113,7 @@ export function buildModuleCandidate(root, { commit, runId, runtimeDir }) {
     commit,
     source_date_epoch: epoch,
     workflow_run_id: Number(runId),
-    runtime_profile: 'all',
+    runtime_profile: profile,
     runtime_manifest_sha256: sha256(readFileSync(join(runtimeDir, 'manifest.json'))),
     module_sha256: packed.sha256,
     packages: rows.map(row => ({ target: row.target, sha256: row.sha256 })),
@@ -126,9 +128,9 @@ export function buildModuleCandidate(root, { commit, runId, runtimeDir }) {
 
 if (process.argv[1] && resolve(process.argv[1]) === join(ROOT, 'packaging/build-module-candidate.mjs')) {
   try {
-    const { values } = parseArgs({ options: { commit: { type: 'string' }, 'run-id': { type: 'string' }, 'runtime-dir': { type: 'string' } }, allowPositionals: false });
+    const { values } = parseArgs({ options: { commit: { type: 'string' }, 'run-id': { type: 'string' }, 'runtime-dir': { type: 'string' }, profile: { type: 'string', default: 'all' } }, allowPositionals: false });
     assert.ok(values.commit && values['run-id'] && values['runtime-dir'], 'Commit, run ID and assembled runtime directory are required');
-    console.log(JSON.stringify(buildModuleCandidate(ROOT, { commit: values.commit, runId: values['run-id'], runtimeDir: resolve(ROOT, values['runtime-dir']) }), null, 2));
+    console.log(JSON.stringify(buildModuleCandidate(ROOT, { commit: values.commit, runId: values['run-id'], runtimeDir: resolve(ROOT, values['runtime-dir']), profile: values.profile }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
