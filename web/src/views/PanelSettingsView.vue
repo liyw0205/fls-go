@@ -11,13 +11,14 @@ import { isObject } from '../models'
 import { clonePanelSettings, isPanelSettings, readPanelSettings, scriptTypes, writePanelSettings, type PanelSettings } from '../panel-settings'
 import { useSessionStore } from '../session'
 import PanelUpdateCard from '../components/PanelUpdateCard.vue'
+import AboutCard from '../components/AboutCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const session = useSessionStore()
 const router = useRouter()
 const route = useRoute()
-const pageTab = ref<'panel'|'security'|'proxies'|'update'>(route.query.tab === 'security' ? 'security' : route.query.tab === 'proxies' ? 'proxies' : route.query.tab === 'update' ? 'update' : 'panel')
+const pageTab = ref<'panel'|'security'|'proxies'|'update'|'about'>(route.query.tab === 'security' ? 'security' : route.query.tab === 'proxies' ? 'proxies' : route.query.tab === 'update' ? 'update' : route.query.tab === 'about' ? 'about' : 'panel')
 const settings = ref<PanelSettings | null>(null)
 const originalReference = ref<StoredReference | null>(null)
 const loading = ref(false)
@@ -205,6 +206,7 @@ onBeforeUnmount(() => {
       <button type="button" role="tab" :aria-selected="pageTab === 'security'" @click="pageTab = 'security'">账户安全</button>
       <button type="button" role="tab" :aria-selected="pageTab === 'proxies'" @click="pageTab = 'proxies'">代理</button>
       <button type="button" role="tab" :aria-selected="pageTab === 'update'" @click="pageTab = 'update'">面板更新</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'about'" @click="pageTab = 'about'">关于</button>
     </nav>
     <div v-show="pageTab === 'panel'">
     <p v-if="loading" class="body-6" role="status">正在加载面板配置</p>
@@ -284,6 +286,7 @@ onBeforeUnmount(() => {
     <div v-show="pageTab === 'security'"><AccountSecurityView /></div>
     <div v-show="pageTab === 'proxies'"><ProxiesView embedded /></div>
     <div v-if="pageTab === 'update'"><PanelUpdateCard /></div>
+    <div v-if="pageTab === 'about'"><AboutCard /></div>
   </section>
 </template>
 

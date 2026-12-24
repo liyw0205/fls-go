@@ -91,7 +91,7 @@ export function safeReturnPath(value: unknown): string {
   }
   if (!/^(?:\/service|\/proxies|\/notifications|\/bots|\/dependencies|\/logs|\/backups|\/environment|\/settings|\/security|\/onboarding|\/operations(?:\/op_[a-f0-9]{32})?)$/.test(url.pathname)) return '/service'
   if (!url.search) return url.pathname
-  if (url.pathname === '/proxies' || url.pathname === '/notifications' || url.pathname === '/logs' || url.pathname === '/backups' || url.pathname === '/environment' || url.pathname === '/settings' || url.pathname === '/security') return url.pathname
+  if (url.pathname === '/proxies' || url.pathname === '/proxy-overview' || url.pathname === '/notifications' || url.pathname === '/logs' || url.pathname === '/backups' || url.pathname === '/environment' || url.pathname === '/settings' || url.pathname === '/security') return url.pathname
   const entries = Array.from(url.searchParams.entries())
   if (url.pathname !== '/operations' || entries.length !== 1) return '/service'
   const entry = entries[0]!
@@ -101,6 +101,9 @@ export function safeReturnPath(value: unknown): string {
 
 
 const routeLoaders: Record<string, () => Promise<unknown>> = {
+  'task-edit': () => import('./views/TaskFormView.vue'),
+  'task-new': () => import('./views/TaskFormView.vue'),
+  'task-config': () => import('./views/TaskConfigView.vue'),
   '/operations': () => import('./views/OperationsView.vue'),
   '/collections': () => import('./views/CollectionsView.vue'),
   '/runs': () => import('./views/RunsView.vue'),
@@ -141,6 +144,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/security', name: 'account-security', component: () => import('./views/AccountSecurityView.vue'), meta: { title: '账户安全', requiresAuth: true } },
       { path: '/environment', name: 'environment', component: OperationsHubView, meta: { title: '运维', requiresAuth: true } },
       { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
+      { path: '/proxy-overview', name: 'proxy-overview', component: () => import('./views/ProxyOverviewView.vue'), meta: { title: '代理总览', requiresAuth: true } },
       { path: '/notifications', name: 'notifications', component: CommunicationView, meta: { title: '通知', requiresAuth: true } },
       { path: '/bots', name: 'bots', component: CommunicationView, meta: { title: '通知', requiresAuth: true } },
     ],
@@ -154,7 +158,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     if (session.setup?.required && to.name !== 'setup') return { name: 'setup' }
     if (session.setup?.migration_required && to.name !== 'login') return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'setup' && session.setup && (!session.setup.required || session.setup.migration_required)) return { name: 'login' }
-    if (to.meta.requiresAuth && session.authenticated && routeLoaders[to.path]) void routeLoaders[to.path]!().catch(() => {})
+    if (to.meta.requiresAuth && session.authenticated) { const loader = routeLoaders[String(to.name)] || routeLoaders[to.path]; if (loader) void loader().catch(() => {}) }
     if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
     if (session.authenticated && session.session?.must_change_password) {

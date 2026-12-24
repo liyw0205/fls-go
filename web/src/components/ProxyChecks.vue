@@ -36,10 +36,11 @@ const scope = () => session.instanceId && session.session ? { instance: session.
 let controller: AbortController | null = null
 let generation = 0
 let writeGeneration = 0
+let pollTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
 const same = (value: NonNullable<ReturnType<typeof scope>>) => !disposed && value.instance === session.instanceId && value.session === session.session
 const message = (cause: unknown) => cause instanceof Error ? cause.message : '无法完成连接检测，请查看操作记录。'
-function stop() { generation++; controller?.abort(); loading.value = false }
+function stop() { generation++; controller?.abort(); if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined } loading.value = false }
 function sync() {
   const value = scope()
   if (!value) return
@@ -87,6 +88,7 @@ async function write(action: 'new' | 'retry', execute: (reference: StoredReferen
     updateReference(value.instance, value.session.subject, reference.request_id, { status: response.operation.state, operation_id: response.operation.id })
     pending.value = { ...reference, status: response.operation.state, operation_id: response.operation.id }
     await load(response.job.id, 1)
+    if (selected.value && ['queued', 'running'].includes(selected.value.job.status)) schedulePoll(selected.value.job.id)
   } catch (cause) {
     if (epoch !== writeGeneration || !same(value)) return
     error.value = message(cause)
@@ -95,6 +97,17 @@ async function write(action: 'new' | 'retry', execute: (reference: StoredReferen
       catch (storageCause) { storageError.value = message(storageCause) }
     }
   } finally { if (epoch === writeGeneration && same(value)) writing.value = false }
+}
+function schedulePoll(jobId: string) {
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = setTimeout(async () => {
+    try {
+      const fresh = await getCheck(jobId)
+      selected.value = fresh
+      result.value = await listChecks(page.value)
+      if (['queued', 'running'].includes(fresh.job.status)) schedulePoll(jobId)
+    } catch { /* retry on next user refresh */ }
+  }, 1200)
 }
 async function check(proxy: ProxyConfig | null, configuration?: ProxyInput, base: ProxyConfig | null = null) {
   const mode = selectedMode.value
@@ -126,7 +139,7 @@ watch([() => session.instanceId, () => session.session], () => {
 function foreground() { if (document.visibilityState === 'visible') sync() }
 window.addEventListener('pageshow', foreground)
 document.addEventListener('visibilitychange', foreground)
-onBeforeUnmount(() => { disposed = true; stop(); writeGeneration++; window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
+onBeforeUnmount(() => { disposed = true; if (pollTimer) clearTimeout(pollTimer); stop(); writeGeneration++; window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
 defineExpose({ check })
 </script>
 
@@ -159,13 +172,13 @@ defineExpose({ check })
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 fieldset label { display: inline-flex; align-items: center; gap: 8px; margin: 8px 16px 8px 0; }
 textarea { box-sizing: border-box; width: 100%; resize: vertical; }
-.check-list, .probe-list { list-style: none; padding: 0; margin: 0; }
+.check-list, .probe-list { list-style: none; padding: 0; margin: 0; } .check-list { display: grid; gap: 10px; margin-top: 10px; } .check-list li { border: 1px solid #e5e7eb; border-radius: 10px; background: #fafbfe; padding: 4px 12px; } .check-list li:has([aria-pressed="true"]) { border-color: #93c5fd; background: #f0f7ff; } .check-row { border-bottom: 0; }
 .check-row { display: flex; justify-content: space-between; text-align: left; width: 100%; border: 0; border-bottom: 1px solid #dfe2e7; border-radius: 0; padding: 12px 0; background: transparent; gap: 16px; }
 .check-row span { min-width: 0; overflow-wrap: anywhere; }
 .check-row small { display: block; margin-top: 8px; }
 .check-row time { flex-shrink: 0; }
 .check-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.check-detail { margin-top: 24px; overflow-wrap: anywhere; }
+.check-detail { margin-top: 20px; overflow-wrap: anywhere; padding: 16px 18px; border: 1px solid #dfe2e7; border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(24,32,45,.04); } .probe-list { display: grid; gap: 8px; margin-top: 10px; } .probe-list li { border: 1px solid #eef0f4; border-radius: 8px; padding: 8px 10px; background: #f8f9fc; }
 .check-detail dl > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); }
 .probe-list li { border-bottom: 1px solid #dfe2e7; padding: 8px 0; }
 .check-request { margin-block: 16px; overflow-wrap: anywhere; }

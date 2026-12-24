@@ -56,6 +56,7 @@ type Services struct {
 	ServiceControl *servicecontrol.Controller
 	PanelUpdate    *panelupdate.Manager
 	ServiceProxies *serviceproxy.Manager
+	DataDir        string
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

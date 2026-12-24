@@ -26,7 +26,7 @@ const exactActive = computed(() => {
     scripts: 'scripts', 'online-scripts': 'online-scripts', dependencies: 'dependencies',
     logs: 'ops', operations: 'ops', operation: 'ops', environment: 'environment', backups: 'backups',
     notifications: 'notifications', bots: 'bots',
-    proxies: 'proxies',
+    proxies: 'proxies', 'proxy-overview': 'proxy-overview',
     'panel-settings': 'settings', 'account-security': 'security',
   }
   return map[name] ?? ''
@@ -107,6 +107,7 @@ async function logout() {
           <RouterLink to="/notifications" :class="{ 'router-link-active': exactActive === 'notifications' }" :aria-current="exactActive === 'notifications' ? 'page' : undefined"><Bell :size="19" aria-hidden="true" /><span>通知渠道</span></RouterLink>
           <RouterLink to="/bots" :class="{ 'router-link-active': exactActive === 'bots' }" :aria-current="exactActive === 'bots' ? 'page' : undefined"><Bot :size="19" aria-hidden="true" /><span>机器人</span></RouterLink>
           <RouterLink to="/proxies" :class="{ 'router-link-active': exactActive === 'proxies' }" :aria-current="exactActive === 'proxies' ? 'page' : undefined"><Workflow :size="19" aria-hidden="true" /><span>代理管理</span></RouterLink>
+          <RouterLink to="/proxy-overview" :class="{ 'router-link-active': exactActive === 'proxy-overview' }" :aria-current="exactActive === 'proxy-overview' ? 'page' : undefined"><Globe :size="19" aria-hidden="true" /><span>代理总览</span></RouterLink>
         </section>
         <section class="nav-group" aria-labelledby="nav-system-title">
           <h2 id="nav-system-title" class="nav-group-title">系统</h2>

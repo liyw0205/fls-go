@@ -11,6 +11,7 @@ import {
   createTask, defaultTaskInput, getTask, taskID, taskInputFrom, updateTask, validTaskConfigPath,
   type Task, type TaskInput, type TaskWrite,
 } from '../models'
+import { peekCache, putCache } from '../page-cache'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import {
   clearTaskDraft, createTaskDraft, hasChanged, readTaskDraft, saveTaskDraft, TaskDraftError, type TaskDraft,
@@ -290,10 +291,13 @@ async function loadTask(keepFields: boolean): Promise<Task | null> {
   const epoch = generation
   controller = new AbortController()
   const readController = controller
-  loading.value = true
+  const cached = peekCache<Task>('task:' + id)
+  loading.value = !cached
   readError.value = ''
   try {
+    if (cached && !source.value) { server.value = cached; if (!dirty.value) setFields(cached) }
     const task = await getTask(id, readController.signal)
+    if (task) putCache('task:' + id, task)
     if (epoch !== generation || disposed || contextKey.value !== `${current.instanceId}|${current.subject}|${id}`) return null
     server.value = task
     if (!keepFields && !dirty.value) { setFields(task); server.value = task }

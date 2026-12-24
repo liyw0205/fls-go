@@ -1,54 +1,71 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { saveServiceProxies } from '../service-proxies'
+import { computed, onMounted, ref, useId } from 'vue'
+import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import { getServiceProxies, saveServiceProxies } from '../service-proxies'
 import { cachedProxyId, cachedProxyItems, ensureProxyCache, updateCachedBindings } from '../service-proxy-cache'
 
 const props = defineProps<{ scope: string; label?: string; hint?: string; allowGithub?: boolean }>()
+const uid = useId()
+const opened = ref(false)
 const loaded = ref(false)
 const selected = ref(cachedProxyId(props.scope))
+const q = ref('')
+const page = ref(1)
+const pageSize = 20
+const loading = ref(false)
 const saving = ref(false)
 const status = ref('')
 const error = ref('')
 
-const items = computed(() => cachedProxyItems().filter(x => props.allowGithub !== false || x.type !== 'github'))
+const allItems = computed(() => cachedProxyItems().filter(x => props.allowGithub !== false || x.type !== 'github'))
+const filtered = computed(() => {
+  const kw = q.value.trim().toLowerCase()
+  return kw ? allItems.value.filter(p => p.name.toLowerCase().includes(kw) || p.type.toLowerCase().includes(kw)) : allItems.value
+})
+const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
+const visibleItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const selectedProxy = computed(() => allItems.value.find(p => p.id === selected.value) || null)
 
-// Load quietly on mount only if the cache is already warm; otherwise defer network requests until user interaction.
-onMounted(() => {
+onMounted(async () => {
+  // Warm silently from shared cache if already available (no request fired if cache cold).
   if (cachedProxyItems().length) {
     selected.value = cachedProxyId(props.scope)
     loaded.value = true
   }
 })
 
-async function ensureLoaded() {
-  if (loaded.value) return
-  try {
-    await ensureProxyCache()
-    selected.value = cachedProxyId(props.scope)
-    loaded.value = true
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载代理失败'
+async function toggleOpen(e: Event) {
+  const el = e.target as HTMLDetailsElement
+  opened.value = el.open
+  if (opened.value) {
+    loading.value = true
+    try {
+      await ensureProxyCache()
+      selected.value = cachedProxyId(props.scope)
+      loaded.value = true
+    } catch (err) {
+      error.value = err instanceof Error ? err.message : '加载代理失败'
+    } finally {
+      loading.value = false
+    }
   }
 }
 
-async function onChange() {
+async function choose(id: string) {
+  selected.value = id
+  opened.value = false
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   saving.value = true
   error.value = ''
   status.value = ''
   try {
-    await ensureProxyCache()
-    const next: Record<string, string> = {}
-    // Persist by merging current server bindings fetched inside ensureProxyCache? Use saveServiceProxies with full map:
-    // We read fresh bindings via getServiceProxies through saveServiceProxies caller below.
-    void next
-    const { getServiceProxies } = await import('../service-proxies')
     const fresh = await getServiceProxies()
     fresh[props.scope] = selected.value
     const saved = await saveServiceProxies(fresh)
     updateCachedBindings(saved)
     status.value = selected.value ? '已绑定代理，立即生效' : '已切换为直连'
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '保存失败'
   } finally {
     saving.value = false
   }
@@ -56,25 +73,54 @@ async function onChange() {
 </script>
 
 <template>
-  <div class="proxy-scope-field" :class="{ compact: !hint }">
-    <label :for="'proxy-scope-' + scope">{{ label || '使用代理' }}</label>
-    <select :id="'proxy-scope-' + scope" v-model="selected" :disabled="saving" @pointerdown="ensureLoaded" @focus="ensureLoaded" @click="ensureLoaded" @change="onChange">
-      <option v-if="!loaded && selected" :value="selected">已配置代理（点击加载列表）</option>
-      <option value="">直连（不使用代理）</option>
-      <template v-if="loaded">
-        <option v-for="p in items" :key="p.id" :value="p.id" :disabled="!p.enabled">
-          {{ p.name }}（{{ p.type === 'github' ? 'GitHub 加速' : p.type }}）{{ p.enabled ? '' : ' · 已停用' }}
-        </option>
-      </template>
-    </select>
-    <small v-if="hint || status || error" class="proxy-scope-hint" :class="{ error }">{{ error || status || hint }}</small>
+  <div class="proxy-scope-wrap">
+    <details class="proxy-picker" :open="opened" @toggle="toggleOpen">
+      <summary class="body-6">{{ label || '使用代理' }}：{{ saving ? '保存中…' : (selectedProxy ? selectedProxy.name : (selected ? '已选代理' : '未设置（直连）')) }}</summary>
+      <fieldset class="picker-content" :disabled="saving">
+        <div class="field">
+          <label :for="`${uid}-search`">搜索代理</label>
+          <div class="picker-row">
+            <input :id="`${uid}-search`" v-model="q" type="search" placeholder="名称或类型" @input="page = 1" @keydown.enter.prevent />
+            <button type="button" class="icon-button" title="清空搜索" aria-label="清空搜索" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
+          </div>
+        </div>
+        <p v-if="loading || !loaded" class="body-6" role="status">正在加载代理列表…</p>
+        <template v-if="loaded">
+          <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
+          <ul class="picker-list">
+            <li v-for="proxy in visibleItems" :key="proxy.id">
+              <label class="body-6">
+                <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
+                <span class="p-name">{{ proxy.name }}</span>
+                <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
+              </label>
+            </li>
+          </ul>
+          <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
+          <div class="picker-row body-6"><span>共 {{ filtered.length }} 项，第 {{ page }} / {{ pages }} 页</span>
+            <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
+            <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
+          </div>
+          <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />清除代理</button>
+        </template>
+      </fieldset>
+    </details>
+    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+    <p v-else-if="status" class="success body-6" role="status">{{ status }}</p>
+    <p v-if="hint" class="caption-2 proxy-scope-hint">{{ hint }}</p>
   </div>
 </template>
 
 <style scoped>
-.proxy-scope-field { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
-.proxy-scope-field label { font-size: 13px; font-weight: 500; white-space: nowrap; }
-.proxy-scope-field select { flex: 1; min-width: 160px; max-width: 380px; height: 34px; }
-.proxy-scope-hint { flex-basis: 100%; color: #6b7280; font-size: 12px; }
-.proxy-scope-hint.error { color: #b91c1c; }
+.proxy-scope-wrap { min-width: 0; margin: 8px 0; max-width: 560px; }
+.proxy-picker summary { min-height: 40px; padding: 9px 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; overflow-wrap: anywhere; }
+.picker-content { min-width: 0; padding: 12px; margin: 6px 0 0; border: 1px solid #dfe2e7; border-radius: 8px; background: #fff; }
+.picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.picker-row input { flex: 1; min-width: 0; }
+.direct-option { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; font-weight: 600; }
+.picker-list { list-style: none; padding: 0; margin: 0 0 10px; }
+.picker-list label { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; padding: 4px 0; border-bottom: 1px solid #f1f3f6; }
+.p-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.p-type { color: #6b7280; font-size: 12px; }
+.proxy-scope-hint { margin: 4px 0 0; color: #6b7280; }
 </style>

@@ -12,7 +12,25 @@ import SectionTabs from '../components/SectionTabs.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const session = getActivePinia() ? useSessionStore() : null
+interface SystemInfo {
+  hostname: string; os_name: string; kernel_arch: string; pid: number; cpu_cores: number;
+  cpu_usage_percent: number; load_avg: string; mem_total_bytes: number; mem_used_bytes: number; mem_usage_percent: number;
+  process_memory_bytes: number; disk_total_bytes: number; disk_used_bytes: number; disk_free_bytes: number;
+  uptime_seconds: number; data_dir: string; timezone: string
+}
 const health = ref<Health | null>(null)
+const systemInfo = ref<SystemInfo | null>(null)
+function fmtBytes(n: number) {
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = n, i = 0
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return v.toFixed(i === 0 ? 0 : 1) + ' ' + units[i]
+}
+function fmtUptime(sec: number) {
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60)
+  return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分钟'
+}
 const loading = ref(false)
 const error = ref('')
 const state = ref<'loading' | 'ready' | 'read_error' | 'offline'>('loading')
@@ -55,7 +73,15 @@ async function refresh() {
   try {
     const record = await fetchHealth(signal)
     const service = session?.authenticated ? await readServiceControl(signal) : null
-    if (!signal.aborted) { health.value = record; if (service) controls.value = service; state.value = 'ready' }
+    let sysInfo: SystemInfo | null = null
+    if (session?.authenticated) {
+      try {
+        const r = await fetch('/api/v1/system-info', { signal, headers: { Accept: 'application/json' } })
+        const j = await r.json()
+        if (j.ok) sysInfo = j.data
+      } catch { /* optional system info */ }
+    }
+    if (!signal.aborted) { health.value = record; systemInfo.value = sysInfo; if (service) controls.value = service; state.value = 'ready' }
   } catch (failure) {
     if (!signal.aborted) {
       error.value = failure instanceof Error ? failure.message : '服务检测失败。'
@@ -138,6 +164,26 @@ onBeforeUnmount(() => controller?.abort())
       <div><dt>启动时间</dt><dd>{{ health.started_at }}</dd></div>
       <div><dt>服务编号</dt><dd class="mono">{{ health.instance_id }}</dd></div>
     </dl>
+    <template v-if="systemInfo">
+      <h2 class="heading-6 sys-subtitle">系统资源</h2>
+      <dl class="data-list">
+        <div><dt>CPU 使用率</dt><dd>{{ systemInfo.cpu_usage_percent }}%（{{ systemInfo.cpu_cores }} 核）</dd></div>
+        <div><dt>系统负载 1 / 5 / 15 分钟</dt><dd>{{ systemInfo.load_avg || '—' }}</dd></div>
+        <div><dt>内存使用</dt><dd>{{ fmtBytes(systemInfo.mem_used_bytes) }} / {{ fmtBytes(systemInfo.mem_total_bytes) }}（{{ systemInfo.mem_usage_percent }}%）</dd></div>
+        <div><dt>面板进程占用内存</dt><dd>{{ fmtBytes(systemInfo.process_memory_bytes) }}</dd></div>
+        <div><dt>磁盘已用 / 总量</dt><dd>{{ fmtBytes(systemInfo.disk_used_bytes) }} / {{ fmtBytes(systemInfo.disk_total_bytes) }}</dd></div>
+        <div><dt>磁盘可用</dt><dd>{{ fmtBytes(systemInfo.disk_free_bytes) }}</dd></div>
+      </dl>
+      <h2 class="heading-6 sys-subtitle">运行环境</h2>
+      <dl class="data-list">
+        <div><dt>主机名</dt><dd>{{ systemInfo.hostname }}</dd></div>
+        <div><dt>操作系统</dt><dd>{{ systemInfo.os_name }}</dd></div>
+        <div><dt>主进程 PID</dt><dd class="mono">{{ systemInfo.pid }}</dd></div>
+        <div><dt>面板已运行</dt><dd>{{ fmtUptime(systemInfo.uptime_seconds) }}</dd></div>
+        <div><dt>数据目录</dt><dd class="mono">{{ systemInfo.data_dir }}</dd></div>
+        <div><dt>系统时区</dt><dd>{{ systemInfo.timezone }}</dd></div>
+      </dl>
+    </template>
     <div v-else-if="loading" class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
   </section>
 </template>
@@ -155,7 +201,7 @@ onBeforeUnmount(() => controller?.abort())
 .service-panel .status { margin: 0; }
 .service-panel .data-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
 .service-panel .data-list > div { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
-.service-panel .data-list > div:nth-last-child(-n+2) { grid-column: 1 / -1; }
+.sys-subtitle { margin: 6px 0 0; font-size: 14px; color: #4b5563; }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .operation-receipt { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
 @media (max-width: 640px) {
