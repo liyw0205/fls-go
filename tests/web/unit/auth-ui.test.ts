@@ -364,3 +364,22 @@ it('routes a session on the initial generated password to account security until
   await router.push({ name: 'account-security', query: { initial_password: '1' } })
   expect(router.currentRoute.value.name).toBe('account-security')
 })
+
+it('does not loop between account security and onboarding when both flags are active', async () => {
+  const pinia = createPinia()
+  const store = useSessionStore(pinia)
+  store.initialized = true
+  store.instanceId = record.instance_id
+  store.setup = setupRecord()
+  store.status = 'ready'
+  store.session = { ...sessionRecord(), must_change_password: true }
+  api.csrf = store.session.csrf_token
+  stores.push(store)
+  const router = createPanelRouter(pinia, createMemoryHistory())
+  const { useOnboardingStore } = await import('../../../web/src/onboarding')
+  useOnboardingStore(pinia).$patch({ complete: false, phase: 'ready' } as never)
+  await router.push('/')
+  expect(router.currentRoute.value.name).toBe('account-security')
+  await router.push({ name: 'onboarding' })
+  expect(router.currentRoute.value.name).toBe('account-security')
+})

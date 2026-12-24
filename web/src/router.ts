@@ -143,8 +143,9 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     if (to.name === 'setup' && session.setup && (!session.setup.required || session.setup.migration_required)) return { name: 'login' }
     if (to.meta.requiresAuth && !session.authenticated) return { name: 'login', query: { return: safeReturnPath(to.fullPath) } }
     if (to.name === 'verify' && !session.challenge) return { name: 'login', query: { return: safeReturnPath(to.query.return) } }
-    if (session.authenticated && session.session?.must_change_password && to.name !== 'account-security') {
-      return { name: 'account-security', query: { initial_password: '1' } }
+    if (session.authenticated && session.session?.must_change_password) {
+      if (to.name !== 'account-security') return { name: 'account-security', query: { initial_password: '1' } }
+      return true
     }
     const onboarding = useOnboardingStore(pinia)
     if (to.name === 'onboarding') {
