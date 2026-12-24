@@ -352,10 +352,19 @@ func (m *Manager) run(id, tag string, s Source) {
 		m.setPhase("failed", err.Error())
 		return
 	}
-	cmd := exec.Command(helper, "__panel-update-helper", planPath)
-	detachProcess(cmd)
-	cmd.Env = append(os.Environ(), "HOME=/root")
-	// Preserve HOME from current process.
+	var cmd *exec.Cmd
+	// On systemd systems run the helper in its own transient unit so `systemctl stop fls-go.service`
+	// does not kill the helper along with the service cgroup.
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		if sr, err := exec.LookPath("systemd-run"); err == nil {
+			unitName := "fls-go-update-" + id
+			cmd = exec.Command(sr, "--no-block", "--collect", "--unit="+unitName, helper, "__panel-update-helper", planPath)
+		}
+	}
+	if cmd == nil {
+		cmd = exec.Command(helper, "__panel-update-helper", planPath)
+		detachProcess(cmd)
+	}
 	cmd.Env = os.Environ()
 	if err := cmd.Start(); err != nil {
 		m.setPhase("failed", "无法启动更新助手："+err.Error())
