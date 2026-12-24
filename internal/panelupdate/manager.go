@@ -249,11 +249,33 @@ func (m *Manager) run(id, tag string, s Source) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
-	sumsText, err := m.downloadSmall(ctx, "https://github.com/liyw0205/fls-go/releases/download/"+tag+"/SHA256SUMS")
-	if err != nil {
-		m.setPhase("failed", "获取校验文件失败："+err.Error())
+	sumsURL := "https://github.com/liyw0205/fls-go/releases/download/" + tag + "/SHA256SUMS"
+	mirrorOrder := []string{s.ID}
+	for _, cand := range sources {
+		if cand.ID != s.ID {
+			mirrorOrder = append(mirrorOrder, cand.ID)
+		}
+	}
+	var sumsText []byte
+	var lastErr error
+	for _, id := range mirrorOrder {
+		cand := sourceByID[id]
+		if cand.Base == "" {
+			continue
+		}
+		sumsText, lastErr = m.downloadSmall(ctx, cand.Base+sumsURL)
+		if lastErr == nil {
+			break
+		}
+	}
+	if len(sumsText) == 0 {
+		sumsText, lastErr = m.downloadSmall(ctx, sumsURL)
+	}
+	if lastErr != nil {
+		m.setPhase("failed", "获取校验文件失败（直连与加速源均超时）："+lastErr.Error())
 		return
 	}
+	lastErr = nil
 	asset := assetName(tag)
 	wantSHA := ""
 	for _, line := range strings.Split(string(sumsText), "\n") {
@@ -270,10 +292,12 @@ func (m *Manager) run(id, tag string, s Source) {
 	// 2. Download archive via selected mirror (fallback to direct if mirror fails).
 	rawURL := fmt.Sprintf("https://github.com/liyw0205/fls-go/releases/download/%s/%s", tag, asset)
 	urls := []string{s.Base + rawURL}
-	if s.Base != "" {
-		urls = append(urls, rawURL)
+	for _, cand := range sources {
+		if cand.ID != s.ID && cand.Base != "" {
+			urls = append(urls, cand.Base+rawURL)
+		}
 	}
-	var lastErr error
+	urls = append(urls, rawURL)
 	for _, dlURL := range urls {
 		lastErr = m.downloadFile(ctx, dlURL, archivePath, wantSHA)
 		if lastErr == nil {
