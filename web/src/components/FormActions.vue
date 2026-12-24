@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Save, X } from '@lucide/vue'
+import ToastStack from './ToastStack.vue'
 
 withDefaults(defineProps<{
   dirty: boolean
@@ -16,8 +17,8 @@ defineEmits<{ save: []; cancel: [] }>()
 
 <template>
   <div class="form-actions">
-    <p v-if="error" class="form-actions-error" role="alert">{{ error }}</p>
-    <p v-else-if="status" class="form-actions-status" role="status">{{ status }}</p>
+    <ToastStack><p v-if="error" class="error form-actions-error body-6" role="alert">{{ error }}</p></ToastStack>
+    <p v-if="status" class="form-actions-status" role="status">{{ status }}</p>
     <p v-else class="form-actions-state">{{ busy ? busyLabel : dirty ? '有未保存的修改' : '没有未保存的修改' }}</p>
     <div class="form-actions-buttons">
       <button type="button" class="button-sm" :disabled="busy" @click="$emit('cancel')"><X :size="18" aria-hidden="true" />{{ cancelLabel }}</button>

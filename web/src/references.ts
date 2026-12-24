@@ -17,7 +17,7 @@ const hex = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{32}$/.te
 
 export class ReferenceError extends Error {
   constructor(public readonly kind: 'invalid' | 'corrupt' | 'capacity' | 'storage') {
-    super(kind === 'capacity' ? '原请求记录已满，未确认的记录不会自动删除。' : kind === 'storage' ? '无法保存原请求，请检查浏览器存储后再执行。' : '原请求记录无效，请保留已有证据并检查浏览器存储。')
+    super(kind === 'capacity' ? '本地保存的操作记录已满，尚未确认的记录不会自动删除。' : kind === 'storage' ? '无法保存操作记录，请检查浏览器存储空间后再试。' : '操作记录已损坏，请保留现有内容并检查浏览器存储。')
     this.name = 'ReferenceError'
   }
 }

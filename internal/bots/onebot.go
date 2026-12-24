@@ -83,7 +83,7 @@ func normalizeOneBot(config Configuration) (Configuration, error) {
 	sort.Strings(config.Users)
 	sort.Strings(config.Chats)
 	sort.Strings(config.Sources)
-	return config, nil
+	return normalizeAdminIDs("onebot-v11", config)
 }
 
 func oneBotNumber(raw json.RawMessage, positive bool) (string, error) {
@@ -457,7 +457,26 @@ func (s *Service) receiveOneBot(ctx context.Context, queue *jobs.Service, state 
 	} else if frame.MessageType != "private" {
 		return ErrInvalid
 	}
-	return s.receiveMessage(ctx, queue, state, messageID, user, chat, oneBotText(frame.Message, self), user == self)
+	direct := frame.MessageType != "group" || oneBotMentions(frame.Message, self)
+	return s.receiveMessage(ctx, queue, state, messageID, user, chat, oneBotText(frame.Message, self), user == self, direct)
+}
+
+func oneBotMentions(raw json.RawMessage, self string) bool {
+	var segments []struct {
+		Type string `json:"type"`
+		Data struct {
+			QQ string `json:"qq"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &segments) != nil {
+		return false
+	}
+	for _, segment := range segments {
+		if segment.Type == "at" && segment.Data.QQ == self {
+			return true
+		}
+	}
+	return false
 }
 func (s *Service) oneBotTestHandler(ctx context.Context, job jobs.Job) (operations.Change, error) {
 	var input struct {

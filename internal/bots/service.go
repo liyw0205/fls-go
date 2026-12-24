@@ -15,10 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"fls-go/internal/dependencies"
 	"fls-go/internal/jobs"
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
+	"fls-go/internal/runner"
 	"fls-go/internal/store"
+	"fls-go/internal/tasks"
 	qqapi "github.com/ProgramCX/GoQQBot/pkg/api"
 )
 
@@ -36,13 +39,14 @@ var numericID = regexp.MustCompile(`^-?[1-9][0-9]{0,18}$`)
 var bindingID = regexp.MustCompile(`^binding_[a-f0-9]{32}$`)
 
 type Configuration struct {
-	APIBase string   `json:"api_base"`
-	Users   []string `json:"allowed_users"`
-	Chats   []string `json:"allowed_chats"`
-	AppID   string   `json:"app_id,omitempty"`
-	Sandbox *bool    `json:"sandbox,omitempty"`
-	SelfID  string   `json:"self_id,omitempty"`
-	Sources []string `json:"allowed_sources,omitempty"`
+	APIBase    string   `json:"api_base"`
+	Users      []string `json:"allowed_users"`
+	Chats      []string `json:"allowed_chats"`
+	AdminUsers []string `json:"admin_users"`
+	AppID      string   `json:"app_id,omitempty"`
+	Sandbox    *bool    `json:"sandbox,omitempty"`
+	SelfID     string   `json:"self_id,omitempty"`
+	Sources    []string `json:"allowed_sources,omitempty"`
 }
 type Input struct {
 	Revision int64 `json:"revision"`
@@ -104,6 +108,11 @@ type Service struct {
 	db                   *store.Store
 	ops                  *operations.Service
 	sender               notify.Sender
+	tasks                *tasks.Service
+	runner               *runner.Service
+	queue                *jobs.Service
+	dependencies         *dependencies.Service
+	llm                  *LLMService
 	control              sync.Mutex
 	mu                   sync.Mutex
 	wake                 chan struct{}
@@ -112,6 +121,8 @@ type Service struct {
 	activeRevision       int64
 	runtime, runtimeCode string
 	now                  func() time.Time
+	conversationMu       sync.Mutex
+	conversations        map[string][]LLMMessage
 }
 
 func New(database *store.Store, receipts *operations.Service) *Service {
@@ -119,6 +130,19 @@ func New(database *store.Store, receipts *operations.Service) *Service {
 	s.qq = &Service{kind: "qq", db: database, ops: receipts, wake: make(chan struct{}, 1), now: time.Now}
 	s.onebot = &Service{kind: "onebot-v11", db: database, ops: receipts, wake: make(chan struct{}, 1), now: time.Now}
 	return s
+}
+
+// SetCommandRuntime wires the panel services used by bot commands and the
+// natural-language agent. The same instances are shared by every adapter.
+func (s *Service) SetCommandRuntime(taskService *tasks.Service, runnerService *runner.Service, queue *jobs.Service, dependencyService *dependencies.Service) {
+	for _, adapter := range []*Service{s, s.qq, s.onebot} {
+		adapter.tasks, adapter.runner, adapter.queue, adapter.dependencies = taskService, runnerService, queue, dependencyService
+	}
+}
+func (s *Service) SetLLMService(llm *LLMService) {
+	for _, adapter := range []*Service{s, s.qq, s.onebot} {
+		adapter.llm = llm
+	}
 }
 func (s *Service) ForKind(kind string) *Service {
 	if kind == s.kind {
@@ -182,8 +206,23 @@ func normalize(config Configuration) (Configuration, error) {
 	}
 	config.Users = append([]string{}, config.Users...)
 	config.Chats = append([]string{}, config.Chats...)
+	if config.AdminUsers == nil {
+		config.AdminUsers = []string{}
+	}
+	config.AdminUsers = append([]string{}, config.AdminUsers...)
 	sort.Strings(config.Users)
 	sort.Strings(config.Chats)
+	sort.Strings(config.AdminUsers)
+	if len(config.AdminUsers) > 100 {
+		return config, ErrInvalid
+	}
+	admins := map[string]bool{}
+	for _, value := range config.AdminUsers {
+		if !validID(value, true) || admins[value] {
+			return config, ErrInvalid
+		}
+		admins[value] = true
+	}
 	if config.APIBase == "" {
 		config.APIBase = "https://api.telegram.org"
 	}
@@ -201,10 +240,13 @@ func contains(values []string, value string) bool {
 	return false
 }
 func allowed(config Configuration, user, chat string) bool {
-	return contains(config.Users, user) && contains(config.Chats, chat) && (config.Sandbox == nil || sameQQScene(user, chat)) && (config.Sources == nil || sameOneBotScene(user, chat))
+	return (contains(config.Users, user) || contains(config.AdminUsers, user)) && contains(config.Chats, chat) && (config.Sandbox == nil || sameQQScene(user, chat)) && (config.Sources == nil || sameOneBotScene(user, chat))
+}
+func isAdmin(config Configuration, user string) bool {
+	return len(config.AdminUsers) == 0 || contains(config.AdminUsers, user)
 }
 func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
-	state := State{Kind: s.kind, Available: true, Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}}}
+	state := State{Kind: s.kind, Available: true, Bindings: []Binding{}, Configuration: Configuration{Users: []string{}, Chats: []string{}, AdminUsers: []string{}}}
 	var config string
 	var cipher []byte
 	if err := tx.QueryRowContext(ctx, "SELECT enabled,revision,epoch,config_json,token_cipher,cursor FROM bots WHERE kind=?", s.kind).Scan(&state.Enabled, &state.Revision, &state.Epoch, &config, &cipher, &state.Cursor); err != nil {
@@ -233,7 +275,7 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx) (State, string, error) {
 		token = string(plain)
 	}
 	state.TokenSet = token != ""
-	state.Configured = state.TokenSet && len(state.Users) > 0 && len(state.Chats) > 0 && (s.kind != "qq" || state.AppID != "") && (s.kind != "onebot-v11" || state.SelfID != "")
+	state.Configured = state.TokenSet && (s.kind != "qq" || state.AppID != "") && (s.kind != "onebot-v11" || state.SelfID != "")
 	if state.TokenSet && !validSecret(s.kind, state.Configuration, token) || state.Enabled && !state.Configured {
 		return state, "", operations.ErrCorrupt
 	}
@@ -339,7 +381,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		if p.Mode == "replace" {
 			token = *p.Value
 		}
-		if token != "" && !validSecret(s.kind, config, token) || input.Enabled && (token == "" || len(config.Users) == 0 || len(config.Chats) == 0) {
+		if token != "" && !validSecret(s.kind, config, token) || input.Enabled && token == "" {
 			return operations.Change{}, ErrInvalid
 		}
 		var cipher []byte
@@ -379,7 +421,8 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 	return receipt, err
 }
 func (s *Service) CreateBinding(ctx context.Context, request operations.Request, revision int64, user, chat string) (Challenge, error) {
-	if revision < 1 || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || s.kind == "qq" && !sameQQScene(user, chat) || s.kind == "onebot-v11" && !sameOneBotScene(user, chat) {
+	unknown := user == "" && chat == ""
+	if revision < 1 || !unknown && (!validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || s.kind == "qq" && !sameQQScene(user, chat) || s.kind == "onebot-v11" && !sameOneBotScene(user, chat)) {
 		return Challenge{}, ErrInvalid
 	}
 	code, err := id()
@@ -405,7 +448,7 @@ func (s *Service) CreateBinding(ctx context.Context, request operations.Request,
 		if !state.Enabled {
 			return operations.Change{}, ErrDisabled
 		}
-		if !allowed(state.Configuration, user, chat) {
+		if !unknown && !allowed(state.Configuration, user, chat) {
 			return operations.Change{}, ErrBinding
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE expires_at<=?", s.now().Unix()); err != nil {

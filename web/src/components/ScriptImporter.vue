@@ -4,6 +4,7 @@ import { FileUp } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import OperationPanel from './OperationPanel.vue'
+import ToastStack from './ToastStack.vue'
 import { importScript, validScriptPath, type ScriptImportSubmission } from '../scripts'
 import { useSessionStore } from '../session'
 
@@ -25,13 +26,13 @@ const target = computed(() => {
 })
 const canSubmit = computed(() => !!file.value && validScriptPath(target.value, true) && !busy.value && !!session.instanceId && !!session.session)
 
-function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '导入结果未确认，请查询原请求。' }
+function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '无法确认导入结果，请查看操作记录。' }
 function loadPending() {
   if (!session.instanceId || !session.session) { reference.value = null; return }
   try {
     const pending = listReferences(session.instanceId, session.session.subject).find(item => item.target === 'scripts.import' && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown'))
     reference.value = pending ?? null
-  } catch { error.value = '无法读取原请求记录。' }
+  } catch { error.value = '无法加载操作记录。' }
 }
 function choose(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0] ?? null
@@ -43,7 +44,7 @@ async function submit() {
   const context = { instance: session.instanceId, subject: session.session.subject, session: session.session }
   const next: StoredReference = { ...newRequestRef(), target: 'scripts.import', status: 'unknown' }
   try { saveReference(context.instance, context.subject, next) }
-  catch { error.value = '无法保存原请求，请检查浏览器存储。'; return }
+  catch { error.value = '无法保存操作记录，请检查浏览器存储空间。'; return }
   reference.value = next
   operation.value = null
   error.value = ''
@@ -71,15 +72,17 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
 <template>
   <section class="script-import" aria-labelledby="script-import-title" :aria-busy="busy">
     <div class="section-heading"><h2 id="script-import-title" class="title-2">导入文件</h2></div>
-    <p class="body-6">支持单文件、ZIP、TAR、TAR.GZ 和 TGZ，单次最多 64 MiB。</p>
+    <p class="body-6">支持单个文件以及 ZIP、TAR、TAR.GZ、TGZ 压缩包，单次最大 64 MB。</p>
     <form class="import-form" @submit.prevent="submit">
       <label class="field"><span>选择文件</span><input type="file" :disabled="busy" @change="choose" /></label>
-      <p class="body-6">归档导入到当前目录；单文件使用文件名作为目标。</p>
-      <button type="submit" class="button-sm" :disabled="!canSubmit"><FileUp :size="18" aria-hidden="true" />{{ busy ? '正在提交' : '导入' }}</button>
+      <p class="body-6">压缩包会导入到当前目录；单个文件会以原文件名保存。</p>
+      <button type="submit" class="button-sm" :disabled="!canSubmit"><FileUp :size="18" aria-hidden="true" />{{ busy ? '正在导入' : '导入' }}</button>
     </form>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <OperationPanel v-if="reference" :request-id="reference.request_id" @inspect-request="reference = null" />
-    <p v-if="operation" class="body-6 import-hint">作业已接收，可在原操作回执中查看进度和逐项结果。</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="operation" class="body-6 import-hint">已开始处理，可在操作记录中查看进度和每项结果。</p></ToastStack>
+
+      <OperationPanel v-if="reference" :request-id="reference.request_id" @inspect-request="reference = null" />
+
+
   </section>
 </template>
 

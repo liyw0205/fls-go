@@ -31,7 +31,7 @@ it('shows current service fields and refreshes', async () => {
   vi.stubGlobal('fetch', fetcher)
   const view = mountApp()
   await vi.waitFor(() => expect(view.root.textContent).toContain('已连接'))
-  expect(view.root.textContent).toContain(record.web_sha256)
+  expect(view.root.textContent).toContain(record.instance_id)
   view.refresh()
   await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
 })
@@ -56,7 +56,7 @@ it('retains previous record while showing a failed refresh', async () => {
   await vi.waitFor(() => expect(view.root.textContent).toContain('已连接'))
   view.refresh()
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('503'))
-  expect(view.root.querySelector('[role="status"]')?.textContent).toContain('读取失败')
+  expect(view.root.querySelector('[role="status"]')?.textContent).toContain('加载失败')
   expect(view.root.textContent).toContain(record.instance_id)
 })
 

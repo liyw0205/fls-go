@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import { listProxies, type ProxyPage } from '../proxies'
 import { useSessionStore } from '../session'
 
-const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean; label?: string }>(), { label: '任务代理' })
+const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean; label?: string }>(), { label: '任务使用的代理' })
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const session = useSessionStore()
 const id = useId()
@@ -34,7 +34,7 @@ async function load(next = 1) {
     const last = Math.max(1, Math.ceil(value.total / 20))
     if (next > last) { await load(last); return }
     result.value = value
-  } catch (cause) { if (epoch === generation && !signal.aborted) error.value = cause instanceof Error ? cause.message : '无法读取代理。' }
+  } catch (cause) { if (epoch === generation && !signal.aborted) error.value = cause instanceof Error ? cause.message : '无法加载代理。' }
   finally { if (epoch === generation) loading.value = false }
 }
 function select(value: string) { opened.value = false; emit('update:modelValue', value) }
@@ -49,7 +49,7 @@ onBeforeUnmount(stop)
     <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">{{ label }}：{{ modelValue || '未设置' }}</summary>
     <fieldset class="picker-content" :disabled="disabled">
       <div class="field"><label :for="`${id}-search`">搜索代理</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索代理" aria-label="搜索代理" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-      <p v-if="loading" class="body-6" role="status">正在读取代理</p>
+      <p v-if="loading" class="body-6" role="status">正在加载代理</p>
       <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
       <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
       <ul v-if="result" class="picker-list">

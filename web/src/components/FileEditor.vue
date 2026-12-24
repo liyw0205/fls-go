@@ -9,6 +9,7 @@ import { createScriptFile, isFileAudit, isFileOperation, maxFileContent, preview
   validFileContent, validScriptPath, verifyFileOperation, writeFileChange, type FileChange, type FileCreate, type FileCreatePreview, type FilePreview, type ScriptFile } from '../scripts'
 import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ path?: string; taskId?: string; createDirectory?: string }>()
 const emit = defineEmits<{ saved: [path?: string] }>()
@@ -62,7 +63,7 @@ function scope() {
 function current(value: NonNullable<ReturnType<typeof scope>>) {
   return !disposed && value.epoch === epoch && value.instance === session.instanceId && value.session === session.session
 }
-function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '文件操作未确认，请查询原请求。' }
+function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '文件操作未确认，请查看操作记录。' }
 function loadReferences() {
   const context = scope()
   if (!context) return
@@ -230,12 +231,15 @@ defineExpose({ refresh })
 </script>
 
 <template>
-  <section class="file-editor" aria-label="文件与原请求" :aria-busy="loading || busy || reading">
+  <section class="file-editor" aria-label="文件操作" :aria-busy="loading || busy || reading">
     <div v-if="createAvailable" class="section-heading"><h2 class="title-2">新建文件</h2><button type="button" class="icon-button" :title="creating ? '收起新建文件' : '新建文本文件'" :aria-label="creating ? '收起新建文件' : '新建文本文件'" :disabled="!canWrite" @click="creating = !creating"><X v-if="creating" :size="18" aria-hidden="true" /><FilePlus v-else :size="18" aria-hidden="true" /></button></div>
-    <div v-if="path || taskId" class="section-heading"><h2 class="title-2">{{ taskId ? '任务配置文件' : '文件详情' }}</h2><button type="button" class="icon-button" title="重新读取文件" aria-label="重新读取文件" :disabled="loading || busy || reading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
-    <p v-if="loading" class="body-6" role="status">正在读取文件</p>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
-    <p v-if="needsRead" class="body-6" role="status">请重新读取文件后继续编辑</p>
+    <div v-if="path || taskId" class="section-heading"><h2 class="title-2">{{ taskId ? '任务配置文件' : '文件详情' }}</h2><button type="button" class="icon-button" title="重新加载文件" aria-label="重新加载文件" :disabled="loading || busy || reading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+    <p v-if="loading" class="body-6" role="status">正在加载文件</p>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p><p v-if="cleanupPending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">清理结果尚未确认</p></ToastStack>
+
+          <section v-if="operation" class="file-receipt" aria-label="文件操作结果"><h3 class="title-3">{{ isFileAudit(operation) ? '文件确认结果' : '文件操作结果' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] }}</p><dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>上次操作编号</dt><dd class="mono">{{ original.id }}</dd></div><div v-if="receiptPath"><dt>原路径</dt><dd class="mono">{{ receiptPath }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><p v-if="cleanupPending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">清理结果尚未确认</p><div class="file-actions"><button v-if="original" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />查看上次操作结果</button><RouterLink v-if="selected" class="body-6" :to="{ name: 'operations', query: { request_id: selected.request_id } }">查看操作记录</RouterLink></div></section>
+
+    <p v-if="needsRead" class="body-6" role="status">请重新加载文件后继续编辑</p>
     <template v-if="createAvailable && creating">
       <div class="field"><label for="new-file-name">文件名</label><input id="new-file-name" v-model="createName" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!!createName && !validScriptPath(createPath)" /></div>
       <p class="body-6 mono file-path">{{ createPath || (createDirectory ? `${createDirectory}/` : 'scripts/') }}</p>
@@ -244,20 +248,19 @@ defineExpose({ refresh })
       <button type="button" class="button-sm" :disabled="!canCreate || !validScriptPath(createPath) || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件创建</button>
     </template>
     <template v-if="file">
-      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>文件版本</dt><dd class="mono">{{ file.version }}</dd></div><div v-if="file.task_id"><dt>任务修订</dt><dd>{{ file.task_revision }}</dd></div><div><dt>大小</dt><dd>{{ file.size }} 字节</dd></div><div><dt>修改时间</dt><dd>{{ file.modified_at }}</dd></div><div><dt>配置引用</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
-      <a class="button-sm file-download" :href="scriptDownloadURL(file)" download><Download :size="18" aria-hidden="true" />下载此版本</a>
+      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ file.size }} 字节</dd></div><div><dt>修改时间</dt><dd>{{ file.modified_at }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
+      <a class="button-sm file-download" :href="scriptDownloadURL(file)" download><Download :size="18" aria-hidden="true" />下载文件</a>
       <template v-if="file.editable">
         <div class="field file-text"><label for="file-content">{{ taskId ? '配置文本' : '脚本文本' }}</label><textarea id="file-content" v-model="draft" rows="16" class="mono" autocomplete="off" spellcheck="false" :disabled="!canEdit" :aria-invalid="!validFileContent(draft)" /></div>
         <p class="body-6" :class="{ error: !validFileContent(draft) }">{{ draftBytes }} / {{ maxFileContent }} 字节{{ dirty ? ' · 有未保存修改' : '' }}</p>
-        <div class="file-actions"><button type="button" class="button-sm" :disabled="!canEdit || !dirty || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件变更</button><button v-if="dirty" type="button" class="button-sm" :disabled="!canEdit" @click="replaceDraft = true"><RefreshCw :size="18" aria-hidden="true" />采用新读取内容</button></div>
+        <div class="file-actions"><button type="button" class="button-sm" :disabled="!canEdit || !dirty || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件变更</button><button v-if="dirty" type="button" class="button-sm" :disabled="!canEdit" @click="replaceDraft = true"><RefreshCw :size="18" aria-hidden="true" />载入最新内容</button></div>
       </template>
       <p v-else class="body-6">只读文件</p>
     </template>
-    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'update'"><dt>原版本</dt><dd class="mono">{{ preview.value.effects.expected_version }}</dd></div><div v-else><dt>大小</dt><dd>{{ preview.value.effects.size }} 字节</dd></div><div><dt>文本摘要</dt><dd class="mono">{{ preview.value.effects.content_sha256 }}</dd></div><div><dt>到期时间</dt><dd>{{ preview.value.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
-    <section v-if="references.length" class="file-references" aria-label="文件原请求"><h3 class="title-3">文件原请求</h3><p v-if="unresolved.length" class="error body-6" role="status">原文件操作结果待核对，请勿重复提交</p><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待核对' }}</span><button type="button" class="icon-button" title="查询原文件请求" :aria-label="`查询原文件请求 ${reference.request_id}`" :disabled="busy || reading || loading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
-    <section v-if="operation" class="file-receipt" aria-label="文件操作回执"><h3 class="title-3">{{ isFileAudit(operation) ? '文件核对回执' : '文件操作回执' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] }}</p><dl><div><dt>操作 ID</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>原操作</dt><dd class="mono">{{ original.id }}</dd></div><div v-if="receiptPath"><dt>原路径</dt><dd class="mono">{{ receiptPath }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><p v-if="cleanupPending" class="error body-6" role="status">清理未决，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">原清理状态未核对</p><div class="file-actions"><button v-if="original" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />核对原文件证据</button><RouterLink v-if="selected" class="body-6" :to="{ name: 'operations', query: { request_id: selected.request_id } }">查询原请求</RouterLink></div></section>
-    <ConfirmDialog v-if="confirming && preview" :title="preview.mode === 'create' ? '确认文件创建' : '确认文件变更'" target-label="文件" :target="preview.value.effects.path" :version="previewVersion" :confirm-label="preview.mode === 'create' ? '确认创建文件' : '确认保存文件'" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit"><dl><div><dt>文本摘要</dt><dd class="mono">{{ preview.value.effects.content_sha256 }}</dd></div><div v-if="preview.mode === 'update' && preview.value.effects.task_id"><dt>任务修订</dt><dd>{{ preview.value.effects.task_revision }}</dd></div></dl></ConfirmDialog>
-    <ConfirmDialog v-if="replaceDraft && file" title="替换内存草稿" target-label="文件" :target="file.path" :version="file.version" confirm-label="采用新读取内容" @cancel="replaceDraft = false" @confirm="draft = file.content ?? ''; baseline = draft; replaceDraft = false" />
+    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'create'"><dt>大小</dt><dd>{{ preview.value.effects.size }} 字节</dd></div><div><dt>有效至</dt><dd>{{ preview.value.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
+    <section v-if="references.length" class="file-references" aria-label="文件操作记录"><h3 class="title-3">文件操作记录</h3><p v-if="unresolved.length" class="error body-6" role="status">上次文件操作结果尚未确认，请不要重复操作</p><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看文件操作记录" :aria-label="`查看文件操作记录 ${reference.request_id}`" :disabled="busy || reading || loading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
+    <ConfirmDialog v-if="confirming && preview" :title="preview.mode === 'create' ? '确认文件创建' : '确认文件变更'" target-label="文件" :target="preview.value.effects.path" :version="previewVersion" :confirm-label="preview.mode === 'create' ? '确认创建文件' : '确认保存文件'" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit" />
+    <ConfirmDialog v-if="replaceDraft && file" title="放弃未保存的修改" target-label="文件" :target="file.path" :version="file.version" confirm-label="载入最新内容" @cancel="replaceDraft = false" @confirm="draft = file.content ?? ''; baseline = draft; replaceDraft = false" />
   </section>
 </template>
 

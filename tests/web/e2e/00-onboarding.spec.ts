@@ -36,7 +36,7 @@ test('first run skips notification and bots, then lands on the panel', async ({ 
 
   await page.getByRole('button', { name: '跳过并继续' }).click()
   await expect(heading).toHaveText('机器人接入')
-  await expect(page.getByText('跳过不等于已经连接或验证过任何机器人。')).toBeVisible()
+  await expect(page.getByText('跳过不会启用机器人。')).toBeVisible()
   await expect.poll(() => noOverflow(page)).toBe(true)
   await page.goto('/tasks')
   await expect.poll(() => {
@@ -59,7 +59,7 @@ test('first run skips notification and bots, then lands on the panel', async ({ 
   const body = await state.json()
   expect(body.data).toMatchObject({ complete: true, next_step: '', revision: 3 })
   expect(body.data.notification).toEqual({ status: 'skipped', configuration_available: true })
-  expect(body.data.bots).toEqual({ status: 'skipped', configuration_available: false })
+  expect(body.data.bots).toEqual({ status: 'skipped', configuration_available: true })
 
   // A completed flow never traps the admin on the onboarding page again.
   await page.goto('/onboarding')

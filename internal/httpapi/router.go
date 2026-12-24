@@ -54,6 +54,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerProxies(router, services[0].Proxies, services[0].Jobs)
 		registerNotify(router, services[0].Notify, services[0].Jobs)
 		registerBots(router, services[0].Bots, services[0].Jobs)
+		registerBotLLM(router, services[0].BotLLM)
 		registerCollections(router, services[0].Tasks)
 		registerFiles(router, services[0].Files, services[0].Tasks)
 		registerFileWrites(router, fileWriter, services[0].Tasks)

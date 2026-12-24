@@ -8,6 +8,8 @@ import { controlService, readServiceControl, type ServiceControlState } from '..
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import OperationPanel from '../components/OperationPanel.vue'
+import SectionTabs from '../components/SectionTabs.vue'
+import ToastStack from '../components/ToastStack.vue'
 
 const session = getActivePinia() ? useSessionStore() : null
 const health = ref<Health | null>(null)
@@ -38,7 +40,7 @@ function syncReference() {
   try {
     pending.value = listReferences(scope.instance, scope.subject).filter(item => item.target === 'service.control').at(-1) ?? null
   } catch (failure) {
-    storageError.value = failure instanceof ReferenceError ? failure.message : '无法读取原服务控制请求。'
+    storageError.value = failure instanceof ReferenceError ? failure.message : '无法加载上次服务控制的记录。'
   }
 }
 
@@ -56,7 +58,7 @@ async function refresh() {
     if (!signal.aborted) { health.value = record; if (service) controls.value = service; state.value = 'ready' }
   } catch (failure) {
     if (!signal.aborted) {
-      error.value = failure instanceof Error ? failure.message : '健康检查失败。'
+      error.value = failure instanceof Error ? failure.message : '服务检测失败。'
       state.value = failure instanceof HealthError ? failure.kind : 'read_error'
     }
   } finally {
@@ -74,7 +76,7 @@ async function control(action: 'stop' | 'restart') {
     saveReference(scope.instance, scope.subject, reference)
     pending.value = reference
   } catch (failure) {
-    storageError.value = failure instanceof ReferenceError ? failure.message : '无法保存原服务控制请求。'
+    storageError.value = failure instanceof ReferenceError ? failure.message : '无法保存操作记录。'
     return
   }
   controlLoading.value = action
@@ -86,14 +88,14 @@ async function control(action: 'stop' | 'restart') {
     controlMessage.value = action === 'stop' ? '已请求停止服务。' : '已请求重启服务。'
   } catch (failure) {
     controlMessage.value = failure instanceof ApiError && failure.kind === 'unknown'
-      ? '服务控制结果未知，请刷新确认状态，不要重复提交。'
+      ? '无法确认服务控制是否成功，请刷新确认状态，不要重复操作。'
       : failure instanceof Error ? failure.message : '服务控制失败。'
     if (failure instanceof ApiError && failure.status !== undefined && failure.status >= 400 && failure.status < 500 && failure.status !== 401) {
       try {
         updateReference(scope.instance, scope.subject, reference.request_id, { status: 'rejected' })
         pending.value = { ...reference, status: 'rejected' }
       } catch (storageFailure) {
-        storageError.value = storageFailure instanceof ReferenceError ? storageFailure.message : '无法更新原服务控制请求。'
+        storageError.value = storageFailure instanceof ReferenceError ? storageFailure.message : '无法更新操作记录。'
       }
     }
   } finally {
@@ -111,35 +113,54 @@ onBeforeUnmount(() => controller?.abort())
     <h1 class="heading-6">服务状态</h1>
     <button class="button-sm" type="button" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />刷新</button>
   </div>
-  <section aria-label="服务健康状态" :aria-busy="loading">
+  <SectionTabs section="overview" />
+  <section class="service-panel" aria-label="服务状态" :aria-busy="loading">
     <p class="status body-5" role="status" :data-state="state">
       <span class="status-indicator" aria-hidden="true"></span>
-      {{ state === 'loading' ? '正在读取' : state === 'ready' ? '已连接' : state === 'offline' ? '离线' : '读取失败' }}
+      {{ state === 'loading' ? '正在加载' : state === 'ready' ? '已连接' : state === 'offline' ? '离线' : '加载失败' }}
     </p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="controlMessage" class="body-6" role="status">{{ controlMessage }}</p>
+    <ToastStack><p v-if="controlMessage" class="body-6" role="status">{{ controlMessage }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+
+
+      <section v-if="pending" class="operation-receipt" aria-label="上次服务控制结果"><p class="body-6">{{ unresolved ? '服务控制结果尚未确认，请不要重复操作。' : previousInstance ? '这是服务重启前的操作结果。' : '最近的服务控制结果' }}</p>
+
+      <details><summary>查看操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" /></details>
+      </section>
+
     <div v-if="controls?.available" class="button-row" aria-label="服务控制">
       <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('stop')"><Square :size="16" aria-hidden="true" />{{ controlLoading === 'stop' ? '正在停止' : '停止服务' }}</button>
       <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('restart')"><RotateCw :size="16" aria-hidden="true" />{{ controlLoading === 'restart' ? '正在重启' : '重启服务' }}</button>
     </div>
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <section v-if="pending" class="operation-receipt" aria-label="原服务控制回执">
-      <p class="body-6">{{ unresolved ? '服务控制结果待核对，请勿重复提交。' : previousInstance ? '此回执属于之前的服务实例。' : '最近的服务控制回执' }}</p>
-      <details><summary>查看原操作</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" /></details>
-    </section>
     <dl v-if="health" class="data-list">
       <div><dt>版本</dt><dd>{{ health.version }}</dd></div>
-      <div><dt>提交</dt><dd class="mono">{{ health.commit }}</dd></div>
-      <div><dt>平台</dt><dd>{{ health.platform }}</dd></div>
-      <div><dt>Go</dt><dd>{{ health.go_version }}</dd></div>
+      <div><dt>运行平台</dt><dd>{{ health.platform }}</dd></div>
       <div><dt>启动时间</dt><dd>{{ health.started_at }}</dd></div>
-      <div><dt>实例</dt><dd class="mono">{{ health.instance_id }}</dd></div>
-      <div><dt>Web SHA256</dt><dd class="mono">{{ health.web_sha256 }}</dd></div>
+      <div><dt>服务编号</dt><dd class="mono">{{ health.instance_id }}</dd></div>
     </dl>
     <div v-else-if="loading" class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
   </section>
 </template>
 
 <style scoped>
-.button-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.service-panel {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22);
+}
+.service-panel .status { margin: 0; }
+.service-panel .data-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.service-panel .data-list > div { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
+.service-panel .data-list > div:nth-last-child(-n+2) { grid-column: 1 / -1; }
+.button-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
+.operation-receipt { padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
+@media (max-width: 640px) {
+  .service-panel { padding: 16px; }
+  .service-panel .data-list { grid-template-columns: minmax(0, 1fr); }
+  .service-panel .data-list > div:nth-last-child(-n+2) { grid-column: auto; }
+}
 </style>

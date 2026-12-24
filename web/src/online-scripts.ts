@@ -3,8 +3,9 @@ import { isJob, isObject, isOperation, type Job, type Operation } from './models
 
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 const date = (value: unknown): boolean => value === null || typeof value === 'string' && Number.isFinite(Date.parse(value))
+// Install hints and commands legitimately contain newlines; reject only other control characters.
 const safeText = (value: unknown, max: number, required = false): value is string => typeof value === 'string'
-  && value.length <= max && (!required || value.length > 0) && !/[\u0000-\u001f\u007f]/u.test(value)
+  && value.length <= max && (!required || value.length > 0) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 const envKey = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(value)
 
 export interface OnlineTaskSummary {

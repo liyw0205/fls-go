@@ -79,7 +79,7 @@ it('mounts browser references immediately and selects job/request receipts witho
   vi.stubGlobal('fetch', fetcher)
   const { root } = await mount()
   await vi.waitFor(() => expect(root.textContent).toContain('Demo script'))
-  const histories = root.querySelectorAll('details.job-history')
+  const histories = root.querySelectorAll('.job-history')
   expect(histories[1]!.textContent).toContain(requestID)
   button(root, '脚本安装').click()
   await vi.waitFor(() => expect(histories[0]!.querySelector('.history-entry')).toBeTruthy())
@@ -108,7 +108,7 @@ it('clears stale history entries and selection while another kind or page is loa
     return fetcher(input, options)
   }))
   const { root } = await mount()
-  const history = root.querySelector('details.job-history')!
+  const history = root.querySelector('.job-history')!
   await vi.waitFor(() => expect(history.querySelector('.history-entry')).toBeTruthy())
   history.querySelector<HTMLButtonElement>('.history-entry')!.click()
   await vi.waitFor(() => expect(history.querySelector('.operation-panel')).toBeTruthy())
@@ -116,7 +116,7 @@ it('clears stale history entries and selection while another kind or page is loa
   await nextTick()
   expect(history.querySelector('.history-entry')).toBeNull()
   expect(history.querySelector('.operation-panel')).toBeNull()
-  expect(history.textContent).toContain('正在读取在线脚本作业记录')
+  expect(history.textContent).toContain('正在加载在线脚本处理记录')
   release!(ok(page([installJob], 1, 21)))
   await vi.waitFor(() => expect(history.querySelector('.history-entry')).toBeTruthy())
   button(history, '下一页').click()
@@ -142,7 +142,7 @@ it('drops selected receipts and old pages across a same-account session replacem
   }))
   const { root, session } = await mount()
   button(root, '脚本安装').click()
-  const histories = root.querySelectorAll('details.job-history')
+  const histories = root.querySelectorAll('.job-history')
   await vi.waitFor(() => expect(histories[0]!.querySelector('.history-entry')).toBeTruthy())
   histories[0]!.querySelector<HTMLButtonElement>('.history-entry')!.click()
   histories[1]!.querySelector<HTMLButtonElement>('.history-entry')!.click()
@@ -157,7 +157,7 @@ it('drops selected receipts and old pages across a same-account session replacem
   expect(root.querySelectorAll('.operation-panel')).toHaveLength(0)
   expect(button(root, '目录刷新').getAttribute('aria-pressed')).toBe('true')
   release!(ok(page([installJob])))
-  await vi.waitFor(() => expect(histories[0]!.textContent).toContain('暂无在线脚本作业记录'))
+  await vi.waitFor(() => expect(histories[0]!.textContent).toContain('暂无在线脚本处理记录'))
   expect(histories[0]!.querySelector('.history-entry')).toBeNull()
   session.clear()
   await nextTick()
@@ -201,13 +201,13 @@ it('records a task import immediately and updates local request history from the
   await nextTick()
   button(root, '导入所选任务').click()
   await vi.waitFor(() => expect(submittedID).not.toBe(''))
-  const localHistory = root.querySelectorAll('details.job-history')[1]!
+  const localHistory = root.querySelectorAll('.job-history')[1]!
   expect(localHistory.textContent).toContain(submittedID)
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ target: 'scripts.online_tasks_import', status: 'unknown' })
   release!(ok(operationFixture({ request_id: submittedID, kind: 'online_scripts.tasks.import', resource_type: 'online_script', resource_id: 'demo', result: {
     script_id: 'demo', version: catalog.source.version, imported: 1, skipped: 0, enabled: false, tasks: [{ name: 'Demo task', state: 'imported', task_id: `task_${'5'.repeat(32)}` }],
   } })))
   await vi.waitFor(() => expect(root.textContent).toContain('已导入 1 个任务'))
-  expect(localHistory.textContent).toContain('succeeded')
+  expect(localHistory.textContent).toContain('已完成')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: submittedID, status: 'succeeded' })
 })

@@ -14,7 +14,7 @@ const inputError = ref('')
 const references = ref<StoredReference[]>([])
 const storageError = ref('')
 const selected = ref<{ requestId?: string; operationId?: string } | null>(null)
-const referenceLabels: Record<string, string> = { pending: '待查询', prepared: '已准备', accepted: '已接收', queued: '排队中', running: '运行中', succeeded: '已成功', failed: '已失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知', rejected: '已拒绝', not_found: '尚未找到' }
+const referenceLabels: Record<string, string> = { pending: '待确认', prepared: '已准备', accepted: '已接收', queued: '排队中', running: '运行中', succeeded: '已成功', failed: '已失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知', rejected: '已拒绝', not_found: '尚未找到' }
 const hasScope = computed(() => Boolean(session.instanceId && session.session))
 
 function readReferences() {
@@ -22,14 +22,14 @@ function readReferences() {
   storageError.value = ''
   if (!session.instanceId || !session.session) return
   try { references.value = listReferences(session.instanceId, session.session.subject).reverse() }
-  catch (cause) { storageError.value = cause instanceof ReferenceError ? cause.message : '无法读取原请求记录。' }
+  catch (cause) { storageError.value = cause instanceof ReferenceError ? cause.message : '无法加载操作记录。' }
 }
 
 function select(value: string) {
   inputError.value = ''
   if (/^[0-9a-f]{32}$/.test(value)) return router.replace({ name: 'operations', query: { request_id: value } })
   if (/^op_[0-9a-f]{32}$/.test(value)) return router.replace({ name: 'operation', params: { id: value } })
-  inputError.value = '请输入有效的请求 ID 或操作 ID。'
+  inputError.value = '请输入正确的操作编号或记录编号。'
 }
 
 function routeSelection() {
@@ -37,11 +37,11 @@ function routeSelection() {
   inputError.value = ''
   const id = route.params.id ?? route.query.operation_id ?? route.query.request_id
   if (id === undefined) { input.value = ''; return }
-  if (typeof id !== 'string') { inputError.value = '原请求查询参数无效。'; return }
+  if (typeof id !== 'string') { inputError.value = '输入内容无效，请重新输入编号。'; return }
   input.value = id
   if (/^op_[0-9a-f]{32}$/.test(id) && (route.params.id !== undefined || route.query.operation_id !== undefined)) selected.value = { operationId: id }
   else if (/^[0-9a-f]{32}$/.test(id) && route.query.request_id !== undefined) selected.value = { requestId: id }
-  else inputError.value = '原请求查询参数无效。'
+  else inputError.value = '输入内容无效，请重新输入编号。'
 }
 
 watch(() => route.fullPath, routeSelection, { immediate: true })
@@ -49,12 +49,12 @@ watch([() => session.instanceId, () => session.session], readReferences, { immed
 </script>
 
 <template>
-  <div class="section-heading"><h1 class="heading-6">原操作</h1></div>
-  <form class="operation-search" @submit.prevent="select(input.trim())"><div class="field"><label for="operation-query">请求 ID / 操作 ID</label><input id="operation-query" v-model="input" autocomplete="off" spellcheck="false" :disabled="!hasScope" :aria-invalid="Boolean(inputError)" :aria-describedby="inputError ? 'operation-query-error' : undefined" /></div><button type="submit" :disabled="!hasScope"><Search :size="18" aria-hidden="true" />查询</button></form>
+  <div class="section-heading"><h1 class="heading-6">操作记录</h1></div>
+  <form class="operation-search" @submit.prevent="select(input.trim())"><div class="field"><label for="operation-query">操作编号 / 记录编号</label><input id="operation-query" v-model="input" autocomplete="off" spellcheck="false" :disabled="!hasScope" :aria-invalid="Boolean(inputError)" :aria-describedby="inputError ? 'operation-query-error' : undefined" /></div><button type="submit" :disabled="!hasScope"><Search :size="18" aria-hidden="true" />查找</button></form>
   <p v-if="inputError" id="operation-query-error" role="alert" class="error body-6">{{ inputError }}</p>
   <p v-if="storageError" role="alert" class="error body-6">{{ storageError }}</p>
   <OperationPanel v-if="selected" :request-id="selected.requestId" :operation-id="selected.operationId" @reference-change="readReferences" @inspect-request="select" @inspect-operation="select" />
-  <section class="saved-requests" aria-label="原请求记录"><h2 class="title-2">原请求记录</h2><p v-if="!references.length" class="body-6 empty-records">暂无记录</p><ul v-else><li v-for="reference in references" :key="reference.request_id"><button type="button" class="reference-button" @click="select(reference.operation_id ?? reference.request_id)"><span class="mono">{{ reference.request_id }}</span><span class="reference-meta"><span>{{ reference.target ?? '原请求' }}</span><span>{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果未知' }}</span></span></button></li></ul></section>
+  <section class="saved-requests" aria-label="本机操作记录"><h2 class="title-2">本机操作记录</h2><p v-if="!references.length" class="body-6 empty-records">暂无记录</p><ul v-else><li v-for="reference in references" :key="reference.request_id"><button type="button" class="reference-button" @click="select(reference.operation_id ?? reference.request_id)"><span class="mono">{{ reference.request_id }}</span><span class="reference-meta"><span>{{ reference.target ?? '未命名操作' }}</span><span>{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果未知' }}</span></span></button></li></ul></section>
 </template>
 
 <style scoped>

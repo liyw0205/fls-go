@@ -8,6 +8,7 @@ import { createScriptDirectory, isDirectoryCreateAudit, isDirectoryCreateOperati
   readDirectoryRequest, validScriptPath, verifyDirectoryCreate, type DirectoryCreate, type DirectoryCreatePreview } from '../scripts'
 import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ directory: string }>()
 const emit = defineEmits<{ created: [] }>()
@@ -39,7 +40,7 @@ const original = computed(() => isDirectoryCreateAudit(operation.value) ? operat
 const unresolved = computed(() => references.value.filter(item => item.target === createTarget && !terminal.has(item.status ?? 'unknown')))
 const writable = computed(() => !!scope() && !busy.value && !reading.value && !storageError.value && !unresolved.value.length)
 const previewReady = computed(() => !!preview.value && Date.parse(preview.value.expires_at) > clock.value && path.value === preview.value.effects.path && writable.value)
-const stateLabels: Record<string, string> = { running: '运行中', unknown: '结果待核对', succeeded: '已成功', failed: '已失败', rejected: '已拒绝' }
+const stateLabels: Record<string, string> = { running: '运行中', unknown: '结果待确认', succeeded: '已成功', failed: '已失败', rejected: '已拒绝' }
 
 function scope() {
   return session.authenticated && session.instanceId && session.session
@@ -48,7 +49,7 @@ function scope() {
 function current(value: NonNullable<ReturnType<typeof scope>>) {
   return !disposed && value.epoch === epoch && value.instance === session.instanceId && value.session === session.session
 }
-function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '目录操作未确认，请查询原请求。' }
+function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '目录操作未确认，请查看操作记录。' }
 function loadReferences() {
   const context = scope()
   if (!context) return
@@ -161,18 +162,20 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
 </script>
 
 <template>
-  <section class="directory-creator" aria-label="目录创建与原请求" :aria-busy="busy || reading">
+  <section class="directory-creator" aria-label="目录创建" :aria-busy="busy || reading">
     <div class="section-heading"><h2 class="title-2">新建目录</h2><button type="button" class="icon-button" :title="creating ? '收起新建目录' : '新建目录'" :aria-label="creating ? '收起新建目录' : '新建目录'" :disabled="!writable" @click="toggle"><X v-if="creating" :size="18" aria-hidden="true" /><FolderPlus v-else :size="18" aria-hidden="true" /></button></div>
-    <p v-if="unresolved.length" class="error body-6" role="status">目录创建原请求结果待核对，请先查询并核对原结果</p>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
+    <p v-if="unresolved.length" class="error body-6" role="status">无法确认目录是否创建成功，请先查看操作记录</p>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p><p v-if="isDirectoryCreateAudit(operation) && operation.result.cleanup_pending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p></ToastStack>
+
+          <section v-if="operation" class="directory-receipt" aria-label="目录操作结果"><h3 class="title-3">{{ isDirectoryCreateAudit(operation) ? '目录确认结果' : '目录操作结果' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] ?? '结果待确认' }}</p><dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>目录</dt><dd class="mono">{{ isObject(original.result) && typeof original.result.path === 'string' ? original.result.path : '' }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><button v-if="original && !isDirectoryCreateAudit(operation)" type="button" class="button-sm" :disabled="busy || reading" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />查看上次操作结果</button><p v-if="isDirectoryCreateAudit(operation) && operation.result.cleanup_pending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p></section>
+
     <template v-if="creating">
       <div class="field"><label for="new-directory-name">目录名</label><input id="new-directory-name" v-model="name" autocomplete="off" spellcheck="false" :disabled="!writable" :aria-invalid="!!name && !validName" /></div>
       <p class="body-6 mono directory-path">{{ path || (directory ? `${directory}/` : 'scripts/') }}</p>
       <button type="button" class="button-sm" :disabled="!writable || !validName || !validScriptPath(path)" @click="prepare"><Search :size="18" aria-hidden="true" />预览目录创建</button>
     </template>
-    <section v-if="references.length" class="directory-references" aria-label="目录创建原请求"><h3 class="title-3">目录创建原请求</h3><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待核对' }}</span><button type="button" class="icon-button" :title="reference.target === verifyTarget ? '查询目录核对请求' : '查询目录创建请求'" :aria-label="`查询目录请求 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
-    <section v-if="operation" class="directory-receipt" aria-label="目录操作回执"><h3 class="title-3">{{ isDirectoryCreateAudit(operation) ? '目录核对回执' : '目录操作回执' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] ?? '结果待核对' }}</p><dl><div><dt>操作 ID</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>目录</dt><dd class="mono">{{ isObject(original.result) && typeof original.result.path === 'string' ? original.result.path : '' }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><button v-if="original && !isDirectoryCreateAudit(operation)" type="button" class="button-sm" :disabled="busy || reading" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />核对原目录证据</button><p v-if="isDirectoryCreateAudit(operation) && operation.result.cleanup_pending" class="error body-6" role="status">清理未决，原路径仍被占用</p></section>
-    <section v-if="preview" class="directory-preview" aria-label="目录创建预览"><h3 class="title-3">目录创建预览</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.effects.path }}</dd></div><div><dt>内容</dt><dd>空目录</dd></div><div><dt>到期时间</dt><dd>{{ preview.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderPlus :size="18" aria-hidden="true" />确认目录创建</button></section>
+    <section v-if="references.length" class="directory-references" aria-label="目录操作记录"><h3 class="title-3">目录操作记录</h3><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" :title="reference.target === verifyTarget ? '查看目录确认结果' : '查看目录创建结果'" :aria-label="`查看目录操作记录 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
+    <section v-if="preview" class="directory-preview" aria-label="目录创建预览"><h3 class="title-3">目录创建预览</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.effects.path }}</dd></div><div><dt>内容</dt><dd>空目录</dd></div><div><dt>有效至</dt><dd>{{ preview.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderPlus :size="18" aria-hidden="true" />确认目录创建</button></section>
     <ConfirmDialog v-if="confirming && preview" title="确认目录创建" target-label="目录" :target="preview.effects.path" :version="preview.intent_hash" confirm-label="确认创建目录" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit"><p class="body-6">将在当前父目录中创建一个空目录，不会覆盖现有路径。</p></ConfirmDialog>
   </section>
 </template>

@@ -76,52 +76,62 @@ it('configures, tests and revokes Telegram with secret isolation, strictly recov
   const button = (label: string, container: ParentNode = view.root) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
   const change = async (selector: string, value: string, event = 'input') => { const element = view.root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
   const save = () => view.root.querySelector('#bot-users')!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const openBindings = async () => { button('身份绑定').click(); await nextTick() }
+  const closeBindings = async () => { document.querySelector<HTMLButtonElement>('[aria-label="关闭身份绑定"]')?.click(); await nextTick() }
   try {
     await vi.waitFor(() => expect(button('保存配置')?.matches(':disabled')).toBe(false))
     expect(isBotState({ ...state, bot_token: 'secret' })).toBe(false); expect(view.root.textContent).toContain('OneBot v11')
-    await change('#bot-token-mode', 'replace', 'change'); await change('#bot-token', '123:abcdefghijklmnopqrst'); await change('#bot-users', '7'); await change('#bot-chats', '10')
-    const enabled = view.root.querySelector<HTMLInputElement>('#bot-enabled')!; enabled.checked = true; enabled.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); save(); save()
-    await vi.waitFor(() => expect(state.revision).toBe(2)); await vi.waitFor(() => expect(button('检测身份').matches(':disabled')).toBe(false)); expect(writes).toBe(1)
-    expect(view.root.querySelector('#bot-token')).toBeNull(); expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('abcdefghijklmnopqrst')
+    await change('#bot-token', '123:abcdefghijklmnopqrst'); await change('#bot-users', '7'); await change('#bot-chats', '10')
+    save(); save()
+    await vi.waitFor(() => expect(state.revision).toBe(2)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(state.enabled).toBe(false); expect(writes).toBe(1)
+    expect(view.root.querySelector<HTMLInputElement>('#bot-token')!.value).toBe(''); expect(localStorage.getItem(localStorage.key(0)!)).not.toContain('abcdefghijklmnopqrst')
+    const toggle = () => view.root.querySelector<HTMLButtonElement>('.runtime-toggle')!
+    await vi.waitFor(() => expect(toggle().disabled).toBe(false)); expect(toggle().textContent?.trim()).toBe('停用'); toggle().click()
+    await vi.waitFor(() => expect(state.revision).toBe(3)); await vi.waitFor(() => expect(toggle().textContent?.trim()).toBe('启用')); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(state.enabled).toBe(true)
+    await vi.waitFor(() => expect(button('检测身份').matches(':disabled')).toBe(false)); expect(writes).toBe(2)
     button('检测身份').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('排队中'))
-    button('核对原请求').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('身份已确认'))
-    await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
+    button('查看操作记录').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('身份已确认'))
+    await vi.waitFor(() => expect(button('查看操作记录').disabled).toBe(false))
     secretJob = true
     await expect(recoverBot(listReferences(instance, 'admin').find(ref => ref.target === 'bots.telegram.test')!)).rejects.toBeInstanceOf(ApiError)
     secretJob = false
-    button('生成绑定码').click(); await vi.waitFor(() => expect(view.root.querySelector('.binding-code')?.textContent).toContain(`/bind ${code}`))
+    await openBindings()
+    button('生成绑定码', document.body).click(); await vi.waitFor(() => expect(document.querySelector('.binding-code')?.textContent).toContain(`/bind ${code}`))
+    await closeBindings()
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain(code)
     expect(button('确认配置并完成').disabled).toBe(true)
     await change('#bot-confirm-binding', binding, 'change')
     button('检测身份').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('排队中'))
     expect(button('确认配置并完成').disabled).toBe(true)
-    button('核对原请求').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
+    button('查看操作记录').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
     button('确认配置并完成').click()
-    expect(confirmations).toEqual([{ kind: 'telegram', bot_revision: 2, binding_id: binding, test_id: job.id, test_version: job.version }])
+    expect(confirmations).toEqual([{ kind: 'telegram', bot_revision: 3, binding_id: binding, test_id: job.id, test_version: job.version }])
     await change('#bot-users', '7'); expect(button('确认配置并完成').disabled).toBe(true)
     view.root.querySelector<HTMLButtonElement>('[aria-label="刷新机器人"]')!.click()
     await nextTick()
     await vi.waitFor(() => expect(view.root.querySelector('.bots-page')?.getAttribute('aria-busy')).toBe('false'))
     await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
     save(); await nextTick()
-    await vi.waitFor(() => expect(state.revision, view.root.textContent ?? '').toBe(3)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
+    await vi.waitFor(() => expect(state.revision, view.root.textContent ?? '').toBe(4)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
     expect(button('确认配置并完成').disabled).toBe(true)
-    await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')?.disabled).toBe(false))
-    view.root.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')!.click(); await nextTick(); button('确认撤销', document.querySelector('[role="alertdialog"]')!).click()
+    await openBindings()
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')?.disabled).toBe(false))
+    document.querySelector<HTMLButtonElement>('[aria-label="撤销绑定 7"]')!.click(); await nextTick(); button('确认撤销', document.querySelector('[role="alertdialog"]')!).click()
     await vi.waitFor(() => expect(state.bindings).toHaveLength(0)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
+    await closeBindings()
     unknown = true; await change('#bot-users', '7'); save()
-    await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对')); await vi.waitFor(() => expect(state.revision).toBe(4))
+    await vi.waitFor(() => expect(view.root.textContent).toContain('上次机器人操作结果尚未确认')); await vi.waitFor(() => expect(state.revision).toBe(5))
     view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector('#bot-users')).not.toBeNull())
-    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(7)
-    await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
-    recoverMode = 'secret'; button('核对原请求').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法读取服务响应'))
-    await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false)); expect(view.root.textContent).toContain('无法读取服务响应')
+    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(8)
+    await vi.waitFor(() => expect(button('查看操作记录').disabled).toBe(false))
+    recoverMode = 'secret'; button('查看操作记录').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法加载服务返回的信息'))
+    await vi.waitFor(() => expect(button('查看操作记录').disabled).toBe(false)); expect(view.root.textContent).toContain('无法加载服务返回的信息')
     expect(button('保存配置').matches(':disabled')).toBe(true); expect(listReferences(instance, 'admin').at(-1)?.status).toBe('unknown')
-    recoverMode = 'valid'; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
-    expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded'); expect(writes).toBe(7)
+    recoverMode = 'valid'; button('查看操作记录').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false))
+    expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded'); expect(writes).toBe(8)
     const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('quota', 'QuotaExceededError') })
-    save(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法保存原请求')); expect(writes).toBe(7); storage.mockRestore()
-    button('重读原请求记录').click(); await nextTick()
+    save(); await vi.waitFor(() => expect(view.root.textContent).toContain('无法保存操作记录')); expect(writes).toBe(8); storage.mockRestore()
+    button('刷新操作记录').click(); await nextTick()
     delayRead = true; view.root.querySelector<HTMLButtonElement>('[aria-label="刷新机器人"]')!.click(); await vi.waitFor(() => expect(delayed).not.toBeNull())
     view.session.clear(); await nextTick(); expect((oldSignal as unknown as AbortSignal).aborted).toBe(true)
     ;(delayed as unknown as (value: Response) => void)(ok([state, other('qq'), other('onebot-v11')]))
@@ -136,7 +146,7 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
   const onebot: BotState = { ...telegram, kind: 'onebot-v11', api_base: '', self_id: '', allowed_sources: ['127.0.0.1/32'] }
   const qq: BotState = { ...telegram, kind: 'qq', api_base: 'https://api.bot.qq.com', app_id: '', sandbox: false }
   let state = adapter === 'qq' ? qq : onebot
-  const label = adapter === 'qq' ? 'QQ 官方 Bot' : 'OneBot v11', field = adapter === 'qq' ? '#bot-app-id' : '#bot-self-id', identity = adapter === 'qq' ? '123456' : '600'
+  const label = adapter === 'qq' ? 'QQ 官方机器人' : 'OneBot v11', field = adapter === 'qq' ? '#bot-app-id' : '#bot-self-id', identity = adapter === 'qq' ? '123456' : '600'
   const secretKey = adapter === 'qq' ? 'client_secret' : 'access_token', secret = `${adapter}-private-secret`
   const userID = adapter === 'qq' ? 'c2c:alice' : '7', chatID = adapter === 'qq' ? 'c2c:alice' : 'private:7'
   const users = adapter === 'qq' ? 'c2c:alice group:member1' : '7 8', chats = adapter === 'qq' ? 'c2c:alice group:g1' : 'private:7 group:10'
@@ -159,7 +169,7 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
       expect(body.bot_token).toBeUndefined(); expect(body.api_base).toBeUndefined()
       if (body[secretKey].mode === 'replace') expect(body[secretKey].value).toBe(secret)
       if (adapter === 'onebot-v11') { expect(body.client_secret).toBeUndefined(); expect(body.allowed_sources).toEqual(['127.0.0.1/32']) }
-      state = { ...state, revision: body.revision + 1, enabled: body.enabled, configured: true, token_set: true, ...(adapter === 'qq' ? { app_id: body.app_id, sandbox: body.sandbox, api_base: body.sandbox ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com' } : { self_id: body.self_id, allowed_sources: body.allowed_sources }), allowed_users: body.allowed_users.sort(), allowed_chats: body.allowed_chats.sort(), runtime_state: 'stopped' }
+      state = { ...state, revision: body.revision + 1, enabled: body.enabled, configured: true, token_set: true, ...(adapter === 'qq' ? { app_id: body.app_id, sandbox: body.sandbox, api_base: body.sandbox ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com' } : { self_id: body.self_id, allowed_sources: body.allowed_sources }), allowed_users: body.allowed_users.sort(), allowed_chats: body.allowed_chats.sort(), runtime_state: body.enabled ? 'stopped' : 'disabled' }
       if (lost) { lastRequest = request; original = receipt(request, { bot: state }); throw new Error('lost adapter response') }
       return response(receipt(request, { bot: state }), request)
     }
@@ -191,6 +201,9 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
   const button = (label: string, parent: ParentNode = view.root) => [...parent.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes(label))!
   const change = async (selector: string, value: string, event = 'input') => { const input = view.root.querySelector<HTMLInputElement>(selector)!; input.value = value; input.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
   const save = () => view.root.querySelector('#bot-users')!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const changeDoc = async (selector: string, value: string, event = 'input') => { const input = document.querySelector<HTMLInputElement>(selector)!; input.value = value; input.dispatchEvent(new Event(event, { bubbles: true })); await nextTick() }
+  const openBindings = async () => { button('身份绑定').click(); await nextTick() }
+  const closeBindings = async () => { document.querySelector<HTMLButtonElement>('[aria-label="关闭身份绑定"]')?.click(); await nextTick() }
   try {
     await vi.waitFor(() => expect(button(label)?.disabled).toBe(false)); button(label).click(); await nextTick()
     expect(view.root.querySelector('#bot-api-base')).toBeNull(); expect(view.root.querySelector(field)).not.toBeNull()
@@ -198,27 +211,73 @@ it.each(['qq', 'onebot-v11'] as const)('uses %s-specific credentials and scoped 
     await change(field, identity); button('Telegram').click(); await nextTick()
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('放弃未保存配置')
     button('返回', document.querySelector('[role="alertdialog"]')!).click(); await nextTick(); expect(view.root.querySelector<HTMLInputElement>(field)?.value).toBe(identity)
-    await change('#bot-token-mode', 'replace', 'change'); await change('#bot-token', secret); await change('#bot-users', users); await change('#bot-chats', chats)
-    const enabled = view.root.querySelector<HTMLInputElement>('#bot-enabled')!; enabled.checked = true; enabled.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); save(); save()
+    await change('#bot-token', secret); await change('#bot-users', users); await change('#bot-chats', chats)
+    save(); save()
     await vi.waitFor(() => expect(state.revision).toBe(2)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(1)
+    const toggle = view.root.querySelector<HTMLButtonElement>(`[aria-label="启用 ${label}"]`)!; await vi.waitFor(() => expect(toggle.disabled).toBe(false)); toggle.click()
+    await vi.waitFor(() => expect(state.revision).toBe(3)); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(state.enabled).toBe(true); expect(writes).toBe(2)
     expect(isBotState(state)).toBe(true); expect(isBotState({ ...state, client_secret: 'secret' })).toBe(false)
     expect(isBotState({ ...state, bindings: [{ id: binding, user_id: userID, chat_id: adapter === 'qq' ? 'group:g1' : 'private:8', created_at: '2026-12-14T00:00:00Z' }] })).toBe(false)
-    expect([...view.root.querySelector<HTMLSelectElement>('#bot-bind-chat')!.options].map(option => option.value)).toEqual(adapter === 'qq' ? ['c2c:alice'] : ['group:10', 'private:7'])
-    await change('#bot-bind-chat', chatID, 'change')
-    button('生成绑定码').click(); await vi.waitFor(() => expect(view.root.querySelector('.binding-code')?.textContent).toContain(code))
+    await openBindings()
+    expect([...document.querySelector<HTMLSelectElement>('#bot-bind-chat')!.options].map(option => option.value)).toEqual(adapter === 'qq' ? ['c2c:alice'] : ['group:10', 'private:7'])
+    await changeDoc('#bot-bind-chat', chatID, 'change')
+    button('生成绑定码', document.body).click(); await vi.waitFor(() => expect(document.querySelector('.binding-code')?.textContent).toContain(code))
+    await closeBindings()
     await vi.waitFor(() => expect(button('检测身份').matches(':disabled')).toBe(false))
     await change('#bot-confirm-binding', binding, 'change')
     expect(button('确认配置并完成').disabled).toBe(true)
     button('检测身份').click(); await vi.waitFor(() => expect(view.root.textContent).toContain('排队中'))
-    button('核对原请求').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
+    button('查看操作记录').click(); await vi.waitFor(() => expect(button('确认配置并完成').disabled).toBe(false))
     button('确认配置并完成').click()
-    expect(confirmations).toEqual([{ kind: adapter, bot_revision: 2, binding_id: binding, test_id: job.id, test_version: job.version }])
+    expect(confirmations).toEqual([{ kind: adapter, bot_revision: 3, binding_id: binding, test_id: job.id, test_version: job.version }])
     await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); lost = true; foreign = true; await change('#bot-users', users); save()
-    await vi.waitFor(() => expect(state.revision).toBe(3)); await vi.waitFor(() => expect(view.root.textContent).toContain('原机器人操作待核对'))
-    view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector(field)).not.toBeNull()); await vi.waitFor(() => expect(button('核对原请求').disabled).toBe(false))
-    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(3)
-    foreign = false; button('核对原请求').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(3)
+    await vi.waitFor(() => expect(state.revision).toBe(4)); await vi.waitFor(() => expect(view.root.textContent).toContain('上次机器人操作结果尚未确认'))
+    view.close(); view = await mount(); await vi.waitFor(() => expect(view.root.querySelector(field)).not.toBeNull()); await vi.waitFor(() => expect(button('查看操作记录').disabled).toBe(false))
+    expect(button('保存配置').matches(':disabled')).toBe(true); expect(writes).toBe(4)
+    foreign = false; button('查看操作记录').click(); await vi.waitFor(() => expect(button('保存配置').matches(':disabled')).toBe(false)); expect(writes).toBe(4)
     expect(listReferences(instance, 'admin').at(-1)?.status).toBe('succeeded')
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toMatch(/private-secret|access_token|client_secret|allowed_users|c{32}/)
   } finally { view.close() }
+})
+
+it('accepts separate admin IDs and enabling with only an unknown-ID binding workflow', () => {
+  const base: BotState = {
+    kind: 'telegram', available: true, configured: true, enabled: true, revision: 2, token_set: true,
+    api_base: 'https://api.telegram.org', allowed_users: [], allowed_chats: [], admin_users: ['7'], bindings: [], runtime_state: 'running', code: '',
+  }
+  expect(isBotState(base)).toBe(true)
+  expect(isBotState({ ...base, admin_users: ['not-an-id'] })).toBe(false)
+  expect(isBotState({ ...base, enabled: false, runtime_state: 'disabled' })).toBe(true)
+  expect(isBotState({ ...base, configured: false })).toBe(false)
+  expect(isBotState({ ...base, configured: false, enabled: false, runtime_state: 'disabled' })).toBe(false)
+})
+
+it('validates LLM settings without accepting key material', async () => {
+  const { isLLMSettings } = await import('../../../web/src/bot-llm')
+  const valid = { revision: 1, base_url: 'https://api.example.test/v1', model: 'test-model', key_set: false, configured: false }
+  expect(isLLMSettings(valid)).toBe(true)
+  expect(isLLMSettings({ ...valid, api_key: 'secret' })).toBe(false)
+  expect(isLLMSettings({ ...valid, revision: 0 })).toBe(false)
+  expect(isLLMSettings({ ...valid, base_url: 'bad\nurl' })).toBe(false)
+})
+
+it('round-trips LLM configuration and model choices without exposing the key', async () => {
+  const { fetchLLMModels, readLLM, writeLLM } = await import('../../../web/src/bot-llm')
+  const ok = (data: unknown) => Response.json({ ok: true, data })
+  let request: { url?: string; body?: unknown } = {}
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    request = { url, body: options.body ? JSON.parse(options.body as string) : undefined }
+    if (url === '/api/v1/bot-llm' && options.method === 'PUT') return ok({ revision: 2, base_url: 'https://api.example.test/v1', model: 'test-model', key_set: true, configured: true })
+    if (url === '/api/v1/bot-llm') return ok({ revision: 1, base_url: '', model: '', key_set: false, configured: false })
+    if (url === '/api/v1/bot-llm/models') return ok({ models: ['test-model', 'other-model'] })
+    return Response.json({ ok: false, error: { code: 'not_found', message: 'missing' } }, { status: 404 })
+  }))
+  const settings = await readLLM()
+  expect(settings.configured).toBe(false)
+  const saved = await writeLLM({ revision: 1, base_url: 'https://api.example.test/v1', model: 'test-model', api_key: { mode: 'replace', value: 'local-secret' } }, { request_id: 'b'.repeat(32), idempotency_key: 'b'.repeat(32) })
+  expect(saved).toEqual({ revision: 2, base_url: 'https://api.example.test/v1', model: 'test-model', key_set: true, configured: true })
+  expect(request.body).toMatchObject({ revision: 1, base_url: 'https://api.example.test/v1', model: 'test-model', api_key: { mode: 'replace', value: 'local-secret' } })
+  const models = await fetchLLMModels('https://api.example.test', 'local-secret', { request_id: 'c'.repeat(32), idempotency_key: 'c'.repeat(32) })
+  expect(models).toEqual(['test-model', 'other-model'])
+  expect(request.body).toEqual({ base_url: 'https://api.example.test', api_key: 'local-secret' })
 })

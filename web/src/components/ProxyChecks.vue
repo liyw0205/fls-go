@@ -9,6 +9,7 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
 import OperationPanel from './OperationPanel.vue'
+import ToastStack from './ToastStack.vue'
 
 const emit = defineEmits<{ 'lock-change': [locked: boolean] }>()
 const session = useSessionStore()
@@ -25,7 +26,7 @@ const error = ref('')
 const storageError = ref('')
 const page = ref(1)
 const labels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '成功', partial: '部分完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
-const codes: Record<string, string> = { sample_limit: '超过采样上限', timeout: '超时', cancelled: '已取消', client_unavailable: '检测客户端不可用', proxy_changed: '代理配置已变化', proxy_missing: '代理已删除', proxy_disabled: '代理已停用', secret_unavailable: '凭据不可用', dns_failed: 'DNS 失败', connect_failed: '连接失败', tls_or_proxy_failed: 'TLS 或代理协商失败', request_failed: '请求失败', target_http_error: '目标 HTTP 错误', proxy_auth_failed: '代理认证失败', credentials_unsupported: '客户端不支持此凭据格式', git_failed: 'Git 请求失败', client_output_invalid: '客户端结果无效' }
+const codes: Record<string, string> = { sample_limit: '超过检测上限', timeout: '连接超时', cancelled: '已取消', client_unavailable: '检测工具不可用', proxy_changed: '代理配置已更新', proxy_missing: '代理已删除', proxy_disabled: '代理已停用', secret_unavailable: '密码不可用', dns_failed: '域名解析失败', connect_failed: '连接失败', tls_or_proxy_failed: '加密连接或代理连接失败', request_failed: '访问失败', target_http_error: '目标地址返回错误', proxy_auth_failed: '代理身份验证失败', credentials_unsupported: '检测工具不支持这种密码格式', git_failed: 'Git 仓库访问失败', client_output_invalid: '检测结果无效' }
 const uncertain = computed(() => pending.value && !pending.value.operation_id && pending.value.status !== 'rejected')
 const locked = computed(() => writing.value || loading.value || Boolean(storageError.value) || Boolean(uncertain.value) || !session.authenticated)
 const readings = computed(() => selected.value ? checkResult(selected.value.job.result, selected.value) ?? checkResult(selected.value.job.progress, selected.value) : null)
@@ -37,7 +38,7 @@ let generation = 0
 let writeGeneration = 0
 let disposed = false
 const same = (value: NonNullable<ReturnType<typeof scope>>) => !disposed && value.instance === session.instanceId && value.session === session.session
-const message = (cause: unknown) => cause instanceof Error ? cause.message : '无法完成代理诊断，请查询原请求。'
+const message = (cause: unknown) => cause instanceof Error ? cause.message : '无法完成连接检测，请查看操作记录。'
 function stop() { generation++; controller?.abort(); loading.value = false }
 function sync() {
   const value = scope()
@@ -131,30 +132,30 @@ defineExpose({ check })
 
 <template>
   <section class="proxy-checks" aria-labelledby="proxy-checks-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h2 id="proxy-checks-title" class="heading-6">代理诊断</h2><button type="button" class="icon-button" title="刷新诊断结果" aria-label="刷新诊断结果" :disabled="loading || writing" @click="sync(); load()"><RefreshCw aria-hidden="true" /></button></div>
-    <div class="check-settings"><fieldset :disabled="locked"><legend class="body-6">检测模式</legend><label><input v-model="selectedMode" type="radio" value="test" />连接</label><label><input v-model="selectedMode" type="radio" value="quality" />质量</label></fieldset><div class="field"><label for="proxy-check-targets">目标 URL（每行一个，可留空）</label><textarea id="proxy-check-targets" v-model="targetText" :disabled="locked" rows="3" /></div></div>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <button v-if="storageError" type="button" class="button-sm" @click="sync">重读原请求记录</button>
-    <details v-if="pending && pending.status !== 'rejected'" :open="Boolean(uncertain)" class="check-request"><summary>{{ uncertain ? '原诊断请求结果待核对' : '原诊断请求' }}</summary><OperationPanel :request-id="pending.request_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
-    <p v-if="loading" role="status" class="body-6">正在读取诊断</p>
+    <div class="section-heading"><h2 id="proxy-checks-title" class="heading-6">连接检测</h2><button type="button" class="icon-button" title="刷新检测结果" aria-label="刷新检测结果" :disabled="loading || writing" @click="sync(); load()"><RefreshCw aria-hidden="true" /></button></div>
+    <div class="check-settings"><fieldset :disabled="locked"><legend class="body-6">检测模式</legend><label><input v-model="selectedMode" type="radio" value="test" />连接</label><label><input v-model="selectedMode" type="radio" value="quality" />质量</label></fieldset><div class="field"><label for="proxy-check-targets">检测地址（每行一个，可留空）</label><textarea id="proxy-check-targets" v-model="targetText" :disabled="locked" rows="3" /></div></div>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+    <button v-if="storageError" type="button" class="button-sm" @click="sync">重读操作记录</button>
+    <details v-if="pending && pending.status !== 'rejected'" :open="Boolean(uncertain)" class="check-request"><summary>{{ uncertain ? '上次检测操作结果待确认' : '上次检测操作' }}</summary><OperationPanel :request-id="pending.request_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+    <p v-if="loading" role="status" class="body-6">正在加载检测结果</p>
     <ul v-if="result" class="check-list"><li v-for="item in result.items" :key="item.job.id"><button class="check-row" type="button" :disabled="loading || writing" :aria-pressed="selected?.job.id === item.job.id" @click="load(item.job.id)"><span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? '质量' : '连接' }} · {{ labels[item.job.status] }}<small class="mono">{{ item.job.id }}</small></span><time>{{ new Date(item.job.created_at).toLocaleString() }}</time></button></li></ul>
-    <p v-if="result && !result.total" class="body-6">暂无诊断记录</p>
-    <div v-if="result" class="check-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页诊断" aria-label="上一页诊断" :disabled="loading || writing || page <= 1" @click="load(undefined, page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页诊断" aria-label="下一页诊断" :disabled="loading || writing || page >= pages" @click="load(undefined, page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+    <p v-if="result && !result.total" class="body-6">暂无检测记录</p>
+    <div v-if="result" class="check-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页检测" aria-label="上一页检测" :disabled="loading || writing || page <= 1" @click="load(undefined, page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页检测" aria-label="下一页检测" :disabled="loading || writing || page >= pages" @click="load(undefined, page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     <div v-if="selected" class="check-detail">
-      <div class="section-heading"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><button type="button" class="button-sm" :disabled="!canRetry" @click="prepareRetry"><RotateCcw aria-hidden="true" />显式重试</button></div>
-      <dl class="body-6"><div><dt>配置来源</dt><dd>{{ selected.snapshot.origin === 'saved' ? `已保存 · 修订 ${selected.snapshot.revision}` : '未保存草稿' }}</dd></div><div><dt>代理</dt><dd>{{ selected.snapshot.type.toUpperCase() }} · {{ selected.snapshot.type === 'github' ? selected.snapshot.url : `${selected.snapshot.host}:${selected.snapshot.port}` }}</dd></div><div><dt>密码</dt><dd>{{ selected.snapshot.password_set ? '已设置' : '未设置' }}</dd></div><div v-if="selected.retry_of"><dt>原诊断</dt><dd><button type="button" class="link-button mono" @click="load(selected.retry_of)">{{ selected.retry_of }}</button></dd></div><div v-if="selected.job.code"><dt>结果</dt><dd>{{ codes[selected.job.code] ?? selected.job.code }}</dd></div></dl>
-      <ul class="probe-list"><li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`"><p class="mono body-6">{{ item.target }}</p><p class="body-6">第 {{ item.attempt }} 次 · {{ item.complete ? '成功' : codes[item.code] ?? item.code }} · HTTP {{ item.http_status }} · {{ item.duration_ms }} ms · {{ item.bytes }} B</p></li></ul>
-      <p v-if="!readings?.items.length" class="body-6">暂无采样结果</p>
-      <details class="check-request"><summary>作业与原回执</summary><OperationPanel :operation-id="selected.job.operation_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
-      <RouterLink :to="{ name: 'operation', params: { id: selected.job.operation_id } }">打开原回执</RouterLink>
+      <div class="section-heading"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><button type="button" class="button-sm" :disabled="!canRetry" @click="prepareRetry"><RotateCcw aria-hidden="true" />重新检测</button></div>
+      <dl class="body-6"><div><dt>配置来源</dt><dd>{{ selected.snapshot.origin === 'saved' ? '已保存' : '未保存的修改' }}</dd></div><div><dt>代理</dt><dd>{{ selected.snapshot.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ selected.snapshot.type === 'github' ? selected.snapshot.url : `${selected.snapshot.host}:${selected.snapshot.port}` }}</dd></div><div><dt>密码</dt><dd>{{ selected.snapshot.password_set ? '已设置' : '未设置' }}</dd></div><div v-if="selected.retry_of"><dt>上次检测</dt><dd><button type="button" class="link-button mono" @click="load(selected.retry_of)">{{ selected.retry_of }}</button></dd></div><div v-if="selected.job.code"><dt>结果</dt><dd>{{ codes[selected.job.code] ?? selected.job.code }}</dd></div></dl>
+      <ul class="probe-list"><li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`"><p class="mono body-6">{{ item.target }}</p><p class="body-6">第 {{ item.attempt }} 次：{{ item.complete ? '成功' : codes[item.code] ?? item.code }}，耗时 {{ item.duration_ms }} 毫秒<template v-if="item.http_status">，响应状态 {{ item.http_status }}</template></p></li></ul>
+      <p v-if="!readings?.items.length" class="body-6">暂无检测结果</p>
+      <details class="check-request"><summary>任务与操作记录</summary><OperationPanel :operation-id="selected.job.operation_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+      <RouterLink :to="{ name: 'operation', params: { id: selected.job.operation_id } }">查看操作记录</RouterLink>
     </div>
-    <ConfirmDialog v-if="confirmation" title="重试代理诊断" :target="confirmation.check.job.id" :version="confirmation.check.job.version" confirm-label="确认新建诊断" :disabled="locked" @cancel="confirmation = null" @confirm="confirmRetry"><p class="body-6">{{ confirmation.proxy ? `${confirmation.proxy.name} · 当前修订 ${confirmation.proxy.revision}` : '沿用原诊断草稿' }}</p></ConfirmDialog>
+    <ConfirmDialog v-if="confirmation" title="重新检测代理" :target="confirmation.check.job.id" :version="confirmation.check.job.version" confirm-label="确认开始检测" :disabled="locked" @cancel="confirmation = null" @confirm="confirmRetry"><p class="body-6">{{ confirmation.proxy ? confirmation.proxy.name : '沿用上次检测内容' }}</p></ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
-.proxy-checks { min-width: 0; margin-top: 32px; padding-top: 24px; border-top: 1px solid #dfe2e7; }
-.check-settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 16px; }
+.proxy-checks { min-width: 0; margin-top: 20px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22); }
+.check-settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 14px; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 fieldset label { display: inline-flex; align-items: center; gap: 8px; margin: 8px 16px 8px 0; }
 textarea { box-sizing: border-box; width: 100%; resize: vertical; }

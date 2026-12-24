@@ -6,6 +6,7 @@ import { getOperation, getOperationByRequest, getRun, type Run } from '../runs'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { isDebugOperation, readScriptDebugLog, startScriptDebug, stopScriptDebug } from '../debug'
 import { useSessionStore } from '../session'
+import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ path: string }>()
 const session = useSessionStore()
@@ -29,7 +30,7 @@ const unresolved = computed(() => references.value.filter(item =>
 const running = computed(() => run.value !== null && !run.value.slot_released && ['starting', 'queued', 'delaying', 'running', 'retry_wait'].includes(run.value.status))
 const canStart = computed(() => !!scope() && !busy.value && !reading.value && !storageError.value && !unresolved.value.length && !running.value)
 const statusLabels: Record<string, string> = { queued: '排队中', delaying: '准备中', starting: '启动中', running: '运行中', success: '已成功', failed: '已失败', timeout: '已超时', stopped: '已停止', start_failed: '启动失败', unknown: '结果未知' }
-const referenceLabels: Record<string, string> = { pending: '待查询', accepted: '已受理', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消', rejected: '已拒绝', unknown: '结果待核对' }
+const referenceLabels: Record<string, string> = { pending: '待确认', accepted: '已受理', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消', rejected: '已拒绝', unknown: '结果待确认' }
 
 function scope() {
   return session.authenticated && session.instanceId && session.session
@@ -38,7 +39,7 @@ function scope() {
 function current(value: NonNullable<ReturnType<typeof scope>>) {
   return value.generation === generation && value.instance === session.instanceId && value.session === session.session
 }
-function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '脚本调试结果未确认，请查询原请求。' }
+function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法确认脚本调试结果，请查看操作记录。' }
 function stopReads() {
   generation++
   controller?.abort()
@@ -209,15 +210,15 @@ onBeforeUnmount(stopReads)
       </div>
     </div>
     <p class="body-6 mono debug-path">{{ path }}</p>
-    <p v-if="unresolved.length" class="error body-6" role="status">存在未确认的调试请求，查询原请求前不会重复启动。</p>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
+    <p v-if="unresolved.length" class="error body-6" role="status">上次调试结果还没确认，查看操作记录前不会重复启动。</p>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
     <section v-if="run" class="debug-run" aria-label="调试运行状态">
-      <dl><div><dt>状态</dt><dd>{{ statusLabels[run.status] ?? run.status }}</dd></div><div><dt>退出码</dt><dd>{{ run.return_code ?? '未记录' }}</dd></div><div><dt>运行 ID</dt><dd class="mono">{{ run.id }}</dd></div></dl>
+      <dl><div><dt>状态</dt><dd>{{ statusLabels[run.status] ?? run.status }}</dd></div><div><dt>程序退出码</dt><dd>{{ run.return_code ?? '未记录' }}</dd></div><div><dt>运行编号</dt><dd class="mono">{{ run.id }}</dd></div></dl>
       <pre class="debug-log" aria-label="调试日志">{{ log || '暂无日志' }}</pre>
     </section>
-    <section v-if="references.length" class="debug-references" aria-label="调试原请求">
-      <h3 class="title-3">原请求</h3>
-      <ul><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果待核对' }}</span><button type="button" class="icon-button" title="查询原请求" :aria-label="`查询调试请求 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="16" aria-hidden="true" /></button></li></ul>
+    <section v-if="references.length" class="debug-references" aria-label="调试操作记录">
+      <h3 class="title-3">调试记录</h3>
+      <ul><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看操作记录" :aria-label="`查看调试记录 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="16" aria-hidden="true" /></button></li></ul>
     </section>
   </section>
 </template>

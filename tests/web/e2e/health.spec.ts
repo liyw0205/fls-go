@@ -30,14 +30,16 @@ async function submitLogin(page: Page) {
 async function openOperations(page: Page) {
   const menu = page.getByRole('button', { name: '打开导航' })
   if (await menu.isVisible()) await menu.click()
-  await page.getByRole('link', { name: '原操作' }).click()
+  await page.goto(`/operations?request_id=${requestId}`)
+  await expect(page).toHaveURL(/\/login\?return=/)
+  expect(new URL(page.url()).searchParams.get('return')).toBe(`/operations?request_id=${requestId}`)
 }
 
 test('logs into the isolated service, displays live health, and logs out', async ({ page }, testInfo) => {
   await login(page)
   const cookie = (await page.context().cookies()).find(value => value.name === 'fls_session')
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/api/v1' })
-  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => !key.startsWith('fls-go.references.v1:')))).toEqual([])
   expect(await page.evaluate(() => Object.keys(sessionStorage).every(key => key === 'vue-router:scroll'))).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
@@ -68,14 +70,12 @@ test('expires a cookie session, preserves a safe original request reference, and
   page.on('request', value => { if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(value.method())) mutations.push(new URL(value.url()).pathname) })
   await page.context().clearCookies()
   await openOperations(page)
-  await page.getByLabel('请求 ID / 操作 ID').fill(requestId)
-  await page.getByRole('button', { name: '查询' }).click()
   await expect(page).toHaveURL(/\/login\?return=/)
   expect(new URL(page.url()).searchParams.get('return')).toBe(`/operations?request_id=${requestId}`)
 
   await submitLogin(page)
   await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(`/operations?request_id=${requestId}`)
-  await expect(page.getByRole('alert')).toContainText('未找到原请求')
+  await expect(page.getByRole('alert')).toContainText('没有找到对应的操作或内容')
   expect(mutations.filter(path => path.includes('/operations') || path.includes('/jobs'))).toEqual([])
   const setup = await request.get('/api/v1/auth/setup')
   expect((await setup.json()).data).toEqual({ required: false, bootstrap_ready: false, credentials_version: 2, migration_required: false, flow_version: 2 })
@@ -84,12 +84,12 @@ test('expires a cookie session, preserves a safe original request reference, and
 
 test('retains the last service record while making a failed refresh explicit', async ({ page }) => {
   await login(page)
-  const instance = await page.locator('dd').nth(5).textContent()
+  const instance = await page.locator('dd').nth(3).textContent()
   await page.route('**/api/v1/health', route => route.fulfill({ status: 503, body: '{}' }))
   await page.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('503')
-  await expect(page.getByRole('status')).toContainText('读取失败')
-  await expect(page.locator('dd').nth(5)).toHaveText(instance!)
+  await expect(page.getByRole('status')).toContainText('加载失败')
+  await expect(page.locator('dd').nth(3)).toHaveText(instance!)
   await page.unroute('**/api/v1/health')
   await page.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(page.getByRole('status')).toHaveText('已连接')
@@ -99,8 +99,8 @@ test('rejects non JSON and disconnected health responses and recovers without bu
   await login(page)
   await page.route('**/api/v1/health', route => route.fulfill({ status: 200, body: '<html>not json</html>', contentType: 'text/html' }))
   await page.getByRole('button', { name: '刷新', exact: true }).click()
-  await expect(page.getByRole('alert')).toContainText('无效响应')
-  await expect(page.getByRole('status')).toHaveText('读取失败')
+  await expect(page.getByRole('alert')).toContainText('服务返回的内容无法识别')
+  await expect(page.getByRole('status')).toHaveText('加载失败')
   await page.unroute('**/api/v1/health')
   await page.route('**/api/v1/health', route => route.abort('failed'))
   await page.getByRole('button', { name: '刷新', exact: true }).click()

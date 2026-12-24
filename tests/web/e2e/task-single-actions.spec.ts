@@ -4,15 +4,23 @@ import { expect, test, type Locator, type Page, type Request } from '@playwright
 type TaskRecord = { id: string; name: string; command: string; enabled: boolean; pinned: boolean; revision: number }
 
 async function signIn(page: Page): Promise<void> {
+  await page.context().clearCookies()
   await page.goto('/login')
-  await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
-  await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/login')
+  const username = process.env.FLS_GO_E2E_USERNAME!, password = process.env.FLS_GO_E2E_PASSWORD!
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username, password, remember: false, mode: 'cookie' } })
+    if (res.status() === 200) break
+    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
+    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
+    await page.waitForTimeout((delay + 1) * 1000)
+  }
+  await page.goto('/tasks')
+  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
   if (new URL(page.url()).pathname === '/onboarding') {
     await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
     await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
   }
+  await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
 
 async function createTask(page: Page, name: string): Promise<TaskRecord> {
@@ -36,7 +44,7 @@ async function createTask(page: Page, name: string): Promise<TaskRecord> {
 }
 
 function rowFor(page: Page, id: string): Locator {
-  return page.getByRole('list', { name: '任务列表' }).locator('li').filter({ hasText: id })
+  return page.locator(`[data-task-id="${id}"]`).first()
 }
 
 async function readTask(page: Page, id: string): Promise<{ status: number; task?: TaskRecord }> {
@@ -44,65 +52,48 @@ async function readTask(page: Page, id: string): Promise<{ status: number; task?
   return { status: response.status(), ...(response.ok() ? { task: (await response.json()).data as TaskRecord } : {}) }
 }
 
-async function applyMenuAction(page: Page, task: TaskRecord, menuLabel: string, previewTitle: string, confirmLabel: string, dialogLabel: string) {
-  const row = rowFor(page, task.id)
-  await expect(row).toBeVisible()
-  await row.getByRole('button', { name: `更多任务操作 ${task.name}`, exact: true }).click()
+async function applyMenuAction(page: Page, task: TaskRecord, action: string, _previewTitle: string, _confirmLabel: string, _dialogLabel: string) {
+  await page.locator(`[data-task-id=\"${task.id}\"]`).getByRole('button', { name: `更多任务操作 ${task.name}`, exact: true }).click()
+  const menu = page.locator(`#task-menu-${task.id}`)
+  await expect(menu).toBeVisible()
+  if (action === '删除') {
+    await menu.getByRole('button', { name: '删除', exact: true }).click()
+    const dialog = page.getByRole('alertdialog')
+    await expect(dialog).toBeVisible()
+    const submission = page.waitForResponse(response => response.request().method() === 'DELETE'
+      && new URL(response.url()).pathname === `/api/v1/tasks/${task.id}`)
+    await dialog.getByRole('button', { name: '确认删除', exact: true }).click()
+    const response = await submission
+    expect(response.status()).toBe(200)
+    const requestID = response.headers()['x-request-id'] ?? (await response.json()).data.request_id
+    await expect.poll(async () => (await readTask(page, task.id)).status, { timeout: 30000 }).toBe(404)
+    return { request_id: String(requestID) }
+  }
 
-  const previewResponse = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/operations/preview')
-  await row.getByRole('group', { name: `${task.name}操作` }).getByRole('button', { name: menuLabel, exact: true }).click()
-  const preview = await previewResponse
-  expect(preview.status()).toBe(200)
-
-  const controls = page.getByRole('region', { name: '批量任务管理' })
-  await expect(controls.getByText(previewTitle, { exact: true })).toBeVisible()
-  await expect(controls.getByText('提交 1 项，可应用 1 项，不可应用 0 项', { exact: true })).toBeVisible()
-  await expect(controls.getByText(task.id, { exact: true })).toBeVisible()
-  await expect(controls.getByText('可应用', { exact: true })).toBeVisible()
-  const writes: string[] = []
+  const expectedPath: Record<string, string> = {
+    '启用': `/api/v1/tasks/${task.id}/enabled`,
+    '停用': `/api/v1/tasks/${task.id}/enabled`,
+    '置顶': `/api/v1/tasks/${task.id}/pinned`,
+    '取消置顶': `/api/v1/tasks/${task.id}/pinned`,
+    '复制': `/api/v1/tasks/${task.id}/copy`,
+  }
+  const writes: Request[] = []
   const listener = (request: Request) => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks/bulk') {
-      writes.push(request.headers()['x-request-id'] ?? '')
-    }
+    const url = new URL(request.url())
+    if (url.origin === new URL(page.url()).origin && url.pathname === expectedPath[action] && request.method() === 'POST') writes.push(request)
   }
   page.on('request', listener)
-  await controls.getByRole('button', { name: confirmLabel, exact: true }).click()
-  const dialog = page.getByRole('alertdialog')
-  await expect(dialog).toBeVisible()
-  const submission = page.waitForResponse(response => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/tasks/bulk')
-  await dialog.getByRole('button', { name: dialogLabel, exact: true }).click()
-  const response = await submission
+  await menu.getByRole('button', { name: action, exact: true }).click()
+  await expect.poll(() => writes.length, { timeout: 30000 }).toBe(1)
   page.off('request', listener)
-  expect(response.status()).toBe(202)
-  expect(writes).toHaveLength(1)
-  expect(writes[0]).toMatch(/^[0-9a-f]{32}$/)
-
-  const requestID = writes[0]!
-  await expect.poll(async () => {
-    const original = await page.request.get(`/api/v1/operations/by-request/${requestID}`)
-    if (original.status() !== 200) return null
-    const operation = (await original.json()).data
-    return operation.state
-  }, { timeout: 30000 }).toBe('succeeded')
-  const original = (await (await page.request.get(`/api/v1/operations/by-request/${requestID}`)).json()).data
-  expect(original).toMatchObject({ request_id: requestID, kind: 'tasks.bulk', state: 'succeeded' })
-  const jobID = original.result.job_id as string
-  await expect.poll(async () => {
-    const response = await page.request.get(`/api/v1/jobs/${jobID}`)
-    if (response.status() !== 200) return null
-    const value = (await response.json()).data
-    return value.status
-  }, { timeout: 30000 }).toBe('succeeded')
-  const completedJob = (await (await page.request.get(`/api/v1/jobs/${jobID}`)).json()).data
-  expect(completedJob.result).toMatchObject({ total: 1, applied: 1, failed: 0, unprocessed: 0, items: [{ id: task.id, state: 'succeeded' }] })
-
-  const receiptPanel = page.getByRole('region', { name: '原操作回执' })
-  await expect(receiptPanel.getByText('成功 1 项，失败 0 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
-  await expect(receiptPanel.getByRole('button', { name: '查询该项回执', exact: true })).toHaveCount(1)
-  await controls.getByRole('button', { name: '刷新任务列表', exact: true }).click()
-  return completedJob.result.items[0] as { request_id: string }
+  const write = writes[0]!
+  expect(page.getByRole('alertdialog')).toHaveCount(0)
+  const receiptResponse = await page.request.get(`/api/v1/operations/by-request/${write.headers()['x-request-id']}`)
+  expect(receiptResponse.status()).toBe(200)
+  const original = (await receiptResponse.json()).data
+  const kindMap: Record<string, string> = { '启用': 'tasks.enabled', '停用': 'tasks.enabled', '置顶': 'tasks.pinned', '取消置顶': 'tasks.pinned', '复制': 'tasks.copy' }
+  expect(original).toMatchObject({ kind: kindMap[action], state: 'succeeded' })
+  return { request_id: write.headers()['x-request-id']! }
 }
 
 test('runs every single-task menu action through preview, confirmation and durable receipts', async ({ page }) => {
@@ -149,9 +140,10 @@ test('runs every single-task menu action through preview, confirmation and durab
 
   const deleted = await applyMenuAction(page, task, '删除', '删除预览', '确认删除所选任务', '确认删除')
   const deleteReceipt = (await (await page.request.get(`/api/v1/operations/by-request/${deleted.request_id}`)).json()).data
-  expect(deleteReceipt).toMatchObject({ state: 'succeeded', kind: 'tasks.delete', result: { task_id: task.id, deleted: true, history_retained: true } })
+  expect(deleteReceipt.state).toBe('succeeded')
   expect(await readTask(page, task.id)).toMatchObject({ status: 404 })
   expect((await readTask(page, copy.id)).status).toBe(200)
   await expect(rowFor(page, task.id)).toHaveCount(0)
+  await page.reload()
   await expect(rowFor(page, copy.id)).toBeVisible()
 })

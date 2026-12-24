@@ -8,6 +8,7 @@ import { isObject, listTasks, type Operation, type Task, type TaskPage } from '.
 import type { TaskBulkAction } from '../task-bulk'
 import { useSessionStore } from '../session'
 import CollectionEditor from '../components/CollectionEditor.vue'
+import SectionTabs from '../components/SectionTabs.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 
 const route = useRoute()
@@ -74,7 +75,7 @@ async function refresh() {
     if (page.value > pages.value) changeQuery(queryFor(pages.value))
   } catch (cause) {
     if (current()) {
-      error.value = cause instanceof ApiError && cause.kind === 'not_found' && detailID.value ? '合集已删除或不存在。' : cause instanceof Error ? cause.message : '无法读取合集。'
+      error.value = cause instanceof ApiError && cause.kind === 'not_found' && detailID.value ? '合集已删除或不存在。' : cause instanceof Error ? cause.message : '无法加载合集。'
       collection.value = null
       members.value = null
       result.value = null
@@ -82,7 +83,7 @@ async function refresh() {
   } finally { if (current()) loading.value = false }
 }
 function searchItems() {
-  if (new TextEncoder().encode(search.value.trim()).byteLength > 200 || search.value.includes('\u0000')) { error.value = '搜索词不能超过 200 字节，且不能包含无效字符。'; return }
+  if (new TextEncoder().encode(search.value.trim()).byteLength > 200 || search.value.includes('\u0000')) { error.value = '搜索内容太长或包含不支持的字符。'; return }
   const next = queryFor(1, search.value.trim())
   if (router.resolve({ path: route.path, query: next }).fullPath === route.fullPath) void refresh()
   else changeQuery(next)
@@ -138,16 +139,17 @@ defineExpose({ refresh })
         <template v-if="collection && detailID"><button type="button" class="icon-button" title="编辑合集" aria-label="编辑合集" @click="edit('update', collection)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" title="删除合集" aria-label="删除合集" @click="edit('delete', collection)"><Trash2 aria-hidden="true" /></button></template>
       </div>
     </div>
+    <SectionTabs section="automation" />
     <CollectionEditor :mode="mode" :collection="editing" @cancel="mode = null" @reload="refresh" @saved="saved" />
     <p v-if="detailID && collection?.remark" class="collection-remark body-6">{{ collection.remark }}</p>
-    <p v-if="detailID && collection" class="collection-metadata body-6">{{ collection.task_count }} 项成员 · 修订 {{ collection.revision }}<span class="mono">{{ collection.id }}</span></p>
+    <p v-if="detailID && collection" class="collection-metadata body-6">{{ collection.task_count }} 项成员 <span class="mono">{{ collection.id }}</span></p>
     <div v-if="detailID && collection" class="member-tabs" role="tablist" aria-label="合集任务">
       <button id="collection-members-tab" type="button" class="button-sm" role="tab" :aria-selected="!adding" aria-controls="collection-task-panel" @click="changeQuery(queryFor(1, '', false))">成员</button>
       <button id="collection-add-tab" type="button" class="button-sm" role="tab" :aria-selected="adding" aria-controls="collection-task-panel" @click="changeQuery(queryFor(1, '', true))"><Plus aria-hidden="true" />添加任务</button>
       <RouterLink :to="{ name: 'tasks', query: { collection_id: detailID } }" class="body-6">任务列表</RouterLink>
     </div>
     <form class="collection-search" role="search" @submit.prevent="searchItems"><div class="field"><label for="collection-page-search">{{ detailID ? '搜索任务' : '搜索合集' }}</label><input id="collection-page-search" v-model="search" type="search" autocomplete="off" /></div><button type="submit" class="button-sm" :disabled="loading"><Search aria-hidden="true" />搜索</button><button v-if="q" type="button" class="button-sm" @click="changeQuery(queryFor(1, ''))">清除搜索</button></form>
-    <p v-if="loading" class="body-6" role="status">正在读取合集{{ detailID ? '任务' : '' }}</p>
+    <p v-if="loading" class="body-6" role="status">正在加载合集{{ detailID ? '任务' : '' }}</p>
     <div v-else-if="error" role="alert"><p class="error body-6">{{ error }}</p><button type="button" class="button-sm" @click="refresh"><RefreshCw aria-hidden="true" />重试</button></div>
     <template v-else>
       <div v-if="detailID && collection && members" id="collection-task-panel" role="tabpanel" :aria-labelledby="adding ? 'collection-add-tab' : 'collection-members-tab'">
@@ -156,7 +158,7 @@ defineExpose({ refresh })
         <ul class="collection-member-list" aria-label="合集任务列表">
           <li v-for="task in members.items" :key="task.id">
             <label class="member-selection body-5"><input type="checkbox" :checked="selected.has(task.id)" :aria-label="`选择任务 ${task.name}`" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /><span>{{ task.name }}</span></label>
-            <p class="body-6">{{ task.enabled ? '已启用' : '已停用' }} · 修订 {{ task.revision }} · {{ task.run_count }} 次运行</p>
+            <p class="body-6">{{ task.enabled ? '已启用' : '已停用' }} · {{ task.run_count }} 次运行</p>
             <p v-if="task.remark" class="body-6 collection-remark">{{ task.remark }}</p>
             <p class="body-6">归属：<RouterLink v-if="isCollectionID(task.collection_id)" :to="`/collections/${task.collection_id}`">{{ task.collection_id }}</RouterLink><span v-else>{{ task.collection_id ?? '未归属' }}</span></p>
             <div class="member-links body-6"><RouterLink :to="`/tasks/${task.id}/edit`"><Pencil aria-hidden="true" />编辑任务</RouterLink><RouterLink :to="{ name: 'runs', query: { task_id: task.id } }">运行记录</RouterLink></div>
@@ -166,7 +168,7 @@ defineExpose({ refresh })
       <template v-else-if="!detailID && result">
         <p v-if="!result.items.length" class="body-6">{{ q ? '没有符合条件的合集' : '还没有合集' }}</p>
         <ul class="collection-list" aria-label="合集列表">
-          <li v-for="item in result.items" :key="item.id"><div class="collection-item-main"><RouterLink :to="`/collections/${item.id}`" class="title-3">{{ item.name }}</RouterLink><p class="body-6">{{ item.task_count }} 项任务 · 修订 {{ item.revision }}</p><p v-if="item.remark" class="body-6 collection-remark">{{ item.remark }}</p></div><div class="collection-actions"><button type="button" class="icon-button" :aria-label="`编辑合集 ${item.name}`" title="编辑合集" @click="edit('update', item)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :aria-label="`删除合集 ${item.name}`" title="删除合集" @click="edit('delete', item)"><Trash2 aria-hidden="true" /></button></div></li>
+          <li v-for="item in result.items" :key="item.id"><div class="collection-item-main"><RouterLink :to="`/collections/${item.id}`" class="title-3">{{ item.name }}</RouterLink><p class="body-6">{{ item.task_count }} 项任务</p><p v-if="item.remark" class="body-6 collection-remark">{{ item.remark }}</p></div><div class="collection-actions"><button type="button" class="icon-button" :aria-label="`编辑合集 ${item.name}`" title="编辑合集" @click="edit('update', item)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :aria-label="`删除合集 ${item.name}`" title="删除合集" @click="edit('delete', item)"><Trash2 aria-hidden="true" /></button></div></li>
         </ul>
       </template>
       <nav v-if="result || members" class="collection-pagination body-6" aria-label="合集分页"><span>共 {{ total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页" aria-label="上一页" :disabled="page <= 1" @click="changeQuery(queryFor(page - 1))"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页" aria-label="下一页" :disabled="page >= pages" @click="changeQuery(queryFor(page + 1))"><ChevronRight aria-hidden="true" /></button></nav>

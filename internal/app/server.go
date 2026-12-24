@@ -85,6 +85,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	proxyService := proxies.New(database, receipts)
 	notifyService := notify.New(database, receipts)
 	botService := bots.New(database, receipts)
+	llmService := bots.NewLLMService(database)
+	botService.SetLLMService(llmService)
 	notifyService.SetBotSender(botService)
 	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations}})
 	if err != nil {
@@ -242,6 +244,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	taskService.SetRunCoordinator(runnerService)
+	botService.SetCommandRuntime(taskService, runnerService, jobService, dependencyService)
 	if err := schedulerRuntime.SetDispatcher(func(ctx context.Context, entry scheduler.Entry) (scheduler.DispatchResult, error) {
 		submission, err := runnerService.SubmitCron(ctx, entry.TaskID, entry.TaskRevision, runner.Scheduled{Cron: entry.Cron, At: entry.NextReal, Virtual: entry.NextVirtual})
 		if err == nil {
@@ -327,7 +330,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	defer backupService.Close()
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

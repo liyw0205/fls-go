@@ -52,7 +52,7 @@ function submit() {
     error.value = ''
     emit('update:modelValue', parsed)
   } catch {
-    error.value = '筛选条件无效，请检查搜索词或任务 ID。'
+    error.value = '筛选条件无效，请检查搜索内容或任务编号。'
   }
 }
 
@@ -70,10 +70,10 @@ function reset() {
 <template>
   <form class="run-history-filters" role="search" @submit.prevent="submit">
     <div class="field filter-q"><label for="run-history-q">搜索记录</label><input id="run-history-q" v-model="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
-    <div class="field filter-task"><label for="run-history-task-id">任务 ID</label><input id="run-history-task-id" v-model="taskId" type="text" maxlength="37" autocomplete="off" spellcheck="false" placeholder="task_..." :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
+    <div class="field filter-task"><label for="run-history-task-id">任务编号</label><input id="run-history-task-id" v-model="taskId" type="text" maxlength="37" autocomplete="off" spellcheck="false" placeholder="task_..." :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
     <div class="field"><label for="run-history-status">运行状态</label><select id="run-history-status" v-model="status"><option value="">全部</option><option v-for="item in runStatuses" :key="item" :value="item">{{ statusLabels[item] }}</option></select></div>
     <div class="field"><label for="run-history-source">来源</label><select id="run-history-source" v-model="source"><option value="">全部</option><option v-for="item in (['manual', 'cron', 'retry', 'debug'] as const)" :key="item" :value="item">{{ sourceLabels[item] }}</option></select></div>
-    <div class="field"><label for="run-history-slot">占用状态</label><select id="run-history-slot" v-model="slotReleased"><option value="">全部</option><option value="false">占用中</option><option value="true">已释放</option></select></div>
+    <div class="field"><label for="run-history-slot">运行名额</label><select id="run-history-slot" v-model="slotReleased"><option value="">全部</option><option value="false">使用中</option><option value="true">已释放</option></select></div>
     <div class="filter-actions">
       <button type="submit" class="button-sm"><Search :size="18" aria-hidden="true" />搜索</button>
       <button v-if="filtered" type="button" class="button-sm reset-filters" @click="reset">清除筛选</button>

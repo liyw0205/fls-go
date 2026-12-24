@@ -234,7 +234,7 @@ describe('onboarding store', () => {
     expect(await store.skip('notification')).toBeNull()
     expect(store.phase).toBe('blocked')
     expect(store.nextStep).toBe('notification')
-    expect(store.error).toContain('重新读取')
+    expect(store.error).toContain('请刷新后重试')
     expect(fake.calls.filter(call => call.startsWith('PUT')).length).toBe(1)
   })
 

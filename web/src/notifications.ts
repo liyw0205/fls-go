@@ -11,11 +11,13 @@ export interface NotifyField { key: string; label: string; sensitive: boolean; k
 export interface NotifyDefinition { id: string; name: string; fields: NotifyField[] }
 export interface Channel { id: string; name: string; channel: string; enabled: boolean; log_mode: 'full' | 'trimmed'; revision: number; fields: Record<string, string>; secret_set: Record<string, boolean>; auth_bound: boolean; task_count: number; default: boolean; created_at: string; updated_at: string }
 export interface ChannelInput { name: string; channel: string; enabled: boolean; log_mode: string; reset_fields: boolean; fields: Record<string, { mode: 'keep' | 'replace' | 'clear'; value?: string }> }
+export const notificationChannelLabels: Record<string, string> = { bark: 'Bark', serverj: 'Server 酱', pushplus: 'PushPlus', telegram: 'Telegram', qywxbot: '企业微信', dingding: '钉钉', feishu: '飞书', smtp: 'SMTP', ntfy: 'Ntfy', wxpusher: 'WxPusher', gotify: 'Gotify', pushdeer: 'PushDeer', webhook: 'Webhook', bot: '机器人通知' }
+export function notificationChannelLabel(channel: string): string { return notificationChannelLabels[channel] ?? channel }
 export interface ChannelPage { items: Channel[]; page: number; page_size: number; total: number }
 export interface NotifyDefaults { ids: string[]; revision: number }
 export interface DeliverySnapshot { id: string; name: string; channel: string; revision: number }
 export interface DeliveryEvent { run_id: string; status: string; retry_attempt: number }
-export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '原操作', operation: '原操作详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理', notifications: '通知', bots: '机器人' } as const
+export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '操作记录', operation: '操作记录详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理', notifications: '通知', bots: '机器人' } as const
 export type NotificationPage = keyof typeof notificationPages
 export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked'; page?: NotificationPage }
 export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent }
@@ -94,9 +96,10 @@ export function writeDefaults(policy: NotifyDefaults, ids: string[], revisions: 
   return api.request('notifications/defaults', (v, status): v is Operation => status === 200 && isOperation(v) && v.kind === 'notifications.defaults' && v.resource_type === 'notification_policy'
     && v.resource_id === 'default' && v.request_id === reference.request_id && v.state === 'succeeded' && isDefaults(v.result) && v.result.ids.length === ids.length && v.result.ids.every(id => ids.includes(id)), { method: 'PUT', reference, body: { revision: policy.revision, ids, revisions } })
 }
-export function listDeliveries(page = 1, signal?: AbortSignal) {
-  return api.request('notification-deliveries', (v, status): v is DeliveryPage => status === 200 && isObject(v) && exact(v, ['items', 'page', 'page_size', 'total', ...(v.pending_count === undefined ? [] : ['pending_count'])]) && (v.pending_count === undefined || integer(v.pending_count, 1)) && v.page === page && v.page_size === 20
-    && Array.isArray(v.items) && v.items.length <= 20 && v.items.every(isDelivery) && new Set(v.items.map(d => d.job.id)).size === v.items.length && integer(v.total, v.items.length), { query: { page, page_size: 20 }, signal })
+export function listDeliveries(page = 1, signal?: AbortSignal, pageSize = 20) {
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) throw new ApiError('invalid_request')
+  return api.request('notification-deliveries', (v, status): v is DeliveryPage => status === 200 && isObject(v) && exact(v, ['items', 'page', 'page_size', 'total', ...(v.pending_count === undefined ? [] : ['pending_count'])]) && (v.pending_count === undefined || integer(v.pending_count, 1)) && v.page === page && v.page_size === pageSize
+    && Array.isArray(v.items) && v.items.length <= pageSize && v.items.every(isDelivery) && new Set(v.items.map(d => d.job.id)).size === v.items.length && integer(v.total, v.items.length), { query: { page, page_size: pageSize }, signal })
 }
 export function getDelivery(deliveryID: string, signal?: AbortSignal) {
   if (!jobID(deliveryID)) throw new ApiError('invalid_request')

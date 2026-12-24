@@ -68,7 +68,7 @@ it('does not send a business POST when the original request cannot be stored', a
   click(view.root, '运行任务')
   await nextTick()
   expect(fetcher).not.toHaveBeenCalled()
-  expect(view.root.textContent).toContain('未发送执行请求')
+  expect(view.root.textContent).toContain('本次没有开始运行')
 })
 
 it('locks duplicate start clicks to one POST', async () => {
@@ -113,7 +113,7 @@ it('persists task attribution before a lost response and keeps the original requ
   const stored = listReferences(instance, 'admin')[0]!
   expect(stored.target).toBe(`tasks.run.${view.state.task.id}`)
   expect(stored.status).toBe('unknown')
-  expect(view.root.textContent).toContain('写入结果不确定')
+  expect(view.root.textContent).toContain('无法确认是否保存成功')
   expect(view.root.querySelector('a')!.getAttribute('href')).toContain(stored.request_id)
   expect(JSON.stringify({ ...localStorage })).not.toContain(view.state.task.command)
   click(view.root, '运行任务')
@@ -162,7 +162,7 @@ it.each(['success', 'error'] as const)('ignores an old %s response after the sam
   expect(view.pending).toHaveLength(0)
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: requestId, status: 'unknown' })
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
-  expect(view.root.textContent).not.toContain('写入结果不确定')
+  expect(view.root.textContent).not.toContain('无法确认是否保存成功')
 })
 
 it('does not write an old receipt into a different instance', async () => {
@@ -190,14 +190,14 @@ it('retains an uncertain reference for 503 instead of marking the write rejected
   await vi.waitFor(() => expect(view.pending).toHaveLength(1))
   expect(listReferences(instance, 'admin')[0]!.status).toBe('unknown')
   expect(view.pending[0]!.status).toBe('unknown')
-  expect(view.root.textContent).toContain('HTTP 503')
-  expect(view.root.textContent).toContain('查询原请求')
+  expect(view.root.textContent).toContain('服务正忙，请稍后重试。')
+  expect(view.root.textContent).toContain('查看操作记录')
 })
 
 it.each([
-  ['stale_revision', '版本或请求标识冲突，请重新查询'],
+  ['stale_revision', '内容已在别处更新，请刷新后重试。'],
   ['notification_disabled', '通知渠道已停用'],
-  ['auth_channel_protected', '认证专用渠道不能用于任务通知'],
+  ['auth_channel_protected', '仅用于登录验证的渠道不能作为任务通知'],
 ])('allows a definite %s rejection to recover only after a fresh Task is read', async (code, expected) => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: false, error: { code, message: 'Synthetic conflict' } }, { status: 409 }))
   vi.stubGlobal('fetch', fetcher)
@@ -228,8 +228,8 @@ it.each([false, true])('locks after receipt storage failure even when slot relea
   const view = await mount(null)
   click(view.root, '运行任务')
   await vi.waitFor(() => expect(view.changes).toHaveLength(1))
-  expect(view.root.textContent).toContain('无法更新本地记录')
-  expect(view.root.textContent).toContain('查询原请求')
+  expect(view.root.textContent).toContain('无法更新本机记录')
+  expect(view.root.textContent).toContain('查看操作记录')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'unknown', target: `tasks.run.${view.state.task.id}` })
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)

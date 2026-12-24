@@ -5,14 +5,19 @@ import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search } 
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import OperationPanel from '../components/OperationPanel.vue'
+import SectionTabs from '../components/SectionTabs.vue'
 import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
 import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ToastStack from '../components/ToastStack.vue'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const activeTab = ref<'catalog'|'history'|'records'>('catalog')
+const expandedScript = ref<string | null>(null)
+const onlineModalTab = ref<'install'|'tasks'>('install')
 const catalog = ref<OnlineCatalog | null>(null)
 const history = ref<OnlineJobPage | null>(null)
 const historyError = ref('')
@@ -45,7 +50,14 @@ let historyGeneration = 0
 let disposed = false
 
 function target(page = 1, q = '') { return { path: '/online-scripts', query: { ...(page > 1 ? { page: String(page) } : {}), ...(q ? { q } : {}) } } }
-function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '在线脚本请求未确认，请查询原请求。' }
+function openScript(script: OnlineScript) {
+  expandedScript.value = script.id
+  onlineModalTab.value = 'install'
+}
+const statusLabels: Record<string, string> = { pending: '等待处理', prepared: '已准备', accepted: '已接收', queued: '排队中', running: '处理中', succeeded: '已完成', failed: '失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未确认', rejected: '已拒绝' }
+const targetLabels: Record<string, string> = { 'scripts.online_install': '脚本安装', 'scripts.online_refresh': '目录刷新', 'scripts.online_tasks_import': '导入脚本任务' }
+function statusLabel(status?: string) { return statusLabels[status ?? 'unknown'] ?? '结果未确认' }
+function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '无法确认在线脚本操作是否完成，请查看操作记录。' }
 function current(instance: string, subject: string, sessionSnapshot: unknown) {
   return !disposed && session.authenticated && session.instanceId === instance && session.session?.subject === subject && session.session === sessionSnapshot
 }
@@ -69,7 +81,7 @@ async function load() {
       if (!/^[1-9]\d{0,6}$/.test(rawPage) || Number(rawPage) > 1000000) throw new Error('page')
       page = Number(rawPage)
     }
-  } catch { error.value = '在线脚本查询参数无效。'; return }
+  } catch { error.value = '在线脚本的筛选条件无效。'; return }
   selection.value = { page, q }
   search.value = q
   if (!session.authenticated) return
@@ -292,64 +304,96 @@ defineExpose({ refresh: load })
   <section class="online-scripts" aria-labelledby="online-scripts-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <h1 id="online-scripts-title" class="heading-6">在线脚本</h1>
-      <button class="icon-button" type="button" title="同步脚本目录" aria-label="同步脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
     </div>
-    <p v-if="catalog" class="catalog-meta body-6">{{ catalog.total }} 个脚本 · 版本 {{ catalog.source.version.slice(0, 12) }} · {{ catalog.source.last_synced_at ? new Date(catalog.source.last_synced_at).toLocaleString() : '尚未同步' }}</p>
+    <SectionTabs section="scripts" />
+    <nav class="page-tabs" role="tablist" aria-label="在线脚本功能">
+      <button type="button" role="tab" :aria-selected="activeTab === 'catalog'" @click="activeTab = 'catalog'">脚本目录</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">处理历史</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">本机记录</button>
+    </nav>
+    <p v-if="catalog" class="catalog-meta body-6">{{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
     <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ catalog.source.sync_message }}</p>
     <form class="catalog-search" role="search" @submit.prevent="searchCatalog">
       <div class="field"><label for="online-script-search">搜索脚本</label><input id="online-script-search" v-model="search" type="search" autocomplete="off" :disabled="loading" /></div>
       <button class="button-sm" type="submit" :disabled="loading"><Search :size="18" aria-hidden="true" />搜索</button>
     </form>
-    <p v-if="loading" class="body-6" role="status">正在读取在线脚本目录</p>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <p v-if="lastImport" class="success body-6" role="status">{{ lastImport }}</p>
-    <p v-if="reference" class="body-6">刷新作业状态可在原操作中查询；结果未知时不会自动重发。</p>
-    <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadReference" />
-    <OperationPanel v-if="installReference" :request-id="installReference.request_id" job-log @reference-change="loadReference" />
-    <details class="job-history" open :aria-busy="historyLoading"><summary class="title-3">在线脚本作业历史</summary>
+    <p v-if="loading" class="body-6" role="status">正在加载在线脚本目录</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p><p v-if="lastImport" class="success body-6" role="status">{{ lastImport }}</p></ToastStack>
+
+
+
+      <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadReference" />
+      <OperationPanel v-if="installReference" :request-id="installReference.request_id" job-log @reference-change="loadReference" />
+
+    <p v-if="reference" class="body-6">任务进度可在操作记录中查看；结果未确认时不会自动重新发送。</p>
+    <div class="tab-panel history-panel job-history" v-show="activeTab === 'history'" :aria-busy="historyLoading">
       <div class="history-tabs"><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_refresh'" @click="changeHistory('scripts.online_refresh')">目录刷新</button><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_install'" @click="changeHistory('scripts.online_install')">脚本安装</button></div>
       <p v-if="historyError" class="error body-6" role="alert">{{ historyError }}</p>
-      <p v-else-if="historyLoading" class="body-6" role="status">正在读取在线脚本作业记录</p>
-      <p v-else-if="!history || !history.items.length" class="body-6">暂无在线脚本作业记录</p>
+      <p v-else-if="historyLoading" class="body-6" role="status">正在加载在线脚本处理记录</p>
+      <p v-else-if="!history || !history.items.length" class="body-6">暂无在线脚本处理记录</p>
       <ol v-else class="history-list"><li v-for="job in history.items" :key="job.id">
-        <button class="history-entry" type="button" :aria-expanded="selectedHistoryOperation === job.operation_id" @click="selectHistoryJob(job)">{{ job.kind === 'scripts.online_refresh' ? '目录刷新' : '脚本安装' }} · {{ job.status }} · {{ new Date(job.created_at).toLocaleString() }}</button>
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryOperation === job.operation_id" @click="selectHistoryJob(job)">{{ job.kind === 'scripts.online_refresh' ? '目录刷新' : '脚本安装' }} · {{ statusLabel(job.status) }} · {{ new Date(job.created_at).toLocaleString() }}</button>
       </li></ol>
       <OperationPanel v-if="selectedHistoryOperation" :operation-id="selectedHistoryOperation" :job-log="selectedHistoryKind === 'scripts.online_install'" />
-      <nav v-if="history && history.total > 20" class="catalog-pagination body-6" aria-label="在线脚本作业历史分页">
+      <nav v-if="history && history.total > 20" class="catalog-pagination body-6" aria-label="在线脚本处理历史分页">
         <button class="button-sm" type="button" :disabled="historyLoading || historyPage <= 1" @click="changeHistory(historyKind, historyPage - 1)">上一页</button><span>{{ historyPage }}</span>
         <button class="button-sm" type="button" :disabled="historyLoading || historyPage * 20 >= history.total" @click="changeHistory(historyKind, historyPage + 1)">下一页</button>
       </nav>
-    </details>
-    <details class="job-history"><summary class="title-3">此浏览器记录的原请求（含任务导入）</summary>
-      <p class="caption-2">这里只显示本实例/账户保存过的请求标识；查询原回执不会重新导入、刷新或安装。</p>
+    </div>
+    <div class="tab-panel history-panel job-history" v-show="activeTab === 'records'">
+      <p class="caption-2">这里只显示当前账户在本机保存过的记录；查看操作记录不会重新导入、刷新或安装。</p>
       <ul v-if="requestHistory.length" class="history-list"><li v-for="item in requestHistory" :key="item.request_id">
-        <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ item.target }} · {{ item.status ?? 'unknown' }} · {{ item.request_id }}</button>
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ targetLabels[item.target ?? ''] ?? item.target ?? '在线脚本操作' }} · {{ statusLabel(item.status) }} · {{ item.request_id }}</button>
       </li></ul>
-      <p v-else class="body-6">此浏览器没有已保存的在线脚本原请求记录。</p>
+      <p v-else class="body-6">此浏览器没有已保存的在线脚本操作记录。</p>
       <OperationPanel v-if="selectedHistoryRequest" :request-id="selectedHistoryRequest.request_id" :job-log="selectedHistoryRequest.target === 'scripts.online_install'" @reference-change="loadReference" />
-    </details>
+    </div>
+    <div class="tab-panel" v-show="activeTab === 'catalog'">
     <template v-if="catalog && !error && !loading">
       <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q ? '没有符合条件的在线脚本' : '目录为空' }}</p>
       <ul class="online-list" aria-label="在线脚本列表">
-        <li v-for="script in catalog.items" :key="script.id">
-          <div class="script-heading"><h2 class="title-2">{{ script.name }}</h2><span class="script-type caption-2">{{ script.type === 'raw' ? '单文件' : 'Git 仓库' }}</span></div>
-          <p class="body-6">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p>
-          <a v-if="script.doc_link" class="doc-link body-6" :href="script.doc_link" target="_blank" rel="noreferrer">查看文档 <ExternalLink :size="14" aria-hidden="true" /></a>
-          <div v-if="script.install" class="install-command"><h3 class="title-3">安装命令</h3><pre class="task-command"><code>{{ script.install }}</code></pre></div>
-          <div class="install-actions"><button class="button-sm" type="button" :disabled="writing || installActive || !!reference" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? '下载并执行安装命令' : '下载脚本' }}</button></div>
-          <ul v-if="script.tasks.length" class="task-list">
-            <li v-for="(task, index) in script.tasks" :key="`${script.id}-${index}`">
-              <label class="task-choice body-5"><input v-model="selectedTasks[script.id]" type="checkbox" :value="index + 1" :disabled="writing || !!reference" /><span>{{ task.name }}</span></label>
-              <p class="body-6 task-cron">{{ task.cron || '手动执行' }}<span v-if="task.config_path"> · 配置 {{ task.config_path }}</span></p>
-              <pre class="task-command"><code>{{ task.command }}</code></pre>
-              <p v-if="task.variable_keys.length" class="body-6 variable-keys">变量：{{ task.variable_keys.join('、') }}</p>
-              <p v-if="task.remark" class="body-6 task-remark">{{ task.remark }}</p>
-            </li>
-          </ul>
-          <div v-if="script.tasks.length" class="task-import-actions">
-            <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />导入后立即启用</label>
-            <button class="button-sm" type="button" :disabled="!(selectedTasks[script.id]?.length) || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
+        <li v-for="script in catalog.items" :key="script.id" class="online-card">
+          <div class="online-card-main">
+            <div class="script-heading"><h2 class="title-3">{{ script.name }}</h2><span class="script-type caption-2">{{ script.type === 'raw' ? '单文件' : 'Git 仓库' }}</span></div>
+            <p class="body-6 online-card-meta">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p>
+          </div>
+          <button class="button-sm" type="button" @click="openScript(script)">查看详情与安装</button>
+          <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
+            <section class="online-modal" role="dialog" aria-modal="true" :aria-label="`${script.name}安装与导入`">
+              <header class="online-modal-heading">
+                <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p></div>
+                <button class="icon-button" type="button" aria-label="关闭脚本详情" @click="expandedScript = null">×</button>
+              </header>
+              <nav class="online-modal-tabs" role="tablist" aria-label="脚本详情导航">
+                <button type="button" role="tab" :aria-selected="onlineModalTab === 'install'" @click="onlineModalTab = 'install'">安装说明</button>
+                <button type="button" role="tab" :aria-selected="onlineModalTab === 'tasks'" @click="onlineModalTab = 'tasks'">任务模板 <span>{{ script.tasks.length }}</span></button>
+              </nav>
+              <div class="online-modal-body">
+                <div v-show="onlineModalTab === 'install'" class="online-modal-pane">
+                  <a v-if="script.doc_link" class="doc-link body-6" :href="script.doc_link" target="_blank" rel="noreferrer">查看文档 <ExternalLink :size="14" aria-hidden="true" /></a>
+                  <div v-if="script.install" class="install-command"><h3 class="title-3">安装命令</h3><pre class="task-command"><code>{{ script.install }}</code></pre></div>
+                  <p v-else class="body-6">该脚本没有安装命令，可直接下载脚本文件。</p>
+                  <div class="install-actions"><button class="button-sm" type="button" :disabled="writing || installActive || !!reference" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? '下载并执行安装命令' : '下载脚本' }}</button></div>
+                </div>
+                <div v-show="onlineModalTab === 'tasks'" class="online-modal-pane">
+                  <p v-if="!script.tasks.length" class="body-6">该脚本没有可导入的任务模板。</p>
+                  <ul v-if="script.tasks.length" class="task-list">
+                    <li v-for="(task, index) in script.tasks" :key="`${script.id}-${index}`">
+                      <label class="task-choice body-5"><input v-model="selectedTasks[script.id]" type="checkbox" :value="index + 1" :disabled="writing || !!reference" /><span>{{ task.name }}</span></label>
+                      <p class="body-6 task-cron">{{ task.cron || '手动执行' }}<span v-if="task.config_path"> · 配置 {{ task.config_path }}</span></p>
+                      <pre class="task-command"><code>{{ task.command }}</code></pre>
+                      <p v-if="task.variable_keys.length" class="body-6 variable-keys">变量：{{ task.variable_keys.join('、') }}</p>
+                      <p v-if="task.remark" class="body-6 task-remark">{{ task.remark }}</p>
+                    </li>
+                  </ul>
+                  <div v-if="script.tasks.length" class="task-import-actions">
+                    <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />导入后立即启用</label>
+                    <button class="button-sm" type="button" :disabled="!(selectedTasks[script.id]?.length) || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
         </li>
       </ul>
@@ -359,23 +403,41 @@ defineExpose({ refresh: load })
         <button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.page + 1, selection.q))"><ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
+    </div>
     <ConfirmDialog v-if="installConfirm && catalog" title="确认在线脚本安装" target-label="安装目标" :target="installConfirm.link_name" :version="catalog.source.version" confirm-label="开始安装" :disabled="writing || installActive" @cancel="installConfirm = null" @confirm="submitInstall"><p class="body-6">{{ installConfirm.name }}</p><pre v-if="installConfirm.install" class="task-command"><code>{{ installConfirm.install }}</code></pre></ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
 .online-scripts { min-width: 0; }
+.tab-panel { display: grid; gap: 12px; min-width: 0; }
+.history-panel { padding-top: 4px; }
 .catalog-meta { overflow-wrap: anywhere; color: #60646c; }
 .catalog-search { display: flex; align-items: end; gap: 12px; margin: 18px 0; }
 .catalog-search .field { flex: 1; min-width: 0; margin: 0; }
 .online-list, .task-list { margin: 0; padding: 0; list-style: none; }
-.online-list > li { border-top: 1px solid #dfe2e7; padding: 20px 0; }
+.online-list { display: grid; gap: 10px; }
+.online-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04); }
+.online-card-main { min-width: 0; display: grid; gap: 3px; }
+.online-card-meta { color: var(--muted); overflow-wrap: anywhere; }
+.online-modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; overflow-y: auto; overscroll-behavior: contain; background: rgba(24, 32, 45, .35); }
+.online-modal { display: grid; grid-template-rows: auto auto minmax(0, 1fr); width: min(100%, 680px); max-height: calc(100dvh - 32px); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 50px -12px rgba(24, 32, 45, .32); }
+.online-modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.online-modal-heading p { margin: 2px 0 0; color: var(--muted); }
+.online-modal-body { display: grid; align-content: start; gap: 12px; min-height: 0; padding: 14px 16px 16px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.online-modal-tabs { display: flex; flex-wrap: nowrap; gap: 4px; width: calc(100% - 32px); margin: 12px 16px 0; padding: 4px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; scrollbar-width: none; }
+.online-modal-tabs::-webkit-scrollbar { display: none; }
+.online-modal-tabs button { flex: 0 0 auto; min-height: 34px; padding: 6px 12px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: 13px; font-weight: 650; }
+.online-modal-tabs button[aria-selected="true"] { background: var(--primary); color: #fff; }
+.online-modal-tabs button span { opacity: .72; }
+.online-modal-pane { display: grid; align-content: start; gap: 12px; min-width: 0; }
+@media (max-width: 640px) { .online-card { flex-wrap: wrap; } .online-card > button { width: 100%; } }
 .job-history { margin-top: 24px; border-top: 1px solid #dfe2e7; padding-top: 16px; }
 .job-history summary { cursor: pointer; }
 .history-list { margin: 12px 0; padding-left: 20px; }
 .history-list li { padding: 12px 0; border-top: 1px solid #eceef1; }
 .history-entry { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
-.script-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; }
+.script-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
 .script-heading h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .script-type { color: #60646c; }
 .doc-link { display: inline-flex; align-items: center; gap: 6px; }

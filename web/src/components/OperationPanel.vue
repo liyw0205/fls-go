@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleStop, RefreshCw, Search, ShieldCheck } from '@lucide/vue'
 import { api, ApiError, newRequestRef } from '../api'
+import { operationKindLabel, operationStateLabels } from '../operation-labels'
 import { isJob, isObject, isOperation, type Job, type Operation, type OperationState } from '../models'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { validScriptPath, type ScriptRepoProgress, type ScriptRepoResult } from '../scripts'
@@ -10,6 +11,7 @@ import { isTaskBulkResult } from '../task-bulk'
 import { tailOnlineInstallLog, type OnlineInstallLog } from '../online-scripts'
 import { tailDependencyInstallLog } from '../dependencies'
 import ConfirmDialog from './ConfirmDialog.vue'
+import ToastStack from './ToastStack.vue'
 
 const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean; jobLog?: boolean }>(), { recordReference: true, jobLog: false })
 const emit = defineEmits<{ 'reference-change': []; 'inspect-request': [requestId: string]; 'inspect-operation': [operationId: string] }>()
@@ -32,7 +34,7 @@ let generation = 0
 let writeGeneration = 0
 let disposed = false
 
-const labels: Record<OperationState | 'queued', string> = { prepared: '已准备', accepted: '已接收', queued: '排队中', running: '运行中', succeeded: '已成功', failed: '已失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知', rejected: '已拒绝' }
+const labels = operationStateLabels
 const isOperationResponse = (value: unknown, status: number): value is Operation => status === 200 && isOperation(value)
 const isJobResponse = (value: unknown, status: number): value is Job => status === 200 && isJob(value)
 const uncertainAction = computed(() => actionReference.value && ['pending', 'accepted', 'queued', 'running', 'unknown'].includes(actionReference.value.status ?? 'unknown'))
@@ -71,10 +73,10 @@ const repoResult = computed<ScriptRepoResult | null>(() => {
   return value as unknown as ScriptRepoResult
 })
 const bulkStateLabels = { succeeded: '成功', failed: '失败', unknown: '结果未知' } as const
-const repoPhases: Record<ScriptRepoProgress['phase'], string> = { connecting: '连接中', cloning: '克隆中', publishing: '发布中', complete: '已完成' }
+const repoPhases: Record<ScriptRepoProgress['phase'], string> = { connecting: '连接中', cloning: '下载中', publishing: '保存中', complete: '已完成' }
 
 function safeMessage(cause: unknown): string {
-  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法完成请求，请重新查询原操作。'
+  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '操作没有完成，请重新查看操作记录。'
 }
 
 function stopReads() {
@@ -215,7 +217,7 @@ function confirmInstallOutcome() {
   const expected = recoveryConfirmation.value
   recoveryConfirmation.value = null
   if (!expected || !canConfirmInstall.value || operation.value?.id !== expected.id || operation.value.version !== expected.version || job.value?.id !== expected.jobID) {
-    actionError.value = '操作版本已变化，请刷新后重新确认。'
+    actionError.value = '记录已更新，请刷新后重新确认。'
     return
   }
   void writeAction('reconcile', expected, expected.action)
@@ -226,7 +228,7 @@ function confirmCancel() {
   confirmation.value = null
   recoveryConfirmation.value = null
   if (!expected || !canCancel.value || job.value?.id !== expected.id || job.value.version !== expected.version) {
-    actionError.value = '作业版本已变化，请刷新后重新确认。'
+    actionError.value = '后台任务已更新，请刷新后重新确认。'
     return
   }
   void writeAction('cancel', expected)
@@ -251,26 +253,26 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
 </script>
 
 <template>
-  <section class="operation-panel" aria-label="原操作回执" :aria-busy="loading || writing">
-    <div class="section-heading"><h2 class="title-2">原操作回执</h2><button class="icon-button" type="button" title="刷新原操作" aria-label="刷新原操作" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
-    <p v-if="loading" role="status" class="body-6">正在查询</p>
-    <p v-if="readError || actionError || storageError" class="error body-6" role="alert">{{ readError || actionError || storageError }}</p>
+  <section class="operation-panel" aria-label="操作记录" :aria-busy="loading || writing">
+    <div class="section-heading"><h2 class="title-2">操作记录</h2><button class="icon-button" type="button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+    <p v-if="loading" role="status" class="body-6">正在加载</p>
+    <ToastStack><p v-if="readError || actionError || storageError" class="error body-6" role="alert">{{ readError || actionError || storageError }}</p></ToastStack>
     <template v-if="operation">
       <p class="operation-state body-5" role="status" :data-state="operation.state">{{ labels[operation.state] }}</p>
-      <dl><div><dt>操作 ID</dt><dd class="mono">{{ operation.id }}</dd></div><div><dt>请求 ID</dt><dd class="mono">{{ operation.request_id }}</dd></div><div><dt>类型</dt><dd>{{ operation.kind }}</dd></div><div><dt>版本</dt><dd class="mono">{{ operation.version }}</dd></div><div><dt>更新时间</dt><dd>{{ operation.updated_at }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div><div v-for="item in summary" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
-      <div v-if="operation.events.length" class="event-list"><h3 class="title-3">操作事件</h3><ol><li v-for="event in operation.events" :key="event.seq"><span>{{ labels[event.state] }}</span><span>{{ event.phase }}</span><time>{{ event.created_at }}</time></li></ol></div>
-      <div v-if="job" class="job-details"><h3 class="title-3">关联作业</h3><dl><div><dt>作业 ID</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>所属原操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div><div><dt>版本</dt><dd class="mono">{{ job.version }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查询原操作</button>
-        <dl v-if="['dependencies.install', 'runners.install'].includes(job.kind)"><div v-if="installReturnCode !== null"><dt>退出码</dt><dd>{{ installReturnCode }}</dd></div><div v-if="job.code"><dt>执行结果</dt><dd>{{ job.code }}<span v-if="job.message"> · {{ job.message }}</span></dd></div></dl>
+      <dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div><dt>操作编号</dt><dd class="mono">{{ operation.request_id }}</dd></div><div><dt>类型</dt><dd>{{ operationKindLabel(operation.kind) }}</dd></div><div><dt>更新时间</dt><dd>{{ operation.updated_at }}</dd></div><div v-if="operation.code"><dt>结果说明</dt><dd>{{ operation.code }}</dd></div><div v-for="item in summary" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
+      <div v-if="operation.events.length" class="event-list"><h3 class="title-3">处理过程</h3><ol><li v-for="event in operation.events" :key="event.seq"><span>{{ labels[event.state] }}</span><time>{{ event.created_at }}</time></li></ol></div>
+      <div v-if="job" class="job-details"><h3 class="title-3">关联后台任务</h3><dl><div><dt>后台任务编号</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>关联操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查看操作记录</button>
+        <dl v-if="['dependencies.install', 'runners.install'].includes(job.kind)"><div v-if="installReturnCode !== null"><dt>程序退出码</dt><dd>{{ installReturnCode }}</dd></div><div v-if="job.code"><dt>执行结果</dt><dd>{{ job.code }}<span v-if="job.message"> · {{ job.message }}</span></dd></div></dl>
         <div v-if="props.jobLog && ['scripts.online_install', 'dependencies.install', 'runners.install'].includes(job.kind)" class="install-log"><h4 class="title-3">安装日志</h4><p v-if="installLogError" class="error body-6" role="status">{{ installLogError }}</p><pre v-else-if="installLog" class="task-command"><code>{{ installLog.text || '日志暂无内容' }}</code></pre></div>
-        <div v-if="repoProgress" class="repo-progress"><p class="body-6">{{ repoPhases[repoProgress.phase as ScriptRepoProgress['phase']] }} · {{ repoProgress.path }}</p><progress v-if="repoProgress.percent !== undefined" max="100" :value="repoProgress.percent" :aria-label="`仓库拉取进度 ${repoProgress.percent}%`"></progress><span v-if="repoProgress.percent !== undefined" class="body-6">{{ repoProgress.percent }}%</span></div>
-        <dl v-if="repoResult" class="repo-result"><div><dt>目标目录</dt><dd>{{ repoResult.path }}</dd></div><div><dt>来源主机</dt><dd>{{ repoResult.source_host }}</dd></div><div v-if="repoResult.ref"><dt>分支或标签</dt><dd>{{ repoResult.ref }}</dd></div><div v-if="repoResult.head"><dt>HEAD</dt><dd class="mono">{{ repoResult.head }}</dd></div><div><dt>结果</dt><dd>{{ repoResult.outcome === 'applied' ? '已发布' : '未发布' }}</dd></div></dl>
-        <div v-if="bulkResult" class="bulk-results"><h4 class="title-3">逐项结果</h4><p class="body-6">成功 {{ bulkResult.applied }} 项，失败 {{ bulkResult.failed }} 项，未处理 {{ bulkResult.unprocessed }} 项</p><ol><li v-for="item in bulkResult.items" :key="item.id"><span>{{ item.id }}</span><span :data-state="item.state">{{ bulkStateLabels[item.state] }}{{ item.code ? ` · ${item.code}` : '' }}</span><button type="button" @click="emit('inspect-request', item.request_id)"><Search :size="18" aria-hidden="true" />查询该项回执</button></li></ol></div>
+        <div v-if="repoProgress" class="repo-progress"><p class="body-6">{{ repoPhases[repoProgress.phase as ScriptRepoProgress['phase']] }} · {{ repoProgress.path }}</p><progress v-if="repoProgress.percent !== undefined" max="100" :value="repoProgress.percent" :aria-label="`下载进度 ${repoProgress.percent}%`"></progress><span v-if="repoProgress.percent !== undefined" class="body-6">{{ repoProgress.percent }}%</span></div>
+        <dl v-if="repoResult" class="repo-result"><div><dt>目标目录</dt><dd>{{ repoResult.path }}</dd></div><div><dt>来源地址</dt><dd>{{ repoResult.source_host }}</dd></div><div v-if="repoResult.ref"><dt>分支或标签</dt><dd>{{ repoResult.ref }}</dd></div><div v-if="repoResult.head"><dt>当前提交</dt><dd class="mono">{{ repoResult.head }}</dd></div><div><dt>结果</dt><dd>{{ repoResult.outcome === 'applied' ? '已发布' : '未发布' }}</dd></div></dl>
+        <div v-if="bulkResult" class="bulk-results"><h4 class="title-3">逐项结果</h4><p class="body-6">成功 {{ bulkResult.applied }} 项，失败 {{ bulkResult.failed }} 项，未处理 {{ bulkResult.unprocessed }} 项</p><ol><li v-for="item in bulkResult.items" :key="item.id"><span>{{ item.id }}</span><span :data-state="item.state">{{ bulkStateLabels[item.state] }}{{ item.code ? ` · ${item.code}` : '' }}</span><button type="button" @click="emit('inspect-request', item.request_id)"><Search :size="18" aria-hidden="true" />查看该项记录</button></li></ol></div>
       </div>
-      <div class="operation-actions"><button v-if="operation.state === 'unknown' && ['tasks.bulk', 'scripts.repo_pull'].includes(operation.kind) && job" type="button" :disabled="!canReconcile" @click="reconcile"><ShieldCheck :size="18" aria-hidden="true" />{{ operation.kind === 'tasks.bulk' ? '核对原事务' : '核对仓库结果' }}</button><template v-if="canConfirmInstall"><p class="recovery-note body-6">先确认安装进程已停止并检查当前状态。结果未知期间，同一目标不会再次执行。</p><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认已完成</button><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_not_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认未完成</button></template><button v-if="job && ['queued', 'running'].includes(job.status) && !job.cancel_requested" type="button" :disabled="!canCancel" @click="confirmation = { id: job.id, version: job.version }"><CircleStop :size="18" aria-hidden="true" />取消作业</button></div>
+      <div class="operation-actions"><button v-if="operation.state === 'unknown' && ['tasks.bulk', 'scripts.repo_pull'].includes(operation.kind) && job" type="button" :disabled="!canReconcile" @click="reconcile"><ShieldCheck :size="18" aria-hidden="true" />{{ operation.kind === 'tasks.bulk' ? '确认批量操作结果' : '确认下载结果' }}</button><template v-if="canConfirmInstall"><p class="recovery-note body-6">请先确认安装或卸载程序已经退出，并检查是否安装完成。结果未确认期间，同一目标不会重复执行。</p><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认已完成</button><button type="button" :disabled="!actionReady" @click="prepareInstallOutcome('confirm_not_applied')"><ShieldCheck :size="18" aria-hidden="true" />确认未完成</button></template><button v-if="job && ['queued', 'running'].includes(job.status) && !job.cancel_requested" type="button" :disabled="!canCancel" @click="confirmation = { id: job.id, version: job.version }"><CircleStop :size="18" aria-hidden="true" />取消后台任务</button></div>
     </template>
-    <div v-if="actionReference" class="action-reference"><span class="body-5">{{ writing ? '正在提交' : labels[actionReference.status as OperationState] ?? '结果未知' }}</span><span class="mono body-6">{{ actionReference.request_id }}</span><button type="button" :disabled="writing" @click="emit('inspect-request', actionReference.request_id)"><Search :size="18" aria-hidden="true" />查询该请求</button></div>
-    <ConfirmDialog v-if="confirmation" title="确认取消作业" :target="confirmation.id" :version="confirmation.version" confirm-label="确认取消" @cancel="confirmation = null" @confirm="confirmCancel" />
-    <ConfirmDialog v-if="recoveryConfirmation" title="确认操作最终状态" target-label="安装或卸载作业" :target="recoveryConfirmation.jobID" :version="recoveryConfirmation.version" :confirm-label="recoveryConfirmation.action === 'confirm_applied' ? '确认已完成' : '确认未完成'" @cancel="recoveryConfirmation = null" @confirm="confirmInstallOutcome"><p>请先在系统中确认进程已经退出，并检查包或运行器的最终状态。此确认会解除该目标的未知作业锁。</p></ConfirmDialog>
+    <div v-if="actionReference" class="action-reference"><span class="body-5">{{ writing ? '正在处理' : labels[actionReference.status as OperationState] ?? '结果未知' }}</span><span class="mono body-6">{{ actionReference.request_id }}</span><button type="button" :disabled="writing" @click="emit('inspect-request', actionReference.request_id)"><Search :size="18" aria-hidden="true" />查看这次操作</button></div>
+    <ConfirmDialog v-if="confirmation" title="确认取消后台任务" :target="confirmation.id" :version="confirmation.version" confirm-label="确认取消" @cancel="confirmation = null" @confirm="confirmCancel" />
+    <ConfirmDialog v-if="recoveryConfirmation" title="确认安装结果" target-label="安装或卸载" :target="recoveryConfirmation.jobID" :version="recoveryConfirmation.version" :confirm-label="recoveryConfirmation.action === 'confirm_applied' ? '确认已完成' : '确认未完成'" @cancel="recoveryConfirmation = null" @confirm="confirmInstallOutcome"><p>请先在系统中确认安装或卸载程序已经退出，并检查包或运行环境是否安装完成。确认后，这个目标会解除锁定。</p></ConfirmDialog>
   </section>
 </template>
 

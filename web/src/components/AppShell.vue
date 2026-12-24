@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Activity, Bell, Bot, ClipboardList, FileCode, Folder, History, LayoutDashboard, ListTodo, LogOut, Menu, Network, Package, RefreshCw, ScrollText, Server, Settings2, Shield, X, Globe, KeyRound, Archive } from '@lucide/vue'
+import { Bell, FileCode, LayoutDashboard, ListTodo, LogOut, Menu, RefreshCw, ScrollText, Server, Settings2, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
+import ToastStack from './ToastStack.vue'
 
 defineEmits<{ refresh: [] }>()
 const session = useSessionStore()
@@ -15,6 +16,16 @@ const drawer = ref<HTMLElement | null>(null)
 const logoutError = ref('')
 const loggingOut = ref(false)
 const title = computed(() => String(route.meta.title ?? 'FLS Go'))
+const sectionByRoute: Record<string, string> = {
+  dashboard: 'overview', service: 'overview',
+  tasks: 'automation', 'task-new': 'automation', 'task-edit': 'automation', 'task-config': 'automation',
+  collections: 'automation', collection: 'automation', runs: 'automation', run: 'automation',
+  scripts: 'scripts', 'online-scripts': 'scripts', dependencies: 'scripts',
+  logs: 'ops', backups: 'ops', environment: 'ops',
+  notifications: 'comm', bots: 'comm',
+  'panel-settings': 'settings', 'account-security': 'settings', proxies: 'settings', operations: 'settings', operation: 'settings',
+}
+const activeSection = computed(() => sectionByRoute[String(route.name ?? '')] ?? '')
 let originalOverflow = ''
 
 function closeDrawer() { mobileOpen.value = false }
@@ -52,7 +63,7 @@ async function logout() {
   loggingOut.value = true
   logoutError.value = ''
   try { await session.logout(); await router.replace({ name: 'login' }) }
-  catch { logoutError.value = session.error ?? '退出未确认，请重新连接核实会话。'; await router.replace({ name: 'login' }) }
+  catch { logoutError.value = session.error ?? '无法确认是否已退出登录，请重新检查登录状态。'; await router.replace({ name: 'login' }) }
   finally { loggingOut.value = false }
 }
 </script>
@@ -63,25 +74,29 @@ async function logout() {
     <aside id="panel-navigation" ref="drawer" class="sidebar" :class="{ open: mobileOpen }" :role="mobile && mobileOpen ? 'dialog' : undefined" :aria-modal="mobile && mobileOpen ? true : undefined" aria-label="主导航" :aria-hidden="mobile && !mobileOpen ? true : undefined" :inert="mobile && !mobileOpen ? true : undefined">
       <div class="sidebar-brand"><Server :size="22" aria-hidden="true" /><span class="title-2">FLS Go</span><button class="icon-button mobile-only" type="button" aria-label="关闭导航" title="关闭导航" @click="closeDrawer"><X :size="20" aria-hidden="true" /></button></div>
       <nav class="main-navigation">
-        <RouterLink to="/"><LayoutDashboard :size="20" aria-hidden="true" /><span>仪表盘</span></RouterLink>
-        <RouterLink to="/service"><Activity :size="20" aria-hidden="true" /><span>服务状态</span></RouterLink>
-        <RouterLink to="/tasks" :class="{ 'router-link-active': route.name === 'task-config' }" :aria-current="route.name === 'task-config' ? 'page' : undefined"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
-        <RouterLink to="/scripts"><FileCode :size="20" aria-hidden="true" /><span>脚本文件</span></RouterLink>
-        <RouterLink to="/online-scripts"><Globe :size="20" aria-hidden="true" /><span>在线脚本</span></RouterLink>
-        <RouterLink to="/backups"><Archive :size="20" aria-hidden="true" /><span>业务备份</span></RouterLink>
-        <RouterLink to="/dependencies"><Package :size="20" aria-hidden="true" /><span>依赖与运行器</span></RouterLink>
-        <RouterLink to="/logs"><ScrollText :size="20" aria-hidden="true" /><span>日志管理</span></RouterLink>
-        <RouterLink to="/environment"><KeyRound :size="20" aria-hidden="true" /><span>全局环境变量</span></RouterLink>
-        <RouterLink to="/settings"><Settings2 :size="20" aria-hidden="true" /><span>面板设置</span></RouterLink>
-        <RouterLink to="/security"><Shield :size="20" aria-hidden="true" /><span>账户安全</span></RouterLink>
-        <RouterLink to="/proxies"><Network :size="20" aria-hidden="true" /><span>代理</span></RouterLink>
-        <RouterLink to="/notifications"><Bell :size="20" aria-hidden="true" /><span>通知</span></RouterLink>
-        <RouterLink to="/bots"><Bot :size="20" aria-hidden="true" /><span>机器人</span></RouterLink>
-        <RouterLink to="/collections" :class="{ 'router-link-active': route.name === 'collection' }" :aria-current="route.name === 'collection' ? 'page' : undefined"><Folder :size="20" aria-hidden="true" /><span>合集</span></RouterLink>
-        <RouterLink to="/runs"><History :size="20" aria-hidden="true" /><span>运行记录</span></RouterLink>
-        <RouterLink to="/operations" :class="{ 'router-link-active': route.name === 'operation' }"><ClipboardList :size="20" aria-hidden="true" /><span>原操作</span></RouterLink>
+        <section class="nav-group" aria-labelledby="nav-overview-title">
+          <h2 id="nav-overview-title" class="nav-group-title">概览</h2>
+          <RouterLink to="/" :class="{ 'router-link-active': activeSection === 'overview' }" :aria-current="activeSection === 'overview' ? 'page' : undefined"><LayoutDashboard :size="20" aria-hidden="true" /><span>仪表盘</span></RouterLink>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-automation-title">
+          <h2 id="nav-automation-title" class="nav-group-title">自动化</h2>
+          <RouterLink to="/tasks" :class="{ 'router-link-active': activeSection === 'automation' }" :aria-current="activeSection === 'automation' ? 'page' : undefined"><ListTodo :size="20" aria-hidden="true" /><span>任务</span></RouterLink>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-scripts-title">
+          <h2 id="nav-scripts-title" class="nav-group-title">脚本与依赖</h2>
+          <RouterLink to="/scripts" :class="{ 'router-link-active': activeSection === 'scripts' }" :aria-current="activeSection === 'scripts' ? 'page' : undefined"><FileCode :size="20" aria-hidden="true" /><span>脚本</span></RouterLink>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-ops-title">
+          <h2 id="nav-ops-title" class="nav-group-title">运维与通知</h2>
+          <RouterLink to="/logs" :class="{ 'router-link-active': activeSection === 'ops' }" :aria-current="activeSection === 'ops' ? 'page' : undefined"><ScrollText :size="20" aria-hidden="true" /><span>运维</span></RouterLink>
+          <RouterLink to="/notifications" :class="{ 'router-link-active': activeSection === 'comm' }" :aria-current="activeSection === 'comm' ? 'page' : undefined"><Bell :size="20" aria-hidden="true" /><span>通知</span></RouterLink>
+        </section>
+        <section class="nav-group" aria-labelledby="nav-system-title">
+          <h2 id="nav-system-title" class="nav-group-title">系统</h2>
+          <RouterLink to="/settings" :class="{ 'router-link-active': activeSection === 'settings' }" :aria-current="activeSection === 'settings' ? 'page' : undefined"><Settings2 :size="20" aria-hidden="true" /><span>系统设置</span></RouterLink>
+        </section>
       </nav>
-      <div class="sidebar-instance caption-2"><span>当前实例</span><span class="mono">{{ session.instanceId ?? '未读取' }}</span></div>
+      <div class="sidebar-instance caption-2"><span>当前服务</span><span class="mono">{{ session.instanceId ?? '未加载' }}</span></div>
     </aside>
     <div class="workspace" :inert="mobile && mobileOpen ? true : undefined" :aria-hidden="mobile && mobileOpen ? true : undefined">
       <header class="workspace-header">
@@ -91,7 +106,17 @@ async function logout() {
         <button class="icon-button" type="button" aria-label="刷新当前页面" title="刷新当前页面" @click="$emit('refresh')"><RefreshCw :size="20" aria-hidden="true" /></button>
         <button class="icon-button" type="button" aria-label="退出登录" title="退出登录" :disabled="loggingOut" @click="logout"><LogOut :size="20" aria-hidden="true" /></button>
       </header>
-      <main class="workspace-main"><p v-if="logoutError" class="error body-6" role="alert">{{ logoutError }}</p><slot /></main>
+      <main class="workspace-main">
+        <ToastStack><p v-if="logoutError" class="error body-6" role="alert">{{ logoutError }}</p></ToastStack>
+        <slot />
+      </main>
     </div>
   </div>
 </template>
+
+<style scoped>
+.main-navigation { display: grid; gap: 0; }
+.nav-group { display: grid; gap: 2px; }
+.nav-group + .nav-group { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.nav-group-title { margin: 0 0 4px; padding: 0 10px; color: #8a8fa3; font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+</style>

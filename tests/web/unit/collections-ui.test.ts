@@ -115,7 +115,7 @@ it('does not write when local storage cannot preserve recovery evidence', async 
   click(document, '确认删除合集')
   await nextTick()
   expect(fetcher).toHaveBeenCalledTimes(1)
-  expect(view.root.textContent).toContain('无法保存原请求')
+  expect(view.root.textContent).toContain('无法保存操作记录')
 })
 
 it('locks a lost-response deletion through remount without replacing the original identity', async () => {
@@ -128,7 +128,7 @@ it('locks a lost-response deletion through remount without replacing the origina
   click(view.root, '删除合集确认')
   await nextTick()
   click(document, '确认删除合集')
-  await vi.waitFor(() => expect(view.root.textContent).toContain('结果待核对'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('结果尚未确认'))
   const reference = listReferences(instance, 'admin')[0]!
   view.app.unmount()
   apps.splice(apps.indexOf(view.app), 1)
@@ -167,7 +167,7 @@ it('keeps not-found recovery references unresolved instead of permitting a repla
   submit(view.root)
   await nextTick()
   expect(fetcher).not.toHaveBeenCalled()
-  expect(view.root.textContent).toContain('结果待核对')
+  expect(view.root.textContent).toContain('结果尚未确认')
 })
 
 it('paginates a collection selector instead of pretending the first page is complete', async () => {
@@ -276,15 +276,15 @@ it('keeps an edit draft on transaction conflict and requires an explicit version
   click(view.root, '编辑合集确认')
   await nextTick()
   click(document, '确认编辑合集')
-  await vi.waitFor(() => expect(view.root.textContent).toContain('服务端合集版本已变化，草稿已保留'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('合集已在别处更新，你的修改已保留'))
   expect(view.root.querySelector('input')?.value).toBe(change.input.name)
   expect(listReferences(instance, 'admin')[0]?.status).toBe('rejected')
-  click(view.root, '重读合集版本')
+  click(view.root, '载入最新内容')
   expect(reload).toHaveBeenCalledTimes(1)
   view.props.collection = { ...collection, revision: 4 }
   await nextTick()
   expect(view.root.querySelector('input')?.value).toBe(change.input.name)
-  expect(view.root.textContent).not.toContain('服务端合集版本已变化，草稿已保留')
+  expect(view.root.textContent).not.toContain('合集已在别处更新，你的修改已保留')
 })
 
 it('disables a collection confirmation that expires while the dialog is open', async () => {

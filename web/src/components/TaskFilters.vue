@@ -40,7 +40,7 @@ const filtered = computed(() => Boolean(props.modelValue.q) || Boolean(props.mod
 </template>
 
 <style scoped>
-.task-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 24px; }
+.task-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 20px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04); }
 .field { margin: 0; }
 .task-search { flex: 1 1 240px; }
 .task-enabled { flex: 0 1 160px; }

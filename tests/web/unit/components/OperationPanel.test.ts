@@ -56,7 +56,7 @@ it('rejects malformed identities before fetching', async () => {
   vi.stubGlobal('fetch', fetcher)
   const view = mountPanel({ operationId: 'op_bad/../tasks' })
   await nextTick()
-  expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('参数不正确')
+  expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('填写内容有误')
   expect(fetcher).not.toHaveBeenCalled()
 })
 
@@ -64,8 +64,8 @@ it('does not associate a job from another original operation', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(envelope(operationFixture({ state: 'unknown', result: { job_id: jobId } }))).mockResolvedValueOnce(envelope(jobFixture({ status: 'unknown', operation_id: `op_${'9'.repeat(32)}` }))))
   const view = mountPanel()
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')).not.toBeNull())
-  expect(view.root.textContent).not.toContain('关联作业')
-  expect(button('核对原事务', view.root)).toBeUndefined()
+  expect(view.root.textContent).not.toContain('关联后台任务')
+  expect(button('确认批量操作结果', view.root)).toBeUndefined()
 })
 
 it('reads a cancellation receipt and identifies the original job owner', async () => {
@@ -74,7 +74,7 @@ it('reads a cancellation receipt and identifies the original job owner', async (
   const view = mountPanel({ operationId: cancellationId })
   await vi.waitFor(() => expect(view.root.textContent).toContain('已请求取消'))
   expect(view.root.querySelector('[role="alert"]')).toBeNull()
-  expect(button('查询原操作', view.root)).toBeDefined()
+  expect(button('查看操作记录', view.root)).toBeDefined()
 })
 
 it('loads the retained dependency log for a cancelled install job', async () => {
@@ -97,7 +97,7 @@ it('renders validated per-task receipts from a completed bulk job', async () => 
   await vi.waitFor(() => expect(view.root.textContent).toContain('逐项结果'))
   expect(view.root.textContent).toContain('失败 · stale_revision')
   expect(view.root.textContent).toContain(`task_${'8'.repeat(32)}`)
-  expect(button('查询该项回执', view.root)).toBeDefined()
+  expect(button('查看该项记录', view.root)).toBeDefined()
 })
 
 it('renders an unapplied item after the original bulk transaction is reconciled', async () => {
@@ -105,7 +105,7 @@ it('renders an unapplied item after the original bulk transaction is reconciled'
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(envelope(operationFixture({ state: 'failed', resource_type: 'task_batch', resource_id: jobId, result: { job_id: jobId } }))).mockResolvedValueOnce(envelope(jobFixture({ status: 'failed', resource_type: 'task_batch', result }))))
   const view = mountPanel()
   await vi.waitFor(() => expect(view.root.textContent).toContain('失败 · not_applied'))
-  expect(button('查询该项回执', view.root)).toBeDefined()
+  expect(button('查看该项记录', view.root)).toBeDefined()
 })
 
 it('saves a fresh reference before reconcile, sends current version, and retains unknown after a lost response without retry', async () => {
@@ -125,13 +125,13 @@ it('saves a fresh reference before reconcile, sends current version, and retains
   })
   vi.stubGlobal('fetch', fetcher)
   const view = mountPanel()
-  await vi.waitFor(() => expect(button('核对原事务', view.root)?.disabled).toBe(false))
-  button('核对原事务', view.root).click()
-  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('不确定'))
+  await vi.waitFor(() => expect(button('确认批量操作结果', view.root)?.disabled).toBe(false))
+  button('确认批量操作结果', view.root).click()
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法确认是否保存成功'))
   expect(fetcher.mock.calls.filter(call => call[1].method === 'POST')).toHaveLength(1)
   expect(listReferences('test-instance', 'admin')[0]!.status).toBe('unknown')
-  expect(button('核对原事务', view.root).disabled).toBe(true)
-  expect(button('查询该请求', view.root).disabled).toBe(false)
+  expect(button('确认批量操作结果', view.root).disabled).toBe(true)
+  expect(button('查看这次操作', view.root).disabled).toBe(false)
   expect(view.root.textContent).not.toContain('secret remote')
 })
 
@@ -139,9 +139,9 @@ it('blocks a mutation when the reference cannot be persisted', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(envelope(operationFixture({ state: 'unknown', result: { job_id: jobId } }))).mockResolvedValueOnce(envelope(jobFixture({ status: 'unknown' })))
   vi.stubGlobal('fetch', fetcher)
   const view = mountPanel()
-  await vi.waitFor(() => expect(button('核对原事务', view.root)?.disabled).toBe(false))
+  await vi.waitFor(() => expect(button('确认批量操作结果', view.root)?.disabled).toBe(false))
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('unavailable') })
-  button('核对原事务', view.root).click()
+  button('确认批量操作结果', view.root).click()
   await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法保存'))
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
@@ -158,8 +158,8 @@ it('requires explicit confirmation to cancel, uses job version, then re-reads th
   })
   vi.stubGlobal('fetch', fetcher)
   const view = mountPanel()
-  await vi.waitFor(() => expect(button('取消作业', view.root)?.disabled).toBe(false))
-  button('取消作业', view.root).click()
+  await vi.waitFor(() => expect(button('取消后台任务', view.root)?.disabled).toBe(false))
+  button('取消后台任务', view.root).click()
   await nextTick()
   expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
   expect(fetcher.mock.calls.filter(call => call[1].method === 'POST')).toHaveLength(0)
@@ -187,7 +187,7 @@ it('clears receipts on unauthorized refresh and does not replay a mutation', asy
   vi.stubGlobal('fetch', fetcher)
   const view = mountPanel()
   await vi.waitFor(() => expect(view.root.textContent).toContain(operationId))
-  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新原操作"]')!.click()
+  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新记录"]')!.click()
   await vi.waitFor(() => expect(view.session.session).toBeNull())
   expect(view.root.textContent).not.toContain(operationId)
   expect(fetcher).toHaveBeenCalledTimes(2)

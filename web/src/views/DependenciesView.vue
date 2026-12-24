@@ -8,10 +8,12 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
+import SectionTabs from '../components/SectionTabs.vue'
 
 const session = useSessionStore()
 const runtimes = ref<Runtime[]>([])
 const packages = ref<PackagePage | null>(null)
+const activeTab = ref<'runtimes'|'packages'|'history'>('runtimes')
 const history = ref<Job[]>([])
 const historyKind = ref('dependencies.install')
 const historyPage = ref(1)
@@ -43,7 +45,7 @@ let generation = 0
 let historyGeneration = 0
 let disposed = false
 
-function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法读取依赖管理状态，请重新查询。' }
+function message(cause: unknown) { return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法加载运行环境信息，请刷新后重试。' }
 function current(instance: string, snapshot: unknown) { return !disposed && session.instanceId === instance && session.session === snapshot && session.authenticated }
 
 function loadReferences() {
@@ -97,7 +99,7 @@ async function load(includeRuntimes = true) {
   if (runtimeResult.status === 'fulfilled') runtimes.value = runtimeResult.value
   else { runtimes.value = []; error.value = message(runtimeResult.reason) }
   if (packageResult.status === 'fulfilled') { packages.value = packageResult.value; page.value = packageResult.value.page }
-  else { packages.value = null; packageError.value = packageResult.reason instanceof ApiError && packageResult.reason.code === 'python_unavailable' ? 'Python 或 pip 不可用，请先检查运行器。' : message(packageResult.reason) }
+  else { packages.value = null; packageError.value = packageResult.reason instanceof ApiError && packageResult.reason.code === 'python_unavailable' ? 'Python 或 pip 不可用，请先检查运行环境。' : message(packageResult.reason) }
   loading.value = false
 }
 
@@ -126,7 +128,7 @@ async function submit() {
     packageInput.value = ''
   } catch (cause) {
     if (!current(instance, snapshot)) return
-    error.value = cause instanceof ApiError && cause.code === 'install_active' ? '该目标已有运行中或结果未知的作业，请先查看安装历史。' : message(cause)
+    error.value = cause instanceof ApiError && cause.code === 'install_active' ? '该目标已有正在运行或结果尚未确认的安装，请先查看安装记录。' : message(cause)
     if (cause instanceof ApiError && ['invalid_request', 'install_active', 'queue_full', 'service_stopping', 'not_found', 'python_unavailable'].includes(cause.code ?? '')) {
       try { updateReference(instance, subject, reference.request_id, { status: 'rejected' }) }
       catch (storageCause) { storageError.value = message(storageCause) }
@@ -149,7 +151,7 @@ function changeHistoryPage(value: number) { historyPage.value = value; void load
 function openJob(job: Job) { selected.value = { operationId: job.operation_id } }
 function preparePackage() {
   const name = packageInput.value.trim()
-  if (!validPackageRequirement(name)) { error.value = '请输入有效的包名，可包含 extras 和版本范围。'; return }
+  if (!validPackageRequirement(name)) { error.value = '请输入正确的包名，可带方括号附加项和版本范围。'; return }
   confirmation.value = { kind: 'package', name, action: 'install' }
 }
 
@@ -168,32 +170,45 @@ defineExpose({ refresh })
 
 <template>
   <section class="dependencies" aria-labelledby="dependencies-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h1 id="dependencies-title" class="heading-6">依赖与运行器</h1><button class="icon-button" type="button" title="重新检测" aria-label="重新检测" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+    <div class="section-heading"><h1 id="dependencies-title" class="heading-6">运行环境</h1><button class="icon-button" type="button" title="重新检测" aria-label="重新检测" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+    <SectionTabs section="scripts" />
     <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
-    <p v-if="loading" class="body-6" role="status">正在检测运行器和读取依赖</p>
-    <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">脚本运行器</h2>
-      <div class="runtime-list"><div v-for="item in runtimes" :key="item.name" class="runtime-row"><div><h3 class="title-3">{{ item.label }}</h3><span class="body-6" :data-state="item.status">{{ runtimeLabels[item.status] }}</span></div><div class="runtime-version"><span class="body-6">{{ item.version || item.error || '未找到可执行文件' }}</span><span v-if="item.command" class="mono caption-2">{{ item.command }}</span></div><button v-if="item.status === 'missing' && item.install_supported" class="button-sm" type="button" :disabled="blocked" @click="confirmation = { kind: 'runtime', name: item.name, action: 'install' }"><Download :size="18" aria-hidden="true" />安装</button><a v-else-if="item.status === 'missing' && item.manual_url" :href="item.manual_url" target="_blank" rel="noopener noreferrer" class="manual-link body-5"><ExternalLink :size="16" aria-hidden="true" />官方下载</a></div></div>
+    <p v-if="loading" class="body-6" role="status">正在检查运行环境并加载 Python 包</p>
+    <nav class="page-tabs" role="tablist" aria-label="运行环境功能">
+      <button type="button" role="tab" :aria-selected="activeTab === 'runtimes'" @click="activeTab = 'runtimes'">运行环境</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'packages'" @click="activeTab = 'packages'">Python 包</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">安装记录</button>
+    </nav>
+    <div v-show="activeTab === 'runtimes'" class="tab-panel">
+    <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">运行环境</h2>
+      <div class="runtime-list"><div v-for="item in runtimes" :key="item.name" class="runtime-row"><div><h3 class="title-3">{{ item.label }}</h3><span class="body-6" :data-state="item.status">{{ runtimeLabels[item.status] }}</span></div><div class="runtime-version"><span class="body-6">{{ item.version || item.error || '未找到可用程序' }}</span><span v-if="item.command" class="mono caption-2">{{ item.command }}</span></div><button v-if="item.status === 'missing' && item.install_supported" class="button-sm" type="button" :disabled="blocked" @click="confirmation = { kind: 'runtime', name: item.name, action: 'install' }"><Download :size="18" aria-hidden="true" />安装</button><a v-else-if="item.status === 'missing' && item.manual_url" :href="item.manual_url" target="_blank" rel="noopener noreferrer" class="manual-link body-5"><ExternalLink :size="16" aria-hidden="true" />官方下载</a></div></div>
     </section>
-    <section class="dependency-section" aria-labelledby="packages-title"><div class="section-heading"><h2 id="packages-title" class="title-2">Python 依赖</h2><span v-if="packages" class="caption-2">{{ packages.total }} 个包</span></div>
-      <form class="package-install" @submit.prevent="preparePackage"><div class="field"><label for="dependency-name">包名与版本</label><input id="dependency-name" v-model="packageInput" autocomplete="off" maxlength="200" placeholder="requests[socks]>=2,<3" :disabled="blocked" /></div><button type="submit" class="primary-button button-sm" :disabled="blocked || !packageInput.trim()"><Download :size="18" aria-hidden="true" />安装依赖</button></form>
+    </div>
+    <div v-show="activeTab === 'packages'" class="tab-panel">
+    <section class="dependency-section" aria-labelledby="packages-title"><div class="section-heading"><h2 id="packages-title" class="title-2">Python 包</h2><span v-if="packages" class="caption-2">{{ packages.total }} 个包</span></div>
+      <form class="package-install" @submit.prevent="preparePackage"><div class="field"><label for="dependency-name">包名与版本</label><input id="dependency-name" v-model="packageInput" autocomplete="off" maxlength="200" placeholder="requests[socks]>=2,<3" :disabled="blocked" /></div><button type="submit" class="primary-button button-sm" :disabled="blocked || !packageInput.trim()"><Download :size="18" aria-hidden="true" />安装包</button></form>
       <form class="package-search" role="search" @submit.prevent="findPackages"><div class="field"><label for="dependency-search">搜索已安装包</label><input id="dependency-search" v-model="search" type="search" maxlength="200" :disabled="loading" /></div><button type="submit" class="button-sm" :disabled="loading"><Search :size="18" aria-hidden="true" />搜索</button></form>
       <p v-if="packageError" class="error body-6" role="status">{{ packageError }}</p>
-      <template v-if="packages"><div class="package-list"><div v-for="item in packages.items" :key="item.name" class="package-row"><span class="body-5">{{ item.name }}</span><span class="mono body-6">{{ item.version }}</span><button class="icon-button" type="button" :title="`卸载 ${item.name}`" :aria-label="`卸载 ${item.name}`" :disabled="blocked" @click="confirmation = { kind: 'package', name: item.name, action: 'uninstall' }"><Trash2 :size="18" aria-hidden="true" /></button></div></div><p v-if="!packages.items.length" class="body-6">{{ query ? '没有匹配的依赖包' : '当前环境没有已安装依赖' }}</p><div class="pagination"><button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="loading || page <= 1" @click="changePage(page - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ page }} / {{ pages }}</span><button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="loading || page >= pages" @click="changePage(page + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div></template>
+      <template v-if="packages"><div class="package-list"><div v-for="item in packages.items" :key="item.name" class="package-row"><span class="body-5">{{ item.name }}</span><span class="mono body-6">{{ item.version }}</span><button class="icon-button" type="button" :title="`卸载 ${item.name}`" :aria-label="`卸载 ${item.name}`" :disabled="blocked" @click="confirmation = { kind: 'package', name: item.name, action: 'uninstall' }"><Trash2 :size="18" aria-hidden="true" /></button></div></div><p v-if="!packages.items.length" class="body-6">{{ query ? '没有匹配的包' : '当前环境没有已安装的包' }}</p><div class="pagination"><button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="loading || page <= 1" @click="changePage(page - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ page }} / {{ pages }}</span><button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="loading || page >= pages" @click="changePage(page + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div></template>
     </section>
+    </div>
+    <div v-show="activeTab === 'history'" class="tab-panel">
     <section class="dependency-section" aria-labelledby="install-history-title">
-      <div class="section-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2><select v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 依赖</option><option value="runners.install">运行器</option></select></div>
-      <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />查询未确认请求</button>
-      <p v-if="historyError" class="error body-6" role="status">{{ historyError }}</p><p v-else-if="historyLoading" class="body-6" role="status">正在读取记录</p><p v-else-if="!history.length" class="body-6">暂无记录</p>
-      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行器' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
+      <div class="section-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2><select v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option></select></div>
+      <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />查看未确认的安装</button>
+      <p v-if="historyError" class="error body-6" role="status">{{ historyError }}</p><p v-else-if="historyLoading" class="body-6" role="status">正在加载记录</p><p v-else-if="!history.length" class="body-6">暂无记录</p>
+      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行环境' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
       <div v-if="historyTotal" class="pagination"><button class="icon-button" type="button" title="历史上一页" aria-label="历史上一页" :disabled="historyLoading || historyPage <= 1" @click="changeHistoryPage(historyPage - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ historyPage }} / {{ historyPages }}</span><button class="icon-button" type="button" title="历史下一页" aria-label="历史下一页" :disabled="historyLoading || historyPage >= historyPages" @click="changeHistoryPage(historyPage + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div>
     </section>
+    </div>
     <OperationPanel v-if="selected" :request-id="selected.requestId" :operation-id="selected.operationId" job-log @reference-change="changed" @inspect-request="id => selected = { requestId: id }" @inspect-operation="id => selected = { operationId: id }" />
-    <ConfirmDialog v-if="confirmation" :title="confirmation.kind === 'runtime' ? '确认安装运行器' : confirmation.action === 'uninstall' ? '确认卸载依赖' : '确认安装依赖'" target-label="目标" :target="confirmation.name" version="当前运行环境" :confirm-label="confirmation.action === 'uninstall' ? '开始卸载' : '开始安装'" :disabled="blocked" @cancel="confirmation = null" @confirm="submit"><p class="body-6">{{ confirmation.kind === 'runtime' ? '将调用系统包管理器安装运行器。' : confirmation.action === 'uninstall' ? '将从任务使用的 Python 环境卸载该包。' : '将安装到任务使用的 Python 环境。' }}</p></ConfirmDialog>
+    <ConfirmDialog v-if="confirmation" :title="confirmation.kind === 'runtime' ? '确认安装运行环境' : confirmation.action === 'uninstall' ? '确认卸载 Python 包' : '确认安装 Python 包'" target-label="目标" :target="confirmation.name" version="当前运行环境" :confirm-label="confirmation.action === 'uninstall' ? '开始卸载' : '开始安装'" :disabled="blocked" @cancel="confirmation = null" @confirm="submit"><p class="body-6">{{ confirmation.kind === 'runtime' ? '将调用系统包管理器安装运行环境。' : confirmation.action === 'uninstall' ? '将从任务使用的 Python 环境卸载该包。' : '将安装到任务使用的 Python 环境。' }}</p></ConfirmDialog>
   </section>
 </template>
 
 <style scoped>
 .dependencies { min-width: 0; }
+.tab-panel { display: grid; gap: 16px; }
 .dependency-section { margin-top: 24px; padding-top: 24px; border-top: 1px solid #dfe2e7; min-width: 0; }
 .dependency-section h2 { margin: 0 0 16px; }
 .runtime-list, .package-list { display: grid; gap: 0; }

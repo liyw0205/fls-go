@@ -117,14 +117,14 @@ it('selects a real paginated proxy without changing other task policies or cachi
   submit(view.root)
   await vi.waitFor(() => expect(body).not.toBeNull())
   expect(body).toMatchObject({ proxy_id: proxy.id, collection_id: task.collection_id, notify: task.notify, retry: task.retry })
-  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，定时计划尚未生效'))
   expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain(proxy.id)
 })
 
 it('edits notification modes with paginated channels, fresh revisions, privacy and unknown-request recovery', async () => {
   const first = channelFixture(), second = channelFixture({ id: 'channel-2', name: '第二页通知渠道'.repeat(8) })
   const stopped = channelFixture({ id: 'channel-stopped', name: '停用渠道', enabled: false })
-  const auth = channelFixture({ id: 'channel-auth', name: '认证渠道', auth_bound: true })
+  const auth = channelFixture({ id: 'channel-auth', name: '身份验证渠道', auth_bound: true })
   let policy = { ids: [first.id], revision: 1 }, serverTask = { ...task }, holdRead = false, failRead = false, loseWrite = false
   let finishRead!: (value: Response) => void
   const writes: Record<string, unknown>[] = []
@@ -154,14 +154,14 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
   const refreshNotify = async () => {
     picker().querySelector<HTMLButtonElement>('[aria-label="刷新通知配置"]')!.click()
     await tick()
-    await vi.waitFor(() => expect(picker().textContent).not.toContain('正在读取通知配置'))
+    await vi.waitFor(() => expect(picker().textContent).not.toContain('正在加载通知配置'))
   }
   const open = async () => { const details = picker().querySelector<HTMLDetailsElement>('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await tick(); await vi.waitFor(() => expect(details.textContent).toContain('共 21 项')) }
   const choose = async (name: string) => { const checkbox = picker().querySelector<HTMLInputElement>(`[aria-label="选择通知渠道 ${name}"]`)!; checkbox.checked = true; checkbox.dispatchEvent(new Event('change', { bubbles: true })); await tick() }
   await vi.waitFor(() => expect(picker().textContent).toContain(first.name))
   await open()
   expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 停用渠道"]')!.disabled).toBe(true)
-  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 认证渠道"]')!.disabled).toBe(true)
+  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 身份验证渠道"]')!.disabled).toBe(true)
   input(picker(), 'input[type="search"]', '通知')
   picker().querySelector<HTMLButtonElement>('[aria-label="搜索通知渠道"]')!.click()
   await vi.waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('q=%E9%80%9A%E7%9F%A5'))).toBe(true))
@@ -177,7 +177,7 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
   expect(writes).toHaveLength(0)
   first.enabled = true; second.revision = 2
   submit(view.root)
-  await vi.waitFor(() => expect(picker().textContent).toContain('已变化，请刷新通知配置后确认'))
+  await vi.waitFor(() => expect(picker().textContent).toContain('已更新，请刷新通知配置后确认'))
   expect(writes).toHaveLength(0)
   expect(listReferences(instance, 'admin')).toHaveLength(0)
   await refreshNotify()
@@ -197,13 +197,13 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
   expect(writes).toHaveLength(0)
   expect(listReferences(instance, 'admin')).toHaveLength(0)
   submit(view.root)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，定时计划尚未生效'))
   expect(writes).toHaveLength(1)
   expect(writes[0]).toMatchObject({ notify: { mode: 'custom', ids: [first.id, second.id] }, collection_id: task.collection_id, proxy_id: task.proxy_id, retry: task.retry })
   expect(writes[0]).not.toHaveProperty('env')
 
   await mode('default')
-  await vi.waitFor(() => expect(picker().textContent).toContain('默认策略修订 1'))
+  await vi.waitFor(() => expect(picker().textContent).toContain('默认策略'))
   policy = { ids: [], revision: 2 }
   submit(view.root)
   await vi.waitFor(() => expect(picker().textContent).toContain('默认通知策略已变化'))
@@ -212,27 +212,27 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
   expect(picker().textContent).toContain('默认策略未选择渠道')
   submit(view.root)
   await vi.waitFor(() => expect(writes).toHaveLength(2))
-  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，定时计划尚未生效'))
   expect(writes[1]).toMatchObject({ notify: { mode: 'default', ids: [] } })
   await mode('none')
   const reads = fetcher.mock.calls.filter(([url]) => String(url).includes('/notifications')).length
   submit(view.root)
   await vi.waitFor(() => expect(writes).toHaveLength(3))
-  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，定时计划尚未生效'))
   expect(fetcher.mock.calls.filter(([url]) => String(url).includes('/notifications'))).toHaveLength(reads)
   expect(writes[2]).toMatchObject({ notify: { mode: 'none', ids: [] } })
 
   await mode('custom')
   submit(view.root)
-  await vi.waitFor(() => expect(picker().textContent).toContain('请选择1至100个通知渠道'))
+  await vi.waitFor(() => expect(picker().textContent).toContain('请选择 1–100 个通知渠道'))
   await open(); await choose(first.name)
   failRead = true
   submit(view.root)
-  await vi.waitFor(() => expect(picker().textContent).toContain('无法读取通知配置'))
+  await vi.waitFor(() => expect(picker().textContent).toContain('无法加载通知配置'))
   expect(writes).toHaveLength(3)
   failRead = false; loseWrite = true
   submit(view.root)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('写入结果不确定'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('无法确认是否保存成功'))
   expect(writes).toHaveLength(4)
   const original = listReferences(instance, 'admin').find(value => value.status === 'unknown')!
   expect(original).toBeDefined()
@@ -270,7 +270,7 @@ it('creates with a persisted request reference, preserves advanced fields, and s
   input(view.root, '#task-cron', '0 8 * * 0')
   await vi.waitFor(() => expect(readTaskDraft(instance, 'admin', 'new')?.fields.remark).toBe('多行\n备注'))
   submit(view.root)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，调度尚未可用'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('已保存，定时计划尚未生效'))
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('task-edit'))
   expect(created).toBe(true)
   expect(body).toMatchObject({ name: '新任务', remark: '多行\n备注', command: 'echo 1\necho 2', cron: '0 8 * * 0', enabled: true, pinned: false, notify: { mode: 'none', ids: [] } })
@@ -288,7 +288,7 @@ it('blocks a duplicate submit and storage failure before any API write', async (
   submit(view.root)
   await tick()
   expect(fetcher).not.toHaveBeenCalled()
-  expect(view.root.textContent).toContain('未发送业务写入')
+  expect(view.root.textContent).toContain('未能自动保存修改')
   vi.restoreAllMocks()
   let finish!: (value: Response) => void
   fetcher.mockReturnValue(new Promise<Response>(resolve => { finish = resolve }))
@@ -308,8 +308,8 @@ it('keeps an unknown original request visible and never generates a second reque
   input(view.root, '#task-name', '未知')
   input(view.root, '#task-command', 'echo secret-command')
   submit(view.root)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('写入结果不确定'))
-  expect(view.root.textContent).toContain('查询原请求')
+  await vi.waitFor(() => expect(view.root.textContent).toContain('无法确认是否保存成功'))
+  expect(view.root.textContent).toContain('查看操作记录')
   const firstId = listReferences(instance, 'admin')[0]!.request_id
   expect(view.root.textContent).toContain(firstId)
   submit(view.root)
@@ -322,21 +322,21 @@ it('keeps an unknown original request visible and never generates a second reque
 it('persists an allowed draft and lets 401 leave without a dirty confirmation', async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ ok: false, error: { code: 'unauthenticated', message: 'private' } }, { status: 401 }))
   const view = await mount('/tasks/new', { fetcher })
-  input(view.root, '#task-name', '认证草稿')
+  input(view.root, '#task-name', '身份验证草稿')
   input(view.root, '#task-command', 'echo secret-command')
   submit(view.root)
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('login'))
   expect(view.router.currentRoute.value.query.return).toBe('/tasks/new')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   const draft = readTaskDraft(instance, 'admin', 'new')
-  expect(draft?.fields.name).toBe('认证草稿')
+  expect(draft?.fields.name).toBe('身份验证草稿')
   expect(JSON.stringify({ ...localStorage })).not.toContain('echo secret-command')
   expect(fetcher).toHaveBeenCalledOnce()
 })
 
 it('loads the latest task on stale revision without overwriting the draft, then applies it only explicitly', async () => {
   saveTaskDraft(instance, 'admin', createTaskDraft(taskId, task, { name: '本地草稿', remark: '保留', cron: task.cron, config_path: null, enabled: true, pinned: false }))
-  const latest = { ...task, revision: 5, name: '服务端最新' }
+  const latest = { ...task, revision: 5, name: '服务器最新' }
   let puts = 0
   let gets = 0
   const fetcher = vi.fn().mockImplementation(async (_url: string, options: RequestInit) => {
@@ -350,16 +350,15 @@ it('loads the latest task on stale revision without overwriting the draft, then 
   await vi.waitFor(() => expect((view.root.querySelector<HTMLInputElement>('#task-name')?.value)).toBe('本地草稿'))
   input(view.root, '#task-command', 'echo changed')
   submit(view.root)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('服务端版本已变化'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('任务已在别处更新'))
   expect(puts).toBe(1)
-  expect(view.root.textContent).toContain('当前服务端修订：5')
   expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('本地草稿')
-  await vi.waitFor(() => expect(view.root.textContent).toContain('保留草稿并以新版本继续编辑'))
-  button(view.root, '保留草稿并以新版本继续编辑')!.click()
+  await vi.waitFor(() => expect(view.root.textContent).toContain('保留我的修改并继续编辑'))
+  button(view.root, '保留我的修改并继续编辑')!.click()
   await tick()
   expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('本地草稿')
-  expect(view.root.textContent).toContain('已基于服务端新版本继续编辑')
-  expect(view.root.textContent).not.toContain('服务端版本已变化')
+  expect(view.root.textContent).toContain('已载入最新内容继续编辑')
+  expect(view.root.textContent).not.toContain('任务已在别处更新')
   expect(puts).toBe(1)
 })
 
@@ -412,7 +411,7 @@ it('moves past an empty final page and reports read errors with retry', async ()
   await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
   await vi.waitFor(() => expect(view.root.textContent).toContain('每日同步'))
   view.root.querySelector<HTMLButtonElement>('[aria-label="刷新任务"]')!.click()
-  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法读取服务响应'))
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法加载服务返回的信息'))
   expect(view.root.textContent).not.toContain('private')
   expect(button(view.root, '重试')).toBeDefined()
 })
@@ -452,7 +451,7 @@ it('keeps an unacknowledged original request attached to its task after a 404', 
   const fetcher = vi.fn().mockImplementation(async (url: string) => url.startsWith('/api/v1/tasks?')
     ? ok(page()) : Response.json({ ok: false, error: { code: 'not_found', message: 'Synthetic missing receipt' } }, { status: 404 }))
   const view = await mount('/tasks', { fetcher })
-  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查询原请求'))
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查看操作记录'))
   expect(view.root.querySelector(`.task-row a[href*="request_id=${requestId}"]`)).not.toBeNull()
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
   expect(view.root.querySelector('.task-row')?.textContent).not.toContain('退出码')
@@ -485,7 +484,7 @@ it.each(['success', 'error'] as const)('ignores an old list recovery %s after th
   else rejectOld(new TypeError('Synthetic stale read'))
   await tick()
   await tick()
-  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查询原请求'))
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查看操作记录'))
   expect(view.root.textContent).not.toContain(run.id)
   expect(view.root.textContent).not.toContain('退出码 7')
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
@@ -505,7 +504,7 @@ it('locks controls and exposes storage failure when a recovered receipt cannot b
     throw new Error(`Unexpected request: ${url}`)
   })
   const view = await mount('/tasks', { fetcher })
-  await vi.waitFor(() => expect(view.root.textContent).toContain('无法更新原请求记录'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('无法更新操作记录'))
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
 })

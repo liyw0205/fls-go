@@ -7,6 +7,7 @@ import { pullScriptRepository, validRepositoryRef, validRepositoryURL, validScri
 import { useSessionStore } from '../session'
 import OperationPanel from './OperationPanel.vue'
 import ProxyPicker from './ProxyPicker.vue'
+import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ directory: string }>()
 const session = useSessionStore()
@@ -28,7 +29,7 @@ const canSubmit = computed(() => !busy.value && !locked.value && !!session.insta
   && validRepositoryURL(repositoryURL.value) && validScriptPath(targetPath.value) && validRepositoryRef(refName.value))
 
 function safeMessage(cause: unknown) {
-  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '仓库拉取结果未确认，请查询原请求。'
+  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法确认下载结果，请查看操作记录。'
 }
 
 function loadPending() {
@@ -102,15 +103,15 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
 
 <template>
   <section class="repo-pull" aria-labelledby="repo-pull-title" :aria-busy="busy">
-    <div class="section-heading"><h2 id="repo-pull-title" class="title-2">从 Git 仓库拉取</h2></div>
+    <div class="section-heading"><h2 id="repo-pull-title" class="title-2">从 Git 仓库下载</h2></div>
     <form class="repo-form" @submit.prevent="submit">
-      <label class="field"><span>仓库 HTTPS 或 HTTP 地址</span><input v-model="repositoryURL" type="url" autocomplete="url" spellcheck="false" :disabled="busy || locked" /></label>
+      <label class="field"><span>Git 仓库地址（HTTPS 或 HTTP）</span><input v-model="repositoryURL" type="url" autocomplete="url" spellcheck="false" :disabled="busy || locked" /></label>
       <label class="field"><span>目标目录名</span><input v-model="targetName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
       <label class="field"><span>分支或标签</span><input v-model="refName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
-      <ProxyPicker v-model="proxyID" label="仓库拉取代理" :disabled="busy || locked" />
-      <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? '正在提交' : '开始拉取' }}</button>
+      <ProxyPicker v-model="proxyID" label="下载代理" :disabled="busy || locked" />
+      <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? '正在下载' : '开始下载' }}</button>
     </form>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
     <OperationPanel v-if="reference && receiptReady" :request-id="reference.request_id" @reference-change="loadPending" />
   </section>
 </template>

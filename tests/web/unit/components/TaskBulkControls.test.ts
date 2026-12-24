@@ -91,7 +91,7 @@ it('does not send a business write when its recovery reference cannot be saved',
   clickExact(document, '确认停用')
   await nextTick()
   expect(bulkCalls(fetcher)).toHaveLength(0)
-  expect(view.root.textContent).toContain('无法保存原请求')
+  expect(view.root.textContent).toContain('无法保存操作记录')
 })
 
 it('keeps an unknown submission locked and never creates a replacement request', async () => {
@@ -103,7 +103,7 @@ it('keeps an unknown submission locked and never creates a replacement request',
   clickText(view.root, '确认停用')
   await nextTick()
   clickExact(document, '确认停用')
-  await vi.waitFor(() => expect(view.root.textContent).toContain('原批量操作结果待核对'))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('上次批量操作结果尚未确认'))
   clickText(view.root, '预览')
   await nextTick()
   expect(previewCalls(fetcher)).toHaveLength(1)
@@ -122,7 +122,7 @@ it('restores the no-retry lock from the saved reference after the controls remou
   const second = await mount()
   const previewButton = Array.from(second.root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === '预览')!
   expect(previewButton.disabled).toBe(true)
-  expect(second.root.textContent).toContain('结果待核对')
+  expect(second.root.textContent).toContain('结果尚未确认')
   expect(fetcher).not.toHaveBeenCalled()
 })
 

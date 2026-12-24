@@ -54,7 +54,7 @@ it('explicitly clears, masks and focuses the field, then permits reverting to ke
   const view = await mount({ value: 'synthetic-secret', allowClear: true })
   view.button('显示输入').click()
   await nextTick()
-  view.button('清除机密').click()
+  view.button('清除密钥').click()
   await nextTick()
   expect(view.state.value).toBe('')
   expect(view.state.mode).toBe('clear')
@@ -73,7 +73,7 @@ it('disables secret controls and connects validation feedback to the input', asy
   const view = await mount({ value: 'short', disabled: true, allowClear: true })
   expect(view.input.disabled).toBe(true)
   expect(view.button('显示输入').disabled).toBe(true)
-  expect(view.button('清除机密').disabled).toBe(true)
+  expect(view.button('清除密钥').disabled).toBe(true)
   view.state.touched = true
   await nextTick()
   expect(view.input.getAttribute('aria-invalid')).toBe('true')

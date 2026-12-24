@@ -45,6 +45,25 @@ func validIdentityFor(kind, value string, user bool) bool {
 	scene, openid, ok := strings.Cut(value, ":")
 	return ok && (scene == "c2c" || scene == "group") && qqOpenID.MatchString(openid)
 }
+func normalizeAdminIDs(kind string, config Configuration) (Configuration, error) {
+	if config.AdminUsers == nil {
+		config.AdminUsers = []string{}
+	}
+	if len(config.AdminUsers) > 100 {
+		return config, ErrInvalid
+	}
+	values := append([]string{}, config.AdminUsers...)
+	seen := map[string]bool{}
+	for _, value := range values {
+		if !validIdentityFor(kind, value, true) || seen[value] {
+			return config, ErrInvalid
+		}
+		seen[value] = true
+	}
+	sort.Strings(values)
+	config.AdminUsers = values
+	return config, nil
+}
 func sameQQScene(user, chat string) bool {
 	return strings.HasPrefix(user, "group:") && strings.HasPrefix(chat, "group:") || strings.HasPrefix(user, "c2c:") && user == chat
 }
@@ -83,7 +102,7 @@ func normalizeFor(kind string, config Configuration) (Configuration, error) {
 	config.Chats = append([]string{}, config.Chats...)
 	sort.Strings(config.Users)
 	sort.Strings(config.Chats)
-	return config, nil
+	return normalizeAdminIDs(kind, config)
 }
 func validSecret(kind string, config Configuration, secret string) bool {
 	if kind == "onebot-v11" {
@@ -251,11 +270,19 @@ func (s *Service) receiveQQ(ctx context.Context, queue *jobs.Service, state Stat
 	if event.Payload.T == message.GROUP_AT_MESSAGE_CREATE {
 		user, chat = "group:"+m.Author.MemberOpenID, "group:"+m.GroupOpenID
 	}
-	return s.receiveMessage(ctx, queue, state, m.ID, user, chat, event.Text(), m.Author.Bot)
+	return s.receiveMessage(ctx, queue, state, m.ID, user, chat, event.Text(), m.Author.Bot, true)
 }
 
-func (s *Service) receiveMessage(ctx context.Context, queue *jobs.Service, state State, messageID, user, chat, text string, bot bool) error {
-	name, page, code := parse(text, "")
+func (s *Service) receiveMessage(ctx context.Context, queue *jobs.Service, state State, messageID, user, chat, text string, bot, direct bool) error {
+	name, page, argument := parse(text, "")
+	code := argument
+	llmText := ""
+	if name == "" {
+		llmText = s.naturalLanguageInput(ctx, text, direct)
+		if llmText != "" {
+			name = "llm"
+		}
+	}
 	tx, err := s.db.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -272,7 +299,7 @@ func (s *Service) receiveMessage(ctx context.Context, queue *jobs.Service, state
 	if err != nil || seen {
 		return err
 	}
-	if bot || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || name == "" || !allowed(current.Configuration, user, chat) {
+	if bot || !validIdentityFor(s.kind, user, true) || !validIdentityFor(s.kind, chat, false) || name == "" {
 		if err := s.rememberQQ(ctx, tx, state, messageID); err != nil {
 			return err
 		}
@@ -281,7 +308,13 @@ func (s *Service) receiveMessage(ctx context.Context, queue *jobs.Service, state
 	if err := tx.Rollback(); err != nil {
 		return err
 	}
-	spec := command{Revision: state.Revision, Epoch: state.Epoch, UserID: user, ChatID: chat, Name: name, Page: page, MessageID: messageID}
+	if name == "bind" {
+		argument = ""
+	}
+	if name == "llm" {
+		argument, page = "", 0
+	}
+	spec := command{Revision: state.Revision, Epoch: state.Epoch, UserID: user, ChatID: chat, Name: name, Page: page, Argument: argument, Text: llmText, MessageID: messageID}
 	data, _ := json.Marshal(spec)
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s", s.kind, state.Epoch, messageID)))
 	key := hex.EncodeToString(digest[:16])

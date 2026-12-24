@@ -119,7 +119,7 @@ it('keeps an uncertain revoking write locked instead of sending a second passwor
     const form = mounted.root.querySelector('#current-password')?.closest('form')
     if (!form) throw new Error('password form is missing')
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-    await vi.waitFor(() => expect(mounted.root.textContent).toContain('核对当前会话'))
+    await vi.waitFor(() => expect(mounted.root.textContent).toContain('确认登录状态'))
     expect(attempts).toBe(1)
     expect(mounted.root.querySelector<HTMLButtonElement>('#current-password')?.disabled).toBe(true)
     expectSecretsNotPersisted()

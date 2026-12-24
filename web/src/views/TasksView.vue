@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, MoreHorizontal, Pencil, Pin, Plus, RefreshCw } from '@lucide/vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { CheckCircle2, ChevronLeft, ChevronRight, Clock3, Info, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, RefreshCw, XCircle } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
+import SectionTabs from '../components/SectionTabs.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
-import { ApiError } from '../api'
+import { api, ApiError, newRequestRef } from '../api'
 import { isCollectionID } from '../collections'
-import { listTasks, type Operation, type TaskPage, type TaskQuery } from '../models'
-import type { TaskBulkAction } from '../task-bulk'
+import { isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
+import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import {
   isTaskRunReference, listOccupiedRuns, parseTaskRunTarget, readRunChain, reconcileReference, taskRunTarget,
@@ -59,8 +60,27 @@ function queryFromRoute(): TaskQuery {
 const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
 const selectedTaskIDs = ref(new Set<string>())
 const bulkAction = ref<TaskBulkAction>('disable')
-const bulkControls = ref<InstanceType<typeof TaskBulkControls> | null>(null)
 const openTaskMenu = ref<string | null>(null)
+const actionLabels: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除', move: '移动到合集', remove: '移出合集' }
+const actionBusy = ref<Record<string, TaskBulkAction>>({})
+const actionToast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
+const detailTask = ref<Task | null>(null)
+const runDetailTask = ref<Task | null>(null)
+function runStatus(task: Task) {
+  const view = taskRunViews.value.get(task.id)
+  const run = view?.run ?? null
+  const readError = Boolean(runError.value)
+  const error = readError || run?.status === 'unknown' || run?.status === 'failed' || run?.status === 'timeout' || run?.status === 'start_failed'
+  const active = Boolean(run && !run.slot_released && ['starting', 'running', 'queued', 'retry_wait', 'delaying'].includes(run.status))
+  const label = readError ? '状态加载失败' : run ? ({ queued: '排队中', retry_wait: '等待重试', delaying: '延迟等待', starting: '正在启动', running: '运行中', success: '已成功', failed: '已失败', timeout: '已超时', stopped: '已停止', start_failed: '启动失败', unknown: '状态未知' } as Record<string, string>)[run.status] ?? '状态未知' : ''
+  return { run, label, icon: error ? XCircle : active ? LoaderCircle : run?.status === 'success' ? CheckCircle2 : run?.status === 'stopped' ? Clock3 : Clock3, tone: error ? 'danger' : active ? 'active' : run?.status === 'success' ? 'success' : 'neutral', has: Boolean(run || readError) }
+}
+const deleteTask = ref<Task | null>(null)
+const deletePreview = ref<TaskBulkPreview | null>(null)
+const deleteLoading = ref(false)
+const deleteSubmitting = ref(false)
+const deleteError = ref('')
+let toastTimer: ReturnType<typeof setTimeout> | undefined
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
 const selectedTasks = computed(() => (result.value?.items ?? []).filter(task => selectedTaskIDs.value.has(task.id)))
 const empty = computed(() => !loading.value && !error.value && result.value !== null && result.value.items.length === 0)
@@ -143,7 +163,7 @@ function applyQuery(value: TaskQuery) {
 }
 
 function safeMessage(cause: unknown): string {
-  return cause instanceof ApiError ? cause.message : '无法读取任务列表，请稍后重试。'
+  return cause instanceof ApiError ? cause.message : '无法加载任务列表，请稍后重试。'
 }
 
 function stop() {
@@ -242,7 +262,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
   try {
     updateReference(scope.instanceId, scope.subject, reference.request_id, patch)
   } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法更新原请求记录，运行操作已锁定。'
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法更新操作记录，运行操作暂时不能继续。'
     addUnresolved(stored)
     return
   }
@@ -253,7 +273,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
 async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal) {
   let stored: StoredReference[]
   try { stored = listReferences(scope.instanceId, scope.subject) } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法读取原请求记录，运行操作已锁定。'
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法加载操作记录，运行操作暂时不能继续。'
     return
   }
   if (!isScopeCurrent(scope, epoch, signal)) return
@@ -280,13 +300,13 @@ async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal)
     if (isCancelled(outcome.reason)) return
     addUnresolved(reference)
     if (!(outcome.reason instanceof ApiError && outcome.reason.kind === 'not_found')) {
-      runError.value = '无法核对原运行请求，运行操作已锁定。'
+      runError.value = '无法确认上次运行结果，运行操作暂时不能继续。'
     }
   }
   if (discovered.ok) {
     replaceRuns([...runs.value.filter(run => run.slot_released), ...discovered.value, ...chainRuns])
   } else if (!isCancelled(discovered.reason)) {
-    runError.value = '无法读取运行状态，运行操作已锁定。'
+    runError.value = '无法加载运行状态，运行操作暂时不能继续。'
   }
   schedulePoll()
 }
@@ -334,7 +354,7 @@ async function poll() {
     const id = ids[index]!
     if (outcome.status === 'rejected') {
       if (isCancelled(outcome.reason)) return
-      runError.value = '无法刷新运行状态，运行操作已锁定。'
+      runError.value = '无法刷新运行状态，运行操作暂时不能继续。'
       return
     }
     chains.set(id, outcome.value)
@@ -359,7 +379,7 @@ async function poll() {
       replaceRuns([...runs.value.filter(run => run.slot_released), ...active])
     } catch (cause) {
       if (!isScopeCurrent(scope, epoch, signal) || isCancelled(cause)) return
-      runError.value = '无法发现当前运行状态，运行操作已锁定。'
+      runError.value = '无法获取当前运行状态，运行操作暂时不能继续。'
       return
     }
   }
@@ -421,7 +441,7 @@ async function refresh() {
       request.value = { ...cause.reference, target: 'operations.by_request', status: 'unknown' }
       try { saveReference(scope.instanceId, scope.subject, request.value) }
       catch {
-        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存原请求记录，仍可使用下方请求 ID 查询。'
+        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存操作记录，仍可用下方的操作编号查看。'
       }
     }
   } finally {
@@ -437,7 +457,7 @@ function resumeOperation() {
   try {
     const existing = listReferences(scope.instanceId, scope.subject).some(item => item.request_id === value.request_id)
     if (!existing) saveReference(scope.instanceId, scope.subject, value)
-  } catch { storageError.value = '无法保存原请求记录，仍可使用下方请求 ID 查询。' }
+  } catch { storageError.value = '无法保存操作记录，仍可用下方的操作编号查看。' }
   void router.push({ name: 'operations', query: { request_id: value.request_id } })
 }
 
@@ -505,14 +525,144 @@ function toggleTask(task: TaskPage['items'][number], checked: boolean) {
   selectedTaskIDs.value = next
 }
 
-async function prepareSingleAction(task: TaskPage['items'][number], selectedAction: TaskBulkAction, event: Event) {
+function showActionToast(kind: 'info' | 'success' | 'error', message: string) {
+  if (toastTimer) clearTimeout(toastTimer)
+  actionToast.value = { kind, message }
+  toastTimer = setTimeout(() => { actionToast.value = null }, 5000)
+}
+
+function previewFailure(code?: string): string {
+  const messages: Record<string, string> = {
+    not_found: '任务已不存在。',
+    stale_revision: '任务内容已变化，请刷新页面后再试。',
+    resource_busy: '任务当前正忙，请稍后再试。',
+    collection_conflict: '合集状态已变化，请刷新页面后再试。',
+  }
+  return messages[code ?? ''] ?? '当前任务不能执行这个操作。'
+}
+
+function actionFailure(cause: unknown): string {
+  if (cause instanceof ApiError) return cause.message
+  if (cause instanceof Error) return cause.message
+  return '操作未完成，请稍后重试。'
+}
+
+function setActionBusy(taskId: string, action: TaskBulkAction | null) {
+  const next = { ...actionBusy.value }
+  if (action) next[taskId] = action
+  else delete next[taskId]
+  actionBusy.value = next
+}
+
+
+
+function singleTaskEndpoint(task: Task, action: TaskBulkAction): { path: string; method: 'POST' | 'DELETE'; body: Record<string, unknown>; kind: string } {
+  const revision = task.revision
+  if (action === 'delete') return { path: `tasks/${task.id}`, method: 'DELETE', body: { revision }, kind: 'tasks.delete' }
+  if (action === 'copy') return { path: `tasks/${task.id}/copy`, method: 'POST', body: { revision, name: '' }, kind: 'tasks.copy' }
+  const flag = action === 'enable' ? true : action === 'disable' ? false : action === 'pin' ? true : false
+  const field = action === 'enable' || action === 'disable' ? 'enabled' : 'pinned'
+  return { path: `tasks/${task.id}/${field}`, method: 'POST', body: { revision, [field]: flag }, kind: `tasks.${field}` }
+}
+
+async function submitSingleTask(task: Task, action: TaskBulkAction): Promise<Operation> {
+  const spec = singleTaskEndpoint(task, action)
+  const reference = newRequestRef()
+  return api.request(spec.path, (value, status): value is Operation =>
+    status === 200 && isOperation(value) && value.request_id === reference.request_id
+    && value.kind === spec.kind && value.state === 'succeeded' && Boolean(value.result && typeof value.result === 'object'
+      && (action === 'delete' ? (value.result as { deleted?: boolean }).deleted === true : Boolean((value.result as { task?: Task }).task))),
+  { method: spec.method, body: spec.body, reference })
+}
+
+function taskMatchesQuery(task: Task): boolean {
+  if (query.value.enabled && String(task.enabled) !== query.value.enabled) return false
+  if (query.value.collectionId && task.collection_id !== query.value.collectionId) return false
+  if (!query.value.q) return true
+  const q = query.value.q.toLocaleLowerCase()
+  return task.name.toLocaleLowerCase().includes(q) || task.remark.toLocaleLowerCase().includes(q) || task.command.toLocaleLowerCase().includes(q)
+}
+
+function updateTaskLocally(task: Task, remove = false) {
+  const page = result.value
+  if (!page) return
+  const exists = page.items.some(item => item.id === task.id)
+  const keep = !remove && taskMatchesQuery(task)
+  const items = keep ? page.items.map(item => item.id === task.id ? task : item) : page.items.filter(item => item.id !== task.id)
+  const total = remove || (exists && !keep) ? Math.max(0, page.total - (exists ? 1 : 0)) : page.total
+  result.value = { ...page, items, total }
+  if (remove) {
+    const next = new Set(selectedTaskIDs.value)
+    next.delete(task.id)
+    selectedTaskIDs.value = next
+  }
+}
+
+async function openDelete(task: Task) {
+  openTaskMenu.value = null
+  deleteTask.value = task
+  deletePreview.value = null
+  deleteError.value = ''
+  deleteLoading.value = true
+  const epoch = generation
+  try {
+    const value = await previewTaskBulk('delete', [task])
+    if (deleteTask.value?.id === task.id && epoch === generation) deletePreview.value = value
+  } catch (cause) {
+    if (deleteTask.value?.id === task.id && epoch === generation) deleteError.value = actionFailure(cause)
+  } finally {
+    if (deleteTask.value?.id === task.id && epoch === generation) deleteLoading.value = false
+  }
+}
+
+function closeDeleteDialog() {
+  if (deleteSubmitting.value) return
+  deleteTask.value = null
+  deletePreview.value = null
+  deleteError.value = ''
+}
+
+async function confirmDelete() {
+  const task = deleteTask.value
+  const preview = deletePreview.value
+  if (!task || !preview || deleteSubmitting.value) return
+  if (!preview.items[0]?.can_apply) { deleteError.value = previewFailure(preview.items[0]?.code); return }
+  if (Date.parse(preview.expires_at) <= Date.now()) { deleteError.value = '删除确认已过期，请关闭后重试。'; return }
+  deleteSubmitting.value = true
+  deleteError.value = ''
+  try {
+    await submitSingleTask(task, 'delete')
+    updateTaskLocally(task, true)
+    deleteTask.value = null
+    deletePreview.value = null
+    showActionToast('success', `已删除“${task.name}”`)
+  } catch (cause) {
+    deleteError.value = actionFailure(cause)
+  } finally {
+    deleteSubmitting.value = false
+  }
+}
+
+async function performSingleAction(task: Task, selectedAction: TaskBulkAction, event: Event) {
   event.stopPropagation()
   openTaskMenu.value = null
-  selectedTaskIDs.value = new Set([task.id])
-  bulkAction.value = selectedAction
-  await nextTick()
-  bulkControls.value?.$el.scrollIntoView({ block: 'nearest' })
-  await bulkControls.value?.previewSelected()
+  if (selectedAction === 'delete') { await openDelete(task); return }
+  if (actionBusy.value[task.id] || blocked.value) return
+  setActionBusy(task.id, selectedAction)
+  try {
+    const operation = await submitSingleTask(task, selectedAction)
+    const updated = (operation.result as { task: Task }).task
+    if (selectedAction === 'copy') {
+      showActionToast('success', `已复制“${task.name}”`)
+    } else {
+      updateTaskLocally(updated)
+      showActionToast('success', `已${actionLabels[selectedAction]}“${task.name}”`)
+    }
+  } catch (cause) {
+    showActionToast('error', actionFailure(cause))
+  } finally {
+    setActionBusy(task.id, null)
+  }
 }
 
 watch(() => route.fullPath, () => {
@@ -544,6 +694,7 @@ onMounted(() => {
 onActivated(() => { void refresh() })
 onBeforeUnmount(() => {
   stop()
+  if (toastTimer) clearTimeout(toastTimer)
   result.value = null
   request.value = null
   runs.value = []
@@ -566,15 +717,16 @@ defineExpose({ refresh })
         <RouterLink to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
       </div>
     </div>
+    <SectionTabs section="automation" />
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
-    <TaskBulkControls v-if="selectedTasks.length" ref="bulkControls" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
-    <p v-if="loading" class="loading-state body-6" role="status">正在读取任务</p>
+    <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
+    <p v-if="loading" class="loading-state body-6" role="status">正在加载任务</p>
     <div v-else-if="error" class="read-error" role="alert">
       <p class="error body-6">{{ error }}</p>
       <p v-if="storageError" class="error body-6">{{ storageError }}</p>
       <div class="error-actions">
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
-        <button v-if="request" type="button" class="button-sm" @click="resumeOperation">查询原请求</button>
+        <button v-if="request" type="button" class="button-sm" @click="resumeOperation">查看操作记录</button>
       </div>
       <p v-if="request" class="request-id body-6 mono">{{ request.request_id }}</p>
     </div>
@@ -586,7 +738,7 @@ defineExpose({ refresh })
         <template v-for="item in unresolved" :key="item.request_id">
           <RouterLink class="body-6 mono" :to="{ name: 'operations', query: { request_id: item.request_id } }">{{ item.request_id }}</RouterLink>
         </template>
-        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重新读取</button>
+        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重新加载</button>
       </div>
       <div v-if="empty" class="empty-state">
         <p class="title-3">{{ filtered ? '没有符合条件的任务' : '还没有任务' }}</p>
@@ -594,7 +746,7 @@ defineExpose({ refresh })
         <button v-else type="button" class="button-sm" @click="applyQuery({ ...query, q: '', enabled: '', collectionId: '', page: 1 })">清除筛选</button>
       </div>
       <ul v-else class="task-list" aria-label="任务列表">
-        <li v-for="task in result.items" :key="task.id" class="task-row">
+        <li v-for="task in result.items" :key="task.id" class="task-row" :data-task-id="task.id">
           <div class="task-main">
             <div class="task-title-line">
               <label class="task-selection"><input type="checkbox" :checked="selectedTaskIDs.has(task.id)" :aria-label="`选择任务 ${task.name}`" :disabled="!selectedTaskIDs.has(task.id) && selectedTaskIDs.size >= 100" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
@@ -602,18 +754,14 @@ defineExpose({ refresh })
               <h2 class="title-3">{{ task.name }}</h2>
               <span class="task-status body-6" :data-enabled="task.enabled">{{ task.enabled ? '已启用' : '已停用' }}</span>
             </div>
-            <p v-if="task.remark" class="task-remark body-6">{{ task.remark }}</p>
-            <p class="task-command mono body-6" :title="task.command">{{ task.command }}</p>
-            <dl class="task-meta">
-              <div><dt>配置</dt><dd class="mono"><RouterLink v-if="task.config_path" :to="`/tasks/${task.id}/config`">{{ task.config_path }}</RouterLink><span v-else>未设置</span></dd></div>
-              <div><dt>合集</dt><dd><RouterLink v-if="isCollectionID(task.collection_id)" :to="`/collections/${task.collection_id}`">{{ task.collection_id }}</RouterLink><span v-else>{{ task.collection_id ?? '未归属' }}</span></dd></div>
-              <div><dt>修订</dt><dd>{{ task.revision }}</dd></div>
-              <div><dt>运行次数</dt><dd>{{ task.run_count }}</dd></div>
-              <div><dt>最近运行</dt><dd>{{ formatDate(task.last_run_at) }}</dd></div>
-            </dl>
-            <p class="task-id body-6 mono">{{ task.id }}</p>
+            <div class="task-brief body-6">
+              <span>{{ task.cron ? `计划：${task.cron}` : '手动执行' }}</span>
+              <span>最近运行：{{ formatDate(task.last_run_at) }}</span>
+              <span>已运行 {{ task.run_count }} 次</span>
+            </div>
           </div>
           <div class="task-actions">
+            <button type="button" class="task-detail-link" :aria-label="`查看任务 ${task.name} 的详情`" @click="detailTask = task"><Info :size="16" aria-hidden="true" />详情</button>
             <TaskRunControls
               :task="task"
               :run="taskRunViews.get(task.id)?.run ?? null"
@@ -625,15 +773,18 @@ defineExpose({ refresh })
               @pending="runPending"
             />
             <RouterLink :to="`/tasks/${task.id}/edit`" class="edit-link button-sm" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="18" aria-hidden="true" />编辑</RouterLink>
+            <span class="task-run-status-slot">
+              <button v-if="runStatus(task).has" class="icon-button task-run-status" :data-tone="runStatus(task).tone" type="button" :aria-label="`查看运行状态 ${runStatus(task).label}`" :title="runStatus(task).label" @click="runDetailTask = runDetailTask?.id === task.id ? null : task"><component :is="runStatus(task).icon" :size="16" aria-hidden="true" /></button>
+            </span>
             <div class="task-menu" @keydown.esc.stop.prevent="openTaskMenu = null">
               <button class="icon-button" type="button" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多任务操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="20" aria-hidden="true" /></button>
               <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items" role="group" :aria-label="`${task.name}操作`">
-                <button v-if="task.enabled" type="button" @click="prepareSingleAction(task, 'disable', $event)">停用</button>
-                <button v-else type="button" @click="prepareSingleAction(task, 'enable', $event)">启用</button>
-                <button v-if="task.pinned" type="button" @click="prepareSingleAction(task, 'unpin', $event)">取消置顶</button>
-                <button v-else type="button" @click="prepareSingleAction(task, 'pin', $event)">置顶</button>
-                <button type="button" @click="prepareSingleAction(task, 'copy', $event)">复制</button>
-                <button class="danger" type="button" @click="prepareSingleAction(task, 'delete', $event)">删除</button>
+                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)">停用</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)">启用</button>
+                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)">取消置顶</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)">置顶</button>
+                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)">复制</button>
+                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)">删除</button>
               </div>
             </div>
           </div>
@@ -645,6 +796,75 @@ defineExpose({ refresh })
         <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">下一页<ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
+    <Teleport to="body">
+      <div v-if="runDetailTask && runStatus(runDetailTask).run" class="task-overlay" @click.self="runDetailTask = null">
+        <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="run-status-title">
+          <header class="task-dialog-heading"><div><p class="task-dialog-kicker">运行状态</p><h2 id="run-status-title" class="title-2">{{ runDetailTask.name }}</h2></div><button class="icon-button" type="button" aria-label="关闭运行详情" @click="runDetailTask = null">×</button></header>
+          <div class="task-dialog-body">
+            <span class="run-status-pill" :data-status="runStatus(runDetailTask).run?.status">{{ runStatus(runDetailTask).label }}</span>
+            <p class="body-6">运行编号：<span class="mono">{{ runStatus(runDetailTask).run?.id }}</span></p>
+            <p class="body-6">程序退出码：{{ runStatus(runDetailTask).run?.return_code ?? '未知' }}</p>
+            <p class="body-6">开始时间：{{ formatDate(runStatus(runDetailTask).run?.start_at ?? null) }}</p>
+            <p class="body-6">结束时间：{{ formatDate(runStatus(runDetailTask).run?.end_at ?? null) }}</p>
+          </div>
+        </section>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div v-if="detailTask" class="task-overlay" @click.self="detailTask = null">
+        <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title">
+          <header class="task-dialog-heading">
+            <div>
+              <p class="task-dialog-kicker">任务详情</p>
+              <h2 id="task-detail-title" class="title-2">{{ detailTask.name }}</h2>
+            </div>
+            <button class="icon-button" type="button" aria-label="关闭任务详情" title="关闭任务详情" @click="detailTask = null">×</button>
+          </header>
+          <div class="task-dialog-body">
+            <p v-if="detailTask.remark" class="body-6">{{ detailTask.remark }}</p>
+            <p v-else class="caption-2">没有备注。</p>
+            <section class="task-detail-section">
+              <h3 class="title-3">执行命令</h3>
+              <pre class="task-detail-command mono"><code>{{ detailTask.command }}</code></pre>
+            </section>
+            <dl class="task-detail-meta">
+              <div><dt>配置</dt><dd class="mono"><RouterLink v-if="detailTask.config_path" :to="`/tasks/${detailTask.id}/config`" @click="detailTask = null">{{ detailTask.config_path }}</RouterLink><span v-else>未设置</span></dd></div>
+              <div><dt>合集</dt><dd><RouterLink v-if="isCollectionID(detailTask.collection_id)" :to="`/collections/${detailTask.collection_id}`" @click="detailTask = null">{{ detailTask.collection_id }}</RouterLink><span v-else>未归属</span></dd></div>
+              <div><dt>运行次数</dt><dd>{{ detailTask.run_count }}</dd></div>
+              <div><dt>最近运行</dt><dd>{{ formatDate(detailTask.last_run_at) }}</dd></div>
+            </dl>
+            <p class="task-id body-6 mono">{{ detailTask.id }}</p>
+          </div>
+        </section>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div v-if="deleteTask" class="task-overlay" @click.self="closeDeleteDialog">
+        <section class="task-dialog" role="alertdialog" aria-modal="true" aria-labelledby="task-delete-title">
+          <header class="task-dialog-heading">
+            <div>
+              <p class="task-dialog-kicker">删除任务</p>
+              <h2 id="task-delete-title" class="title-2">{{ deleteTask.name }}</h2>
+            </div>
+            <button class="icon-button" type="button" aria-label="关闭删除确认" title="关闭删除确认" :disabled="deleteSubmitting" @click="closeDeleteDialog">×</button>
+          </header>
+          <div class="task-dialog-body">
+            <p class="body-5">确认删除这个任务？</p>
+            <p class="caption-2">删除后任务会从列表中移除，已有运行记录会保留。此操作无法撤销。</p>
+            <p v-if="deleteLoading" class="caption-2" role="status">正在检查…</p>
+            <p v-else-if="deleteError" class="error caption-2" role="alert">{{ deleteError }}</p>
+            <p v-else-if="deletePreview && !deletePreview.items[0]?.can_apply" class="error caption-2" role="alert">{{ previewFailure(deletePreview.items[0]?.code) }}</p>
+          </div>
+          <footer class="task-dialog-actions">
+            <button type="button" class="button-sm" :disabled="deleteSubmitting" @click="closeDeleteDialog">取消</button>
+            <button type="button" class="button-sm danger-confirm" :disabled="deleteSubmitting || deleteLoading || !deletePreview || !deletePreview.items[0]?.can_apply" @click="confirmDelete">{{ deleteSubmitting ? '正在删除' : '确认删除' }}</button>
+          </footer>
+        </section>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div v-if="actionToast" class="task-toast" :data-kind="actionToast.kind" :role="actionToast.kind === 'error' ? 'alert' : 'status'">{{ actionToast.message }}</div>
+    </Teleport>
   </section>
 </template>
 
@@ -660,15 +880,37 @@ defineExpose({ refresh })
 .error-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .request-id { margin: 0; overflow-wrap: anywhere; color: #60646c; }
 .list-summary { margin: 0 0 12px; color: #60646c; }
-.empty-state { display: grid; justify-items: start; gap: 12px; padding: 32px 0; border-top: 1px solid #dfe2e7; }
+.empty-state { display: grid; justify-items: start; gap: 12px; padding: 28px 24px; border: 1px dashed var(--line-strong); border-radius: 14px; background: var(--surface); }
 .empty-state p { margin: 0; }
 .empty-state p + p { color: #60646c; }
-.task-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid #dfe2e7; }
-.task-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start; padding: 20px 0; border-bottom: 1px solid #dfe2e7; }
-.task-main { min-width: 0; display: grid; gap: 8px; }
-.task-actions { display: grid; justify-items: end; gap: 12px; min-width: 0; }
+.task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(24, 32, 45, .04);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.task-row:hover { border-color: #cfd5f5; box-shadow: 0 10px 26px -16px rgba(24, 32, 45, .26); }
+.task-main { min-width: 0; display: grid; gap: 5px; }
+.task-brief { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
+.task-brief span { white-space: nowrap; }
+.task-detail-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-soft); font-size: 12px; }
+.task-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
+.task-actions > * { flex: 0 0 auto; }
+.task-run-status-slot { display: inline-grid; place-items: center; width: 36px; min-width: 36px; height: 36px; flex: 0 0 36px; }
+.task-run-status { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 6px; color: #60646c; }
+.task-run-status[data-tone="active"] { color: #4a4bc4; }
+.task-run-status[data-tone="success"] { color: #0b7a5d; }
+.task-run-status[data-tone="danger"] { color: #b92f4a; }
+.task-menu { position: relative; }
 .task-menu > button { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
-.task-menu-items { display: grid; width: 144px; margin-top: 4px; padding: 4px; border: 1px solid #cfd2d8; border-radius: 4px; background: #fff; }
+.task-menu-items { display: grid; width: 148px; max-height: min(60vh, 320px); margin-top: 4px; padding: 5px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 30px -12px rgba(24, 32, 45, .28); position: absolute; z-index: 20; }
 .task-menu-items button { min-height: 40px; border: 0; padding: 8px 10px; background: transparent; color: #202124; text-align: left; cursor: pointer; }
 .task-menu-items button:hover { background: #ecedf0; }
 .task-menu-items button.danger { color: #a0263b; }
@@ -701,4 +943,32 @@ defineExpose({ refresh })
   .task-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
   .task-meta > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+.task-overlay { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; overflow-y: auto; overscroll-behavior: contain; background: rgba(24, 32, 45, .35); }
+.task-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(100%, 440px); max-height: calc(100dvh - 32px); gap: 14px; padding: 18px; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 50px -12px rgba(24, 32, 45, .32); }
+.task-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.task-dialog-heading h2 { margin: 2px 0 0; overflow-wrap: anywhere; }
+.task-dialog-kicker { margin: 0; color: var(--muted); font-size: 11px; line-height: 16px; font-weight: 600; }
+.task-dialog-body { display: grid; align-content: start; gap: 6px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.task-dialog-body p { margin: 0; }
+.task-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.danger-confirm { border-color: var(--danger); background: var(--danger); color: #fff; }
+.danger-confirm:hover:not(:disabled) { background: #a83b50; color: #fff; }
+.task-toast { position: fixed; z-index: 121; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.task-toast[data-kind="success"] { border-color: #bfe6da; background: #f2fbf8; color: #086b53; }
+.task-toast[data-kind="error"] { border-color: #f0c4cc; background: #fff5f6; color: var(--danger); }
+@media (max-width: 560px) { .task-toast { max-width: calc(100vw - 32px); } }
+
+.task-detail-dialog { width: min(100%, 640px); }
+.task-detail-section { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
+.task-detail-section h3 { margin: 0; }
+.task-detail-command { margin: 0; max-height: 200px; padding: 10px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 18px; }
+.task-detail-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.task-detail-meta > div { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid #edf0f7; border-radius: 8px; background: #fafbfe; }
+.task-detail-meta dt { color: var(--muted); font-size: 11px; }
+.task-detail-meta dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 620px) { .task-detail-meta { grid-template-columns: minmax(0, 1fr); } .task-actions { justify-content: flex-start; width: 100%; } }
+.run-status-pill { justify-self: start; padding: 2px 8px; border-radius: 4px; background: #ecedf0; color: #30343a; font-size: 12px; line-height: 20px; font-weight: 600; }
+.run-status-pill[data-status="running"], .run-status-pill[data-status="starting"] { background: #eaf5ef; color: #056451; }
+.run-status-pill[data-status="failed"], .run-status-pill[data-status="timeout"], .run-status-pill[data-status="start_failed"] { background: #fff0f1; color: #9d2938; }
 </style>

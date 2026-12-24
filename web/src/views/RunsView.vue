@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
+import SectionTabs from '../components/SectionTabs.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
 import { hasRunLog, type RunPage, type RunSource, type RunStatus } from '../runs'
@@ -127,7 +128,7 @@ async function refresh() {
     loading.value = false
   } catch (cause) {
     if (!isScopeCurrent(scope, epoch, signal) || cause instanceof ApiError && cause.kind === 'cancelled') return
-    error.value = cause instanceof ApiError ? cause.message : '无法读取运行记录，请稍后重试。'
+    error.value = cause instanceof ApiError ? cause.message : '无法加载运行记录，请稍后重试。'
     result.value = null
     loading.value = false
   }
@@ -173,13 +174,15 @@ defineExpose({ refresh })
       </div>
     </div>
 
+    <SectionTabs section="automation" />
+
     <div v-if="invalidFilter" class="invalid-state">
-      <p class="error body-6" role="alert">运行记录筛选参数无效，请清除筛选后重新查询。</p>
+      <p class="error body-6" role="alert">筛选条件无效，请清除筛选后重试。</p>
       <button type="button" class="button-sm" @click="clearInvalidFilters">清除筛选</button>
     </div>
     <template v-else>
       <RunHistoryFilters :model-value="query" @update:model-value="applyQuery" />
-      <p v-if="loading" class="loading-state body-6" role="status">正在读取运行记录</p>
+      <p v-if="loading" class="loading-state body-6" role="status">正在加载运行记录</p>
       <div v-else-if="error" class="read-error" role="alert">
         <p class="error body-6">{{ error }}</p>
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
@@ -200,15 +203,15 @@ defineExpose({ refresh })
               </div>
               <p class="run-command mono body-6" :title="run.command">{{ run.command }}</p>
               <dl class="run-meta">
-                <div class="run-id"><dt>Run ID</dt><dd><RouterLink :to="{ name: 'run', params: { id: run.id }, query: { return: route.fullPath } }" class="run-detail-link mono" :aria-label="`查看运行 ${run.id} 的详情`">{{ run.id }}</RouterLink></dd></div>
+                <div class="run-id"><dt>运行编号</dt><dd><RouterLink :to="{ name: 'run', params: { id: run.id }, query: { return: route.fullPath } }" class="run-detail-link mono" :aria-label="`查看运行 ${run.id} 的详情`">{{ run.id }}</RouterLink></dd></div>
                 <div><dt>任务</dt><dd><RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="task-link mono">{{ run.task_id }}</RouterLink><span v-else>任务已删除</span></dd></div>
                 <div><dt>来源</dt><dd>{{ sourceLabels[run.source] }}</dd></div>
-                <div><dt>实际退出码</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
+                <div><dt>程序退出码</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
                 <div><dt>开始时间</dt><dd><time v-if="run.start_at" :datetime="run.start_at">{{ formatDate(run.start_at) }}</time><span v-else>未记录</span></dd></div>
                 <div><dt>结束时间</dt><dd><time v-if="run.end_at" :datetime="run.end_at">{{ formatDate(run.end_at) }}</time><span v-else>未记录</span></dd></div>
                 <div><dt>时长</dt><dd>{{ formatDuration(run.duration_seconds) }}</dd></div>
               </dl>
-              <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">重试自 <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">重试运行 <b class="mono">{{ run.retry_run_id }}</b></span></p>
+              <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">重试来源 <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">重试运行 <b class="mono">{{ run.retry_run_id }}</b></span></p>
               <p v-if="run.message" class="run-message body-6">{{ run.message }}</p>
             </div>
             <div class="run-actions">

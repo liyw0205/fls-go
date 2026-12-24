@@ -149,7 +149,7 @@ it('shows migration on a 409 and rereads setup without accepting a session', asy
   await expect(store.login(username, password, false)).rejects.toMatchObject({ kind: 'conflict' })
   expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/v1/auth/login', '/api/v1/auth/setup'])
   expect(store.setup?.migration_required).toBe(true)
-  expect(store.error).toContain('本机完成迁移')
+  expect(store.error).toContain('本机完成账户迁移')
   expect(store.authenticated).toBe(false)
 })
 
@@ -176,7 +176,7 @@ it('reads setup after a lost creation response and never automatically resubmits
   await expect(store.setupAdmin({ username, password })).resolves.toBe('confirmed')
   expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/v1/auth/setup', '/api/v1/auth/setup'])
   expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['POST', 'GET'])
-  expect(store.error).toContain('未返回成功确认')
+  expect(store.error).toContain('系统没有确认成功')
   expect(store.authenticated).toBe(false)
 })
 
@@ -189,7 +189,7 @@ it('keeps an uncertain creation state when setup still says required and does no
   await expect(store.setupAdmin({ username, password })).rejects.toMatchObject({ kind: 'read_error' })
   expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['POST', 'GET'])
   expect(store.status).toBe('error')
-  expect(store.error).toContain('勿直接重试')
+  expect(store.error).toContain('不要重复创建')
   expect(store.setup?.required).toBe(true)
 })
 
@@ -277,7 +277,7 @@ it('reports an uncertain server logout without reviving the local session', asyn
   const store = useSessionStore()
   await store.login(username, password, false)
   await expect(store.logout()).rejects.toMatchObject({ kind: 'read_error' })
-  expect(store.error).toContain('未确认服务端注销')
+  expect(store.error).toContain('还不确定是否已退出登录')
   expect(store.session).toBe(null)
   expect(store.error).not.toContain('private')
 })

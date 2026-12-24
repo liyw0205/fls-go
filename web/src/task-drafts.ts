@@ -27,10 +27,10 @@ const boundedText = (value: unknown, max: number) => typeof value === 'string' &
 
 export class TaskDraftError extends Error {
   constructor(public readonly kind: 'invalid' | 'scope' | 'corrupt' | 'capacity' | 'storage') {
-    super(kind === 'capacity' ? '任务草稿超出本地容量，未覆盖已有草稿。'
-      : kind === 'storage' ? '无法保存任务草稿，请检查浏览器存储。'
-      : kind === 'scope' ? '当前实例或登录身份不完整，不能保存任务草稿。'
-      : '任务草稿无效或已损坏，未载入表单。')
+    super(kind === 'capacity' ? '未保存的修改超出浏览器存储空间，已有内容没有被覆盖。'
+      : kind === 'storage' ? '无法自动保存你的修改，请检查浏览器存储空间。'
+      : kind === 'scope' ? '当前登录状态不完整，不能自动保存修改。'
+      : '自动保存的内容已损坏，未载入表单。')
     this.name = 'TaskDraftError'
   }
 }

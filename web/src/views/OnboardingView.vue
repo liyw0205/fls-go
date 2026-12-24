@@ -117,7 +117,7 @@ onMounted(() => {
         </li>
       </ol>
 
-      <p v-if="loading" class="onboarding-note" role="status">正在读取首次配置状态。</p>
+      <p v-if="loading" class="onboarding-note" role="status">正在加载首次配置状态。</p>
 
       <template v-else-if="onboarding.complete">
         <p class="onboarding-note onboarding-note--done" role="status">
@@ -137,10 +137,10 @@ onMounted(() => {
         <div v-if="showRecovery" class="onboarding-alert" role="alert">
           <p>{{ onboarding.error }}</p>
           <p v-if="onboarding.uncertain" class="onboarding-request">
-            原请求 <code>{{ onboarding.uncertain.request_id }}</code>
-            <RouterLink :to="{ name: 'operations', query: { request_id: onboarding.uncertain.request_id } }">查询原请求</RouterLink>
+            待确认的操作 <code>{{ onboarding.uncertain.request_id }}</code>
+            <RouterLink :to="{ name: 'operations', query: { request_id: onboarding.uncertain.request_id } }">查看操作记录</RouterLink>
           </p>
-          <details v-if="onboarding.uncertain"><summary>原操作回执</summary><OperationPanel :request-id="onboarding.uncertain.request_id" :record-reference="false" /></details>
+          <details v-if="onboarding.uncertain"><summary>操作记录</summary><OperationPanel :request-id="onboarding.uncertain.request_id" :record-reference="false" /></details>
           <p v-else-if="missingApi" class="onboarding-request">
             <RouterLink :to="destination">直接进入面板</RouterLink>
           </p>
@@ -165,7 +165,7 @@ onMounted(() => {
             {{ onboarding.busy ? '正在跳过' : actionLabel }}
           </button>
           <button v-if="showRecovery" type="button" class="onboarding-secondary" :disabled="onboarding.busy" @click="retry">
-            重新读取状态
+            重新加载状态
           </button>
         </div>
 

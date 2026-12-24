@@ -6,14 +6,14 @@ export interface BotBinding { id: string; user_id: string; chat_id: string; crea
 export interface BotState {
   kind: 'telegram' | 'qq' | 'onebot-v11'
   available: boolean; configured: boolean; enabled: boolean; revision: number; token_set: boolean
-  api_base: string; allowed_users: string[]; allowed_chats: string[]; bindings: BotBinding[]
+  api_base: string; allowed_users: string[]; allowed_chats: string[]; admin_users?: string[]; bindings: BotBinding[]
   runtime_state: string; code: string
   app_id?: string; sandbox?: boolean
   self_id?: string; allowed_sources?: string[]
 }
-export interface BotInput { revision: number; enabled: boolean; api_base: string; allowed_users: string[]; allowed_chats: string[]; bot_token: { mode: 'keep' | 'replace' | 'clear'; value?: string } }
-export interface QQBotInput { revision: number; enabled: boolean; app_id: string; sandbox: boolean; allowed_users: string[]; allowed_chats: string[]; client_secret: BotInput['bot_token'] }
-export interface OneBotInput { revision: number; enabled: boolean; self_id: string; allowed_sources: string[]; allowed_users: string[]; allowed_chats: string[]; access_token: BotInput['bot_token'] }
+export interface BotInput { revision: number; enabled: boolean; api_base: string; allowed_users: string[]; allowed_chats: string[]; admin_users: string[]; bot_token: { mode: 'keep' | 'replace' | 'clear'; value?: string } }
+export interface QQBotInput { revision: number; enabled: boolean; app_id: string; sandbox: boolean; allowed_users: string[]; allowed_chats: string[]; admin_users: string[]; client_secret: BotInput['bot_token'] }
+export interface OneBotInput { revision: number; enabled: boolean; self_id: string; allowed_sources: string[]; allowed_users: string[]; allowed_chats: string[]; admin_users: string[]; access_token: BotInput['bot_token'] }
 export type AvailableBot = 'telegram' | 'qq' | 'onebot-v11'
 export interface BindingChallenge { operation: Operation; code?: string }
 const exact = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key))
@@ -34,9 +34,12 @@ const sameScene = (user: string, chat: string) => user.startsWith('group:') && c
 const ids = (v: unknown, kind: unknown, user: boolean): v is string[] => Array.isArray(v) && v.length <= 100 && v.every(id => identity(kind, id, user)) && new Set(v).size === v.length
 const binding = (v: unknown, kind: unknown): v is BotBinding => isObject(v) && exact(v, ['id', 'user_id', 'chat_id', 'created_at']) && bindingID(v.id) && identity(kind, v.user_id, true) && identity(kind, v.chat_id) && date(v.created_at) && (kind !== 'qq' || sameScene(v.user_id, v.chat_id)) && (kind !== 'onebot-v11' || sameOneBotScene(v.user_id, v.chat_id))
 export function isBotState(v: unknown): v is BotState {
-  if (!isObject(v) || !exact(v, ['kind', 'available', 'configured', 'enabled', 'revision', 'token_set', 'api_base', 'allowed_users', 'allowed_chats', 'bindings', 'runtime_state', 'code', ...(v.kind === 'qq' && v.available === true ? ['app_id', 'sandbox'] : []), ...(v.kind === 'onebot-v11' && v.available === true ? ['self_id', 'allowed_sources'] : [])])
+  if (!isObject(v)) return false
+  const keys = ['kind', 'available', 'configured', 'enabled', 'revision', 'token_set', 'api_base', 'allowed_users', 'allowed_chats', 'bindings', 'runtime_state', 'code', ...(v.kind === 'qq' && v.available === true ? ['app_id', 'sandbox'] : []), ...(v.kind === 'onebot-v11' && v.available === true ? ['self_id', 'allowed_sources'] : [])]
+  if (Object.keys(v).some(key => !keys.includes(key) && key !== 'admin_users') || keys.some(key => !Object.hasOwn(v, key))
     || typeof v.available !== 'boolean' || typeof v.configured !== 'boolean' || typeof v.enabled !== 'boolean' || typeof v.token_set !== 'boolean'
     || !integer(v.revision) || typeof v.api_base !== 'string' || v.api_base.length > 2048 || !ids(v.allowed_users, v.kind, true) || !ids(v.allowed_chats, v.kind, false)
+    || v.admin_users !== undefined && !ids(v.admin_users, v.kind, true)
     || !Array.isArray(v.bindings) || v.bindings.length > 100 || !v.bindings.every(b => binding(b, v.kind)) || new Set(v.bindings.map(b => b.id)).size !== v.bindings.length
     || typeof v.code !== 'string' || !/^(?:[a-z][a-z0-9_]{0,63})?$/.test(v.code)) return false
   if (v.kind !== 'telegram' && !((v.kind === 'qq' || v.kind === 'onebot-v11') && v.available)) return (v.kind === 'qq' || v.kind === 'onebot-v11') && !v.available && !v.configured && !v.enabled && !v.token_set && v.revision === 0
@@ -52,7 +55,7 @@ export function isBotState(v: unknown): v is BotState {
     || v.api_base !== (v.sandbox ? 'https://sandbox.api.sgroup.qq.com' : 'https://api.bot.qq.com') || v.token_set && !v.app_id)) return false
   const users = v.allowed_users, chats = v.allowed_chats
   return v.available && integer(v.revision, 1) && ['disabled', 'stopped', 'connecting', 'running', 'reconnecting', 'failed'].includes(String(v.runtime_state))
-    && v.configured === (v.token_set && v.allowed_users.length > 0 && v.allowed_chats.length > 0 && (v.kind !== 'qq' || v.app_id !== '') && (v.kind !== 'onebot-v11' || v.self_id !== '')) && (!v.enabled || v.configured)
+    && v.configured === (v.token_set && (v.kind !== 'qq' || v.app_id !== '') && (v.kind !== 'onebot-v11' || v.self_id !== '')) && (!v.enabled || v.configured)
     && (v.enabled ? v.runtime_state !== 'disabled' : v.runtime_state === 'disabled')
     && v.bindings.every(b => users.includes(b.user_id) && chats.includes(b.chat_id))
 }
@@ -60,7 +63,7 @@ export function listBots(signal?: AbortSignal) {
   return api.request('bots', (v, status): v is BotState[] => status === 200 && Array.isArray(v) && v.length === 3 && v.every(isBotState)
     && v[0].kind === 'telegram' && v[1].kind === 'qq' && v[2].kind === 'onebot-v11', { signal })
 }
-const challengeResult = (v: unknown, kind: AvailableBot) => isObject(v) && exact(v, ['challenge_id', 'user_id', 'chat_id', 'expires_at']) && bindingID(v.challenge_id) && identity(kind, v.user_id, true) && identity(kind, v.chat_id) && date(v.expires_at) && (kind !== 'qq' || sameScene(v.user_id, v.chat_id)) && (kind !== 'onebot-v11' || sameOneBotScene(v.user_id, v.chat_id))
+const challengeResult = (v: unknown, kind: AvailableBot) => isObject(v) && exact(v, ['challenge_id', 'user_id', 'chat_id', 'expires_at']) && bindingID(v.challenge_id) && (v.user_id === '' && v.chat_id === '' || identity(kind, v.user_id, true) && identity(kind, v.chat_id) && (kind !== 'qq' || sameScene(v.user_id, v.chat_id)) && (kind !== 'onebot-v11' || sameOneBotScene(v.user_id, v.chat_id))) && date(v.expires_at)
 const testResult = (v: unknown, kind: AvailableBot) => isObject(v) && exact(v, ['kind', 'revision', 'self_id', 'tested']) && v.kind === kind && integer(v.revision, 1) && (kind === 'qq' ? typeof v.self_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v.self_id) : validBotIdentity(v.self_id, true)) && v.tested === true
 function isTestJob(v: unknown, kind: AvailableBot): v is Job {
   return isJob(v) && Object.keys(v).length === 14 && v.kind === `bots.${kind}.test` && v.resource_type === 'bot_test' && v.resource_id === kind
@@ -111,6 +114,8 @@ export function testBot(kind: AvailableBot, revision: number, reference: Request
 }
 export const testTelegram = (revision: number, reference: RequestRef, signal?: AbortSignal) => testBot('telegram', revision, reference, signal)
 export function createBotBinding(revision: number, user: string, chat: string, reference: RequestRef, signal?: AbortSignal, kind: AvailableBot = 'telegram') {
+  const unknown = user === '' && chat === ''
+  if (!unknown && (!identity(kind, user, true) || !identity(kind, chat))) throw new ApiError('invalid_request')
   return api.request(`bots/${kind}/bindings`, (v, status): v is BindingChallenge => status === 200 && isObject(v) && exact(v, ['operation', ...(v.code === undefined ? [] : ['code'])])
     && isBotOperation(v.operation, { ...reference, target: `bots.${kind}.binding_create` }) && v.operation.state === 'succeeded' && isObject(v.operation.result)
     && v.operation.result.user_id === user && v.operation.result.chat_id === chat && (v.code === undefined || typeof v.code === 'string' && /^[a-f0-9]{32}$/.test(v.code)), { method: 'POST', body: { revision, user_id: user, chat_id: chat }, reference, signal })

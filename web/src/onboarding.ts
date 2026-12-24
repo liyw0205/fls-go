@@ -115,9 +115,9 @@ export async function lookupOperation(requestId: string, signal?: AbortSignal): 
   }
 }
 function readFailure(cause: unknown): string {
-  if (!(cause instanceof ApiError)) return '无法读取首次配置状态，请稍后重试。'
-  if (cause.status === 404) return '当前服务版本没有首次配置接口，可以直接进入面板。'
-  if (cause.status === 503) return '首次配置状态暂时无法读取，请稍后重新读取。'
+  if (!(cause instanceof ApiError)) return '无法加载首次配置状态，请稍后重试。'
+  if (cause.status === 404) return '当前服务不支持在网页上完成首次配置，可以直接进入面板。'
+  if (cause.status === 503) return '暂时无法加载首次配置状态，请稍后重试。'
   return cause.message
 }
 
@@ -160,13 +160,13 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     const applied = onboardingFromOperation(receipt, 200, reference, step, action)
     if (applied) {
       record(s, reference, { status: 'succeeded', operation_id: receipt!.id })
-      adopt(applied); notice.value = '原请求已确认，首次配置状态已保存。'
+      adopt(applied); notice.value = '上次操作已完成，首次配置已保存。'
       return applied
     }
     if (receipt && receipt.request_id === reference.request_id && receipt.kind === `onboarding.${action}`
       && receipt.resource_type === 'onboarding' && receipt.resource_id === 'panel' && ['failed', 'cancelled', 'rejected'].includes(receipt.state)) {
       record(s, reference, { status: receipt.state, operation_id: receipt.id })
-      notice.value = '原请求已终止，未完成此操作，请核对后再操作。'
+      notice.value = '上次操作已结束，但没有完成，请确认后重试。'
     } else {
       record(s, reference, { status: receipt ? 'unknown' : 'not_found' })
     }
@@ -180,14 +180,14 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     phase.value = 'loading'; error.value = ''; notice.value = ''
     try {
       try { sync(s) }
-      catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法读取原请求记录。'; return false }
+      catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法加载操作记录。'; return false }
       if (uncertain.value) await recover(s, epoch, uncertain.value, signal)
       if (!same(s, epoch)) return false
       const next = await readOnboarding(signal)
       if (!same(s, epoch)) return false
       adopt(next); sync(s)
       phase.value = uncertain.value ? 'blocked' : 'ready'
-      if (uncertain.value) error.value = '原请求结果仍未确认，请查询原请求，勿重复提交。'
+      if (uncertain.value) error.value = '上次操作的结果仍未确认，请先查看操作记录，不要重复操作。'
       return !uncertain.value
     } catch (cause) {
       if (!same(s, epoch)) return false
@@ -203,7 +203,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     if (action === 'configure' && (!current[step].configuration_available || !isConfiguration(step, configuration))) return null
     const reference: StoredReference = { ...newRequestRef(), target: `onboarding.${action}.${step}`, status: 'pending' }
     try { saveReference(s.instance, s.session.subject, reference) }
-    catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法保存原请求。'; return null }
+    catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法保存操作记录。'; return null }
     controller?.abort(); controller = new AbortController()
     const signal = controller.signal, epoch = ++generation
     pendingStep.value = step; uncertain.value = reference; error.value = ''; notice.value = ''
@@ -219,10 +219,10 @@ export const useOnboardingStore = defineStore('onboarding', () => {
         try { record(s, reference, { status: 'rejected' }) }
         catch (storageCause) { phase.value = 'blocked'; error.value = readFailure(storageCause); return null }
         phase.value = 'blocked'
-        error.value = '配置、渠道、机器人绑定或检测证据已变化或无效，请重新读取后再操作。'
+        error.value = '配置、通知渠道、机器人绑定或检测信息已变化或无效，请刷新后重试。'
         return null
       }
-      phase.value = 'blocked'; error.value = '结果未确认，请查询原请求，勿重复提交。'
+      phase.value = 'blocked'; error.value = '结果尚未确认，请先查看操作记录，不要重复操作。'
       try {
         const applied = await recover(s, epoch, reference, signal)
         if (!same(s, epoch)) return null

@@ -39,7 +39,7 @@ async function load(next = 1) {
     if (value.total > 0 && value.items.length === 0) throw new ApiError('read_error')
     result.value = value
   } catch (cause) {
-    if (epoch === generation && !request.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '无法读取合集。'
+    if (epoch === generation && !request.signal.aborted) error.value = cause instanceof ApiError ? cause.message : '无法加载合集。'
   } finally { if (epoch === generation) loading.value = false }
 }
 function select(value: string, name = '') {
@@ -75,7 +75,7 @@ onBeforeUnmount(stop)
     <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">{{ label }}：{{ selectedName || modelValue || '未选择' }}</summary>
     <fieldset :disabled="disabled" class="picker-content">
       <div class="picker-search field"><label :for="`${id}-search`">搜索合集</label><div><input :id="`${id}-search`" v-model="q" type="search" autocomplete="off" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索合集" aria-label="搜索合集" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-      <p v-if="loading" class="body-6" role="status">正在读取合集</p>
+      <p v-if="loading" class="body-6" role="status">正在加载合集</p>
       <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
       <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
       <ul v-if="result" class="picker-list" :aria-label="label">

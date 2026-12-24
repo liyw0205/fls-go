@@ -177,8 +177,8 @@ it('renders real counts, all Run states, null-safe evidence, and bounded diagnos
   expect(view.root.querySelector(`a[href="/runs/${runningRunId}"]`)).not.toBeNull()
   expect(view.root.querySelector(`a[href="/tasks/${'a'.repeat(32)}/edit"]`)).not.toBeNull()
   expect(view.root.querySelectorAll('.dispatch-list > li')).toHaveLength(10)
-  expect(text).toContain('实际采样数为 11')
-  expect(text).toContain('显示 10 / 11 条触发诊断')
+  expect(text).toContain('共 11 条')
+  expect(text).toContain('显示 10 / 11 条启动记录')
   expect(view.root.querySelector('a[href*="legacy-dispatch-id"]')).toBeNull()
   expect(view.root.querySelector('a[href*="legacy-failure-id"]')).toBeNull()
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
@@ -189,10 +189,10 @@ it('renders real counts, all Run states, null-safe evidence, and bounded diagnos
 it.each(['pending', 'degraded'] as const)('does not turn an empty %s plan into an assurance of no scheduled tasks', async state => {
   const fetcher = vi.fn().mockResolvedValue(ok(dashboard({ scheduler: scheduler({ state, scheduled_count: 0, entries: [], panel_offset_seconds: -9223372036 }) })))
   const view = await mount('/', fetcher)
-  await vi.waitFor(() => expect(view.root.textContent).toContain('当前采样没有列出计划'))
-  expect(view.root.textContent).not.toContain('当前没有已排程任务')
+  await vi.waitFor(() => expect(view.root.textContent).toContain('暂时没有显示计划'))
+  expect(view.root.textContent).not.toContain('当前没有定时任务')
   expect(view.root.textContent).toContain('面板时间偏移 -9223372036 秒')
-  if (state === 'degraded') expect(view.root.textContent).toContain('可能保留上一有效计划')
+  if (state === 'degraded') expect(view.root.textContent).toContain('当前显示的可能是之前的计划')
 })
 
 it('keeps the last dashboard as explicitly stale after 503 and reads scheduler independently until recovery', async () => {
@@ -211,18 +211,18 @@ it('keeps the last dashboard as explicitly stale after 503 and reads scheduler i
   const view = await mount('/', fetcher)
   await vi.waitFor(() => expect(view.root.textContent).toContain('每日同步'))
 
-  view.root.querySelector<HTMLButtonElement>('button[aria-label="重新读取仪表盘"]')?.click()
+  view.root.querySelector<HTMLButtonElement>('button[aria-label="刷新仪表盘"]')?.click()
   await vi.waitFor(() => expect(view.root.textContent).toContain('Asia/Tokyo'))
   let text = view.root.textContent ?? ''
   expect(text).toContain('共 2 项')
-  expect(text).toContain('已过期')
+  expect(text).toContain('可能不是最新')
   expect(view.root.querySelector('.dashboard-state .error')).not.toBeNull()
-  expect(text).toContain('独立读取')
+  expect(text).toContain('单独刷新')
 
-  view.root.querySelector<HTMLButtonElement>('button[aria-label="重新读取仪表盘"]')?.click()
+  view.root.querySelector<HTMLButtonElement>('button[aria-label="刷新仪表盘"]')?.click()
   await vi.waitFor(() => expect(view.root.textContent).toContain('共 5 项'))
   text = view.root.textContent ?? ''
-  expect(text).not.toContain('已过期')
+  expect(text).not.toContain('可能不是最新')
   expect(view.root.querySelector('.dashboard-state .error')).toBeNull()
   expect(text).toContain('Asia/Shanghai')
   expect(fetcher.mock.calls.map(call => call[0])).toEqual([

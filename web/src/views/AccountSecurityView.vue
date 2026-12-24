@@ -10,6 +10,7 @@ import {
 } from '../account-security'
 import { validPassword, type Challenge } from '../models'
 import { useSessionStore } from '../session'
+import ToastStack from '../components/ToastStack.vue'
 
 const session = useSessionStore()
 const router = useRouter()
@@ -125,22 +126,22 @@ async function load() {
 }
 
 function errorMessage(cause: unknown): string {
-  if (!(cause instanceof ApiError)) return '无法读取账户安全状态。'
+  if (!(cause instanceof ApiError)) return '无法加载账户安全状态。'
   switch (cause.code) {
-    case 'stale_revision': return '账户安全设置已变化，请重新读取后再操作。'
+    case 'stale_revision': return '账户安全设置已更新，请刷新后再操作。'
     case 'invalid_code': return '验证码无效或已使用，请等待新的验证码。'
-    case 'challenge_expired': return '验证已过期，请重新发起验证。'
-    case 'verification_attempts_exhausted': return '验证次数已用完，请重新发起验证。'
+    case 'challenge_expired': return '本次验证已过期，请重新发起验证。'
+    case 'verification_attempts_exhausted': return '验证码错误次数太多，请重新发送验证码。'
     case 'notification_failed': return '验证码发送失败，请检查 Telegram 配置后重试。'
-    case 'notification_unknown': return '验证码投递结果未知，系统不会自动重发。'
-    case 'resend_cooldown': return cause.retryAfter ? `发送冷却中，请在 ${cause.retryAfter} 秒后重试。` : '发送冷却中，请稍后重试。'
-    case 'maintenance_required': return '认证数据需要维护，设置未能完成。'
-    case 'invalid_request': return '输入不符合要求，请检查后重试。'
-    case 'totp_already_enabled': return '动态验证码已启用，请先在当前页面刷新状态。'
+    case 'notification_unknown': return '无法确认验证码是否已发送，系统不会自动重发。'
+    case 'resend_cooldown': return cause.retryAfter ? `发送过于频繁，请在 ${cause.retryAfter} 秒后重试。` : '发送过于频繁，请稍后重试。'
+    case 'maintenance_required': return '登录验证配置需要修复，本次设置没有完成。'
+    case 'invalid_request': return '填写内容有误，请检查后重试。'
+    case 'totp_already_enabled': return '动态验证码已启用，请先刷新页面状态。'
     case 'verification_not_configured': return '该验证方式尚未配置。'
-    case 'notification_already_enabled': return '通知验证码已启用，请先刷新状态。'
+    case 'notification_already_enabled': return '通知验证码已启用，请先刷新页面状态。'
     case 'unauthenticated':
-    case 'session_expired': return '当前会话或凭证验证失败，请重新登录。'
+    case 'session_expired': return '登录已失效，请重新登录。'
     default: return cause.message
   }
 }
@@ -168,11 +169,11 @@ async function runRevokingWrite(message: string, write: () => Promise<unknown>) 
   notice.value = ''
   try {
     await write()
-    await loginAgain(`${message}已完成，所有现有会话均已撤销，请重新登录。`)
+    await loginAgain(`${message}已完成，所有已登录设备都会退出，请重新登录。`)
   } catch (cause) {
     if (!active) return
     if (!session.authenticated || cause instanceof ApiError && cause.status === 401) {
-      await loginAgain('会话已失效或凭证验证失败，请重新登录后检查账户安全状态。')
+      await loginAgain('登录已失效，请重新登录后检查账户安全状态。')
       return
     }
     if (knownRejection(cause)) {
@@ -181,7 +182,7 @@ async function runRevokingWrite(message: string, write: () => Promise<unknown>) 
     } else {
       uncertain.value = 'revoking'
       uncertainRevision.value = revision
-      error.value = '写入结果尚未确认，不要重复提交。核对当前会话；若已失效，请重新登录后查看设置。'
+      error.value = '无法确认是否已保存成功，请不要重复操作。请确认登录状态；如果已退出，请重新登录后查看设置。'
     }
   } finally { action.value = '' }
 }
@@ -191,14 +192,14 @@ async function submitPassword() {
   const input = { current_password: passwordCurrent.value, new_password: newPassword.value, revision: account.value.revision,
     ...(account.value.totp_enabled ? { code: passwordCode.value } : {}) }
   clearSecrets()
-  await runRevokingWrite('密码轮换', () => rotatePassword(input))
+  await runRevokingWrite('修改密码', () => rotatePassword(input))
 }
 
 async function beginTOTP() {
   if (!canEnrollTOTP.value || !account.value) return
   const input = { current_password: totpCurrent.value, revision: account.value.revision }
   totpCurrent.value = ''
-  action.value = '正在创建动态验证码注册'
+  action.value = '正在生成动态验证码设置'
   error.value = ''
   notice.value = ''
   try {
@@ -206,10 +207,10 @@ async function beginTOTP() {
     uncertain.value = null
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 401 || !session.authenticated) {
-      await loginAgain('会话已失效或凭证验证失败，请重新登录。')
+      await loginAgain('登录已失效，请重新登录。')
     } else if (!knownRejection(cause)) {
       uncertain.value = 'totp-enrollment'
-      error.value = '注册结果未知，密钥没有显示。再次发起会替换未确认的注册密钥，不会自动重试。'
+      error.value = '无法确认动态验证码是否已生成，密钥没有显示。再次操作会替换尚未确认的密钥，不会自动重试。'
     } else error.value = errorMessage(cause)
   } finally { action.value = '' }
 }
@@ -234,14 +235,14 @@ async function saveNotificationConfig() {
     ...(account.value.totp_enabled ? { code: notificationConfigCode.value } : {}),
     telegram: { api_base: apiBase.value, chat_id: chatID.value, bot_token: botToken.value } }
   clearSecrets()
-  await runRevokingWrite('Telegram 验证配置保存', () => configureNotification(input))
+  await runRevokingWrite('保存 Telegram 验证配置', () => configureNotification(input))
 }
 
 async function beginNotification() {
   if (!canEnrollNotification.value || !account.value) return
   const input = { current_password: notificationEnrollCurrent.value, revision: account.value.revision }
   notificationEnrollCurrent.value = ''
-  action.value = '正在发送验证代码'
+  action.value = '正在发送验证码'
   error.value = ''
   notice.value = ''
   try {
@@ -249,16 +250,16 @@ async function beginNotification() {
     notificationChallenge.value = result.challenge
     uncertain.value = result.challenge.delivery_status === 'unknown' || result.challenge.delivery_status === 'sending' ? 'notification-enrollment' : null
     error.value = result.challenge.delivery_status === 'unknown' || result.challenge.delivery_status === 'sending'
-      ? '验证码投递结果尚未确认，系统不会自动重发。等待冷却结束后可显式重新发起。' : ''
+      ? '无法确认验证码是否已发送，系统不会自动重发。等待发送间隔结束后可重新发送。' : ''
   } catch (cause) {
     if (cause instanceof ApiError && cause.status === 401 || !session.authenticated) {
-      await loginAgain('会话已失效或凭证验证失败，请重新登录。')
+      await loginAgain('登录已失效，请重新登录。')
     } else if (cause instanceof ApiError && cause.code === 'notification_unknown') {
       uncertain.value = 'notification-enrollment'
-      error.value = '验证码投递结果未知，系统不会自动重发。等待冷却结束后可显式重新发起。'
+      error.value = '无法确认验证码是否已发送，系统不会自动重发。等待发送间隔结束后可重新发送。'
     } else if (!knownRejection(cause)) {
       uncertain.value = 'notification-enrollment'
-      error.value = '验证码请求结果未知，系统不会自动重发。检查 Telegram 收件端后再显式发起。'
+      error.value = '无法确认验证码是否已发送，系统不会自动重发。请先检查 Telegram 收件箱，再重新发送。'
     } else error.value = errorMessage(cause)
   } finally { action.value = '' }
 }
@@ -282,26 +283,26 @@ async function checkUncertain() {
   if (uncertain.value !== 'revoking') {
     const kind = uncertain.value
     uncertain.value = null
-    if (kind === 'totp-enrollment') error.value = '可重新输入当前密码并显式发起新注册；旧注册密钥会被替换。'
-    else error.value = '可重新输入当前密码并显式请求新验证码；服务端冷却与发送预算仍然生效。'
+    if (kind === 'totp-enrollment') error.value = '可以重新输入当前密码并再次生成；旧的设置密钥会被替换。'
+    else error.value = '可以重新输入当前密码并再次发送验证码；发送间隔限制仍然有效。'
     return
   }
-  action.value = '正在核对当前会话'
+  action.value = '正在确认登录状态'
   try {
     const result = await readAuthState()
     if (!active) return
     if (result.revision === uncertainRevision.value) {
       account.value = result
       uncertain.value = null
-      error.value = '当前会话仍有效，原写入没有提交。请核对状态后再显式操作。'
+      error.value = '当前仍处于登录状态，上次保存没有提交。请确认状态后再试一次。'
     } else {
       await loginAgain('账户设置已变化，请重新登录并检查安全状态。')
     }
   } catch (cause) {
     if (!active) return
     if (!session.authenticated || cause instanceof ApiError && cause.status === 401) {
-      await loginAgain('原写入可能已完成，当前会话已失效。重新登录后检查安全状态。')
-    } else error.value = '仍无法核对原写入；请勿重新提交，稍后再核对。'
+      await loginAgain('上次保存可能已经成功，但当前登录已失效。请重新登录后检查安全状态。')
+    } else error.value = '仍无法确认上次保存的结果；请不要重复操作，稍后再确认。'
   } finally { action.value = '' }
 }
 
@@ -317,8 +318,8 @@ async function copySecret() {
   if (!totpEnrollment.value) return
   try {
     await navigator.clipboard.writeText(totpEnrollment.value.secret)
-    notice.value = '注册密钥已复制到剪贴板。'
-  } catch { error.value = '无法访问剪贴板，请手动选择注册密钥。' }
+    notice.value = '密钥已复制到剪贴板。'
+  } catch { error.value = '无法复制到剪贴板，请手动选择密钥。' }
 }
 
 watch([() => session.session, () => session.authenticated], () => {
@@ -352,22 +353,21 @@ onBeforeUnmount(() => {
 <template>
   <section class="security-page" aria-labelledby="security-title" :aria-busy="loading || Boolean(action)">
     <div class="section-heading">
-      <div><h1 id="security-title" class="heading-6">账户安全</h1><p v-if="account" class="caption-2">{{ account.username }} · 修订 {{ account.revision }}</p></div>
-      <button class="icon-button" type="button" aria-label="刷新账户安全状态" title="刷新账户安全状态" :disabled="loading || Boolean(action) || Boolean(uncertain)" @click="refresh"><RefreshCw aria-hidden="true" /></button>
+      <div><h1 id="security-title" class="heading-6">账户安全</h1><p v-if="account" class="caption-2">{{ account.username }}</p></div>
+      <button class="icon-button" type="button" aria-label="刷新账户安全信息" title="刷新账户安全信息" :disabled="loading || Boolean(action) || Boolean(uncertain)" @click="refresh"><RefreshCw aria-hidden="true" /></button>
     </div>
 
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
-    <p v-if="loading" class="body-6" role="status">正在读取账户安全状态</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+    <p v-if="loading" class="body-6" role="status">正在加载账户安全状态</p>
     <div v-if="uncertain" class="uncertain-state body-6" role="status">
-      <p>存在未确认的安全操作，不会自动重试。</p>
-      <button class="button-sm" type="button" :disabled="Boolean(action)" @click="checkUncertain">{{ uncertain === 'revoking' ? '核对当前会话' : '查看处理方式' }}</button>
+      <p>有尚未确认的安全操作，系统不会自动重试。</p>
+      <button class="button-sm" type="button" :disabled="Boolean(action)" @click="checkUncertain">{{ uncertain === 'revoking' ? '确认登录状态' : '查看处理方式' }}</button>
     </div>
 
     <template v-if="account">
       <section v-if="account.credentials_version === 2" class="security-group" aria-labelledby="password-title">
         <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />密码</h2>
-        <p class="caption-2">密码轮换后，所有现有会话都会失效。</p>
+        <p class="caption-2">修改密码后，所有已登录设备都会退出。</p>
         <form class="security-form" @submit.prevent="submitPassword">
           <div class="security-grid">
             <div class="field"><label for="current-password">当前密码</label><input id="current-password" v-model="passwordCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
@@ -375,12 +375,12 @@ onBeforeUnmount(() => {
             <div class="field"><label for="confirm-password">确认新密码</label><input id="confirm-password" v-model="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="32" required :disabled="blocked || Boolean(uncertain)" /></div>
             <div v-if="account.totp_enabled" class="field"><label for="password-code">当前动态验证码</label><input id="password-code" v-model="passwordCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
           </div>
-          <button class="button-sm" type="submit" :disabled="!canRotatePassword"><KeyRound aria-hidden="true" />轮换密码</button>
+          <button class="button-sm" type="submit" :disabled="!canRotatePassword"><KeyRound aria-hidden="true" />修改密码</button>
         </form>
       </section>
       <section v-else class="security-group" aria-labelledby="password-title">
         <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />密码</h2>
-        <p class="caption-2">此账户仍使用旧版凭证。请在本机完成凭证迁移后，再通过此页面轮换密码。</p>
+        <p class="caption-2">此账户仍使用旧版登录方式。请先在运行本服务的电脑上完成账户迁移，再回来修改密码。</p>
       </section>
 
       <section class="security-group" aria-labelledby="totp-title">
@@ -388,13 +388,13 @@ onBeforeUnmount(() => {
         <p class="caption-2">状态：{{ account.totp_enabled ? '已启用' : '未启用' }}</p>
         <form v-if="!account.totp_enabled && !account.notification_enabled && !totpEnrollment" class="security-form" @submit.prevent="beginTOTP">
           <div class="security-grid"><div class="field"><label for="totp-current-password">当前密码</label><input id="totp-current-password" v-model="totpCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
-          <button class="button-sm" type="submit" :disabled="!canEnrollTOTP"><ShieldCheck aria-hidden="true" />开始注册</button>
+          <button class="button-sm" type="submit" :disabled="!canEnrollTOTP"><ShieldCheck aria-hidden="true" />开始设置</button>
         </form>
         <div v-if="totpEnrollment" class="enrollment-details body-6">
-          <p>注册密钥仅在本页内存中保留；刷新或离开页面后，未完成注册需重新开始。有效期至 {{ new Date(totpEnrollment.expires_at).toLocaleString() }}。</p>
-          <label for="totp-secret">注册密钥</label>
-          <div class="secret-row"><code id="totp-secret" class="secret-value">{{ totpEnrollment.secret }}</code><button class="icon-button" type="button" aria-label="复制注册密钥" title="复制注册密钥" @click="copySecret"><Copy aria-hidden="true" /></button></div>
-          <label for="totp-uri">配置 URI</label><code id="totp-uri" class="secret-uri">{{ totpEnrollment.uri }}</code>
+          <p>设置密钥只在当前页面保留；刷新或离开页面后，需要重新开始。有效期至 {{ new Date(totpEnrollment.expires_at).toLocaleString() }}。</p>
+          <label for="totp-secret">设置密钥</label>
+          <div class="secret-row"><code id="totp-secret" class="secret-value">{{ totpEnrollment.secret }}</code><button class="icon-button" type="button" aria-label="复制密钥" title="复制密钥" @click="copySecret"><Copy aria-hidden="true" /></button></div>
+          <label for="totp-uri">设置链接</label><code id="totp-uri" class="secret-uri">{{ totpEnrollment.uri }}</code>
           <form class="security-form" @submit.prevent="confirmTOTPEnrollment">
             <div class="security-grid"><div class="field"><label for="totp-confirm-code">动态验证码</label><input id="totp-confirm-code" v-model="totpConfirmCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain) || totpExpired" /></div></div>
             <button class="button-sm" type="submit" :disabled="!canConfirmTOTP"><ShieldCheck aria-hidden="true" />确认并启用</button>
@@ -407,17 +407,17 @@ onBeforeUnmount(() => {
           </div>
           <button class="button-sm" type="submit" :disabled="!canDisableTOTP">停用动态验证码</button>
         </form>
-        <p v-if="account.notification_enabled" class="caption-2">通知验证码已启用。请先停用当前验证方式，再注册另一种方式。</p>
+        <p v-if="account.notification_enabled" class="caption-2">通知验证码已启用。请先停用当前验证方式，再设置另一种方式。</p>
       </section>
 
       <section class="security-group" aria-labelledby="notification-title">
         <h2 id="notification-title" class="title-3"><Smartphone aria-hidden="true" />Telegram 验证</h2>
-        <p class="caption-2">配置：{{ account.notification_configured ? '已保存，不会回显' : '未配置' }} · 状态：{{ account.notification_enabled ? '已启用' : '未启用' }}</p>
+        <p class="caption-2">配置：{{ account.notification_configured ? '已保存（不会显示）' : '未配置' }} · 状态：{{ account.notification_enabled ? '已启用' : '未启用' }}</p>
         <form v-if="!account.notification_enabled" class="security-form" @submit.prevent="saveNotificationConfig">
-          <p class="body-6">绑定配置保存后会撤销全部会话。请重新登录，再发起验证码注册。</p>
+          <p class="body-6">保存后，所有已登录设备都会退出。请重新登录，再发送验证码。</p>
           <div class="security-grid">
-            <div class="field"><label for="telegram-chat-id">Telegram Chat ID</label><input id="telegram-chat-id" v-model="chatID" type="text" autocomplete="off" maxlength="65" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="telegram-bot-token">Bot Token</label><input id="telegram-bot-token" v-model="botToken" type="password" autocomplete="new-password" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-chat-id">Telegram 聊天 ID</label><input id="telegram-chat-id" v-model="chatID" type="text" autocomplete="off" maxlength="65" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-bot-token">机器人 Token</label><input id="telegram-bot-token" v-model="botToken" type="password" autocomplete="new-password" required :disabled="blocked || Boolean(uncertain)" /></div>
             <div class="field"><label for="telegram-api-base">API 地址（可选）</label><input id="telegram-api-base" v-model="apiBase" type="url" autocomplete="url" maxlength="2048" placeholder="https://api.telegram.org" :disabled="blocked || Boolean(uncertain)" /></div>
             <div class="field"><label for="telegram-current-password">当前密码</label><input id="telegram-current-password" v-model="notificationConfigCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
             <div v-if="account.totp_enabled" class="field"><label for="telegram-totp-code">当前动态验证码</label><input id="telegram-totp-code" v-model="notificationConfigCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
@@ -443,10 +443,10 @@ onBeforeUnmount(() => {
           <div class="security-grid"><div class="field"><label for="notification-disable-password">当前密码</label><input id="notification-disable-password" v-model="notificationDisableCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
           <button class="button-sm" type="submit" :disabled="!canDisableNotification">停用通知验证码</button>
         </form>
-        <p v-if="account.totp_enabled" class="caption-2">动态验证码已启用；配置 Telegram 通知时需提供一个新的动态验证码，但不会自动启用通知验证。</p>
+        <p v-if="account.totp_enabled" class="caption-2">动态验证码已启用。设置 Telegram 通知时，需要输入新的动态验证码，但不会自动开启通知验证。</p>
       </section>
 
-      <p class="security-footer caption-2">密码轮换、验证方式启用或停用、Telegram 配置变更都会撤销全部 Cookie 与 Bearer 会话。每次敏感操作需使用新的验证码。</p>
+      <p class="security-footer caption-2">修改密码、启用或关闭验证方式、更改 Telegram 配置后，所有已登录设备都会退出。每次安全操作都需要重新输入验证码。</p>
     </template>
   </section>
 </template>
@@ -455,12 +455,19 @@ onBeforeUnmount(() => {
 .security-page { min-width: 0; }
 .section-heading > div { min-width: 0; }
 .section-heading p { margin: 4px 0 0; overflow-wrap: anywhere; }
-.security-group { padding: 20px 0; border-bottom: 1px solid #dfe2e7; }
+.security-group {
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22);
+}
 .security-group h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
 .security-group > p { margin: 8px 0 16px; }
-.security-form { display: grid; justify-items: start; gap: 16px; margin-top: 16px; }
+.security-form { display: grid; justify-items: start; gap: 14px; margin-top: 14px; padding: 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .security-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; width: 100%; max-width: 900px; }
-.security-grid .field { min-width: 0; margin: 0; }
+.security-grid .field { min-width: 0; margin: 0; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .security-grid input { width: 100%; }
 .uncertain-state { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 16px 0; padding: 12px 0; border-top: 1px solid #c8ccd2; border-bottom: 1px solid #c8ccd2; }
 .uncertain-state p { margin: 0; }

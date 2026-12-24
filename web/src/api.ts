@@ -6,15 +6,15 @@ export interface RequestRef {
 export type ApiErrorKind = 'invalid_request' | 'read_error' | 'cancelled' | 'unknown' | 'unauthenticated' | 'forbidden' | 'not_found' | 'conflict' | 'busy'
 
 const messages: Record<ApiErrorKind, string> = {
-  invalid_request: '请求参数不正确。',
-  read_error: '无法读取服务响应，请稍后重新查询。',
-  cancelled: '读取已取消。',
-  unknown: '写入结果不确定，请查询原请求，勿重新执行。',
+  invalid_request: '填写内容有误，请检查后重试。',
+  read_error: '无法加载服务返回的信息，请稍后重试。',
+  cancelled: '已取消本次加载。',
+  unknown: '无法确认是否保存成功，请先查看操作记录，不要重复操作。',
   unauthenticated: '登录已失效，请重新登录。',
-  forbidden: '请求未获授权，请刷新会话后检查。',
-  not_found: '未找到原请求或资源。',
-  conflict: '版本或请求标识冲突，请重新查询。',
-  busy: '服务繁忙，请稍后查询。',
+  forbidden: '当前账号没有权限执行此操作，请刷新页面或重新登录后再试。',
+  not_found: '没有找到对应的操作或内容。',
+  conflict: '内容已在别处更新，请刷新后重试。',
+  busy: '服务正忙，请稍后重试。',
 }
 
 export class ApiError extends Error {

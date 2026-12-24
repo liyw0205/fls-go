@@ -15,7 +15,7 @@ const isRevoked = (value: unknown, status: number): value is { revoked: true } =
 const isLoginResponse = (value: unknown, status: number): value is LoginResult => isLogin(value) && (status === 200 && 'session' in value || status === 202 && 'challenge' in value)
 const safeError = (error: unknown) => error instanceof ApiError
   ? error.code === 'login_locked' && error.retryAfter ? `登录失败次数过多，请在 ${error.retryAfter} 秒后重试。` : error.message
-  : '无法完成认证操作，请稍后检查服务。'
+  : '无法完成登录验证，请稍后检查服务。'
 
 export const useSessionStore = defineStore('session', () => {
   const session = ref<Session | null>(null)
@@ -163,7 +163,7 @@ export const useSessionStore = defineStore('session', () => {
       await settleLogin(epoch, result)
     } catch (cause) {
       if (epoch === generation && migrationRequired(cause)) {
-        error.value = '此实例使用旧版令牌账户，需在本机完成迁移后再登录。'
+        error.value = '当前服务还在使用旧版账户，请先在本机完成账户迁移再登录。'
         status.value = 'error'
         try { await readSetup(epoch) } catch { /* Keep the explicit migration state if the refresh is unavailable. */ }
         throw cause instanceof ApiError ? cause : new ApiError('read_error')
@@ -203,7 +203,7 @@ export const useSessionStore = defineStore('session', () => {
         } catch { current(epoch) }
       }
       if (cause instanceof ApiError && cause.kind === 'forbidden' && cause.code === 'local_setup_required') {
-        error.value = '账户创建仅允许从本机访问。请在这台机器的本机地址打开管理页。'
+        error.value = '只能在运行本服务的电脑上创建账户。请在这台电脑上打开管理页。'
         status.value = 'error'
         setupUncertain.value = false
         throw cause
@@ -212,15 +212,15 @@ export const useSessionStore = defineStore('session', () => {
         try {
           const latest = await readSetup(epoch)
           if (!latest.required && !latest.migration_required) {
-            error.value = '服务已创建账户，但未返回成功确认。请直接登录，勿重复创建。'
+            error.value = '账户可能已创建，但系统没有确认成功。请直接登录，不要重复创建。'
             status.value = 'anonymous'
             setupUncertain.value = false
             return 'confirmed'
           }
-          error.value = '创建结果未确认，服务仍显示未初始化。请先刷新状态，勿直接重试。'
+          error.value = '无法确认账户是否创建成功，服务仍显示未初始化。请先刷新状态，不要重复创建。'
         } catch {
           current(epoch)
-          error.value = '创建结果未确认，且无法读取初始化状态。请先刷新状态，勿直接重试。'
+          error.value = '无法确认账户是否创建成功，也无法加载初始化状态。请先刷新状态，不要重复创建。'
         }
         status.value = 'error'
         throw cause
@@ -246,7 +246,7 @@ export const useSessionStore = defineStore('session', () => {
   function activeChallenge(): Challenge {
     if (!challenge.value || Date.parse(challenge.value.expires_at) <= Date.now()) {
       clear()
-      error.value = '验证挑战已失效，请重新登录。'
+      error.value = '本次身份验证已过期，请重新登录。'
       throw new ApiError('unauthenticated')
     }
     return { ...challenge.value }
@@ -264,7 +264,7 @@ export const useSessionStore = defineStore('session', () => {
   async function resend(): Promise<void> {
     const value = activeChallenge()
     if (value.method !== 'notification' || value.delivery_status === 'unknown' || value.delivery_status === 'sending' || value.resend_at && Date.parse(value.resend_at) > Date.now()) {
-      error.value = value.delivery_status === 'unknown' ? '验证码投递结果未知，请勿重新发送。' : '当前不能重新发送验证码。'
+      error.value = value.delivery_status === 'unknown' ? '无法确认验证码是否已发送，请不要重复发送。' : '当前不能重新发送验证码。'
       throw new ApiError('conflict')
     }
     const epoch = begin()
@@ -293,7 +293,7 @@ export const useSessionStore = defineStore('session', () => {
           if (status.value === 'anonymous' && error.value === new ApiError('unauthenticated').message) error.value = null
           return
         }
-        if (epoch === generation) error.value = '本地会话已清除，但未确认服务端注销，请重新检查。'
+        if (epoch === generation) error.value = '本地登录状态已清除，但还不确定是否已退出登录，请重新检查。'
         throw cause instanceof ApiError ? cause : new ApiError('read_error')
       }
     })().finally(() => { loggingOut = null })

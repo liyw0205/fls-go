@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw } from '@lucide/vue'
 import { RouterLink, useRoute } from 'vue-router'
+import SectionTabs from '../components/SectionTabs.vue'
 import { ApiError } from '../api'
 import { isTaskID } from '../models'
 import {
@@ -43,26 +44,26 @@ const statusLabels: Record<RunStatus, string> = {
   unknown: '未知',
 }
 const schedulerStateLabels: Record<SchedulerState, string> = {
-  pending: '待计算',
+  pending: '正在计算',
   ready: '已就绪',
-  degraded: '已降级',
+  degraded: '信息不完整',
 }
 const dispatchStateLabels: Record<DispatchState, string> = {
-  accepted: '已受理',
+  accepted: '已开始',
   skipped: '已跳过',
   failed: '失败',
 }
 const dispatchCodeLabels: Record<DispatchCode, string> = {
-  '': '无代码',
-  misfire: '错过触发窗口',
-  dispatch_error: '派发错误',
-  execution_unavailable: '执行不可用',
-  resource_busy: '资源忙碌',
-  queue_full: '队列已满',
-  task_changed: '任务已变更',
-  unsupported_operation: '不支持的操作',
-  service_closing: '服务关闭中',
-  maintenance_required: '需要维护',
+  '': '—',
+  misfire: '错过计划时间',
+  dispatch_error: '启动失败',
+  execution_unavailable: '暂时无法运行',
+  resource_busy: '资源不足',
+  queue_full: '等待队列已满',
+  task_changed: '任务已修改',
+  unsupported_operation: '不支持此操作',
+  service_closing: '服务正在关闭',
+  maintenance_required: '系统维护中',
 }
 const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
@@ -165,8 +166,8 @@ function taskLabel(value: unknown, name?: unknown): string {
 
 function schedulerNote(state: SchedulerState): string {
   if (state === 'pending') return '下一轮计划仍在计算，当前计划不代表任务一定会执行。'
-  if (state === 'degraded') return '调度计算已降级，当前可能保留上一有效计划，不能保证任务触发执行。'
-  return '计划已就绪；实际触发结果以下方诊断采样为准。'
+  if (state === 'degraded') return '定时计划暂时无法计算，当前显示的可能是之前的计划，不能保证任务会按时执行。'
+  return '计划已就绪；实际执行情况以下方记录为准。'
 }
 
 async function refresh() {
@@ -190,7 +191,7 @@ async function refresh() {
     loading.value = false
   } catch (cause) {
     if (!isScopeCurrent(scope, epoch, signal) || isCancelled(cause)) return
-    dashboardError.value = errorMessage(cause, '无法读取仪表盘，以下仅显示仍可读取的调度信息。')
+    dashboardError.value = errorMessage(cause, '无法加载完整的仪表盘，下面只显示仍能读到的定时计划信息。')
     loading.value = false
     schedulerLoading.value = true
     try {
@@ -201,7 +202,7 @@ async function refresh() {
       schedulerError.value = ''
     } catch (schedulerCause) {
       if (!isScopeCurrent(scope, epoch, signal) || isCancelled(schedulerCause)) return
-      schedulerError.value = errorMessage(schedulerCause, '调度采样读取失败。')
+      schedulerError.value = errorMessage(schedulerCause, '运行状态加载失败。')
     } finally {
       if (isScopeCurrent(scope, epoch, signal)) schedulerLoading.value = false
     }
@@ -245,16 +246,16 @@ defineExpose({ refresh })
       <div class="dashboard-heading">
         <h1 class="heading-6">仪表盘</h1>
         <p class="caption-2 dashboard-summary">
-          任务、运行、下一计划与触发诊断
-          <span v-if="dashboardAt"> · 上次读取 {{ formatDate(dashboardAt) }}</span>
-          <span v-if="snapshotStale"> · 已过期</span>
+          任务、运行记录、下次执行与启动情况
+          <span v-if="dashboardAt"> · 上次加载 {{ formatDate(dashboardAt) }}</span>
+          <span v-if="snapshotStale"> · 可能不是最新</span>
         </p>
       </div>
       <button
         class="icon-button dashboard-refresh"
         type="button"
-        aria-label="重新读取仪表盘"
-        title="重新读取仪表盘"
+        aria-label="刷新仪表盘"
+        title="刷新仪表盘"
         :disabled="refreshing"
         @click="refresh"
       >
@@ -262,21 +263,23 @@ defineExpose({ refresh })
       </button>
     </header>
 
+    <SectionTabs section="overview" />
+
     <div class="dashboard-state" aria-live="polite">
-      <p v-if="refreshing && hasContent" class="caption-2">正在重新读取，以下为上次读取的快照。</p>
+      <p v-if="refreshing && hasContent" class="caption-2">正在刷新，当前显示的是上次加载的内容。</p>
       <p v-if="dashboardError" class="error body-6" role="alert">
         {{ dashboardError }}
-        <template v-if="dashboard"> 任务与运行统计仍为 {{ formatDate(dashboardAt) }} 的过期快照。</template>
+        <template v-if="dashboard"> 任务和运行统计仍停留在 {{ formatDate(dashboardAt) }}，可能不是最新。</template>
       </p>
       <p v-if="schedulerError && scheduler" class="error body-6" role="alert">
-        调度采样读取失败：{{ schedulerError }} 以下调度信息仍为 {{ formatDate(schedulerAt) }} 的快照。
+        运行状态加载失败：{{ schedulerError }} 下面的定时计划信息仍停留在 {{ formatDate(schedulerAt) }}，可能不是最新。
       </p>
       <p v-else-if="schedulerError" class="error body-6" role="alert">
-        调度采样读取失败：{{ schedulerError }}
+        运行状态加载失败：{{ schedulerError }}
       </p>
     </div>
 
-    <div v-if="refreshing && !hasContent" class="skeleton" aria-label="正在读取仪表盘">
+    <div v-if="refreshing && !hasContent" class="skeleton" aria-label="正在加载仪表盘">
       <span></span><span></span><span></span>
     </div>
 
@@ -349,43 +352,42 @@ defineExpose({ refresh })
           <span>状态 {{ schedulerStateLabels[scheduler.state] }}</span>
           <span>时区 {{ scheduler.timezone }}</span>
           <span>面板时间偏移 {{ formatSchedulerOffset(scheduler.panel_offset_seconds) }}</span>
-          <span>修订 {{ scheduler.revision }}</span>
-          <span>上次重载 {{ formatDate(scheduler.last_reload_at) }}</span>
-          <span v-if="schedulerOverride">独立读取 {{ formatDate(schedulerAt) }}</span>
+          <span>上次刷新 {{ formatDate(scheduler.last_reload_at) }}</span>
+          <span v-if="schedulerOverride">单独刷新 {{ formatDate(schedulerAt) }}</span>
         </div>
         <p class="caption-2 dashboard-note">{{ schedulerNote(scheduler.state) }}</p>
         <p v-if="scheduler.scheduled_count === 0 && scheduler.state !== 'ready'" class="caption-2 dashboard-empty">
-          当前采样没有列出计划，不能据此判断没有任务。
+          暂时没有显示计划，不能据此判断没有任务。
         </p>
-        <p v-else-if="scheduler.scheduled_count === 0" class="caption-2 dashboard-empty">当前没有已排程任务。</p>
+        <p v-else-if="scheduler.scheduled_count === 0" class="caption-2 dashboard-empty">当前没有定时任务。</p>
         <ul v-else class="dashboard-list schedule-list">
           <li v-for="entry in visibleEntries" :key="`${entry.task_id}:${entry.task_revision}:${entry.next_real}`">
             <div class="entry-title">
               <RouterLink v-if="taskPath(entry.task_id)" :to="taskPath(entry.task_id)!" class="entry-name">{{ entry.task_name || '未命名任务' }}</RouterLink>
               <span v-else class="entry-name">{{ entry.task_name || '未命名任务' }}</span>
-              <span class="mono entry-id">{{ entry.task_id || '任务 ID 未记录' }}</span>
+              <span class="mono entry-id">{{ entry.task_id || '未记录任务编号' }}</span>
             </div>
             <dl class="entry-facts">
               <div><dt>计划</dt><dd class="mono">{{ entry.cron }}</dd></div>
-              <div><dt>虚拟时间</dt><dd>{{ formatDate(entry.next_virtual) }}</dd></div>
-              <div><dt>实际时间</dt><dd>{{ formatDate(entry.next_real) }}</dd></div>
+              <div><dt>计划时间</dt><dd>{{ formatDate(entry.next_virtual) }}</dd></div>
+              <div><dt>本机时间</dt><dd>{{ formatDate(entry.next_real) }}</dd></div>
             </dl>
           </li>
         </ul>
         <p v-if="scheduler.scheduled_count > visibleEntries.length" class="caption-2 dashboard-count-note">
-          显示 {{ visibleEntries.length }} / {{ scheduler.scheduled_count }} 条，真实总数仍为 {{ scheduler.scheduled_count }}。
+          显示 {{ visibleEntries.length }} / {{ scheduler.scheduled_count }} 条，共 {{ scheduler.scheduled_count }} 条。
         </p>
       </section>
 
       <section class="dashboard-section" aria-labelledby="dashboard-dispatch-title">
         <div class="section-heading">
-          <h2 id="dashboard-dispatch-title" class="title-3">触发诊断</h2>
-          <span class="caption-2">{{ scheduler.dispatch_enabled ? '派发已启用' : '派发已停用' }} · {{ scheduler.dispatches.length }} 条采样</span>
+          <h2 id="dashboard-dispatch-title" class="title-3">启动记录</h2>
+          <span class="caption-2">{{ scheduler.dispatch_enabled ? '自动执行已开启' : '自动执行已关闭' }} · {{ scheduler.dispatches.length }} 条记录</span>
         </div>
         <p class="caption-2 dashboard-note">
-          触发诊断来自内存采样，只展示前 10 条；实际采样数为 {{ scheduler.dispatches.length }}。
+          这里只显示最近 10 条自动执行记录，共 {{ scheduler.dispatches.length }} 条。
         </p>
-        <p v-if="scheduler.dispatches.length === 0" class="caption-2 dashboard-empty">暂无触发诊断采样。</p>
+        <p v-if="scheduler.dispatches.length === 0" class="caption-2 dashboard-empty">暂无自动执行记录。</p>
         <ul v-else class="dashboard-list dispatch-list">
           <li v-for="(dispatch, index) in visibleDispatches" :key="`${dispatch.scheduled_at}:${dispatch.task_id}:${index}`">
             <div class="run-line">
@@ -419,20 +421,20 @@ defineExpose({ refresh })
           </li>
         </ul>
         <p v-if="scheduler.dispatches.length > visibleDispatches.length" class="caption-2 dashboard-count-note">
-          显示 {{ visibleDispatches.length }} / {{ scheduler.dispatches.length }} 条触发诊断。
+          显示 {{ visibleDispatches.length }} / {{ scheduler.dispatches.length }} 条启动记录。
         </p>
       </section>
 
       <section v-if="scheduler.failures.length" class="dashboard-section" aria-labelledby="dashboard-failure-title">
         <div class="section-heading">
-          <h2 id="dashboard-failure-title" class="title-3">调度失败</h2>
-          <span class="caption-2">{{ scheduler.failures.length }} 条采样</span>
+          <h2 id="dashboard-failure-title" class="title-3">自动执行失败</h2>
+          <span class="caption-2">{{ scheduler.failures.length }} 条记录</span>
         </div>
-        <p class="caption-2 dashboard-note">调度失败来自内存采样，只展示前 10 条；实际采样数为 {{ scheduler.failures.length }}。</p>
+        <p class="caption-2 dashboard-note">这里只显示最近 10 条失败记录，共 {{ scheduler.failures.length }} 条。</p>
         <ul class="dashboard-list failure-list">
           <li v-for="(failure, index) in visibleFailures" :key="`${failure.task_id ?? ''}:${failure.code}:${index}`">
             <div class="run-line">
-              <span class="diagnostic-code">{{ failure.code || '无代码' }}</span>
+              <span class="diagnostic-code">{{ failure.code || '—' }}</span>
               <span class="failure-name">{{ taskLabel(failure.task_id, failure.task_name) }}</span>
             </div>
             <dl class="entry-facts">
@@ -448,15 +450,15 @@ defineExpose({ refresh })
           </li>
         </ul>
         <p v-if="scheduler.failures.length > visibleFailures.length" class="caption-2 dashboard-count-note">
-          显示 {{ visibleFailures.length }} / {{ scheduler.failures.length }} 条调度失败。
+          显示 {{ visibleFailures.length }} / {{ scheduler.failures.length }} 条失败记录。
         </p>
       </section>
     </template>
 
     <section v-if="!hasContent && !refreshing" class="dashboard-section" aria-labelledby="dashboard-unavailable-title">
       <h2 id="dashboard-unavailable-title" class="title-3">仪表盘暂不可用</h2>
-      <p class="caption-2">没有可显示的已读快照。请重新读取。</p>
-      <div><button class="primary-button" type="button" aria-label="重新读取仪表盘" title="重新读取仪表盘" @click="refresh">重新读取</button></div>
+      <p class="caption-2">暂时没有可显示的数据，请刷新重试。</p>
+      <div><button class="primary-button" type="button" aria-label="刷新仪表盘" title="刷新仪表盘" @click="refresh">刷新</button></div>
     </section>
   </div>
 </template>
@@ -464,7 +466,7 @@ defineExpose({ refresh })
 <style scoped>
 .dashboard-page {
   display: grid;
-  gap: 28px;
+  gap: 20px;
   min-width: 0;
 }
 .dashboard-toolbar {
@@ -506,10 +508,13 @@ defineExpose({ refresh })
 }
 .dashboard-section {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
-  padding-top: 20px;
-  border-top: 1px solid #dfe2e7;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22);
 }
 .dashboard-section .section-heading {
   margin-bottom: 0;
@@ -534,8 +539,10 @@ defineExpose({ refresh })
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 4px;
-  padding: 0;
-  border: 0;
+  padding: 12px 14px;
+  border: 1px solid #edf0f7;
+  border-radius: 10px;
+  background: #fafbfe;
 }
 .metric-grid dd {
   font-size: 24px;

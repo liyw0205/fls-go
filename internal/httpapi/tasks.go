@@ -44,6 +44,7 @@ type Services struct {
 	Proxies        *proxies.Service
 	Notify         *notify.Service
 	Bots           *bots.Service
+	BotLLM         *bots.LLMService
 	OnlineScripts  *onlinescripts.Service
 	Dependencies   *dependencies.Service
 	Logs           *logmanage.Service

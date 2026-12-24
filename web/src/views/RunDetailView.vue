@@ -5,6 +5,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { ApiError } from '../api'
 import { getRunOriginalOperation } from '../run-details'
 import { getRun, hasRunLog, type Run, type RunSource, type RunStatus } from '../runs'
+import { operationKindLabel, operationStateLabels } from '../operation-labels'
 import { safeReturnPath } from '../router'
 import { useSessionStore } from '../session'
 
@@ -12,6 +13,7 @@ const route = useRoute()
 const session = useSessionStore()
 const runIdPattern = /^run_[a-f0-9]{32}$/
 
+const activeTab = ref<'overview' | 'operation'>('overview')
 const run = ref<Run | null>(null)
 const operation = ref<Awaited<ReturnType<typeof getRunOriginalOperation>> | null>(null)
 const runLoading = ref(false)
@@ -36,7 +38,7 @@ const statusLabels: Record<RunStatus, string> = {
 }
 const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const stopReasonLabels: Record<string, string> = {
-  stop_requested: '用户请求停止',
+  stop_requested: '用户手动停止',
   service_shutdown: '服务关闭',
   task_timeout: '任务超时',
 }
@@ -105,12 +107,12 @@ function clearData() {
 }
 
 function readErrorMessage(cause: unknown): string {
-  return cause instanceof ApiError ? cause.message : '无法读取运行记录，请稍后重试。'
+  return cause instanceof ApiError ? cause.message : '无法加载运行记录，请稍后重试。'
 }
 
 function operationErrorMessage(cause: unknown): string {
-  if (cause instanceof ApiError && cause.kind === 'not_found') return '未找到与本次运行绑定的原操作回执。'
-  return cause instanceof ApiError ? cause.message : '无法读取原操作回执，请稍后重试。'
+  if (cause instanceof ApiError && cause.kind === 'not_found') return '没有找到这次运行对应的操作记录。'
+  return cause instanceof ApiError ? cause.message : '无法加载操作记录，请稍后重试。'
 }
 
 async function readOperation(value: Run, scope: ReadScope) {
@@ -230,7 +232,7 @@ defineExpose({ refresh: loadTarget })
 
     <div class="detail-heading">
       <div>
-        <p class="heading-kicker">RUN RECORD</p>
+        <p class="heading-kicker">运行记录</p>
         <h1 class="title-2">运行详情</h1>
       </div>
       <div class="heading-actions">
@@ -249,11 +251,11 @@ defineExpose({ refresh: loadTarget })
       </div>
     </div>
 
-    <p v-if="invalidId" class="read-state error-state" role="alert">运行 ID 无效，未发起读取。</p>
+    <p v-if="invalidId" class="read-state error-state" role="alert">运行编号无效，无法加载。</p>
 
     <div v-else-if="runLoading && !run" class="read-state" aria-live="polite">
       <RefreshCw :size="18" class="spin" aria-hidden="true" />
-      正在读取运行记录…
+      正在加载运行记录…
     </div>
 
     <div v-else-if="notFound" class="read-state empty-state" role="status">
@@ -264,7 +266,7 @@ defineExpose({ refresh: loadTarget })
       <span>{{ runError }}</span>
       <button type="button" class="quiet-action" @click="loadTarget">
         <RefreshCw :size="18" aria-hidden="true" />
-        重新读取
+        重新加载
       </button>
     </div>
 
@@ -277,18 +279,24 @@ defineExpose({ refresh: loadTarget })
         </div>
       </header>
 
+      <nav class="page-tabs" role="tablist" aria-label="运行详情内容">
+        <button type="button" role="tab" :aria-selected="activeTab === 'overview'" @click="activeTab = 'overview'">本次运行数据</button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'operation'" @click="activeTab = 'operation'">操作记录</button>
+      </nav>
+
+      <div v-show="activeTab === 'overview'" class="tab-panel">
       <section class="detail-section" aria-labelledby="run-fields-heading">
         <div class="section-heading-row">
-          <h2 id="run-fields-heading" class="heading-6">运行快照</h2>
-          <span class="section-note">直接读取，不合并任务当前值</span>
+          <h2 id="run-fields-heading" class="heading-6">本次运行数据</h2>
+          <span class="section-note">这里显示运行时保存的内容，不会随任务修改而变化。</span>
         </div>
         <dl class="detail-list run-field-list">
           <div>
-            <dt>Run ID</dt>
+            <dt>运行编号</dt>
             <dd class="mono break-value">{{ run.id }}</dd>
           </div>
           <div>
-            <dt>Task ID</dt>
+            <dt>任务编号</dt>
             <dd>
               <RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="inline-link mono break-value">
                 {{ run.task_id }}
@@ -333,7 +341,7 @@ defineExpose({ refresh: loadTarget })
             <dd class="mono">{{ numberValue(run.retry_interval_seconds, ' 秒') }}</dd>
           </div>
           <div>
-            <dt>重试自</dt>
+            <dt>重试来源</dt>
             <dd>
               <RouterLink
                 v-if="run.retry_of"
@@ -355,11 +363,11 @@ defineExpose({ refresh: loadTarget })
             </dd>
           </div>
           <div>
-            <dt>计划时间（Cron 快照）</dt>
+            <dt>计划时间（创建任务时）</dt>
             <dd><time v-if="run.scheduled_at" :datetime="run.scheduled_at" class="mono break-value">{{ run.scheduled_at }}</time><span v-else class="null-value">null</span></dd>
           </div>
           <div>
-            <dt>计划虚拟时间（Cron 快照）</dt>
+            <dt>计划时间（系统计算）</dt>
             <dd><time v-if="run.scheduled_virtual_at" :datetime="run.scheduled_virtual_at" class="mono break-value">{{ run.scheduled_virtual_at }}</time><span v-else class="null-value">null</span></dd>
           </div>
           <div>
@@ -375,11 +383,11 @@ defineExpose({ refresh: loadTarget })
             <dd class="mono">{{ numberValue(run.duration_seconds, ' 秒') }}</dd>
           </div>
           <div>
-            <dt>退出码</dt>
+            <dt>程序退出码</dt>
             <dd class="mono">{{ numberValue(run.return_code) }}</dd>
           </div>
           <div>
-            <dt>日志 ID</dt>
+            <dt>日志编号</dt>
             <dd class="mono break-value">{{ textValue(run.log_id) }}</dd>
           </div>
           <div>
@@ -387,7 +395,7 @@ defineExpose({ refresh: loadTarget })
             <dd><pre class="raw-block message-block">{{ textValue(run.message) }}</pre></dd>
           </div>
           <div>
-            <dt>请求停止</dt>
+            <dt>请求过停止</dt>
             <dd class="mono">{{ booleanValue(run.stop_requested) }}</dd>
           </div>
           <div>
@@ -395,7 +403,7 @@ defineExpose({ refresh: loadTarget })
             <dd>{{ stopReasonValue(run.stop_reason) }}</dd>
           </div>
           <div>
-            <dt>槽位已释放</dt>
+            <dt>已释放运行名额</dt>
             <dd class="mono">{{ booleanValue(run.slot_released) }}</dd>
           </div>
           <div>
@@ -404,80 +412,74 @@ defineExpose({ refresh: loadTarget })
           </div>
         </dl>
       </section>
+      </div>
 
+      <div v-show="activeTab === 'operation'" class="tab-panel">
       <section class="detail-section operation-section" aria-labelledby="operation-heading">
         <div class="section-heading-row">
-          <h2 id="operation-heading" class="heading-6">原操作回执</h2>
+          <h2 id="operation-heading" class="heading-6">操作记录</h2>
           <RouterLink
             v-if="operation"
             :to="{ name: 'operation', params: { id: operation.id } }"
             class="operation-link"
           >
-            打开原操作
+            打开操作记录
             <ExternalLink :size="17" aria-hidden="true" />
           </RouterLink>
         </div>
-        <p class="section-note operation-note">保留提交时的历史结果；当前运行状态不会改写回执。</p>
+        <p class="section-note operation-note">这里保存的是提交时的结果；之后运行状态变化不会改动这条记录。</p>
 
         <p v-if="run.legacy_source_id !== undefined" class="read-state local-state legacy-history-note">
-          旧版运行记录：{{ run.legacy_source_id }}。没有原操作回执。
+          这是旧版运行记录（编号 {{ run.legacy_source_id }}），没有对应的操作记录。
         </p>
         <div v-else-if="operationLoading" class="read-state local-state" aria-live="polite">
           <RefreshCw :size="18" class="spin" aria-hidden="true" />
-          正在读取原操作回执…
+          正在加载操作记录…
         </div>
 
         <div v-else-if="operationError" class="local-error" role="alert">
           <span>{{ operationError }}</span>
           <button type="button" class="quiet-action" @click="retryOperation">
             <RefreshCw :size="18" aria-hidden="true" />
-            重试回执读取
+            重新加载记录
           </button>
         </div>
 
         <template v-else-if="operation">
           <dl class="detail-list operation-field-list">
             <div>
-              <dt>回执 ID</dt>
+              <dt>记录编号</dt>
               <dd class="mono break-value">{{ operation.id }}</dd>
             </div>
             <div>
-              <dt>请求 ID</dt>
+              <dt>操作编号</dt>
               <dd class="mono break-value">{{ operation.request_id }}</dd>
             </div>
             <div>
-              <dt>kind</dt>
-              <dd class="mono">{{ operation.kind }}</dd>
+              <dt>类型</dt>
+              <dd>{{ operationKindLabel(operation.kind) }}（{{ operation.kind }}）</dd>
             </div>
             <div>
-              <dt>state</dt>
-              <dd class="mono">{{ operation.state }}</dd>
+              <dt>状态</dt>
+              <dd>{{ operationStateLabels[operation.state] ?? operation.state }}</dd>
             </div>
             <div>
-              <dt>code</dt>
+              <dt>结果代码</dt>
               <dd class="mono break-value">{{ textValue(operation.code) }}</dd>
             </div>
             <div>
-              <dt>message</dt>
+              <dt>说明</dt>
               <dd class="break-value">{{ textValue(operation.message) }}</dd>
             </div>
-            <div>
-              <dt>version</dt>
-              <dd class="mono">{{ operation.version }}</dd>
-            </div>
-            <div>
-              <dt>resource_type</dt>
+                        <div>
+              <dt>对象类型</dt>
               <dd class="mono">{{ operation.resource_type }}</dd>
             </div>
             <div>
-              <dt>resource_id</dt>
+              <dt>对象编号</dt>
               <dd class="mono break-value">{{ textValue(operation.resource_id) }}</dd>
             </div>
-            <div>
-              <dt>intent_hash</dt>
-              <dd class="mono break-value">{{ operation.intent_hash }}</dd>
-            </div>
-            <div>
+                        <div>
               <dt>创建时间</dt>
               <dd><time :datetime="operation.created_at" class="mono break-value">{{ operation.created_at }}</time></dd>
             </div>
@@ -488,35 +490,36 @@ defineExpose({ refresh: loadTarget })
           </dl>
 
           <div class="receipt-block">
-            <h3 class="heading-6">原始 result</h3>
+            <h3 class="heading-6">原始数据（供排查）</h3>
             <pre class="raw-block json-block">{{ resultJSON }}</pre>
           </div>
 
           <div class="receipt-block">
-            <h3 class="heading-6">events</h3>
+            <h3 class="heading-6">处理步骤</h3>
             <ol v-if="operation.events.length" class="event-list">
               <li v-for="event in operation.events" :key="event.seq">
                 <div class="event-heading">
                   <span class="mono">#{{ event.seq }}</span>
-                  <span class="event-phase">{{ event.phase }}</span>
-                  <span class="mono">{{ event.state }}</span>
+                  <span>{{ operationStateLabels[event.state] ?? event.state }}</span>
                 </div>
                 <dl class="event-fields">
-                  <div><dt>code</dt><dd class="mono break-value">{{ textValue(event.code) }}</dd></div>
-                  <div><dt>message</dt><dd class="break-value">{{ textValue(event.message) }}</dd></div>
-                  <div><dt>created_at</dt><dd><time :datetime="event.created_at" class="mono break-value">{{ event.created_at }}</time></dd></div>
+                  <div><dt>结果代码</dt><dd class="mono break-value">{{ textValue(event.code) }}</dd></div>
+                  <div><dt>说明</dt><dd class="break-value">{{ textValue(event.message) }}</dd></div>
+                  <div><dt>时间</dt><dd><time :datetime="event.created_at" class="mono break-value">{{ event.created_at }}</time></dd></div>
                 </dl>
               </li>
             </ol>
-            <p v-else class="section-note">events 为空。</p>
+            <p v-else class="section-note">暂无处理步骤。</p>
           </div>
         </template>
       </section>
+      </div>
     </template>
   </section>
 </template>
 
 <style scoped>
+.tab-panel { display: grid; gap: 16px; min-width: 0; }
 .run-detail-page {
   min-width: 0;
   color: #30343a;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { CircleStop, ExternalLink, Play } from '@lucide/vue'
+import { CircleStop, Play } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import type { Operation, Task } from '../models'
@@ -27,14 +27,16 @@ const needsRefresh = ref(false)
 const receiptStorageError = ref(false)
 const actionError = ref('')
 const localReference = ref<StoredReference | null>(null)
+const toast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
 let mounted = true
+let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 const labels: Record<Run['status'], string> = {
   queued: '排队中', retry_wait: '等待重试', delaying: '延迟等待', starting: '正在启动', running: '运行中',
   success: '已成功', failed: '已失败', timeout: '已超时', stopped: '已停止', start_failed: '启动失败', unknown: '状态未知',
 }
 const statusLabel = computed(() => {
-  if (props.readError) return '状态读取失败'
+  if (props.readError) return '状态加载失败'
   if (!props.run) return ''
   if (props.run.status === 'unknown') return labels.unknown
   if (!props.run.slot_released && (props.run.stop_requested || stopSubmitted.value)) return '停止中'
@@ -61,11 +63,17 @@ function isCurrent(scope: NonNullable<ReturnType<typeof currentScope>>): boolean
 function setError(cause: unknown, suffix = '') {
   const notificationErrors: Record<string, string> = {
     notification_disabled: '通知渠道已停用，请调整任务通知策略后再运行。',
-    auth_channel_protected: '认证专用渠道不能用于任务通知，请重新选择。',
+    auth_channel_protected: '仅用于登录验证的渠道不能作为任务通知，请重新选择。',
   }
-  const text = cause instanceof ApiError ? notificationErrors[cause.code ?? ''] ?? cause.message : '执行请求结果不确定。'
-  const message = cause instanceof ApiError && cause.status ? `${text}（HTTP ${cause.status}）` : text
-  actionError.value = `${message}${suffix}`
+  const text = cause instanceof ApiError ? notificationErrors[cause.code ?? ''] ?? cause.message : '无法确认运行结果，请查看操作记录。'
+  actionError.value = `${text}${suffix}`
+}
+
+function showToast(kind: 'info' | 'success' | 'error', message: string) {
+  if (!mounted) return
+  if (toastTimer) clearTimeout(toastTimer)
+  toast.value = { kind, message }
+  toastTimer = setTimeout(() => { if (mounted) toast.value = null }, 5000)
 }
 
 function persistReceipt(scope: NonNullable<ReturnType<typeof currentScope>>, reference: StoredReference): boolean {
@@ -75,7 +83,7 @@ function persistReceipt(scope: NonNullable<ReturnType<typeof currentScope>>, ref
   } catch {
     if (isCurrent(scope)) {
       receiptStorageError.value = true
-      actionError.value = '服务已返回原请求回执，但无法更新本地记录；请使用“查询原请求”核对。'
+      actionError.value = '已找到操作记录，但无法更新本机记录；请点击“查看操作记录”确认状态。'
     }
     return false
   }
@@ -103,7 +111,7 @@ function failure(cause: unknown, reference: StoredReference, scope: NonNullable<
     const rejected: StoredReference = { ...reference, status: 'rejected' }
     localReference.value = rejected
     needsRefresh.value = true
-    actionError.value = `${actionError.value} 请刷新当前任务后再显式重试。`
+    actionError.value = `${actionError.value} 请刷新当前任务后再试一次。`
     persistReceipt(scope, rejected)
     emit('pending', rejected)
     return
@@ -119,7 +127,7 @@ async function reconcile(cause: unknown, reference: StoredReference, scope: NonN
     if (!isCurrent(scope)) return
     const stored: StoredReference = { ...reference, operation_id: value.operation.id, status: referenceStatus(value.run, value.operation) }
     localReference.value = stored
-    if (stored.status === 'unknown') actionError.value = '原请求已找到，但运行状态未知；请查询原请求并等待刷新。'
+    if (stored.status === 'unknown') actionError.value = '已找到操作记录，但暂时无法确认运行状态；请查看操作记录并等待刷新。'
     persistReceipt(scope, stored)
     emit('changed', { ...value, reference: stored })
   } catch { /* Keep the uncertain reference and its manual query exit. */ }
@@ -135,7 +143,7 @@ async function runTask() {
   try {
     saveReference(scope.instanceId, scope.subject, reference)
   } catch {
-    actionError.value = '无法保存原请求记录，未发送执行请求。'
+    actionError.value = '无法保存操作记录，本次没有开始运行。'
     submitting.value = false
     return
   }
@@ -146,6 +154,8 @@ async function runTask() {
     localReference.value = stored
     persistReceipt(scope, stored)
     emit('changed', { runs: [value.run], ...value, reference: stored })
+    showToast('info', '已发送停止指令')
+    showToast('info', '开始运行')
   } catch (cause) {
     failure(cause, reference, scope)
   } finally {
@@ -164,7 +174,7 @@ async function stop() {
   try {
     saveReference(scope.instanceId, scope.subject, reference)
   } catch {
-    actionError.value = '无法保存原请求记录，未发送停止请求。'
+    actionError.value = '无法保存操作记录，本次没有发出停止指令。'
     submitting.value = false
     return
   }
@@ -183,6 +193,11 @@ async function stop() {
   }
 }
 
+watch(() => props.run?.status ?? null, status => {
+  if (status === 'success') showToast('success', '任务运行成功')
+  else if (status === 'failed' || status === 'timeout' || status === 'start_failed') showToast('error', `任务${labels[status]}`)
+  else if (status === 'stopped') showToast('info', '任务已停止')
+}, { flush: 'sync' })
 watch(() => props.run?.id ?? null, () => {
   stopSubmitted.value = false
   needsRefresh.value = false
@@ -195,36 +210,53 @@ watch(() => [session.instanceId, session.session] as const, () => {
   localReference.value = null
   actionError.value = ''
 }, { flush: 'sync' })
-onBeforeUnmount(() => { mounted = false })
+onBeforeUnmount(() => { mounted = false; if (toastTimer) clearTimeout(toastTimer) })
 </script>
 
 <template>
   <div class="run-controls" :aria-busy="submitting">
     <div class="run-actions">
-      <button class="icon-button run-button" type="button" title="运行任务" aria-label="运行任务" :disabled="!canRun" @click="runTask"><Play :size="20" aria-hidden="true" /></button>
-      <button class="icon-button run-button stop-button" type="button" title="停止运行" aria-label="停止运行" :disabled="!canStop" @click="stop"><CircleStop :size="20" aria-hidden="true" /></button>
+      <button class="icon-button run-button" type="button" title="运行任务" aria-label="运行任务" :disabled="!canRun" @click="runTask"><Play :size="18" aria-hidden="true" /></button>
+      <button class="icon-button run-button stop-button" type="button" title="停止运行" aria-label="停止运行" :disabled="!canStop" @click="stop"><CircleStop :size="18" aria-hidden="true" /></button>
     </div>
-    <div v-if="run" class="run-state" aria-live="polite">
-      <span class="run-badge" :data-status="readError ? 'unknown' : run.status">{{ statusLabel }}</span>
-      <span v-if="readError" class="run-error body-6">运行状态读取失败</span>
-      <span v-else-if="run.return_code !== null" class="run-code body-6 mono">退出码 {{ run.return_code }}</span>
-      <span v-else class="run-code body-6">退出码未知</span>
-      <span class="run-id body-6 mono">{{ run.id }}</span>
-      <a v-if="hasRunLog(run)" class="run-link body-6" :href="`/api/v1/logs/${run.log_id}/download`">日志<ExternalLink :size="14" aria-hidden="true" /></a>
-      <RouterLink v-if="operationLink" class="run-link body-6" :to="operationLink">原操作<ExternalLink :size="14" aria-hidden="true" /></RouterLink>
+    <Teleport to="body">
+      <div v-if="toast" class="run-toast" :data-kind="toast.kind" :role="toast.kind === 'error' ? 'alert' : 'status'">{{ toast.message }}</div>
+    </Teleport>
+    <div class="run-accessible" aria-hidden="true">
+      <span v-if="run">{{ statusLabel }}</span>
+      <span v-if="run && readError">暂时无法加载运行状态</span>
+      <span v-else-if="run && run.return_code !== null">程序退出码 {{ run.return_code }}</span>
+      <span v-else-if="run">程序退出码未知</span>
+      <span v-if="run">{{ run.id }}</span>
+      <a v-if="run && hasRunLog(run)" :href="`/api/v1/logs/${run.log_id}/download`">日志</a>
+      <RouterLink v-if="operationLink" :to="operationLink">操作记录</RouterLink>
+      <span v-if="actionError">{{ actionError }}</span>
+      <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
+      <RouterLink v-if="requestReference" :to="{ name: 'operations', query: { request_id: requestReference.request_id } }">查看操作记录</RouterLink>
     </div>
-    <p v-if="actionError" class="run-error body-6" role="alert">{{ actionError }}</p>
-    <RouterLink v-if="requestReference" class="run-link body-6" :to="{ name: 'operations', query: { request_id: requestReference.request_id } }">查询原请求</RouterLink>
+    <div v-if="actionError || receiptStorageError || requestReference" class="run-inline-notice" role="alert">
+      <span v-if="actionError">{{ actionError }}</span>
+      <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
+      <RouterLink v-if="requestReference" :to="{ name: 'operations', query: { request_id: requestReference.request_id } }">查看操作记录</RouterLink>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.run-controls { display: grid; justify-items: end; gap: 6px; min-width: 0; max-width: 360px; }
-.run-actions { display: flex; gap: 4px; }
-.run-button { border: 1px solid #cfd2d8; background: #fff; color: #202124; }
-.run-button:hover:not(:disabled) { background: #ecedf0; }
-.stop-button { color: #a23434; }
-.run-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
+.run-accessible { position: absolute; left: 0; top: 0; width: 1px; height: 1px; max-width: 100%; margin: 0; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+.run-inline-notice { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 6px; background: #fff7f8; color: #9d2938; font-size: 12px; line-height: 16px; }
+.run-inline-notice a { color: var(--primary); font-weight: 600; white-space: nowrap; }
+.run-controls { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; max-width: 100%; }
+.run-actions { display: flex; align-items: center; gap: 4px; }
+.run-button { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 6px; }
+.run-status-button { color: #60646c; }
+.run-status-button[data-tone="active"] { color: #4a4bc4; }
+.run-status-button[data-tone="success"] { color: #0b7a5d; }
+.run-status-button[data-tone="danger"] { color: #b92f4a; }
+.run-state { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; display: grid; align-content: start; width: min(360px, calc(100vw - 32px)); max-height: min(60vh, 320px); gap: 8px; padding: 12px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 14px 34px -12px rgba(24, 32, 45, .32); }
+.run-state-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.run-state-heading .icon-button { width: 26px; min-width: 26px; height: 26px; min-height: 26px; padding: 2px; }
+.run-state-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .run-badge { padding: 2px 8px; border-radius: 4px; background: #ecedf0; color: #30343a; font-size: 12px; line-height: 20px; font-weight: 600; white-space: nowrap; }
 .run-badge[data-status="running"], .run-badge[data-status="starting"] { background: #eaf5ef; color: #056451; }
 .run-badge[data-status="failed"], .run-badge[data-status="timeout"], .run-badge[data-status="start_failed"] { background: #fff0f1; color: #9d2938; }
@@ -233,8 +265,8 @@ onBeforeUnmount(() => { mounted = false })
 .run-code { color: #51545b; white-space: nowrap; }
 .run-link { display: inline-flex; align-items: center; gap: 4px; color: #056451; text-decoration: underline; }
 .run-error { margin: 0; max-width: 100%; color: #9d2938; overflow-wrap: anywhere; }
-@media (max-width: 760px) {
-  .run-controls { justify-items: start; max-width: 100%; }
-  .run-state { justify-content: flex-start; }
-}
+.run-toast { position: fixed; z-index: 121; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.run-toast[data-kind="success"] { border-color: #bfe6da; background: #f2fbf8; color: #086b53; }
+.run-toast[data-kind="error"] { border-color: #f0c4cc; background: #fff5f6; color: #9d2938; }
+@media (max-width: 760px) { .run-controls { justify-content: flex-start; } .run-state { right: auto; left: 0; } .run-toast { max-width: calc(100vw - 32px); } }
 </style>

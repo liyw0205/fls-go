@@ -93,10 +93,10 @@ function safeMessage(cause: unknown): string {
   if (cause instanceof ReferenceError) return cause.message
   if (cause instanceof ApiError) {
     if (cause.code === 'confirmation_required') return '预览已过期，请重新预览。'
-    if (cause.code === 'stale_revision') return '任务版本已变化，请刷新列表后重新选择。'
+    if (cause.code === 'stale_revision') return '任务内容已更新，请刷新列表后重新选择。'
     return cause.message
   }
-  return '批量操作失败，请检查原请求状态。'
+  return '批量操作失败，请查看操作记录。'
 }
 
 function closeConfirmation() {
@@ -280,19 +280,19 @@ function inspectOperation(id: string) {
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <p v-if="loading" class="body-6" role="status">正在读取批量预览</p>
+    <p v-if="loading" class="body-6" role="status">正在加载批量预览</p>
     <div v-if="preview" class="task-bulk-preview" :aria-busy="loading">
-      <div class="task-bulk-preview-heading"><h2 class="title-3">{{ actionNames[action] }}预览</h2><p class="body-6">提交 {{ exportCount }} 项，可应用 {{ canApply }} 项，不可应用 {{ exportCount - canApply }} 项</p></div>
+      <div class="task-bulk-preview-heading"><h2 class="title-3">{{ actionNames[action] }}预览</h2><p class="body-6">共 {{ exportCount }} 项，可处理 {{ canApply }} 项，不能处理 {{ exportCount - canApply }} 项</p></div>
       <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。{{ action === 'move' ? '其他合集的任务将改变归属。' : '只移出该合集的任务。' }}任务与运行记录保留。</p>
-      <p class="body-6">不可应用项也会进入逐项处理并记录结果；确认前请检查每项状态。预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}。</p>
-      <ul class="task-bulk-preview-list"><li v-for="item in preview.items" :key="item.id"><strong>{{ item.name || '任务不可用' }}</strong><span class="mono">{{ item.id }}</span><span :data-applicable="item.can_apply">{{ item.can_apply ? '可应用' : `不可应用：${item.code ?? '原因未提供'}` }}</span></li></ul>
+      <p class="body-6">不能处理的项也会记录逐项结果；确认前请检查每项状态。预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}。</p>
+      <ul class="task-bulk-preview-list"><li v-for="item in preview.items" :key="item.id"><strong>{{ item.name || '任务不可用' }}</strong><span class="mono">{{ item.id }}</span><span :data-applicable="item.can_apply">{{ item.can_apply ? '可处理' : `无法处理：${item.code ?? '未说明原因'}` }}</span></li></ul>
       <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
       <button type="button" class="button-sm" :disabled="blocked || expired || !canApply" @click="showConfirmation">{{ action === 'delete' ? '确认删除所选任务' : `确认${actionNames[action]} ${tasks.length} 项` }}</button>
     </div>
     <div v-if="pendingReference && pendingReference.status !== 'rejected'" class="task-bulk-reference">
-      <span class="body-6" role="status">{{ writing ? '正在提交批量操作' : recoveryBlocked || hasUnresolvedReference ? '原批量操作结果待核对，请勿重复提交' : submission ? '批量操作已接收' : '原批量操作已结束' }}</span>
+      <span class="body-6" role="status">{{ writing ? '正在处理批量操作' : recoveryBlocked || hasUnresolvedReference ? '上次批量操作结果尚未确认，请不要重复操作' : submission ? '已开始处理' : '上次批量操作已结束' }}</span>
       <span class="mono body-6">{{ pendingReference.request_id }}</span>
-      <RouterLink :to="{ name: 'operations', query: { request_id: pendingReference.request_id } }" class="button-sm"><Search :size="18" aria-hidden="true" />查询原请求</RouterLink>
+      <RouterLink :to="{ name: 'operations', query: { request_id: pendingReference.request_id } }" class="button-sm"><Search :size="18" aria-hidden="true" />查看操作记录</RouterLink>
     </div>
     <OperationPanel v-if="pendingReference?.operation_id" :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" @inspect-request="inspectRequest" @inspect-operation="inspectOperation" />
     <button v-if="completedReference" type="button" class="button-sm" @click="emit('completed')"><RefreshCw :size="18" aria-hidden="true" />刷新任务列表</button>
@@ -300,11 +300,11 @@ function inspectOperation(id: string) {
       <div v-if="confirmation && preview" class="task-bulk-backdrop" @click.self="closeConfirmation">
         <section class="task-bulk-confirm" role="alertdialog" aria-modal="true" aria-labelledby="task-bulk-confirm-title" @keydown="onConfirmKeydown">
           <h2 id="task-bulk-confirm-title" class="heading-6">{{ action === 'delete' ? '确认删除任务' : `确认${actionNames[action]}任务` }}</h2>
-          <p class="body-5">动作：{{ actionNames[action] }}。将提交 {{ preview.items.length }} 项，可应用 {{ canApply }} 项，不可应用 {{ preview.items.length - canApply }} 项。</p>
+          <p class="body-5">操作：{{ actionNames[action] }}。共 {{ preview.items.length }} 项，可处理 {{ canApply }} 项，不能处理 {{ preview.items.length - canApply }} 项。</p>
           <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。不删除任务，不停止运行。</p>
-          <p v-if="action === 'delete'" class="error body-6">删除不可撤销；每项结果仍以服务端原操作回执为准。</p>
-          <p class="mono body-6">预览令牌于 {{ preview.expires_at }} 过期</p>
-          <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">返回</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? '正在提交' : action === 'delete' ? '确认删除' : `确认${actionNames[action]}` }}</button></footer>
+          <p v-if="action === 'delete'" class="error body-6">删除后无法恢复；每项的实际结果请以操作记录为准。</p>
+          <p class="mono body-6">请在 {{ preview.expires_at }} 前确认</p>
+          <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">返回</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? '正在处理' : action === 'delete' ? '确认删除' : `确认${actionNames[action]}` }}</button></footer>
         </section>
       </div>
     </Teleport>
@@ -329,7 +329,7 @@ function inspectOperation(id: string) {
 .task-bulk-reference a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: #056451; text-decoration: none; }
 .task-bulk-reference a:hover { text-decoration: underline; }
 .task-bulk-backdrop { position: fixed; inset: 0; z-index: 70; display: grid; align-items: center; justify-items: center; padding: 16px; background: rgb(32 33 36 / 35%); }
-.task-bulk-confirm { width: min(100%, 480px); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; border: 1px solid #dfe2e7; border-radius: 4px; background: #fff; }
+.task-bulk-confirm { width: min(100%, 480px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 24px; border: 1px solid #dfe2e7; border-radius: 4px; background: #fff; }
 .task-bulk-confirm h2, .task-bulk-confirm p { overflow-wrap: anywhere; }
 .task-bulk-confirm footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 @media (max-width: 560px) { .task-bulk-preview-list li { grid-template-columns: minmax(0, 1fr); gap: 4px; } }

@@ -9,6 +9,7 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
 import OperationPanel from './OperationPanel.vue'
+import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ mode: CollectionAction | null; collection: Collection | null }>()
 const emit = defineEmits<{ cancel: []; reload: []; saved: [receipt: Operation, action: CollectionAction] }>()
@@ -39,7 +40,7 @@ const blocked = computed(() => loading.value || writing.value || !session.authen
 const expired = computed(() => Boolean(preview.value && Date.parse(preview.value.expires_at) <= now.value))
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
 const current = (value: NonNullable<ReturnType<typeof scope>>) => !disposed && value.instance === session.instanceId && value.session === session.session
-const message = (cause: unknown) => cause instanceof Error ? cause.message : '合集操作失败，请查询原请求。'
+const message = (cause: unknown) => cause instanceof Error ? cause.message : '合集操作失败，请查看操作记录。'
 function syncReference() {
   const value = scope()
   if (!value) { pending.value = null; return }
@@ -159,25 +160,24 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
       <p v-else class="body-6">{{ collection?.name }}：删除合集只解除 {{ collection?.task_count }} 项任务的归属，任务与运行记录保留，不停止执行。</p>
       <button type="submit" class="button-sm" :disabled="blocked"><Search aria-hidden="true" />{{ loading ? '正在预览' : '预览合集变更' }}</button>
     </form>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <div v-if="stale" class="body-6" role="alert"><p>服务端合集版本已变化，草稿已保留。</p><button type="button" class="button-sm" :disabled="writing" @click="emit('reload')">重读合集版本</button></div>
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重读原请求记录</button>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+    <div v-if="stale" class="body-6" role="alert"><p>合集已在别处更新，你的修改已保留。</p><button type="button" class="button-sm" :disabled="writing" @click="emit('reload')">载入最新内容</button></div>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重新加载操作记录</button>
     <div v-if="preview && snapshot" class="editor-preview">
       <h3 class="title-3">合集变更预览</h3>
       <p class="body-5">{{ snapshot.action === 'delete' ? snapshot.collection?.name : preview.effects.name }}</p>
       <p v-if="snapshot.action !== 'delete'" class="body-6 collection-remark">{{ preview.effects.remark || '无备注' }}</p>
-      <p v-else class="body-6">解除 {{ preview.effects.detached }} 项任务归属；任务及运行记录保留。</p>
+      <p v-else class="body-6">将 {{ preview.effects.detached }} 个任务移出合集；任务和运行记录都会保留。</p>
       <p class="body-6">预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
       <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
       <button type="button" class="button-sm" :disabled="blocked || expired" @click="confirmation = true">{{ names[snapshot.action] }}确认</button>
     </div>
     <div v-if="pending && pending.status !== 'rejected'" class="editor-reference body-6" role="status">
-      <span>{{ unresolved.has(pending.status ?? 'unknown') ? '原合集操作结果待核对，请勿重复提交' : '原合集操作已结束' }}</span>
+      <span>{{ unresolved.has(pending.status ?? 'unknown') ? '上次合集操作结果尚未确认，请不要重复操作' : '上次合集操作已结束' }}</span>
       <span class="mono">{{ pending.request_id }}</span>
-      <RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查询原请求</RouterLink>
+      <RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink>
     </div>
-    <details v-if="pending?.operation_id" :open="unresolved.has(pending.status ?? 'unknown')" class="editor-receipt"><summary class="body-6">原操作回执</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+    <details v-if="pending?.operation_id" :open="unresolved.has(pending.status ?? 'unknown')" class="editor-receipt"><summary class="body-6">操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
     <ConfirmDialog v-if="confirmation && preview && snapshot" :title="names[snapshot.action]" :target="snapshot.action === 'create' ? snapshot.input.name : snapshot.collection?.id ?? ''" target-label="合集" :version="String(snapshot.collection?.revision ?? 0)" :confirm-label="`确认${names[snapshot.action]}`" :disabled="blocked || expired" @cancel="confirmation = false" @confirm="confirm">
       <p class="body-6">{{ snapshot.action === 'delete' ? `解除 ${preview.effects.detached} 项任务归属，保留任务与运行记录。` : snapshot.input.name }}</p>
       <p v-if="expired" class="error body-6">预览已过期，请重新预览。</p>

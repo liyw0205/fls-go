@@ -19,12 +19,12 @@ const submitting = ref(false)
 const busy = computed(() => session.status === 'loading' || submitting.value)
 const secret = reactive({ mode: 'input' as 'input', touched: false })
 const migrationRequired = computed(() => session.setup?.migration_required === true)
-const usernameError = computed(() => usernameTouched.value && !validUsername(username.value) ? '用户名需为 3 至 32 个 ASCII 字母、数字、下划线、点或连字符。' : '')
+const usernameError = computed(() => usernameTouched.value && !validUsername(username.value) ? '用户名需为 3 至 32 位，只能包含英文字母、数字、下划线、点或连字符。' : '')
 const passwordError = computed(() => {
   if (!passwordTouched.value) return ''
   const length = passwordLength(password.value)
-  if (length === null) return '密码不能包含控制字符。'
-  return length >= 8 && length <= 32 ? '' : '密码需为 8 至 32 个 Unicode 字符。'
+  if (length === null) return '密码不能包含不可见字符。'
+  return length >= 8 && length <= 32 ? '' : '密码长度需为 8 至 32 个字符。'
 })
 let active = true
 onBeforeUnmount(() => {
@@ -87,8 +87,8 @@ async function refreshAccountState() {
     <section class="auth-content" aria-labelledby="login-title" :aria-busy="busy">
       <h1 id="login-title" class="heading-5">管理员登录</h1>
       <div v-if="migrationRequired" class="login-state body-6" role="status">
-        <h2 class="title-3">此实例需要迁移旧版令牌账户</h2>
-        <p class="body-6">旧版令牌不能在网页登录。请在这台机器的原数据目录执行迁移命令，并在终端按提示交互输入。</p>
+        <h2 class="title-3">需要迁移旧版账户</h2>
+        <p class="body-6">旧版账户不能直接在网页登录。请在运行本服务的电脑上打开数据目录，执行下面的命令，并按提示完成迁移。</p>
         <code class="login-command mono">fls-go auth migrate --data-dir 原数据目录</code>
       </div>
       <p v-if="session.error" class="error body-6" role="alert">{{ session.error }}</p>

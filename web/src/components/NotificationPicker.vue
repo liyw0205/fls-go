@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, RefreshCw, Search, X } from '@lucide/vue'
 import { ApiError } from '../api'
 import type { TaskNotify } from '../models'
-import { getChannel, getDefaults, listChannels, type Channel, type ChannelPage, type NotifyDefaults } from '../notifications'
+import { getChannel, getDefaults, listChannels, notificationChannelLabel, type Channel, type ChannelPage, type NotifyDefaults } from '../notifications'
 import { useSessionStore } from '../session'
 
 const props = defineProps<{ modelValue: TaskNotify; disabled?: boolean }>()
@@ -36,7 +36,7 @@ function stopSelected() { selectedGeneration++; selectedController?.abort(); sel
 function stopBrowse() { browseGeneration++; browseController?.abort(); browseLoading.value = false }
 function stopValidation() { validationGeneration++; validationController?.abort() }
 function failure(cause: unknown) {
-  return cause instanceof ApiError && cause.status === 404 ? '所选通知渠道不存在，请移除或重新选择。' : '无法读取通知配置，请重试；任务尚未保存。'
+  return cause instanceof ApiError && cause.status === 404 ? '所选通知渠道不存在，请移除或重新选择。' : '无法加载通知配置，请重试；任务尚未保存。'
 }
 async function readChannels(ids: string[], signal: AbortSignal) {
   const channels: Channel[] = []
@@ -46,7 +46,7 @@ async function readChannels(ids: string[], signal: AbortSignal) {
   }
   return channels
 }
-function unavailable(channel: Channel) { return channel.auth_bound ? '认证专用' : !channel.enabled ? '已停用' : '' }
+function unavailable(channel: Channel) { return channel.auth_bound ? '仅用于登录验证' : !channel.enabled ? '已停用' : '' }
 
 async function readSelected(refresh = false) {
   stopSelected()
@@ -119,7 +119,7 @@ async function validate(): Promise<boolean> {
   stopValidation()
   selectionError.value = ''
   if (props.modelValue.mode === 'none') return session.authenticated
-  if (selectedLoading.value) { selectionError.value = '通知配置仍在读取，请稍后保存。'; return false }
+  if (selectedLoading.value) { selectionError.value = '通知配置仍在加载，请稍后保存。'; return false }
   const epoch = validationGeneration, context = scope(), original = signature()
   validationController = new AbortController()
   const signal = validationController.signal
@@ -130,12 +130,12 @@ async function validate(): Promise<boolean> {
       selectionError.value = '默认通知策略已变化，请刷新通知配置后确认。'; return false
     }
     const ids = policy?.ids ?? [...props.modelValue.ids]
-    if (ids.length > 100 || !policy && !ids.length) { selectionError.value = '请选择1至100个通知渠道。'; return false }
+    if (ids.length > 100 || !policy && !ids.length) { selectionError.value = '请选择 1–100 个通知渠道。'; return false }
     const channels = await readChannels(ids, signal)
     if (epoch !== validationGeneration || signal.aborted || !current(context) || original !== signature()) return false
     for (const channel of channels) {
       if (unavailable(channel)) { selectionError.value = `${channel.name}：${unavailable(channel)}，请调整通知选择。`; return false }
-      if (metadata.value[channel.id]?.revision !== channel.revision) { selectionError.value = `${channel.name} 已变化，请刷新通知配置后确认。`; return false }
+      if (metadata.value[channel.id]?.revision !== channel.revision) { selectionError.value = `${channel.name} 已更新，请刷新通知配置后确认。`; return false }
     }
     if (policy) {
       const latest = await getDefaults(signal)
@@ -167,21 +167,21 @@ defineExpose({ validate })
       <label v-for="mode in [{ value: 'none', label: '不通知' }, { value: 'default', label: '默认策略' }, { value: 'custom', label: '自定义渠道' }] as const" :key="mode.value" class="body-6"><input type="radio" :name="id" :value="mode.value" :checked="modelValue.mode === mode.value" @change="chooseMode(mode.value)" />{{ mode.label }}</label>
     </fieldset>
     <template v-if="modelValue.mode !== 'none' && session.authenticated">
-      <p v-if="selectedLoading" class="body-6" role="status">正在读取通知配置</p>
+      <p v-if="selectedLoading" class="body-6" role="status">正在加载通知配置</p>
       <p v-if="selectionError" :id="`${id}-error`" class="error body-6" role="alert">{{ selectionError }}</p>
-      <div class="picker-row body-6"><span>{{ modelValue.mode === 'default' ? `默认策略修订 ${defaults?.revision ?? '未读取'}` : `已选 ${modelValue.ids.length} / 100 项` }}</span><button type="button" class="icon-button" title="刷新通知配置" aria-label="刷新通知配置" :disabled="disabled || selectedLoading" @click="readSelected(true)"><RefreshCw aria-hidden="true" /></button></div>
+      <div class="picker-row body-6"><span>{{ modelValue.mode === 'default' ? '默认策略' : `已选 ${modelValue.ids.length} / 100 项` }}</span><button type="button" class="icon-button" title="刷新通知配置" aria-label="刷新通知配置" :disabled="disabled || selectedLoading" @click="readSelected(true)"><RefreshCw aria-hidden="true" /></button></div>
       <ul class="selected-channels">
-        <li v-for="value in selectedIDs" :key="value" class="body-6"><span>{{ metadata[value]?.name ?? value }}<small v-if="metadata[value]">{{ metadata[value]!.channel.toUpperCase() }} · {{ unavailable(metadata[value]!) || `修订 ${metadata[value]!.revision}` }}</small></span><button v-if="modelValue.mode === 'custom'" type="button" class="icon-button" :title="`移除通知渠道 ${metadata[value]?.name ?? value}`" :aria-label="`移除通知渠道 ${metadata[value]?.name ?? value}`" :disabled="disabled" @click="remove(value)"><X aria-hidden="true" /></button></li>
+        <li v-for="value in selectedIDs" :key="value" class="body-6"><span>{{ metadata[value]?.name ?? value }}<small v-if="metadata[value]">{{ notificationChannelLabel(metadata[value]!.channel) }}<template v-if="unavailable(metadata[value]!)"> · {{ unavailable(metadata[value]!) }}</template></small></span><button v-if="modelValue.mode === 'custom'" type="button" class="icon-button" :title="`移除通知渠道 ${metadata[value]?.name ?? value}`" :aria-label="`移除通知渠道 ${metadata[value]?.name ?? value}`" :disabled="disabled" @click="remove(value)"><X aria-hidden="true" /></button></li>
       </ul>
       <p v-if="modelValue.mode === 'default' && defaults && !selectedIDs.length" class="body-6">默认策略未选择渠道</p>
       <details v-if="modelValue.mode === 'custom'" class="channel-choice" :open="opened" @toggle="toggle">
         <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">选择通知渠道</summary>
         <fieldset class="picker-content" :disabled="disabled">
           <div class="field"><label :for="`${id}-search`">搜索通知渠道</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @input.stop @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索通知渠道" aria-label="搜索通知渠道" :disabled="browseLoading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-          <p v-if="browseLoading" class="body-6" role="status">正在读取通知渠道</p>
+          <p v-if="browseLoading" class="body-6" role="status">正在加载通知渠道</p>
           <p v-if="browseError" class="error body-6" role="alert">{{ browseError }}</p>
           <button v-if="browseError" type="button" class="button-sm" @click="load(page)"><RefreshCw aria-hidden="true" />重试</button>
-          <ul v-if="result" class="picker-list"><li v-for="channel in result.items" :key="channel.id"><label class="body-6"><input type="checkbox" :aria-label="`选择通知渠道 ${channel.name}`" :checked="modelValue.ids.includes(channel.id)" :disabled="Boolean(unavailable(channel)) || !modelValue.ids.includes(channel.id) && modelValue.ids.length >= 100" @change="select(channel, ($event.target as HTMLInputElement).checked)" /><span>{{ channel.name }}<small>{{ channel.channel.toUpperCase() }} · {{ unavailable(channel) || `修订 ${channel.revision}` }}</small></span></label></li></ul>
+          <ul v-if="result" class="picker-list"><li v-for="channel in result.items" :key="channel.id"><label class="body-6"><input type="checkbox" :aria-label="`选择通知渠道 ${channel.name}`" :checked="modelValue.ids.includes(channel.id)" :disabled="Boolean(unavailable(channel)) || !modelValue.ids.includes(channel.id) && modelValue.ids.length >= 100" @change="select(channel, ($event.target as HTMLInputElement).checked)" /><span>{{ channel.name }}<small>{{ notificationChannelLabel(channel.channel) }}<template v-if="unavailable(channel)"> · {{ unavailable(channel) }}</template></small></span></label></li></ul>
           <p v-if="result && !result.total" class="body-6">没有符合条件的通知渠道</p>
           <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页通知渠道" aria-label="上一页通知渠道" :disabled="browseLoading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页通知渠道" aria-label="下一页通知渠道" :disabled="browseLoading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
         </fieldset>

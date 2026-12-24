@@ -24,17 +24,17 @@ export async function fetchHealth(signal: AbortSignal): Promise<Health> {
     response = await fetch('/api/v1/health', { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]), cache: 'no-store', credentials: 'same-origin' })
   } catch (error) {
     if (signal.aborted) throw error
-    if (error instanceof DOMException && error.name === 'TimeoutError') throw new HealthError('健康检查超时。', 'read_error')
+    if (error instanceof DOMException && error.name === 'TimeoutError') throw new HealthError('服务检测超时，请稍后重试。', 'read_error')
     throw new HealthError('无法连接服务。', 'offline')
   }
-  if (!response.ok) throw new HealthError(`健康检查返回 HTTP ${response.status}。`, 'read_error')
+  if (!response.ok) throw new HealthError(`服务检测失败（状态码 ${response.status}）。`, 'read_error')
   let payload: unknown
   try {
     payload = await response.json()
   } catch {
-    throw new HealthError('服务返回了无效响应。', 'read_error')
+    throw new HealthError('服务返回的内容无法识别。', 'read_error')
   }
-  if (!isHealthResponse(payload)) throw new HealthError('服务返回了无效的健康记录。', 'read_error')
+  if (!isHealthResponse(payload)) throw new HealthError('服务返回的状态信息无法识别。', 'read_error')
   return payload.data
 }
 

@@ -88,7 +88,7 @@ defineExpose({ clear, release })
         @focus="emit('update:touched', true)"
         @input="edited = true"
       />
-      <button v-if="allowClear && mode !== 'clear'" type="button" class="icon-button secret-action" title="清除已保存的机密" aria-label="清除机密" :disabled="disabled" @click="clear(true)"><X :size="18" aria-hidden="true" /></button>
+      <button v-if="allowClear && mode !== 'clear'" type="button" class="icon-button secret-action" title="清除已保存的密钥" aria-label="清除密钥" :disabled="disabled" @click="clear(true)"><X :size="18" aria-hidden="true" /></button>
       <button type="button" class="icon-button secret-action" :title="shown ? '隐藏输入' : '显示输入'" :aria-label="shown ? '隐藏输入' : '显示输入'" :disabled="disabled || retained" @click="shown = !shown"><EyeOff v-if="shown" :size="18" aria-hidden="true" /><Eye v-else :size="18" aria-hidden="true" /></button>
     </div>
     <p v-if="mode === 'keep'" class="secret-note body-6" role="status">保留现有值</p>

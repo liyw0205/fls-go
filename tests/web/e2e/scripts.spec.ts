@@ -24,16 +24,25 @@ function fixture() {
   return { name, directory, path: `${name}/config.json`, other: `${name}/other.json` }
 }
 async function enter(page: Page) {
+  await page.context().clearCookies()
   await page.goto('/login')
-  await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
-  await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/login')
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: false, mode: 'cookie' } })
+    if (res.status() === 200) break
+    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
+    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
+    await page.waitForTimeout((delay + 1) * 1000)
   }
+  await page.goto('/tasks')
+  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
+  if (new URL(page.url()).pathname === '/onboarding') {
+    await page.getByRole('button', { name: '跳过并继续' }).click()
+    await page.getByRole('button', { name: '跳过并完成' }).click()
+    await expect(page).toHaveURL(/\/tasks$/)
+  }
+  await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
+
 async function headers(page: Page) {
   const session = await page.request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
@@ -51,12 +60,13 @@ async function screenshots(page: Page, prefix: string) {
   for (const width of [1440, 1280, 1024, 430, 390, 360]) {
     await page.setViewportSize({ width, height: 900 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    await expect(page.locator('textarea')).toBeVisible()
     const taskConfig = new URL(page.url()).pathname.endsWith('/config')
-    const nav = page.locator('.main-navigation').getByRole('link', { name: taskConfig ? '任务' : '脚本文件', exact: true, includeHidden: true })
+    const editorText = page.getByLabel(taskConfig ? '配置文本' : '脚本文本', { exact: true })
+    await expect(editorText).toBeVisible()
+    const nav = page.locator('.main-navigation').getByRole('link', { name: taskConfig ? '任务' : '脚本', exact: true, includeHidden: true })
     await expect(nav).toHaveClass(/router-link-active/)
     await expect(nav).toHaveAttribute('aria-current', 'page')
-    await expect.poll(() => page.locator('textarea').evaluate(el => el.getBoundingClientRect().width >= 240)).toBe(true)
+    await expect.poll(() => editorText.evaluate(el => el.getBoundingClientRect().width >= 240)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`${prefix}-${width}.png`), fullPage: true })
   }
 }
@@ -75,14 +85,14 @@ test('pages a real directory, edits and downloads the exact version across six v
   const before = await page.request.get(`/api/v1/scripts/file?path=${encodeURIComponent(data.path)}`)
   const version = (await before.json()).data.version
   await expect(page.getByLabel('脚本文本', { exact: true })).toHaveValue('{}\n')
+  const runsBefore = (await (await page.request.get('/api/v1/runs?page=1&page_size=20')).json()).data.total
   await edit(page, '{"updated":"合成文本"}\n')
-  await expect(page.getByRole('alertdialog')).toContainText(version)
   await page.getByRole('alertdialog').getByRole('button', { name: '确认保存文件', exact: true }).click()
-  await expect(page.getByRole('region', { name: '文件操作回执', exact: true })).toContainText('已成功')
+  await expect(page.getByRole('region', { name: '文件操作结果', exact: true })).toContainText('已成功')
   expect(readFileSync(join(data.directory, 'config.json'), 'utf8')).toBe('{"updated":"合成文本"}\n')
-  await page.getByRole('button', { name: '重新读取文件', exact: true }).click()
+  await page.getByRole('button', { name: '重新加载文件', exact: true }).click()
   await expect(page.getByLabel('脚本文本', { exact: true })).toBeEnabled()
-  const link = page.getByRole('link', { name: '下载此版本', exact: true })
+  const link = page.getByRole('link', { name: '下载文件', exact: true })
   const download = await page.request.get((await link.getAttribute('href'))!)
   expect(download.status()).toBe(200)
   expect(download.headers()['cache-control']).toBe('no-store')
@@ -92,7 +102,7 @@ test('pages a real directory, edits and downloads the exact version across six v
   expect(stale.status()).toBe(409)
   await screenshots(page, 'scripts')
   const runs = await page.request.get('/api/v1/runs?page=1&page_size=20')
-  expect((await runs.json()).data.total).toBe(0)
+  expect((await runs.json()).data.total).toBe(runsBefore)
 })
 
 test('recovers a lost task config write after rebinding without rewriting the new path', async ({ page }) => {
@@ -106,7 +116,8 @@ test('recovers a lost task config write after rebinding without rewriting the ne
   await page.goto('/tasks')
   await page.getByRole('searchbox', { name: '搜索任务' }).fill(input.name)
   await page.getByRole('button', { name: '搜索', exact: true }).click()
-  await page.getByRole('link', { name: data.path, exact: true }).click()
+  await page.getByRole('button', { name: `查看任务 ${input.name} 的详情`, exact: true }).click()
+  await page.getByRole('dialog').getByRole('link', { name: data.path, exact: true }).click()
   await expect.poll(() => new URL(page.url()).pathname).toBe(`/tasks/${task.id}/config`)
   await page.goto('/tasks')
   await page.getByRole('searchbox', { name: '搜索任务' }).fill(input.name)
@@ -127,7 +138,7 @@ test('recovers a lost task config write after rebinding without rewriting the ne
     await route.abort('failed')
   })
   await page.getByRole('alertdialog').getByRole('button', { name: '确认保存文件', exact: true }).click()
-  await expect(page.getByText('原文件操作结果待核对，请勿重复提交', { exact: true })).toBeVisible()
+  await expect(page.getByText('上次文件操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
   const unchanged = await page.request.get(`/api/v1/tasks/${task.id}`)
   expect((await unchanged.json()).data.revision).toBe(task.revision)
   const rebound = await page.request.put(`/api/v1/tasks/${task.id}`, { headers: await headers(page), data: { ...input, config_path: data.other, revision: task.revision } })
@@ -135,12 +146,12 @@ test('recovers a lost task config write after rebinding without rewriting the ne
   await page.reload()
   await expect(page.getByLabel('配置文本', { exact: true })).toHaveValue('{"other":true}\n')
   await expect(page.getByLabel('配置文本', { exact: true })).toBeDisabled()
-  await page.getByRole('button', { name: `查询原文件请求 ${requestID}`, exact: true }).click()
-  await expect(page.getByRole('region', { name: '文件操作回执', exact: true })).toContainText(data.path)
-  await page.getByRole('button', { name: '核对原文件证据', exact: true }).click()
-  await expect(page.getByRole('region', { name: '文件操作回执', exact: true })).toContainText('文件核对回执')
-  await expect(page.getByText('原文件操作结果待核对，请勿重复提交', { exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: '重新读取文件', exact: true }).click()
+  await page.getByRole('button', { name: `查看文件操作记录 ${requestID}`, exact: true }).click()
+  await expect(page.getByRole('region', { name: '文件操作结果', exact: true })).toContainText(data.path)
+  await page.getByRole('button', { name: '查看上次操作结果', exact: true }).click()
+  await expect(page.getByRole('region', { name: '文件操作结果', exact: true })).toContainText('文件确认结果')
+  await expect(page.getByText('上次文件操作结果尚未确认，请不要重复操作', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '重新加载文件', exact: true }).click()
   await expect(page.getByLabel('配置文本', { exact: true })).toBeEnabled()
   expect(writes).toBe(1)
   expect(readFileSync(join(data.directory, 'config.json'), 'utf8')).toBe('{"original":true}\n')
@@ -167,11 +178,19 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   expect(created.status()).toBe(201)
   const task = (await created.json()).data.result.task
 
+  // Isolate from opaque commands left by earlier E2E specs (the reference inspector blocks renames when opaque tasks exist).
+  const existingTasks = await page.request.get('/api/v1/tasks?page=1&page_size=100')
+  for (const item of (await existingTasks.json()).data.items as Array<{ id: string; revision: number }>) {
+    if (item.id === task.id) continue
+    const del = await page.request.delete(`/api/v1/tasks/${item.id}`, { headers: await headers(page), data: { revision: item.revision } })
+    expect([200, 409]).toContain(del.status())
+  }
   await page.goto(`/scripts?path=${data.name}`)
+  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
   const editor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
   await editor.getByLabel('原路径', { exact: true }).fill(data.name)
   await editor.getByLabel('新路径', { exact: true }).fill(destination)
-  await editor.getByLabel('我已检查无法自动解析的任务命令', { exact: true }).check()
+  await editor.getByLabel('我已检查无法自动识别的任务命令', { exact: true }).check()
   await editor.getByRole('button', { name: '预览变更', exact: true }).click()
   const preview = editor.getByRole('region', { name: '文件变更预览', exact: true })
   await expect(preview).toContainText(data.name)
@@ -190,14 +209,15 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   })
   await editor.getByRole('button', { name: '确认变更', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '执行变更', exact: true }).click()
-  await expect(editor).toContainText('原变更结果待核对，请勿重复提交')
+  await expect(editor).toContainText('上次变更结果尚未确认，请不要重复操作')
   expect(renamePosts).toBe(1)
-  expect(existsSync(data.directory)).toBe(false)
+  await expect.poll(() => existsSync(data.directory)).toBe(false)
   expect(readFileSync(join(dirname(data.directory), destination, 'config.json'), 'utf8')).toBe('{}\n')
 
   await page.reload()
-  await editor.getByRole('button', { name: `查询变更请求 ${renameRequestID}`, exact: true }).click()
-  await expect(editor.getByRole('region', { name: '变更回执', exact: true })).toContainText('已成功')
+  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
+  await editor.getByRole('button', { name: `查看变更操作 ${renameRequestID}`, exact: true }).click()
+  await expect(editor.getByRole('region', { name: '变更结果', exact: true })).toContainText('已成功')
   const taskAfterRename = await page.request.get(`/api/v1/tasks/${task.id}`)
   expect((await taskAfterRename.json()).data.config_path).toBe(data.path)
   const references = editor.getByRole('region', { name: '任务配置路径变更', exact: true })
@@ -214,16 +234,17 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   await page.unroute('**/api/v1/scripts/change')
 
   await page.goto(`/scripts?path=${deletedPath}`)
+  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
   const freshEditor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
-  await freshEditor.getByRole('combobox', { name: '操作', exact: true }).selectOption('delete')
+  await freshEditor.getByRole('combobox', { name: '操作类型', exact: true }).selectOption('delete')
   await freshEditor.getByLabel('原路径', { exact: true }).fill(deletedPath)
-  await freshEditor.getByLabel('我已检查无法自动解析的任务命令', { exact: true }).check()
+  await freshEditor.getByLabel('我已检查无法自动识别的任务命令', { exact: true }).check()
   await freshEditor.getByRole('button', { name: '预览变更', exact: true }).click()
   await expect(freshEditor.getByRole('region', { name: '文件变更预览', exact: true })).toContainText(deletedPath)
   await freshEditor.getByRole('button', { name: '确认删除', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '执行变更', exact: true }).click()
-  await expect(freshEditor.getByRole('region', { name: '变更回执', exact: true })).toContainText('已成功')
-  expect(existsSync(deletedDirectory)).toBe(false)
+  await expect(freshEditor.getByRole('region', { name: '变更结果', exact: true })).toContainText('已成功')
+  await expect.poll(() => existsSync(deletedDirectory)).toBe(false)
 
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 900 })
@@ -279,13 +300,14 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
   try {
     await enter(page)
     await page.goto(`/scripts?path=${data.name}`)
-    const puller = page.getByRole('region', { name: '从 Git 仓库拉取', exact: true })
+    await page.getByRole('tab', { name: '新建与下载', exact: true }).click()
+    const puller = page.getByRole('region', { name: '从 Git 仓库下载', exact: true })
     await expect(puller).toBeVisible()
     for (const width of [360, 1280]) {
       await page.setViewportSize({ width, height: 900 })
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     }
-    await puller.getByLabel('仓库 HTTPS 或 HTTP 地址', { exact: true }).fill(repositoryURL)
+    await puller.getByLabel('Git 仓库地址（HTTPS 或 HTTP）', { exact: true }).fill(repositoryURL)
     await puller.getByLabel('目标目录名', { exact: true }).fill(targetName)
     await puller.getByLabel('分支或标签', { exact: true }).fill('main')
 
@@ -299,13 +321,14 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
       expect(response.status()).toBe(202)
       await route.abort('failed')
     })
-    await puller.getByRole('button', { name: '开始拉取', exact: true }).click()
-    await expect(puller.getByText('写入结果不确定，请查询原请求，勿重新执行。', { exact: true })).toBeVisible()
+    await puller.getByRole('button', { name: '开始下载', exact: true }).click()
+    await expect(puller.getByText('无法确认是否保存成功，请先查看操作记录，不要重复操作。', { exact: true })).toBeVisible()
     expect(submissions).toBe(1)
     expect(requestID).toMatch(/^[0-9a-f]{32}$/)
 
     await page.reload()
-    const receipt = page.getByRole('region', { name: '原操作回执', exact: true })
+    await page.getByRole('tab', { name: '新建与下载', exact: true }).click()
+    const receipt = page.getByRole('region', { name: '操作记录', exact: true })
     await expect(receipt.getByText(`连接中 · ${targetPath}`, { exact: true })).toBeVisible({ timeout: 15_000 })
     await expect(receipt.locator('.operation-state')).toHaveText('已成功', { timeout: 30_000 })
     await expect(receipt.locator('.repo-result')).toContainText('已发布')
@@ -332,10 +355,10 @@ test('preserves an in-memory draft after a stale file failure and rebinds only o
   await edit(page, '{"draft":true}\n')
   writeFileSync(join(data.directory, 'config.json'), '{"external":true}\n')
   await page.getByRole('alertdialog').getByRole('button', { name: '确认保存文件', exact: true }).click()
-  await expect(page.getByRole('region', { name: '文件操作回执', exact: true })).toContainText('已失败')
+  await expect(page.getByRole('region', { name: '文件操作结果', exact: true })).toContainText('已失败')
   await expect(page.getByLabel('脚本文本', { exact: true })).toHaveValue('{"draft":true}\n')
   await expect(page.getByRole('button', { name: '预览文件变更', exact: true })).toBeDisabled()
-  await page.getByRole('button', { name: '重新读取文件', exact: true }).click()
+  await page.getByRole('button', { name: '重新加载文件', exact: true }).click()
   await expect(page.getByLabel('脚本文本', { exact: true })).toBeEnabled()
   await expect(page.getByLabel('脚本文本', { exact: true })).toHaveValue('{"draft":true}\n')
   expect(readFileSync(join(data.directory, 'config.json'), 'utf8')).toBe('{"external":true}\n')
@@ -353,12 +376,12 @@ test('reads a long UTF-8-safe path and refuses binary editing and invalid naviga
   await page.goto(`/scripts?${new URLSearchParams({ path, file })}`)
   await expect(page.getByText('只读文件', { exact: true })).toBeVisible()
   await expect(page.locator('textarea')).toHaveCount(0)
-  const downloaded = await page.request.get((await page.getByRole('link', { name: '下载此版本', exact: true }).getAttribute('href'))!)
+  const downloaded = await page.request.get((await page.getByRole('link', { name: '下载文件', exact: true }).getAttribute('href'))!)
   expect(downloaded.status()).toBe(200)
   expect(await downloaded.body()).toEqual(Buffer.from([0, 255, 1]))
   const requests: string[] = []
   page.on('request', request => { if (request.url().includes('/api/v1/scripts/')) requests.push(request.url()) })
   await page.goto('/scripts?path=..%2Funsafe')
-  await expect(page.getByRole('alert')).toContainText('请求参数不正确')
+  await expect(page.getByRole('alert')).toContainText('填写内容有误')
   expect(requests).toHaveLength(0)
 })

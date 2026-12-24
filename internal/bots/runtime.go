@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"fls-go/internal/jobs"
-	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -248,6 +247,8 @@ type command struct {
 	ChatID    string `json:"chat_id"`
 	Name      string `json:"command"`
 	Page      int    `json:"page"`
+	Argument  string `json:"argument,omitempty"`
+	Text      string `json:"text,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
 }
 
@@ -255,11 +256,13 @@ func parse(text, username string) (string, int, string) {
 	if len(text) > 512 {
 		return "", 0, ""
 	}
-	parts := strings.Fields(text)
-	if len(parts) == 0 {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return "", 0, ""
 	}
-	name := parts[0]
+	name, rest, _ := strings.Cut(trimmed, " ")
+	rest = strings.TrimSpace(rest)
+	parts := strings.Fields(trimmed)
 	if strings.Contains(name, "@") {
 		before, after, _ := strings.Cut(name, "@")
 		if !strings.EqualFold(after, username) {
@@ -273,22 +276,38 @@ func parse(text, username string) (string, int, string) {
 			return name[1:], 0, ""
 		}
 	case "/tasks":
-		if len(parts) == 1 {
-			return "tasks", 1, ""
-		}
-		if len(parts) == 2 {
-			page, err := strconv.Atoi(parts[1])
-			if err == nil && page > 0 && page <= 1000000 && strconv.Itoa(page) == parts[1] {
-				return "tasks", page, ""
-			}
-		}
+		return parsePage(parts, "tasks")
+	case "/runs":
+		return parsePage(parts, "runs")
 	case "/bind":
 		if len(parts) == 2 && operations.ValidRequestID(parts[1]) {
 			return "bind", 0, parts[1]
 		}
+	case "/task", "/run", "/stop", "/enable", "/disable", "/pin", "/unpin":
+		if rest != "" && len([]rune(rest)) <= 200 && !strings.ContainsAny(rest, "\r\n\x00") {
+			return name[1:], 0, rest
+		}
+	case "/llm":
+		if rest != "" && len([]rune(rest)) <= 4000 && utf8.ValidString(rest) && !strings.ContainsRune(rest, 0) {
+			return "llm", 0, rest
+		}
 	}
 	return "", 0, ""
 }
+
+func parsePage(parts []string, name string) (string, int, string) {
+	if len(parts) == 1 {
+		return name, 1, ""
+	}
+	if len(parts) == 2 {
+		page, err := strconv.Atoi(parts[1])
+		if err == nil && page > 0 && page <= 1000000 && strconv.Itoa(page) == parts[1] {
+			return name, page, ""
+		}
+	}
+	return "", 0, ""
+}
+
 func (s *Service) advance(ctx context.Context, config State, update int64) error {
 	result, err := s.db.DB.ExecContext(ctx, "UPDATE bots SET cursor=max(cursor,?) WHERE kind='telegram' AND enabled=1 AND revision=? AND epoch=?", update+1, config.Revision, config.Epoch)
 	if err != nil {
@@ -311,12 +330,33 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 	if m == nil || m.From == nil || m.From.IsBot || m.SenderChat != nil || m.ForwardOrigin != nil || m.From.ID <= 0 || m.Chat.ID == 0 || m.Chat.Type != "private" && m.Chat.Type != "group" && m.Chat.Type != "supergroup" {
 		return s.advance(ctx, config, update.ID)
 	}
-	name, page, code := parse(m.Text, username)
+	name, page, argument := parse(m.Text, username)
+	code := argument
 	user, chat := strconv.FormatInt(m.From.ID, 10), strconv.FormatInt(m.Chat.ID, 10)
-	if name == "" || !allowed(config.Configuration, user, chat) {
+	llmText := ""
+	if name == "" {
+		direct := m.Chat.Type == "private" || username != "" && strings.Contains(m.Text, "@"+username)
+		llmText = s.naturalLanguageInput(ctx, m.Text, direct)
+		if llmText != "" && m.Chat.Type != "private" && username != "" {
+			llmText = strings.TrimSpace(strings.ReplaceAll(llmText, "@"+username, ""))
+		}
+		if llmText == "" && m.Chat.Type != "private" {
+			return s.advance(ctx, config, update.ID)
+		}
+		if llmText != "" {
+			name = "llm"
+		}
+	}
+	if name == "" {
 		return s.advance(ctx, config, update.ID)
 	}
-	spec := command{Revision: config.Revision, Epoch: config.Epoch, UpdateID: update.ID, UserID: user, ChatID: chat, Name: name, Page: page}
+	if name == "bind" {
+		argument = ""
+	}
+	if name == "llm" {
+		argument, page = "", 0
+	}
+	spec := command{Revision: config.Revision, Epoch: config.Epoch, UpdateID: update.ID, UserID: user, ChatID: chat, Name: name, Page: page, Argument: argument, Text: llmText}
 	data, _ := json.Marshal(spec)
 	// Update identity, not message text, determines the original request across restart.
 	digest := sha256.Sum256([]byte(fmt.Sprintf("telegram:%d:%d", config.Epoch, update.ID)))
@@ -333,7 +373,7 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 		if current.Cursor > update.ID {
 			return nil, nil, ErrBinding
 		}
-		if !allowed(current.Configuration, user, chat) {
+		if name != "bind" && !allowed(current.Configuration, user, chat) {
 			return nil, nil, ErrBinding
 		}
 		if err := s.claimIdentity(ctx, tx, current, user, chat, name, code); err != nil {
@@ -351,16 +391,19 @@ func (s *Service) receive(ctx context.Context, queue *jobs.Service, config State
 	return err
 }
 func (s *Service) consumeBinding(ctx context.Context, tx *sql.Tx, state State, user, chat, code string) error {
+	type challenge struct {
+		id, principal, user, chat string
+	}
+	var found challenge
 	hash := sha256.Sum256([]byte(code))
-	var challenge, principal string
-	err := tx.QueryRowContext(ctx, "SELECT id,principal FROM bot_binding_challenges WHERE kind=? AND revision=? AND epoch=? AND user_id=? AND chat_id=? AND code_hash=? AND expires_at>?", s.kind, state.Revision, state.Epoch, user, chat, hash[:], s.now().Unix()).Scan(&challenge, &principal)
+	err := tx.QueryRowContext(ctx, "SELECT id,principal,user_id,chat_id FROM bot_binding_challenges WHERE kind=? AND revision=? AND epoch=? AND code_hash=? AND expires_at>? AND ((user_id=? AND chat_id=?) OR (user_id='' AND chat_id='')) ORDER BY CASE WHEN user_id='' THEN 1 ELSE 0 END LIMIT 1", s.kind, state.Revision, state.Epoch, hash[:], s.now().Unix(), user, chat).Scan(&found.id, &found.principal, &found.user, &found.chat)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrBinding
 	}
 	if err != nil {
 		return err
 	}
-	if principal != "admin" {
+	if found.principal != "admin" {
 		return ErrBinding
 	}
 	var count int
@@ -370,17 +413,46 @@ func (s *Service) consumeBinding(ctx context.Context, tx *sql.Tx, state State, u
 	if count >= 100 {
 		return operations.ErrCapacity
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE id=?", challenge); err != nil {
+	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_binding_challenges WHERE id=?", found.id); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM bot_bindings WHERE kind=? AND epoch=? AND user_id=? AND chat_id=?", s.kind, state.Epoch, user, chat); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,?,?,?,?,?,?)", challenge, s.kind, state.Epoch, principal, user, chat, s.now().UTC().Format(time.RFC3339Nano))
+	_, err = tx.ExecContext(ctx, "INSERT INTO bot_bindings(id,kind,epoch,principal,user_id,chat_id,created_at) VALUES(?,?,?,?,?,?,?)", found.id, s.kind, state.Epoch, found.principal, user, chat, s.now().UTC().Format(time.RFC3339Nano))
+	if err != nil || found.user != "" || found.chat != "" {
+		return err
+	}
+	// A code-only challenge discovers the real identity. Allowlist the discovered
+	// sender and chat so notification targets and later commands keep the same
+	// explicit-allowlist invariant as manually configured identities.
+	var raw string
+	if err = tx.QueryRowContext(ctx, "SELECT config_json FROM bots WHERE kind=?", s.kind).Scan(&raw); err != nil {
+		return err
+	}
+	var config Configuration
+	if err = json.Unmarshal([]byte(raw), &config); err != nil {
+		return operations.ErrCorrupt
+	}
+	if !contains(config.Users, user) {
+		config.Users = append(config.Users, user)
+	}
+	if !contains(config.Chats, chat) {
+		config.Chats = append(config.Chats, chat)
+	}
+	config, err = normalizeFor(s.kind, config)
+	if err != nil {
+		return operations.ErrCorrupt
+	}
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE bots SET config_json=? WHERE kind=?", string(encoded), s.kind)
 	return err
 }
 func (s *Service) claimIdentity(ctx context.Context, tx *sql.Tx, state State, user, chat, name, code string) error {
-	if !allowed(state.Configuration, user, chat) {
+	if name != "bind" && !allowed(state.Configuration, user, chat) {
 		return ErrBinding
 	}
 	if name == "bind" {
@@ -453,118 +525,4 @@ func (s *Service) TestHandler(ctx context.Context, job jobs.Job, _ jobs.Progress
 	}
 	result, _ := json.Marshal(map[string]any{"kind": "telegram", "revision": state.Revision, "self_id": strconv.FormatInt(self, 10), "tested": true})
 	return operations.Change{State: "succeeded", Phase: "test", Result: result}, nil
-}
-func (s *Service) CommandHandler(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
-	var spec command
-	if job.Kind != s.commandKind() || job.ResourceType != "bot_command" || job.ResourceID == nil || *job.ResourceID != s.kind || json.Unmarshal(job.Input, &spec) != nil || spec.Revision < 1 || spec.Epoch < 1 || s.kind == "telegram" && spec.UpdateID < 1 || s.kind != "telegram" && !validMessageID(spec.MessageID) || s.kind == "qq" && !sameQQScene(spec.UserID, spec.ChatID) || s.kind == "onebot-v11" && !sameOneBotScene(spec.UserID, spec.ChatID) || !validIdentityFor(s.kind, spec.UserID, true) || !validIdentityFor(s.kind, spec.ChatID, false) || spec.Name != "help" && spec.Name != "status" && spec.Name != "tasks" && spec.Name != "bind" {
-		return operations.Change{}, operations.ErrCorrupt
-	}
-	s.control.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			s.control.Unlock()
-		}
-	}()
-	s.mu.Lock()
-	active, revision := s.active, s.activeRevision
-	s.mu.Unlock()
-	if active == nil || active.Err() != nil || revision != spec.Revision {
-		return operations.Change{State: "failed", Phase: "reply", Code: "bot_stopped"}, nil
-	}
-	tx, err := s.db.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return operations.Change{}, err
-	}
-	defer tx.Rollback()
-	state, token, err := s.load(ctx, tx)
-	if err != nil {
-		return operations.Change{}, err
-	}
-	if !state.Enabled || state.Revision != spec.Revision || state.Epoch != spec.Epoch {
-		return operations.Change{State: "failed", Phase: "reply", Code: "bot_changed"}, nil
-	}
-	var bound int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM bot_bindings WHERE kind=? AND epoch=? AND principal=? AND user_id=? AND chat_id=?", s.kind, spec.Epoch, job.Principal, spec.UserID, spec.ChatID).Scan(&bound); err != nil {
-		return operations.Change{}, err
-	}
-	if bound != 1 || !allowed(state.Configuration, spec.UserID, spec.ChatID) {
-		return operations.Change{State: "failed", Phase: "reply", Code: "bot_identity_revoked"}, nil
-	}
-	text := "/help /status /tasks [page]"
-	switch spec.Name {
-	case "bind":
-		text = "FLS Go identity bound."
-	case "status":
-		var tasks, runs int
-		if err = tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM run_submissions WHERE principal=?)+(SELECT count(*) FROM legacy_run_owners WHERE principal=?)", job.Principal, job.Principal).Scan(&tasks, &runs); err != nil {
-			return operations.Change{}, err
-		}
-		text = fmt.Sprintf("FLS Go\nTasks: %d\nRuns: %d", tasks, runs)
-	case "tasks":
-		if spec.Page < 1 || spec.Page > 1000000 {
-			return operations.Change{}, operations.ErrCorrupt
-		}
-		var total int
-		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks").Scan(&total); err != nil {
-			return operations.Change{}, err
-		}
-		rows, err := tx.QueryContext(ctx, "SELECT id,name,enabled FROM tasks ORDER BY id LIMIT 10 OFFSET ?", (spec.Page-1)*10)
-		if err != nil {
-			return operations.Change{}, err
-		}
-		text = fmt.Sprintf("Tasks: %d; page %d", total, spec.Page)
-		for rows.Next() {
-			var id, name string
-			var enabled bool
-			if err := rows.Scan(&id, &name, &enabled); err != nil {
-				rows.Close()
-				return operations.Change{}, err
-			}
-			name = strings.Map(func(r rune) rune {
-				if r < 32 || r == 127 {
-					return ' '
-				}
-				return r
-			}, name)
-			if len([]rune(name)) > 100 {
-				name = string([]rune(name)[:100])
-			}
-			line := fmt.Sprintf("\n%s %s [%t]", id, name, enabled)
-			if len(text)+len(line) > 4000 {
-				text += "\n[truncated]"
-				break
-			}
-			text += line
-		}
-		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
-			return operations.Change{}, err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return operations.Change{}, err
-	}
-	if !utf8.ValidString(text) || len(text) > 4096 {
-		return operations.Change{}, operations.ErrCorrupt
-	}
-	s.control.Unlock()
-	locked = false
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(active, cancel)
-	defer stop()
-	if s.kind == "qq" {
-		return s.replyQQ(ctx, spec, text)
-	}
-	if s.kind == "onebot-v11" {
-		return s.replyOneBot(ctx, spec, text)
-	}
-	err = s.sender.Send(ctx, notify.Telegram{APIBase: state.APIBase, BotToken: token, ChatID: spec.ChatID}, text)
-	change := operations.Change{State: "succeeded", Phase: "reply", Result: json.RawMessage(`{"replied":true}`)}
-	if errors.Is(err, notify.ErrUnknown) {
-		change.State, change.Code = "unknown", "bot_reply_unknown"
-	} else if err != nil {
-		change.State, change.Code = "failed", "bot_reply_failed"
-	}
-	return change, nil
 }

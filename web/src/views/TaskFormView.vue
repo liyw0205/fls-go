@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/
 import FormActions from '../components/FormActions.vue'
 import ProxyPicker from '../components/ProxyPicker.vue'
 import NotificationPicker from '../components/NotificationPicker.vue'
+import ToastStack from '../components/ToastStack.vue'
 import { ApiError, newRequestRef } from '../api'
 import {
   createTask, defaultTaskInput, getTask, taskID, taskInputFrom, updateTask, validTaskConfigPath,
@@ -89,9 +90,9 @@ const contextKey = computed(() => scope.value && isEditTarget.value ? `${scope.v
 
 function message(cause: unknown): string {
   if (cause instanceof ApiError) {
-    if (cause.code === 'stale_revision') return '服务端任务版本已变化，本地草稿没有覆盖。'
+    if (cause.code === 'stale_revision') return '任务已在别处更新，你未保存的修改仍然保留。'
     if (cause.code === 'unsupported_operation') return '该任务操作当前不可用。'
-    if (cause.code === 'invalid_request') return '服务端拒绝了任务字段，请检查名称、备注、命令、Cron 和配置路径。'
+    if (cause.code === 'invalid_request') return '任务内容不符合要求，请检查名称、备注、命令、定时规则和配置文件路径。'
     return cause.message
   }
   if (cause instanceof TaskDraftError || cause instanceof ReferenceError) return cause.message
@@ -152,13 +153,13 @@ function restore(draft: TaskDraft, task: Task | null): void {
     stale.value = true
     server.value = task
   }
-  notice.value = '已恢复本地草稿'
+  notice.value = '已恢复你未保存的修改'
 }
 
 function saveDraft(): boolean {
   const current = formScope
   storageError.value = ''
-  if (!current) { storageError.value = '当前实例或登录身份不完整，无法保存任务草稿。'; return false }
+  if (!current) { storageError.value = '当前登录状态不完整，无法自动保存修改。'; return false }
   try {
     const value = allowedDraft.value
     const unchanged = source.value && !hasChanged(source.value, value)
@@ -192,8 +193,8 @@ function validate(): boolean {
   if (!fields.command) fieldErrors.command = '请输入要保存的命令。'
   else if (bytes(fields.command) > 65536) fieldErrors.command = '命令不能超过 65536 字节。'
   else if (fields.command.includes('\u0000')) fieldErrors.command = '命令不能包含空字符。'
-  if (bytes(fields.cron) > 300) fieldErrors.cron = 'Cron 表达式不能超过 300 字节。'
-  else if (fields.cron.includes('\u0000')) fieldErrors.cron = 'Cron 表达式不能包含空字符。'
+  if (bytes(fields.cron) > 300) fieldErrors.cron = '定时规则不能超过 300 字节。'
+  else if (fields.cron.includes('\u0000')) fieldErrors.cron = '定时规则不能包含空字符。'
   const config = fields.config_path.trim()
   if (config && !validTaskConfigPath(config)) fieldErrors.config_path = '请输入有效的相对配置路径。'
   const first = (Object.keys(fieldErrors)[0] as FieldName | undefined)
@@ -272,11 +273,11 @@ function loadDraft(task: Task | null): void {
     if (pending) {
       operationReference.value = pending
       operationUncertain.value = true
-      writeError.value = '写入结果不确定，请查询原请求，勿重复提交。'
+      writeError.value = '无法确认是否保存成功，请先查看操作记录，不要重复操作。'
     }
   } catch (cause) {
     storageError.value = message(cause)
-    writeError.value = '本地草稿已损坏，未应用到表单。'
+    writeError.value = '自动保存的修改已损坏，未载入表单。'
   }
 }
 
@@ -313,7 +314,7 @@ async function loadTask(keepFields: boolean): Promise<Task | null> {
 
 async function refresh(): Promise<void> {
   if (busy.value || checkingNotify.value) return
-  if (!isEditTarget.value) { readError.value = '任务 ID 无效。'; return }
+  if (!isEditTarget.value) { readError.value = '任务编号无效。'; return }
   if (!scope.value) return
   if (!editing.value) {
     if (dirty.value) return
@@ -344,7 +345,7 @@ async function refresh(): Promise<void> {
   if (first) {
     if (!dirty.value) { setFields(task); loadDraft(task) }
     else saveDraft()
-    if (typeof route.query.saved === 'string' && listReferences(current.instanceId, current.subject).some(item => item.request_id === route.query.saved && item.status === 'succeeded')) notice.value = '已保存，调度尚未可用'
+    if (typeof route.query.saved === 'string' && listReferences(current.instanceId, current.subject).some(item => item.request_id === route.query.saved && item.status === 'succeeded')) notice.value = '已保存，定时计划尚未生效'
   } else if (!dirty.value) setFields(task)
 }
 
@@ -361,7 +362,7 @@ function createReference(): StoredReference | null {
   if (operationReference.value && (operationUncertain.value || operationReference.value.status === 'succeeded')) return operationReference.value
   const reference: StoredReference = { ...newRequestRef(), target: editing.value ? `tasks.update.${target.value}` : 'tasks.create', status: 'unknown' }
   try { saveReference(current.instanceId, current.subject, reference) }
-  catch (cause) { writeError.value = `无法保存原请求，未发送业务写入。${message(cause)}`; return null }
+  catch (cause) { writeError.value = `无法保存操作记录，本次没有提交修改。${message(cause)}`; return null }
   operationReference.value = reference
   operationUncertain.value = false
   return reference
@@ -372,17 +373,17 @@ function lockSaved(): void {
   dirty.value = false
   stale.value = false
   operationUncertain.value = false
-  notice.value = '已保存，调度尚未可用'
+  notice.value = '已保存，定时计划尚未生效'
 }
 
 async function save(): Promise<void> {
   if (submitting || busy.value || checkingNotify.value || saved.value) return
-  if (operationUncertain.value) { writeError.value = '写入结果不确定，请查询原请求，勿重复提交。'; return }
-  if (stale.value) { writeError.value = '请先处理服务端版本冲突。'; return }
+  if (operationUncertain.value) { writeError.value = '无法确认是否保存成功，请先查看操作记录，不要重复操作。'; return }
+  if (stale.value) { writeError.value = '请先解决任务已在别处更新的问题。'; return }
   if (!scope.value || !isEditTarget.value) return
   if (editing.value && (!source.value || loading.value)) return
   if (!validate()) return
-  if (!saveDraft()) { writeError.value = '任务草稿保存失败，未发送业务写入。'; return }
+  if (!saveDraft()) { writeError.value = '未能自动保存修改，本次没有提交任务。'; return }
   const notifyContext = contextKey.value
   const notifyEpoch = writeGeneration
   checkingNotify.value = true
@@ -392,7 +393,7 @@ async function save(): Promise<void> {
   const reference = createReference()
   if (!reference) return
   if (operationUncertain.value || reference.status === 'succeeded') {
-    writeError.value = '原请求结果尚未确认，请先查询原请求，不能再次创建。'
+    writeError.value = '上次操作的结果尚未确认，请先查看操作记录，暂时不能再次创建。'
     return
   }
   submitting = true
@@ -418,8 +419,8 @@ async function save(): Promise<void> {
     if (!referenceSaved || !draftCleared) {
       operationUncertain.value = true
       writeError.value = referenceSaved
-        ? '任务已保存，但本地草稿清理失败。请查询原请求，不要再次创建。'
-        : '任务已保存，但本地原请求记录更新失败。请查询原请求，不要再次创建。'
+        ? '任务已保存，但本机保存的修改没有清理干净。请查看操作记录，不要再次创建。'
+        : '任务已保存，但本机的操作记录更新失败。请查看操作记录，不要再次创建。'
       return
     }
     if (!editing.value) {
@@ -438,7 +439,7 @@ async function save(): Promise<void> {
     if (error?.kind === 'unauthenticated') {
       try { updateReference(current.instanceId, current.subject, reference.request_id, { status: 'rejected' }) } catch { /* Preserve the reference if storage is unavailable. */ }
       saveDraft()
-      writeError.value = '登录已失效，允许持久化的草稿已保留。重新登录后不会自动提交。'
+      writeError.value = '登录已失效，可以自动保存的修改已保留。重新登录后不会自动提交。'
       return
     }
     if (error?.code === 'stale_revision') {
@@ -458,8 +459,8 @@ async function save(): Promise<void> {
     operationUncertain.value = true
     saveDraft()
     writeError.value = error?.kind === 'unknown'
-      ? '写入结果不确定，请查询原请求，勿重复提交。'
-      : `${message(cause)} 请先查询原请求再决定是否重试。`
+      ? '无法确认是否保存成功，请先查看操作记录，不要重复操作。'
+      : `${message(cause)} 请先查看操作记录，再决定是否重试。`
   } finally {
     if (epoch === writeGeneration && !disposed) { submitting = false; busy.value = false }
   }
@@ -479,19 +480,19 @@ function continueFromServer(): void {
   stale.value = false
   dirty.value = true
   writeError.value = ''
-  notice.value = '已基于服务端新版本继续编辑，本地字段保留'
+  notice.value = '已载入最新内容继续编辑，你的修改已保留'
   saveDraft()
 }
 
 async function adoptServer(): Promise<void> {
   if (!server.value) return
-  if (dirty.value && !await ask('采用服务端版本会覆盖本地草稿中的允许字段。仍然采用？')) return
+  if (dirty.value && !await ask('载入最新内容会覆盖你未保存的修改。仍然载入？')) return
   const task = server.value
   setFields(task)
   server.value = task
   stale.value = false
   writeError.value = ''
-  notice.value = '已采用服务端版本'
+  notice.value = '已载入最新内容'
   removeDraft()
 }
 
@@ -499,7 +500,7 @@ async function cancel(): Promise<void> {
   if (busy.value || checkingNotify.value) return
   if (dirty.value) {
     saveDraft()
-    if (!await ask('离开会丢失仅在内存中的命令等字段。允许持久化的草稿会保留。')) return
+    if (!await ask('离开后，未自动保存的内容（例如命令）会丢失。可以自动保存的修改会保留。')) return
   }
   navigating = true
   await router.push({ name: 'tasks' })
@@ -515,7 +516,7 @@ onBeforeRouteLeave(async (to) => {
   saveDraft()
   if (blockedReturn && blockedFrom === to.fullPath) return blockedReturn
   blockedFrom = to.fullPath
-  blockedReturn = ask('离开会丢失仅在内存中的命令等字段。允许持久化的草稿会保留。').then(allow => {
+  blockedReturn = ask('离开后，未自动保存的内容（例如命令）会丢失。可以自动保存的修改会保留。').then(allow => {
     blockedReturn = null
     blockedFrom = null
     if (allow) navigating = true
@@ -567,27 +568,34 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
       <h1 id="task-form-title" class="heading-6">{{ editing ? '编辑任务' : '新建任务' }}</h1>
       <RouterLink v-if="editing" to="/tasks/new" class="button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
     </div>
-    <p v-if="!isEditTarget" class="error body-6" role="alert">任务 ID 无效。</p>
+    <p v-if="!isEditTarget" class="error body-6" role="alert">任务编号无效。</p>
     <template v-else>
-      <p v-if="loading" class="form-note body-6" role="status">正在读取任务</p>
+      <p v-if="loading" class="form-note body-6" role="status">正在加载任务</p>
       <div v-if="readError" class="read-error" role="alert">
         <p class="error body-6">{{ readError }}</p>
         <button type="button" class="button-sm" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
       </div>
-      <div v-if="writeError" class="form-error" role="alert"><p class="body-6">{{ writeError }}</p></div>
-      <p v-if="storageError" class="form-note error body-6" role="alert">{{ storageError }}</p>
-      <p v-if="notice" class="form-notice body-6" role="status">{{ notice }}</p>
-      <section v-if="editing && source && sourceRevision" class="task-context" aria-label="任务版本">
+      <ToastStack><p v-if="writeError" class="error body-6" role="alert">{{ writeError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+
+
+
+        <section v-if="operationReference && operationUncertain" class="operation-recovery" aria-label="操作记录"><p class="mono body-6 request-id">{{ operationReference.request_id }}</p>
+          <h2 class="title-3">查看操作记录</h2><p class="body-6">无法确认是否保存成功，请查看操作记录，不要重复操作。</p>
+
+
+          <button type="button" class="button-sm" @click="router.push({ name: 'operations', query: { request_id: operationReference.request_id } })">查看操作记录</button>
+        </section>
+
+      <section v-if="editing && source && sourceRevision" class="task-context" aria-label="任务信息">
         <p class="body-6">任务 <span class="mono">{{ target }}</span></p>
-        <p class="body-6">服务端修订 {{ sourceRevision }}</p>
-      </section>
+              </section>
       <form v-if="!readError" ref="form" novalidate @input="markDirty" @submit.prevent="save">
         <div class="field-group">
           <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" ref="nameInput" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
           <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
         </div>
         <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>
-        <div class="field" data-field="cron"><label for="task-cron">Cron 计划</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5/6 字段 Cron；表达式会保存，当前版本尚未应用调度。</p></div>
+        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5 或 6 段定时表达式；规则会保存，但目前还不会按它自动执行。</p></div>
         <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
         <div class="toggle-fields">
           <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
@@ -603,22 +611,15 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
             <div><dt>随机延迟</dt><dd>{{ source.random_delay.mode === 'none' ? '未启用' : source.random_delay.mode === 'default' ? '默认延迟' : `${source.random_delay.seconds} 秒` }}</dd></div>
             <div><dt>重试</dt><dd>{{ source.retry.attempts }} 次，间隔 {{ source.retry.interval_seconds }} 秒</dd></div>
             <div><dt>环境变量</dt><dd>{{ Object.keys(source.env_set).length }} 项保留</dd></div>
-            <div><dt>Cron 计划</dt><dd>{{ source.cron || '手动任务' }}；尚未应用</dd></div>
+            <div><dt>定时规则</dt><dd>{{ source.cron || '手动任务' }}；尚未应用</dd></div>
           </dl>
         </section>
         <section v-if="stale" class="conflict" role="alert" aria-labelledby="conflict-title">
-          <h2 id="conflict-title" class="title-3"><ShieldAlert :size="20" aria-hidden="true" />服务端版本已变化</h2>
-          <p class="body-6">当前服务端修订：{{ server?.revision ?? '尚未读取' }}</p>
-          <button v-if="!server" type="button" class="button-sm" :disabled="loading" @click="refreshConflict">读取服务端版本</button>
-          <div v-else class="conflict-actions"><button type="button" class="button-sm" @click="continueFromServer">保留草稿并以新版本继续编辑</button><button type="button" class="button-sm" @click="adoptServer">采用服务端版本</button></div>
+          <h2 id="conflict-title" class="title-3"><ShieldAlert :size="20" aria-hidden="true" />任务已在别处更新</h2>
+                    <button v-if="!server" type="button" class="button-sm" :disabled="loading" @click="refreshConflict">加载最新内容</button>
+          <div v-else class="conflict-actions"><button type="button" class="button-sm" @click="continueFromServer">保留我的修改并继续编辑</button><button type="button" class="button-sm" @click="adoptServer">载入最新内容</button></div>
         </section>
-        <section v-if="operationReference && (operationUncertain || operationReference.status === 'succeeded' && (writeError || saved))" class="operation-recovery" aria-label="原请求查询">
-          <h2 class="title-3">原请求查询</h2>
-          <p class="body-6">{{ operationReference.status === 'succeeded' ? '任务已保存。如需核对，请查询原请求；不要再次创建。' : '写入结果不确定，请查询原请求，勿重复提交。' }}</p>
-          <p class="mono body-6 request-id">{{ operationReference.request_id }}</p>
-          <button type="button" class="button-sm" @click="router.push({ name: 'operations', query: { request_id: operationReference.request_id } })">查询原请求</button>
-        </section>
-        <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，调度尚未可用' : ''" @save="save" @cancel="cancel" />
+        <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，定时计划尚未生效' : ''" @save="save" @cancel="cancel" />
       </form>
     </template>
     <Teleport to="body">
@@ -634,23 +635,32 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 </template>
 
 <style scoped>
-.task-form-page { min-width: 0; max-width: 800px; }
+.task-form-page { min-width: 0; max-width: 900px; }
+.task-form-page > form {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22);
+}
 .back-link { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px solid #cfd2d8; border-radius: 4px; color: #30343a; text-decoration: none; background: #fff; font-size: 14px; line-height: 20px; font-weight: 600; }
 .back-link:hover { background: #ecedf0; }
 .form-title-row { margin-top: 12px; }
-.field-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.field-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .field-group > .field { margin-bottom: 0; }
 .field textarea { resize: vertical; min-height: 88px; }
 .field input[aria-invalid="true"], .field textarea[aria-invalid="true"] { border-color: #a0263b; }
 .field-error { margin: 0; font-size: 14px; line-height: 20px; color: #a0263b; }
 .field-note { margin: 0; color: #5c626b; font-size: 13px; line-height: 18px; }
 .required { color: #a0263b; }
-.toggle-fields { display: flex; flex-wrap: wrap; gap: 24px; margin: 24px 0; }
+.toggle-fields { display: flex; flex-wrap: wrap; gap: 18px; margin: 0; padding: 10px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .toggle-fields .checkbox-field { margin: 0; }
-.read-only-settings { padding-top: 24px; border-top: 1px solid #dfe2e7; }
+.read-only-settings { padding: 14px 16px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .read-only-settings h2 { margin: 0 0 12px; }
 .read-only-settings p { margin: 0; color: #60646c; }
-.task-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 24px; color: #60646c; }
+.task-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; color: #60646c; }
 .task-context p { margin: 0; overflow-wrap: anywhere; }
 .read-error { display: grid; justify-items: start; gap: 12px; }
 .form-note { color: #60646c; }
@@ -661,12 +671,12 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 .conflict h2 { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; color: #79530b; }
 .conflict p { margin: 0 0 12px; }
 .conflict-actions { display: flex; flex-wrap: wrap; gap: 12px; }
-.operation-recovery { margin-top: 24px; padding-top: 24px; border-top: 1px solid #dfe2e7; }
+.operation-recovery { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
 .operation-recovery h2 { margin: 0 0 12px; }
 .operation-recovery p { margin: 0 0 12px; }
 .request-id { overflow-wrap: anywhere; color: #60646c; }
 .confirm-layer { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgb(32 33 36 / 35%); }
-.confirm-dialog { width: min(100%, 448px); max-height: calc(100dvh - 32px); overflow: auto; padding: 24px; border-radius: 4px; background: #fff; box-shadow: 0 12px 32px rgb(32 33 36 / 18%); }
+.confirm-dialog { width: min(100%, 448px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 24px; border-radius: 4px; background: #fff; box-shadow: 0 12px 32px rgb(32 33 36 / 18%); }
 .confirm-dialog h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
 .confirm-dialog p { color: #51545b; }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }

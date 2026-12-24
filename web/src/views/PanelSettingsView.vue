@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RefreshCw, Save } from '@lucide/vue'
+import { ClipboardList, RefreshCw, Save } from '@lucide/vue'
+import { useRoute } from 'vue-router'
+import AccountSecurityView from './AccountSecurityView.vue'
+import ProxiesView from './ProxiesView.vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -8,9 +11,12 @@ import { isObject } from '../models'
 import { clonePanelSettings, isPanelSettings, readPanelSettings, scriptTypes, writePanelSettings, type PanelSettings } from '../panel-settings'
 import { useSessionStore } from '../session'
 import OperationPanel from '../components/OperationPanel.vue'
+import ToastStack from '../components/ToastStack.vue'
 
 const session = useSessionStore()
 const router = useRouter()
+const route = useRoute()
+const pageTab = ref<'panel'|'security'|'proxies'>(route.query.tab === 'security' ? 'security' : route.query.tab === 'proxies' ? 'proxies' : 'panel')
 const settings = ref<PanelSettings | null>(null)
 const originalReference = ref<StoredReference | null>(null)
 const loading = ref(false)
@@ -36,9 +42,9 @@ let writeGeneration = 0
 let disposed = false
 
 function safeMessage(cause: unknown): string {
-  if (cause instanceof ApiError && cause.code === 'stale_revision') return '面板配置已在其他会话中更新，请重新读取后再保存。'
+  if (cause instanceof ApiError && cause.code === 'stale_revision') return '面板设置在另一个窗口中更新过，请刷新后再保存。'
   if (cause instanceof ApiError || cause instanceof ReferenceError) return cause.message
-  return '无法完成面板配置操作，请查询原请求。'
+  return '无法保存面板设置，请查看操作记录。'
 }
 
 function sameContext(value: NonNullable<ReturnType<typeof scope>>) {
@@ -176,23 +182,39 @@ onBeforeUnmount(() => {
 <template>
   <section class="panel-settings-page" aria-labelledby="settings-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <div><h1 id="settings-title" class="heading-6">面板设置</h1><p v-if="settings" class="caption-2">修订 {{ settings.revision }}</p></div>
+      <div><h1 id="settings-title" class="heading-6">面板设置</h1></div>
       <button class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
     </div>
 
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p>
-    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
+    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+
+
+      <div v-if="originalReference" class="original-request body-6"><p>{{ hasUnresolved ? '上次配置操作结果尚未确认，请不要重复操作。' : '上次配置操作已结束。' }}</p>
+
+        <RouterLink :to="{ name: 'operations', query: { request_id: originalReference.request_id } }">查看操作记录</RouterLink>
+        <details><summary>操作记录</summary><OperationPanel :request-id="originalReference.request_id" @reference-change="onReferenceChange" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+      </div>
+
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <button v-if="storageError" class="button-sm" type="button" @click="syncReference">重读原请求记录</button>
+    <button v-if="storageError" class="button-sm" type="button" @click="syncReference">刷新操作记录</button>
 
-    <div v-if="originalReference" class="original-request body-6">
-      <p>{{ hasUnresolved ? '原配置请求结果待核对，请勿重复提交。' : '原配置请求已结束。' }}</p>
-      <RouterLink :to="{ name: 'operations', query: { request_id: originalReference.request_id } }">查询原请求</RouterLink>
-      <details><summary>原操作回执</summary><OperationPanel :request-id="originalReference.request_id" @reference-change="onReferenceChange" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
-    </div>
-
-    <p v-if="loading" class="body-6" role="status">正在读取面板配置</p>
+    <nav class="page-tabs" role="tablist" aria-label="系统设置分类">
+      <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="pageTab = 'panel'">面板设置</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'security'" @click="pageTab = 'security'">账户安全</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'proxies'" @click="pageTab = 'proxies'">代理</button>
+    </nav>
+    <div v-show="pageTab === 'panel'">
+    <p v-if="loading" class="body-6" role="status">正在加载面板配置</p>
+    <section class="settings-group diagnostics-group" aria-labelledby="diagnostics-title">
+      <div class="diagnostics-heading">
+        <div>
+          <h2 id="diagnostics-title" class="title-3">问题排查</h2>
+          <p class="caption-2">如果某次操作结果还没确认，或想查看之前的操作，可以在这里查看操作记录。</p>
+        </div>
+        <RouterLink to="/operations" class="diagnostics-link"><ClipboardList :size="15" aria-hidden="true" />查看操作记录</RouterLink>
+      </div>
+    </section>
     <form v-if="settings" class="settings-form" @submit.prevent="save">
       <fieldset :disabled="blocked">
         <section class="settings-group" aria-labelledby="clock-title">
@@ -201,12 +223,12 @@ onBeforeUnmount(() => {
             <div class="field">
               <label for="timezone-offset">时区偏移（小时）</label>
               <input id="timezone-offset" v-model.number="settings.timezone_offset_hours" type="number" min="-23" max="23" step="1" inputmode="numeric" required>
-              <span class="caption-2">Cron 使用固定 UTC 偏移，不处理夏令时。</span>
+              <span class="caption-2">定时任务按这里设置的时区计算，不受夏令时影响。</span>
             </div>
             <div class="field">
               <label for="panel-time-offset">面板时间校准（秒）</label>
               <input id="panel-time-offset" v-model.number="settings.panel_time_offset_seconds" type="number" min="-9223372036" max="9223372036" step="1" inputmode="numeric" required>
-              <span class="caption-2">影响面板时钟和 Cron，不改变执行超时。</span>
+              <span class="caption-2">影响页面显示时间和定时计算，不改变任务执行超时。</span>
             </div>
           </div>
         </section>
@@ -217,7 +239,7 @@ onBeforeUnmount(() => {
             <div class="field">
               <label for="task-timeout">全局执行超时（秒）</label>
               <input id="task-timeout" v-model.number="settings.task_timeout_seconds" type="number" min="0" max="9223372036" step="1" inputmode="numeric" required>
-              <span class="caption-2">0 表示不设全局超时；新运行按认领时的值计时。</span>
+              <span class="caption-2">0 表示不设全局超时；新运行按恢复时的值计时。</span>
             </div>
             <div class="field">
               <label for="random-delay">默认随机延迟上限（秒）</label>
@@ -231,15 +253,15 @@ onBeforeUnmount(() => {
           <h2 id="capacity-title" class="title-3">运行容量</h2>
           <div class="settings-grid">
             <div class="field">
-              <label for="max-active-runs">最大并发运行数</label>
+              <label for="max-active-runs">最多同时运行的任务数</label>
               <input id="max-active-runs" v-model.number="settings.max_active_runs" type="number" min="1" max="32" step="1" inputmode="numeric" required>
             </div>
             <div class="field">
-              <label for="max-queued-runs">最大排队数</label>
+              <label for="max-queued-runs">最多等待执行的任务数</label>
               <input id="max-queued-runs" v-model.number="settings.max_queued_runs" type="number" min="1" max="100" step="1" inputmode="numeric" required>
             </div>
           </div>
-          <p class="caption-2">降低并发不会中断运行中的任务；已排队任务保留，直到容量允许派发。</p>
+          <p class="caption-2">减少同时运行的任务数不会中断正在执行的任务；等待中的任务会保留，直到有空位再开始。</p>
         </section>
 
         <section class="settings-group" aria-labelledby="script-types-title">
@@ -247,7 +269,7 @@ onBeforeUnmount(() => {
           <div class="type-options">
             <label v-for="type in scriptTypes" :key="type" class="body-6"><input v-model="settings.enabled_types[type]" type="checkbox">.{{ type }}</label>
           </div>
-          <p class="caption-2">仅影响之后新建的运行；别名扩展名按其对应类型判断。禁用不会中断已经运行的进程。</p>
+          <p class="caption-2">只影响之后新开始的运行；禁用不会中断已经运行的任务。</p>
         </section>
 
         <div class="settings-actions">
@@ -256,7 +278,10 @@ onBeforeUnmount(() => {
         </div>
       </fieldset>
     </form>
-  </section>
+      </div>
+    <div v-show="pageTab === 'security'"><AccountSecurityView /></div>
+    <div v-show="pageTab === 'proxies'"><ProxiesView embedded /></div>
+</section>
 </template>
 
 <style scoped>
@@ -264,17 +289,24 @@ onBeforeUnmount(() => {
 .section-heading > div { min-width: 0; }
 .section-heading p { margin: 4px 0 0; }
 .settings-form fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
-.settings-group { padding: 20px 0; border-bottom: 1px solid #dfe2e7; }
+.settings-group { padding: 18px 20px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22); }
 .settings-group h2 { margin: 0 0 16px; }
-.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; max-width: 900px; }
-.settings-grid .field { min-width: 0; margin: 0; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; max-width: none; }
+.settings-grid .field { min-width: 0; margin: 0; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .settings-grid input { width: 100%; }
 .settings-grid .caption-2 { display: block; margin-top: 6px; }
-.settings-actions { display: flex; align-items: center; gap: 12px; padding-top: 20px; }
-.type-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; max-width: 700px; }
+.settings-actions { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
+.type-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; max-width: none; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .type-options label { display: flex; align-items: center; gap: 7px; }
 .original-request { margin: 16px 0; overflow-wrap: anywhere; }
 .original-request details { margin-top: 8px; }
 .original-request summary { cursor: pointer; }
 @media (max-width: 640px) { .settings-grid { grid-template-columns: minmax(0, 1fr); } .settings-actions { align-items: flex-start; flex-direction: column; } }
+.diagnostics-group { margin-bottom: 16px; }
+.diagnostics-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.diagnostics-heading > div { min-width: 0; }
+.diagnostics-heading h2 { margin-bottom: 3px; }
+.diagnostics-heading p { margin: 0; color: var(--muted); }
+.diagnostics-link { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-card, 10px); background: #fff; color: #202124; font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.diagnostics-link:hover { background: #f1f3f5; color: #202124; text-decoration: none; }
 </style>

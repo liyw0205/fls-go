@@ -67,17 +67,17 @@ it('mounts a read-only preview form and renders only validated archive metadata 
   expect(fetcher).not.toHaveBeenCalled()
   expect(submitButton(root).disabled).toBe(true)
   expect(fileInput(root).accept).toBe('.zip,application/zip')
-  expect(root.textContent).toContain('64 MiB')
+  expect(root.textContent).toContain('64 MB')
   expect(root.textContent).toContain('fls-goctl backup create')
   expect(root.querySelectorAll('button')).toHaveLength(1)
   await choose(root)
   expect(submitButton(root).disabled).toBe(false)
   submit(root)
-  await vi.waitFor(() => expect(root.querySelector('[aria-label="备份校验结果"]')).toBeTruthy())
-  const result = root.querySelector('[aria-label="备份校验结果"]')!
-  expect([...result.querySelectorAll('dt')].map(item => item.textContent)).toEqual(['归档格式', '创建时间', '数据库版本', '归档载荷', '条目数'])
+  await vi.waitFor(() => expect(root.querySelector('[aria-label="备份检查结果"]')).toBeTruthy())
+  const result = root.querySelector('[aria-label="备份检查结果"]')!
+  expect([...result.querySelectorAll('dt')].map(item => item.textContent)).toEqual(['备份格式', '创建时间', '数据库格式', '备份内容', '条目数'])
   expect([...result.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['1', new Date(metadata.created_at).toLocaleString(), '12', '4,096 字节', '6'])
-  expect(root.querySelector('[role="status"]')?.textContent).toContain('不会解压、恢复或替换当前实例')
+  expect(root.querySelector('[role="status"]')?.textContent).toContain('不会解压、恢复或替换当前服务')
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(listReferences(instance, 'admin')).toEqual([])
   expect(localStorage.length).toBe(0)
@@ -90,7 +90,7 @@ it.each([21, 64 * 1024 * 1024 + 1])('rejects invalid archive size %i locally wit
   await choose(root, size)
   submit(root)
   await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
-  expect(root.querySelector('[aria-label="备份校验结果"]')).toBeNull()
+  expect(root.querySelector('[aria-label="备份检查结果"]')).toBeNull()
   expect(fetcher).not.toHaveBeenCalled()
   expect(listReferences(instance, 'admin')).toEqual([])
   expect(submitButton(root).disabled).toBe(false)
@@ -140,8 +140,8 @@ it('clears the old metadata and notice when another archive is selected or selec
 })
 
 it.each([
-  [400, 'invalid_backup', '归档校验失败'],
-  [413, 'body_too_large', '64 MiB'],
+  [400, 'invalid_backup', '备份文件检查失败'],
+  [413, 'body_too_large', '64 MB'],
 ])('shows a safe preview error for HTTP %i without server detail or retained metadata', async (status, code, message) => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: false, error: { code, message: 'private server path /internal/backup' } }, { status })))
   const { root } = mount()

@@ -7,6 +7,9 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
+import ToastStack from '../components/ToastStack.vue'
+
+const props = defineProps<{ embedded?: boolean }>()
 
 const session = useSessionStore()
 const file = ref<File | null>(null)
@@ -32,9 +35,9 @@ const pending = computed(() => references.value.find(item => !['succeeded', 'fai
 const blocked = computed(() => loading.value || writing.value || recovering.value || !!pending.value || !!storageError.value || !session.authenticated)
 
 function msg(cause: unknown) {
-  if (cause instanceof ApiError && cause.code === 'invalid_backup') return '归档校验失败：文件不完整、不兼容或不是有效业务备份。'
-  if (cause instanceof ApiError && cause.code === 'body_too_large') return '在线预览只接受归档及解压载荷各不超过64 MiB的备份；较大备份请使用本地 CLI 校验。'
-  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法完成备份操作。请查询原请求；不要重新提交结果未知的恢复。'
+  if (cause instanceof ApiError && cause.code === 'invalid_backup') return '备份文件检查失败：文件不完整、版本不兼容，或不是有效的备份文件。'
+  if (cause instanceof ApiError && cause.code === 'body_too_large') return '在线预览只支持不超过 64 MB 的备份文件和内容；更大的备份请在本地使用命令行工具检查。'
+  return cause instanceof ApiError || cause instanceof ReferenceError ? cause.message : '无法完成备份操作，请查看操作记录；恢复结果未确认时，请不要重复操作。'
 }
 function scope() { return session.instanceId && session.session ? { instance: session.instanceId, session: session.session, subject: session.session.subject } : null }
 function same(value: NonNullable<ReturnType<typeof scope>>) { return !disposed && session.authenticated && session.instanceId === value.instance && session.session === value.session }
@@ -74,7 +77,7 @@ async function submit() {
     const data = await previewBusinessBackup(selected, active.signal)
     if (run !== epoch || !same(value) || file.value !== selected) return
     preview.value = data
-    notice.value = '归档校验成功。本次上传只提供预览，不会解压、恢复或替换当前实例。'
+    notice.value = '备份文件检查通过。本次上传只做预览，不会解压、恢复或替换当前服务。'
   } catch (cause) {
     if (run !== epoch || !same(value)) return
     error.value = msg(cause)
@@ -118,8 +121,8 @@ async function restore() {
     if (!current()) return
     updateReference(expected.context.instance, expected.context.subject, reference.request_id, { status: operation.state, operation_id: operation.id })
     if (operation.state === 'succeeded' && isBackupRestoreResult(operation.result, operation.id)) restored.value = operation.result
-    notice.value = operation.state === 'succeeded' ? '恢复已发布到新的独立目录，尚未激活；当前实例未被替换。'
-      : operation.state === 'failed' ? '恢复失败；请查看原操作回执。当前实例未被替换。' : '恢复已接收或结果未知。请查询原请求，勿重新上传或执行恢复。'
+    notice.value = operation.state === 'succeeded' ? '恢复内容已保存到新的独立目录，尚未启用；当前服务没有被替换。'
+      : operation.state === 'failed' ? '恢复失败，请查看操作记录。当前服务没有被替换。' : '恢复已开始，但结果尚未确认。请查看操作记录，不要重复上传或恢复。'
     loadReferences()
   } catch (cause) {
     if (!current()) return
@@ -157,7 +160,7 @@ async function recover(requestId: string) {
     if (!current()) return
     updateReference(value.instance, value.subject, requestId, { status: operation.state, operation_id: operation.id })
     restored.value = operation.state === 'succeeded' && isBackupRestoreResult(operation.result, operation.id) ? operation.result : null
-    if (restored.value) notice.value = '恢复已发布到新的独立目录，尚未激活；当前实例未被替换。'
+    if (restored.value) notice.value = '恢复内容已保存到新的独立目录，尚未启用；当前服务没有被替换。'
     loadReferences()
   } catch (cause) { if (current()) error.value = msg(cause) }
   finally { if (current()) recovering.value = false }
@@ -189,39 +192,37 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; controller?.a
 
 <template>
   <section class="backup-page" aria-labelledby="backup-title" :aria-busy="loading || writing || recovering">
-    <div class="section-heading"><div><h1 id="backup-title" class="heading-6">业务备份</h1><p class="caption-2">先只读校验，再确认恢复到新的独立目录。</p></div></div>
-    <div class="backup-warning body-6"><AlertTriangle aria-hidden="true" /><p>创建备份必须先停止服务并使用 <code>fls-goctl backup create</code>。恢复只允许发布到新的独立运行目录；不会修改或替换当前运行目录，也不会自动激活或启动恢复实例。</p></div>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
-    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
+    <div class="section-heading"><div><h1 v-if="!embedded" id="backup-title" class="heading-6">数据备份</h1><h2 v-else id="backup-title" class="title-2">数据备份</h2><p class="caption-2">先检查备份文件，再恢复到新的独立目录。</p></div></div>
+    <div class="backup-warning body-6"><AlertTriangle aria-hidden="true" /><p>创建备份前需要先停止服务，并运行命令 <code>fls-goctl backup create</code>。恢复只会保存到新的独立目录，不会覆盖或启动当前服务。</p></div>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p><p v-if="writing" role="status" class="body-6">正在检查备份文件并准备恢复，请不要重复操作。</p></ToastStack>
     <form class="backup-form" @submit.prevent="submit">
-      <label for="backup-file" class="body-6"><FileArchive aria-hidden="true" />选择 fls-go 业务备份 ZIP（归档与载荷各最多64 MiB）</label>
+      <label for="backup-file" class="body-6"><FileArchive aria-hidden="true" />选择 fls-go 备份文件（ZIP，备份包和内容均不超过 64 MB）</label>
       <input id="backup-file" :key="fileInputKey" type="file" accept=".zip,application/zip" :disabled="blocked" @change="choose">
-      <p v-if="file" class="caption-2">{{ file.name }} · {{ (file.size / 1024 / 1024).toFixed(1) }} MiB</p>
-      <button class="button-sm" type="submit" :disabled="blocked || !file"><Upload aria-hidden="true" />{{ loading ? '正在校验归档' : '上传并校验' }}</button>
+      <p v-if="file" class="caption-2">{{ file.name }} · {{ (file.size / 1024 / 1024).toFixed(1) }} MB</p>
+      <button class="button-sm" type="submit" :disabled="blocked || !file"><Upload aria-hidden="true" />{{ loading ? '正在检查备份文件' : '上传并检查' }}</button>
     </form>
-    <section v-if="preview" class="preview-card" aria-label="备份校验结果">
-      <h2 class="title-3">归档校验通过</h2>
-      <dl><dt>归档格式</dt><dd>{{ preview.format_version }}</dd><dt>创建时间</dt><dd>{{ new Date(preview.created_at).toLocaleString() }}</dd><dt>数据库版本</dt><dd>{{ preview.schema_version }}</dd><dt>归档载荷</dt><dd>{{ preview.total_bytes.toLocaleString() }} 字节</dd><dt>条目数</dt><dd>{{ preview.entry_count }}</dd></dl>
-      <p class="caption-2">预览不会返回密钥摘要、内部文件路径或逐项清单。该结果不是恢复授权，也不保证目标机器上可直接启动。</p>
+    <section v-if="preview" class="preview-card" aria-label="备份检查结果">
+      <h2 class="title-3">备份文件检查通过</h2>
+      <dl><dt>备份格式</dt><dd>{{ preview.format_version }}</dd><dt>创建时间</dt><dd>{{ new Date(preview.created_at).toLocaleString() }}</dd><dt>数据库格式</dt><dd>{{ preview.schema_version }}</dd><dt>备份内容</dt><dd>{{ preview.total_bytes.toLocaleString() }} 字节</dd><dt>条目数</dt><dd>{{ preview.entry_count }}</dd></dl>
+      <p class="caption-2">预览不会显示密钥、内部文件路径或逐项清单，也不代表可以直接启动恢复后的服务。</p>
       <button class="button-sm" type="button" :disabled="blocked" @click="prepareRestore">恢复到新的独立目录</button>
     </section>
-    <p v-if="writing" role="status" class="body-6">正在计算归档 SHA-256 并提交恢复，请勿重复执行。</p>
     <section v-if="restored" aria-label="恢复结果" class="preview-card">
-      <h2 class="title-3">独立目录恢复成功</h2>
-      <dl><dt>恢复 ID</dt><dd class="mono">{{ restored.restore_id }}</dd><dt>目录模式</dt><dd class="mono">&lt;runtimeRoot&gt;.restores/{{ restored.restore_id }}</dd><dt>激活状态</dt><dd>未激活</dd></dl>
-      <p class="body-6">此目录是当前运行目录的同级独立恢复目录；不会自动启动或替换当前实例。页面不接受自定义路径。</p>
+      <h2 class="title-3">已恢复到新的独立目录</h2>
+      <dl><dt>恢复编号</dt><dd class="mono">{{ restored.restore_id }}</dd><dt>保存位置</dt><dd class="mono">&lt;runtimeRoot&gt;.restores/{{ restored.restore_id }}</dd><dt>启用状态</dt><dd>未启用</dd></dl>
+      <p class="body-6">恢复内容会保存到服务器上的新目录，不会启动新服务，也不会替换当前服务。保存位置由系统决定。</p>
     </section>
-    <section v-if="references.length" aria-label="恢复原请求">
-      <p v-if="pending" class="body-6" role="status">存在未确认恢复，已阻止新的预览和恢复。请查询原请求，勿重新提交。</p>
+    <section v-if="references.length" aria-label="恢复操作记录">
+      <p v-if="pending" class="body-6" role="status">上次恢复结果尚未确认，暂时不能预览或恢复。请查看操作记录，不要重复操作。</p>
       <div v-for="reference in references" :key="reference.request_id" class="restore-reference">
         <span class="mono body-6">{{ reference.request_id }}</span>
         <span v-if="reference.status === 'rejected'" class="caption-2">未受理</span>
-        <button v-else type="button" :disabled="writing || recovering || loading" @click="recover(reference.request_id)"><Search aria-hidden="true" />查询恢复状态</button>
+        <button v-else type="button" :disabled="writing || recovering || loading" @click="recover(reference.request_id)"><Search aria-hidden="true" />查看恢复状态</button>
       </div>
     </section>
     <OperationPanel v-if="selected && !writing" :request-id="selected" :record-reference="false" />
-    <ConfirmDialog v-if="confirmation" title="确认恢复到独立目录" target-label="备份归档" :target="confirmation.file.name" :version="`归档格式 ${confirmation.preview.format_version} / 数据库 ${confirmation.preview.schema_version}`" confirm-label="确认恢复" :disabled="blocked" @cancel="confirmation = null" @confirm="restore">
-      <p class="body-6">将把此归档恢复到服务器创建的新独立目录 &lt;runtimeRoot&gt;.restores/restore-op_&lt;32位十六进制 ID&gt;。不会覆盖当前实例、激活或启动恢复实例。确认后只提交一次；结果未知时必须查询原请求。</p>
+    <ConfirmDialog v-if="confirmation" title="确认恢复到独立目录" target-label="备份文件" :target="confirmation.file.name" :version="`归档格式 ${confirmation.preview.format_version} / 数据库 ${confirmation.preview.schema_version}`" confirm-label="确认恢复" :disabled="blocked" @cancel="confirmation = null" @confirm="restore">
+      <p class="body-6">这份备份会恢复到服务器上的新目录，不会覆盖、启用或启动当前服务。确认后只执行一次；结果未确认时请查看操作记录。</p>
     </ConfirmDialog>
   </section>
 </template>

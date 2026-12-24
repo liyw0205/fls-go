@@ -7,8 +7,11 @@ import { deleteLog, getLogPolicy, listLogs, setLogPolicy, tailLog, type LogEntry
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
+import ToastStack from '../components/ToastStack.vue'
 
+const props = defineProps<{ embedded?: boolean }>()
 const session = useSessionStore()
+const activeTab = ref<'logs' | 'policy'>('logs')
 const page = ref<LogPage | null>(null)
 const policy = ref<LogPolicy>({ retention_days: 0, revision: 0, updated_at: null })
 const retentionDays = ref(0)
@@ -34,7 +37,7 @@ const pendingOperation = computed(() => pendingReference.value?.request_id ?? ''
 const actionBlocked = computed(() => writing.value || pendingReference.value !== null)
 const formatDate = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false }).format(new Date(value))
 const formatSize = (value: number) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1024 / 1024).toFixed(1)} MB`
-const sourceLabels: Record<string, string> = { task: '任务运行', legacy: '迁移日志', 'dependency-install': '依赖安装', 'runtime-install': '运行器安装', 'online-script-install': '在线脚本安装' }
+const sourceLabels: Record<string, string> = { task: '任务运行', legacy: '旧数据迁移', 'dependency-install': 'Python 包安装', 'runtime-install': '运行环境安装', 'online-script-install': '在线脚本安装' }
 
 function scope() {
   return session.instanceId && session.session ? { instanceId: session.instanceId, subject: session.session.subject, session: session.session } : null
@@ -42,12 +45,12 @@ function scope() {
 
 function safeMessage(cause: unknown): string {
   if (cause instanceof ApiError) {
-    if (cause.kind === 'conflict') return cause.code === 'stale_version' ? '日志已变化，请刷新后重新操作。' : cause.code === 'log_busy' ? '日志所属作业仍在运行或结果未知。' : '请求或日志版本冲突，请重新读取。'
-    if (cause.kind === 'not_found') return '日志或原操作已不存在，请刷新列表。'
+    if (cause.kind === 'conflict') return cause.code === 'stale_version' ? '日志已更新，请刷新后重试。' : cause.code === 'log_busy' ? '该日志对应的任务仍在运行或结果尚未确认。' : '日志状态已更新，请重新加载后再试。'
+    if (cause.kind === 'not_found') return '日志或操作记录已不存在，请刷新列表。'
     return cause.message
   }
   if (cause instanceof ReferenceError) return cause.message
-  return '无法完成请求，请查询原操作并刷新日志列表。'
+  return '操作没有完成，请查看操作记录并刷新日志列表。'
 }
 
 function refreshPendingReference() {
@@ -150,7 +153,7 @@ async function savePolicy() {
     updateReferenceStatus(reference, result.operation.state, result.operation.id)
     policy.value = result.policy
     retentionDays.value = result.policy.retention_days
-    actionError.value = result.operation.state === 'succeeded' ? '' : '保留策略结果未确认，请查看原操作。'
+    actionError.value = result.operation.state === 'succeeded' ? '' : '日志清理设置尚未确认，请查看操作记录。'
   } catch (cause) {
     if (isKnownRejection(cause)) { updateReferenceStatus(reference, 'rejected'); pendingReference.value = null }
     actionError.value = safeMessage(cause)
@@ -183,7 +186,7 @@ async function confirmDelete() {
     confirmation.value = null
     tail.value = null
     if (result.state === 'succeeded') await refresh()
-    else actionError.value = '删除结果未确认，请查看原操作。'
+    else actionError.value = '删除结果尚未确认，请查看操作记录。'
   } catch (cause) {
     if (isKnownRejection(cause)) { updateReferenceStatus(reference, 'rejected'); pendingReference.value = null }
     actionError.value = safeMessage(cause)
@@ -210,14 +213,21 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
 <template>
   <section class="logs-page" aria-labelledby="logs-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <h1 id="logs-title" class="heading-6">日志管理</h1>
+      <h1 v-if="!embedded" id="logs-title" class="heading-6">日志管理</h1>
+      <h2 v-else id="logs-title" class="title-2">日志管理</h2>
       <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
     </div>
 
+    <nav class="page-tabs" role="tablist" aria-label="日志管理功能">
+      <button type="button" role="tab" :aria-selected="activeTab === 'logs'" @click="activeTab = 'logs'">日志列表</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'policy'" @click="activeTab = 'policy'">自动清理</button>
+    </nav>
+
+    <div v-show="activeTab === 'policy'" class="tab-panel">
     <section class="log-policy" aria-labelledby="policy-title">
       <div>
         <h2 id="policy-title" class="title-3">自动清理</h2>
-        <p class="caption-2">按当前账户设置保留时长。只清理已结束的运行和安装日志；未知结果、运行中作业及旧版迁移日志会保留。</p>
+        <p class="caption-2">按当前账户设置的保留时长清理。只清理已结束的运行和安装日志；结果未确认、正在运行的任务以及旧版迁移日志会保留。</p>
       </div>
       <div class="policy-control">
         <label class="body-6" for="retention-days">保留天数</label>
@@ -225,8 +235,10 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
         <span id="retention-hint" class="caption-2">0 表示关闭</span>
         <button class="button-sm" type="button" :disabled="actionBlocked || loading || retentionDays === policy.retention_days || !Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650" @click="savePolicy">{{ writing ? '保存中' : '保存策略' }}</button>
       </div>
-      <p v-if="policy.updated_at" class="caption-2 policy-updated">修订 {{ policy.revision }} · 更新于 {{ formatDate(policy.updated_at) }}</p>
+      <p v-if="policy.updated_at" class="caption-2 policy-updated">更新于 {{ formatDate(policy.updated_at) }}</p>
     </section>
+    </div>
+    <div v-show="activeTab === 'logs'" class="tab-panel">
 
     <form class="log-search" role="search" @submit.prevent="applySearch">
       <label class="sr-only" for="log-query">搜索日志</label>
@@ -235,10 +247,13 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
       <button v-if="query" class="button-sm" type="button" :disabled="loading || writing" @click="queryInput = ''; applySearch()">清除</button>
     </form>
 
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p>
+    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+
+
+      <OperationPanel v-if="pendingOperation" :request-id="pendingOperation" :record-reference="false" @reference-change="onReferenceChange" />
+
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="loading" class="loading-state body-6" role="status">正在读取日志</p>
+    <p v-if="loading" class="loading-state body-6" role="status">正在加载日志</p>
     <template v-else-if="page">
       <p class="list-summary body-6" role="status">共 {{ page.total }} 项，第 {{ page.page }} / {{ totalPages }} 页</p>
       <div v-if="page.items.length === 0" class="empty-state" role="status">{{ query ? '没有匹配的日志' : '暂无可管理的日志' }}</div>
@@ -254,7 +269,7 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
             </dl>
           </div>
           <div class="log-actions">
-            <button class="icon-button" type="button" :aria-label="`查看 ${item.id} 日志尾部`" title="查看日志尾部" :disabled="!item.available || loading || writing" @click="showTail(item)"><Eye :size="18" aria-hidden="true" /></button>
+            <button class="icon-button" type="button" :aria-label="`查看 ${item.id} 最新日志`" title="查看最新日志" :disabled="!item.available || loading || writing" @click="showTail(item)"><Eye :size="18" aria-hidden="true" /></button>
             <button class="icon-button danger-button" type="button" :aria-label="`删除 ${item.id} 日志`" title="删除日志" :disabled="!item.deletable || loading || actionBlocked" @click="confirmation = item"><Trash2 :size="18" aria-hidden="true" /></button>
           </div>
         </article>
@@ -267,19 +282,20 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
     </template>
 
     <section v-if="tailLoading || tailError || tail" class="log-tail" aria-live="polite">
-      <div class="tail-heading"><h2 class="title-3">日志尾部 <span v-if="tail" class="mono caption-2">{{ tail.id }}</span></h2><span v-if="tail?.truncated" class="caption-2">内容已截断</span></div>
-      <p v-if="tailLoading" class="body-6">正在读取</p>
+      <div class="tail-heading"><h2 class="title-3">最新日志 <span v-if="tail" class="mono caption-2">{{ tail.id }}</span></h2><span v-if="tail?.truncated" class="caption-2">日志过长，仅显示最后一部分</span></div>
+      <p v-if="tailLoading" class="body-6">正在加载</p>
       <p v-else-if="tailError" class="error body-6" role="alert">{{ tailError }}</p>
       <pre v-else-if="tail" class="log-content"><code>{{ tail.text || '日志暂无内容' }}</code></pre>
     </section>
 
-    <OperationPanel v-if="pendingOperation" :request-id="pendingOperation" :record-reference="false" @reference-change="onReferenceChange" />
-    <ConfirmDialog v-if="confirmation" title="删除日志" target-label="日志编号" :target="confirmation.id" :version="confirmation.version" confirm-label="删除日志" :disabled="writing" @cancel="confirmation = null" @confirm="confirmDelete"><p class="body-6">删除后会从对应运行或作业移除日志附件，历史状态和原操作回执会保留。此操作不可恢复。</p></ConfirmDialog>
-  </section>
+    <ConfirmDialog v-if="confirmation" title="删除日志" target-label="日志编号" :target="confirmation.id" :version="confirmation.version" confirm-label="删除日志" :disabled="writing" @cancel="confirmation = null" @confirm="confirmDelete"><p class="body-6">删除后会从对应的运行或任务中移除日志；运行状态和操作记录会保留。此操作不可恢复。</p></ConfirmDialog>
+      </div>
+</section>
 </template>
 
 <style scoped>
 .logs-page { min-width: 0; }
+.tab-panel { display: grid; gap: 12px; min-width: 0; }
 .log-policy { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 24px; align-items: center; padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
 .log-policy h2, .log-policy p { margin: 0; }
 .log-policy p.caption-2 { margin-top: 4px; color: #60646c; }

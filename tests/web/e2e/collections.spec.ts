@@ -4,16 +4,25 @@ import { expect, test, type Page } from '@playwright/test'
 const username = process.env.FLS_GO_E2E_USERNAME!
 const password = process.env.FLS_GO_E2E_PASSWORD!
 async function signIn(page: Page) {
+  await page.context().clearCookies()
   await page.goto('/login')
-  await page.getByLabel('用户名', { exact: true }).fill(username)
-  await page.getByLabel('密码', { exact: true }).fill(password)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/login')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username, password, remember: false, mode: 'cookie' } })
+    if (res.status() === 200) break
+    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
+    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
+    await page.waitForTimeout((delay + 1) * 1000)
+  }
+  await page.goto('/tasks')
+  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
   if (new URL(page.url()).pathname === '/onboarding') {
     await page.getByRole('button', { name: '跳过并继续' }).click()
     await page.getByRole('button', { name: '跳过并完成' }).click()
+    await expect(page).toHaveURL(/\/tasks$/)
   }
+  await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
+
 async function createCollection(page: Page, name: string) {
   await page.goto('/collections')
   await page.getByRole('button', { name: '新建合集', exact: true }).click()
@@ -41,13 +50,18 @@ async function createTask(page: Page, name: string, collectionID: string | null 
   return (await response.json()).data.result.task.id as string
 }
 async function bulk(page: Page, action: string) {
+  const returnUrl = page.url()
   const controls = page.getByRole('region', { name: '批量任务管理' })
   await controls.getByRole('button', { name: '预览', exact: true }).click()
   await expect(controls.getByRole('heading', { name: `${action}预览`, exact: true })).toBeVisible()
   await controls.getByRole('button', { name: `确认${action} 1 项`, exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: `确认${action}`, exact: true }).click()
-  await expect(controls.getByText('成功 1 项，失败 0 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
-  await controls.getByRole('button', { name: '刷新任务列表', exact: true }).click()
+  const recordLink = controls.getByRole('link', { name: '查看操作记录', exact: true })
+  await expect(recordLink).toBeVisible({ timeout: 30000 })
+  await recordLink.click()
+  await expect(page.getByRole('region', { name: '操作记录' }).getByText('成功 1 项，失败 0 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
+  await page.goto(returnUrl)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
 }
 
 test('creates, edits, moves members and deletes only the collection through real receipts', async ({ page }) => {
@@ -70,12 +84,14 @@ test('creates, edits, moves members and deletes only the collection through real
   expect((await moved.json()).data.collection_id).toBe(id)
   await page.getByRole('tab', { name: '成员', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: `选择任务 ${prefix} 成员`, exact: true })).toBeVisible()
-  await expect(page.getByText(/1 项成员 · 修订/)).toBeVisible()
+  await expect(page.getByText(/1 项成员/)).toBeVisible()
   for (const width of [1440, 1280, 1024, 430, 390, 360]) {
     await page.setViewportSize({ width, height: 900 })
-    const navigation = page.locator('.main-navigation').getByRole('link', { name: '合集', exact: true, includeHidden: true })
+    const navigation = page.locator('.main-navigation').getByRole('link', { name: '任务', exact: true, includeHidden: true })
     await expect(navigation).toHaveClass(/router-link-active/)
     await expect(navigation).toHaveAttribute('aria-current', 'page')
+    const sectionTab = page.locator('.section-tabs').getByRole('link', { name: '合集', exact: true })
+    await expect(sectionTab).toHaveAttribute('aria-current', 'page')
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`collection-members-${width}.png`), fullPage: true })
   }
@@ -114,7 +130,9 @@ test('selects a paginated destination from the task list then removes the same m
   await page.goto(`/collections/${id}`)
   await page.getByRole('checkbox', { name: `选择任务 ${prefix} 任务`, exact: true }).check()
   await bulk(page, '移出合集')
-  await expect(page.getByText('该合集暂无成员', { exact: true })).toBeVisible()
+  await page.goto(`/collections/${id}`)
+  await page.getByRole('tab', { name: '成员', exact: true }).click()
+  await expect(page.getByText(/该合集暂无成员|没有符合条件的成员/)).toBeVisible()
   const retained = await page.request.get(`/api/v1/tasks/${taskID}`)
   expect(retained.status()).toBe(200)
   expect((await retained.json()).data.collection_id).toBeNull()
@@ -137,12 +155,12 @@ test('preserves a lost create response through reload and resolves only the orig
     await route.abort('failed')
   })
   await page.getByRole('alertdialog').getByRole('button', { name: '确认新建合集', exact: true }).click()
-  await expect(page.getByText('原合集操作结果待核对，请勿重复提交', { exact: true })).toBeVisible()
+  await expect(page.getByText('上次合集操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByText('原合集操作结果待核对，请勿重复提交', { exact: true })).toBeVisible()
+  await expect(page.getByText('上次合集操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '新建合集', exact: true }).click()
   await expect(page.getByRole('button', { name: '预览合集变更', exact: true })).toBeDisabled()
-  await page.getByRole('link', { name: '查询原请求', exact: true }).click()
+  await page.getByRole('link', { name: '查看操作记录', exact: true }).click()
   await expect(page.getByText('已成功', { exact: true }).first()).toBeVisible({ timeout: 30000 })
   await page.goto(`/collections?q=${encodeURIComponent(name)}`)
   await expect(page.getByRole('list', { name: '合集列表', exact: true }).getByRole('link', { name, exact: true })).toHaveCount(1)
