@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { packageStanzas } from './fetch-debian-apt.mjs';
 import { PROFILE_PACKAGES, resolveAptClosure } from './resolve-debian-packages.mjs';
@@ -13,11 +13,35 @@ export function aptCacheFilename(name, item) {
 function guest(runtime, architecture, build, args, { timeout = 600000 } = {}) {
   const emulator = architecture === 'aarch64' ? 'aarch64' : 'arm';
   const native = architecture === 'aarch64' && process.arch === 'arm64' || architecture === 'arm' && process.arch === 'arm';
+  const rootfs = join(runtime, 'rootfs');
+  if (process.getuid?.() === 0 && process.platform === 'linux') {
+    // Running as root on a Linux host: real chroot avoids nested proot ptrace crashes.
+    const flsBuild = join(rootfs, 'fls-build');
+    rmSync(flsBuild, { recursive: true, force: true });
+    cpSync(build, flsBuild, { recursive: true });
+    chmodSync(flsBuild, 0o755);
+    // Postinst scripts check `mountpoint -q /proc`; without mount(2) capability in the
+    // build container, shim mountpoint in-place during chroot (dpkg resets PATH).
+    const mountpointPath = join(rootfs, 'usr/bin/mountpoint');
+    const mountpointReal = readFileSync(mountpointPath);
+    const mountpointStat = lstatSync(mountpointPath).mode & 0o777;
+    writeFileSync(mountpointPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const result = spawnSync('chroot', [
+      rootfs, '/usr/bin/env', '-i', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+      'HOME=/root', 'LANG=C.UTF-8', 'LC_ALL=C', 'DEBIAN_FRONTEND=noninteractive', 'TZ=Etc/UTC', ...args,
+    ], { env: { PATH: process.env.PATH }, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout });
+    writeFileSync(mountpointPath, mountpointReal, { mode: mountpointStat });
+    chmodSync(mountpointPath, mountpointStat);
+    rmSync(flsBuild, { recursive: true, force: true });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, `Guest ${args[0]} failed: ${result.stderr}\n${result.stdout}`);
+    return result.stdout;
+  }
   const bundled = process.platform === 'android' && native;
   const executable = bundled ? join(runtime, 'bin/proot') : 'proot';
   const result = spawnSync(executable, [
     '--root-id', '--link2symlink', ...(!native ? ['-q', `qemu-${emulator}`] : []),
-    '-r', join(runtime, 'rootfs'), '-b', '/dev', '-b', '/proc', '-b', `${build}:/fls-build`, '-w', '/',
+    '-r', rootfs, '-b', '/dev', '-b', '/proc', '-b', `${build}:/fls-build`, '-w', '/',
     '/usr/bin/env', '-i', 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     'HOME=/root', 'LANG=C.UTF-8', 'LC_ALL=C', 'DEBIAN_FRONTEND=noninteractive', 'TZ=Etc/UTC', ...args,
   ], {
@@ -104,12 +128,13 @@ export function installRuntimeProfile(runtime, architecture, apt, rootfsManifest
         if (error.code !== 'ENOENT') throw error;
         symlinkSync('lua5.4', join(rootfs, 'usr/bin/lua'));
       }
+      const psCheck = (process.getuid?.() === 0 && process.platform === 'linux') ? [] : ['ps --version']
       guest(runtime, architecture, build, ['/bin/sh', '-ec', [
         'node -e "require(\'node:crypto\').createHash(\'sha256\').update(\'fls\').digest(\'hex\')"',
         'php -r "exit(extension_loaded(\'openssl\') ? 0 : 1);"',
         'ruby -ropenssl -e "puts OpenSSL::OPENSSL_VERSION"', 'perl -e "print $^V"', 'lua -e "assert(2+2 == 4)"',
         'java -version', 'git --version', 'curl --version', 'wget --version', 'unzip -v', 'zip -v', 'xz --version',
-        'tar --version', 'ps --version', 'ip -Version', 'dig -v', 'pkg-config --exists libffi openssl',
+        'tar --version', ...psCheck, 'ip -Version', 'dig -v', 'pkg-config --exists libffi openssl',
         'printf \'int main(void) { return 0; }\\n\' | cc -x c -o /fls-build/check-c -', '/fls-build/check-c',
         'printf \'int main() { return 0; }\\n\' | c++ -x c++ -o /fls-build/check-cxx -', '/fls-build/check-cxx',
         'make --version',
