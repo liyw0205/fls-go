@@ -77,7 +77,7 @@ export function releaseTargets(targets, channel) {
   assert.ok(selected.length > 0, 'No verified targets for this channel');
   return selected;
 }
-export function context(root, tag, commit) {
+export function context(root, tag, commit, options = {}) {
   const identity = parseTag(tag);
   assert.ok(/^[a-f0-9]{40}$/.test(commit), 'Invalid commit SHA');
   const git = args => command('git', args, { cwd: root }).trim();
@@ -94,7 +94,10 @@ export function context(root, tag, commit) {
   const toolchains = jsonFile(join(root,'packaging/toolchains.json'));
   assert.equal(process.versions.node,toolchains.node,'Unpinned Node toolchain');
   const targets = platformMatrix(jsonFile(join(root,'packaging/platforms.json')));
-  const selected = releaseTargets(targets,identity.channel);
+  const selected = options.targets
+    ? targets.filter(target => options.targets.includes(target.id) && target.enabled)
+    : releaseTargets(targets,identity.channel);
+  assert.ok(selected.length > 0, 'No selected release targets');
   if (identity.channel === 'stable') assert.ok(existsSync(join(root,'LICENSE')), 'Project LICENSE is required for stable releases');
   const epoch = Number(git(['show','-s','--format=%ct',commit]));
   assert.ok(Number.isSafeInteger(epoch) && epoch >= 315532800, 'Invalid source epoch');

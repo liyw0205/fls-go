@@ -51,7 +51,7 @@ export async function buildMagiskVariant(root, { tag, commit, runtimeProfile = '
       { id: 'linux_arm64', goos: 'linux', goarch: 'arm64', format: 'tar.gz', cgo: 0 },
     ],
   };
-  if (parsed.channel === 'stable') buildWeb(root, { tag, commit });
+  if (parsed.channel === 'stable') buildWeb(root, { tag, commit, targets: identity.selected.map(t => t.id) });
   else buildWeb(root, { ci: true, commit, version });
   const packagesOut = `dist/magisk-build/${runtimeProfile}/packages`;
   const rows = buildReleasePackages(root, { out: packagesOut, target: 'termux_arm64' }, identity);

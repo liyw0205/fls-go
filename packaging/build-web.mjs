@@ -16,7 +16,7 @@ export function buildWeb(root,options) {
     const version=options.version??base+'-dev.0';
     assert.ok(version===base+'-dev.0'||new RegExp('^'+base.replaceAll('.','\\.')+'-dev\\.[1-9][0-9]*$').test(version),'Invalid CI build version');
     identity={version,commit,toolchains};
-  } else identity=context(root,options.tag,options.commit);
+  } else identity=context(root,options.tag,options.commit,{targets:options.targets});
   command('npm',['--prefix','web','run','build'],{cwd:root,env:{...process.env,VITE_APP_VERSION:identity.version,VITE_APP_COMMIT:identity.commit}});
   return webSnapshot(root,join(root,'web/dist'),identity);
 }

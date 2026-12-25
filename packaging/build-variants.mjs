@@ -8,8 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { ROOT, context, goTool, sha256, jsonFile } from './release-common.mjs';
 
 export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite', targets }) {
-  const identity = context(root, tag, commit);
-  if (targets) identity.selected = identity.targets.filter(target => targets.includes(target.id) && target.enabled);
+  const identity = context(root, tag, commit, { targets });
   const outDir = resolve(root, out);
   mkdirSync(outDir, { recursive: true });
   const go = goTool(root, identity.toolchains.go);
