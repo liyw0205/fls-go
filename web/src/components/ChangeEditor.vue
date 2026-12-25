@@ -13,11 +13,12 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
 import ToastStack from './ToastStack.vue'
 
-const props = defineProps<{ initialPath?: string; directory?: string }>()
+const emit = defineEmits<{ changed: [] }>()
+const props = defineProps<{ initialPath?: string; directory?: string; initialAction?: 'rename' | 'delete'; initialDestination?: string; lockAction?: boolean }>()
 const session = useSessionStore()
-const action = ref<'rename' | 'delete'>('rename')
+const action = ref<'rename' | 'delete'>(props.initialAction ?? 'rename')
 const source = ref(props.initialPath ?? '')
-const destination = ref('')
+const destination = ref(props.initialDestination ?? '')
 const manualReviewed = ref(false)
 const preview = ref<ScriptChangePreview | null>(null)
 const confirmation = ref<ChangePreview | null>(null)
@@ -138,6 +139,7 @@ async function submit() {
     const response = await executeScriptChange(changeRequest(observed), confirmation.value, ref, controller.signal)
     accept(ref, response)
     preview.value = null; confirmation.value = null
+    if (response.data.state === 'succeeded') emit('changed')
     if (appliedRenameResult(response.data)) await restoreReferenceContext(response.data, controller.signal, id)
   }
   catch (cause) { if (current(id)) error.value = message(cause) }
@@ -159,7 +161,7 @@ async function inspect(ref: StoredReference) {
       if (!isTaskFileReferenceOperation(value)) throw new ApiError('read_error')
       referenceOperation.value = value; persist(ref, { operation_id: value.id, status: value.state })
     } else {
-      operation.value = value; persist(ref, { operation_id: value.id, status: isChangeAudit(value) ? value.state : terminal.has(ref.status ?? 'unknown') ? value.state : 'unknown' })
+      operation.value = value; persist(ref, { operation_id: value.id, status: ['succeeded', 'failed', 'rejected', 'cancelled'].includes(value.state) ? value.state : 'unknown' })
       if (ref.target === 'scripts.change' && isChangeOperation(value) && value.state === 'succeeded') await restoreReferenceContext(value, controller.signal, id)
     }
   } catch (cause) { if (current(id)) error.value = message(cause) }
@@ -204,8 +206,8 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
   <section class="change-editor" aria-label="脚本重命名与删除" :aria-busy="busy || reading">
     <div class="section-heading"><h2 class="title-2">文件或目录变更</h2><span class="body-6">先预览，再确认</span></div>
     <div class="change-form">
-      <label class="field"><span>操作类型</span><select v-model="action" :disabled="busy || reading"><option value="rename">重命名或移动</option><option value="delete">删除</option></select></label>
-      <label class="field"><span>原路径</span><input v-model="source" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
+      <label v-if="!lockAction" class="field"><span>操作类型</span><select v-model="action" :disabled="busy || reading || lockAction"><option value="rename">重命名或移动</option><option value="delete">删除</option></select></label>
+      <label class="field"><span>原路径</span><input v-model="source" :readonly="lockAction" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
       <label v-if="action === 'rename'" class="field"><span>新路径</span><input v-model="destination" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
       <label class="check"><input v-model="manualReviewed" type="checkbox" :disabled="busy || reading" />我已检查无法自动识别的任务命令</label>
       <button type="button" class="button-sm" :disabled="!canPreview" @click="prepare"><Eye :size="18" aria-hidden="true" />预览变更</button>
@@ -222,7 +224,7 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
       <p class="body-6">请在 {{ confirmation.expires_at }} 前确认</p>
       <button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderInput v-if="action === 'rename'" :size="18" aria-hidden="true" /><Trash2 v-else :size="18" aria-hidden="true" />确认{{ action === 'rename' ? '变更' : '删除' }}</button>
     </section>
-    <section v-if="references.length" class="change-references" aria-label="变更操作记录"><h3 class="title-3">变更操作记录</h3><p v-if="unresolved.length" class="error body-6">上次变更结果尚未确认，请不要重复操作。</p><ol><li v-for="ref in references.slice().reverse()" :key="ref.request_id"><span class="mono body-6">{{ ref.request_id }}</span><span>{{ stateLabels[ref.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看变更操作" :aria-label="`查看变更操作 ${ref.request_id}`" :disabled="busy || reading" @click="inspect(ref)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
+    <section v-if="unresolved.length" class="change-references" aria-label="待确认的变更"><p v-if="unresolved.length" class="error body-6">上次变更结果尚未确认，请不要重复操作。</p><ol><li v-for="ref in unresolved.slice().reverse()" :key="ref.request_id"><span class="mono body-6">{{ ref.request_id }}</span><span>{{ stateLabels[ref.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看变更操作" :aria-label="`查看变更操作 ${ref.request_id}`" :disabled="busy || reading" @click="inspect(ref)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
     <section v-if="renamePreview && operation && isChangeOperation(operation) && operation.state === 'succeeded' && safeConfigReferences.length" class="change-references" aria-label="任务配置路径变更">
       <h3 class="title-3">任务配置路径</h3>
       <p class="body-6">选择需要跟随重命名一起更新的任务配置路径。命令内容不会自动修改。</p>

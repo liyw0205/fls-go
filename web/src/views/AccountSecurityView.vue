@@ -415,7 +415,7 @@ onBeforeUnmount(() => {
       <section class="security-group" aria-labelledby="notification-title">
         <h2 id="notification-title" class="title-3"><Smartphone aria-hidden="true" />Telegram 验证</h2>
         <p class="caption-2">配置：{{ account.notification_configured ? '已保存（不会显示）' : '未配置' }} · 状态：{{ account.notification_enabled ? '已启用' : '未启用' }}</p>
-        <ProxyScopeSelect scope="auth_telegram" label="验证码发送代理" hint="用于发送登录验证 Telegram 验证码时走该网络代理（选择 http/socks5 类型代理）" />
+        <ProxyScopeSelect modal scope="auth_telegram" label="验证码发送代理" hint="用于发送登录验证 Telegram 验证码时走该网络代理（选择 http/socks5 类型代理）" />
         <form v-if="!account.notification_enabled" class="security-form" @submit.prevent="saveNotificationConfig">
           <p class="body-6">保存后，所有已登录设备都会退出。请重新登录，再发送验证码。</p>
           <div class="security-grid">

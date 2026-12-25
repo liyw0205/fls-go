@@ -9,8 +9,8 @@ const exact = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).len
 const jobID = (v: unknown): v is string => typeof v === 'string' && /^job_[a-f0-9]{32}$/.test(v)
 export interface NotifyField { key: string; label: string; sensitive: boolean; kind: string; options: string[]; multiline: boolean; max_length: number }
 export interface NotifyDefinition { id: string; name: string; fields: NotifyField[] }
-export interface Channel { id: string; name: string; channel: string; enabled: boolean; log_mode: 'full' | 'trimmed'; revision: number; fields: Record<string, string>; secret_set: Record<string, boolean>; auth_bound: boolean; task_count: number; default: boolean; created_at: string; updated_at: string }
-export interface ChannelInput { name: string; channel: string; enabled: boolean; log_mode: string; reset_fields: boolean; fields: Record<string, { mode: 'keep' | 'replace' | 'clear'; value?: string }> }
+export interface Channel { id: string; name: string; channel: string; enabled: boolean; log_mode: 'full' | 'trimmed'; revision: number; fields: Record<string, string>; secret_set: Record<string, boolean>; proxy_id: string; auth_bound: boolean; task_count: number; default: boolean; created_at: string; updated_at: string }
+export interface ChannelInput { name: string; channel: string; enabled: boolean; log_mode: string; reset_fields: boolean; proxy_id: string; fields: Record<string, { mode: 'keep' | 'replace' | 'clear'; value?: string }> }
 export const notificationChannelLabels: Record<string, string> = { bark: 'Bark', serverj: 'Server 酱', pushplus: 'PushPlus', telegram: 'Telegram', qywxbot: '企业微信', dingding: '钉钉', feishu: '飞书', smtp: 'SMTP', ntfy: 'Ntfy', wxpusher: 'WxPusher', gotify: 'Gotify', pushdeer: 'PushDeer', webhook: 'Webhook', bot: '机器人通知' }
 export function notificationChannelLabel(channel: string): string { return notificationChannelLabels[channel] ?? channel }
 export interface ChannelPage { items: Channel[]; page: number; page_size: number; total: number }
@@ -27,9 +27,10 @@ const botFields = (v: Record<string, unknown>) => exact(v, ['BOT_KIND', 'BOT_BIN
   && ['telegram', 'qq', 'onebot-v11'].includes(String(v.BOT_KIND)) && typeof v.BOT_BINDING_ID === 'string' && /^binding_[a-f0-9]{32}$/.test(v.BOT_BINDING_ID)
   && typeof v.BOT_REVISION === 'string' && /^[1-9][0-9]{0,18}$/.test(v.BOT_REVISION) && BigInt(v.BOT_REVISION) <= 9223372036854775807n
 export function isChannel(v: unknown): v is Channel {
-  return isObject(v) && exact(v, ['id', 'name', 'channel', 'enabled', 'log_mode', 'revision', 'fields', 'secret_set', 'auth_bound', 'task_count', 'default', 'created_at', 'updated_at'])
+  return isObject(v) && exact(v, ['id', 'name', 'channel', 'enabled', 'log_mode', 'revision', 'fields', 'secret_set', 'proxy_id', 'auth_bound', 'task_count', 'default', 'created_at', 'updated_at'])
     && id(v.id) && typeof v.name === 'string' && typeof v.channel === 'string' && types.includes(v.channel)
     && typeof v.enabled === 'boolean' && (v.log_mode === 'full' || v.log_mode === 'trimmed') && integer(v.revision, 1)
+    && typeof v.proxy_id === 'string' && (v.proxy_id === '' || /^(?:proxy_)?[0-9a-f]{32}$/.test(v.proxy_id))
     && isObject(v.fields) && Object.entries(v.fields).every(([key, value]) => publicKeys.has(key) && typeof value === 'string')
     && isObject(v.secret_set) && Object.entries(v.secret_set).every(([key, value]) => /^[A-Z][A-Z0-9_]+$/.test(key) && !publicKeys.has(key) && typeof value === 'boolean')
     && (v.channel === 'bot' ? botFields(v.fields) && Object.keys(v.secret_set).length === 0 && v.auth_bound === false : Object.keys(v.fields).every(key => !key.startsWith('BOT_')))

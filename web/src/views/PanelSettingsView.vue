@@ -210,10 +210,8 @@ onBeforeUnmount(() => {
     <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 
-      <div v-if="originalReference" class="original-request body-6"><p>{{ hasUnresolved ? '上次配置操作结果尚未确认，请不要重复操作。' : '上次配置操作已结束。' }}</p>
-
-        <RouterLink :to="{ name: 'operations', query: { request_id: originalReference.request_id } }">查看操作记录</RouterLink>
-        <details><summary>操作记录</summary><OperationPanel :request-id="originalReference.request_id" @reference-change="onReferenceChange" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+      <div v-if="originalReference && hasUnresolved" class="original-request body-6">上次配置操作结果尚未确认，请不要重复操作
+        <OperationPanel compact :request-id="originalReference.request_id" @reference-change="onReferenceChange" />
       </div>
 
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>

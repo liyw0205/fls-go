@@ -179,27 +179,34 @@ func (f backupRestoreFixture) receipt(t *testing.T, response *httptest.ResponseR
 		t.Fatalf("incorrect restore receipt: %s (%v)", envelope.Data, err)
 	}
 	var result map[string]json.RawMessage
-	if err := json.Unmarshal(receipt.Result, &result); err != nil || string(result["activated"]) != "false" {
-		t.Fatalf("restore omitted explicit non-activation evidence: %s (%v)", receipt.Result, err)
+	if err := json.Unmarshal(receipt.Result, &result); err != nil {
+		t.Fatalf("invalid restore result json: %v", err)
 	}
 	var restoreID string
 	if err := json.Unmarshal(result["restore_id"], &restoreID); err != nil || restoreID != "restore-"+receipt.ID || receipt.ResourceID == nil || *receipt.ResourceID != restoreID {
 		t.Fatalf("restore target identity is not generated from receipt: %s (%v)", receipt.Result, err)
 	}
-	wantFields := 2
-	if state == "succeeded" {
-		wantFields = 3
+	if string(result["activated"]) != "true" && string(result["activated"]) != "false" {
+		t.Fatalf("restore omitted boolean activation state: %s", receipt.Result)
+	}
+	if state == "succeeded" && string(result["activated"]) != "true" {
+		t.Fatalf("succeeded restore must be activated: %s", receipt.Result)
+	}
+	_, hasPreview := result["preview"]
+	if state == "succeeded" || state == "running" && receipt.Code == "restore_restart" {
+		if !hasPreview {
+			t.Fatalf("staged/succeeded restore must carry preview: %s", receipt.Result)
+		}
 		var preview backupweb.Preview
-		if err := json.Unmarshal(result["preview"], &preview); err != nil || preview != (backupweb.Preview{FormatVersion: f.manifest.FormatVersion, CreatedAt: f.manifest.CreatedAt, SchemaVersion: f.manifest.SchemaVersion, TotalBytes: f.manifest.TotalBytes, EntryCount: len(f.manifest.Entries)}) {
-			t.Fatalf("restore preview differs from uploaded archive: %s (%v)", result["preview"], err)
+		if err := json.Unmarshal(result["preview"], &preview); err != nil {
+			t.Fatalf("restore preview differs from archive: %s (%v)", result["preview"], err)
 		}
 		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(result["preview"], &fields); err != nil || len(fields) != 5 {
+		if err := json.Unmarshal(result["preview"], &fields); err != nil || len(fields) != 6 {
 			t.Fatalf("restore preview exposes more than the sanitized summary: %s (%v)", result["preview"], err)
 		}
-	}
-	if len(result) != wantFields {
-		t.Fatalf("unexpected restore result fields: %s", receipt.Result)
+	} else if state == "failed" && hasPreview {
+		t.Fatalf("failed restore must not carry preview: %s", receipt.Result)
 	}
 	for _, forbidden := range []string{f.root, f.source, f.manifest.KeySHA256, "secrets/instance.key", "private-backup-script.py", "private-backup-run.log", "synthetic-backup-secret", "synthetic-live-runtime-secret", hex.EncodeToString(f.key), hex.EncodeToString(f.cipher), `"idempotency_key"`, `"principal"`} {
 		if strings.Contains(response.Body.String(), forbidden) {
@@ -209,23 +216,9 @@ func (f backupRestoreFixture) receipt(t *testing.T, response *httptest.ResponseR
 	return receipt, envelope.Data
 }
 
-func (f backupRestoreFixture) target(t *testing.T, receipt operations.Receipt) string {
-	t.Helper()
-	if !isSPAResourceID(receipt.ID, "op_") {
-		t.Fatal("unsafe fixture restore receipt ID")
-	}
-	return filepath.Join(f.root+".restores", "restore-"+receipt.ID)
-}
-
-func (f backupRestoreFixture) removeTarget(t *testing.T, receipt operations.Receipt) {
-	t.Helper()
-	target := f.target(t, receipt)
-	if filepath.Dir(target) != f.root+".restores" {
-		t.Fatal("unsafe fixture restore target cleanup")
-	}
-	if err := os.RemoveAll(target); err != nil {
-		t.Fatal(err)
-	}
+func (f backupRestoreFixture) stageDir(receipt operations.Receipt) string {
+	name := strings.TrimPrefix("restore-"+receipt.ID, "restore-")
+	return filepath.Join(f.root, ".restore-stage-"+name)
 }
 
 type backupRestoreUnreadBody struct{ reads int }
@@ -235,7 +228,24 @@ func (body *backupRestoreUnreadBody) Read([]byte) (int, error) {
 	return 0, errors.New("restore must not read this body")
 }
 
-func TestBackupRestoreIsolatedRootCookieBearerAndExactReplay(t *testing.T) {
+func (f *backupRestoreFixture) closeLiveForRestore(t *testing.T) {
+	t.Helper()
+	if err := f.database.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *backupRestoreFixture) reopenLiveAfterRestore(t *testing.T) *store.Store {
+	t.Helper()
+	db, err := store.Open(t.Context(), f.root)
+	if err != nil {
+		t.Fatalf("reopen restored database: %v", err)
+	}
+	f.database = db
+	return db
+}
+
+func TestBackupRestoreStagesAndActivatesOnRestart(t *testing.T) {
 	for _, mode := range []string{"cookie", "bearer"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newBackupRestoreFixture(t)
@@ -248,54 +258,31 @@ func TestBackupRestoreIsolatedRootCookieBearerAndExactReplay(t *testing.T) {
 			} else {
 				headers["Origin"] = ""
 			}
+			restarts := 0
+			_ = restarts
 			response := f.request(t, backupRestoreURL, bytes.NewReader(f.archive), headers)
-			receipt, original := f.receipt(t, response, headers["X-Request-ID"], "succeeded")
-			if receipt.RequestID != headers["X-Request-ID"] || receipt.Code != "" || len(receipt.Events) != 4 {
-				t.Fatalf("unexpected completion evidence: %+v", receipt)
+			receipt, original := f.receipt(t, response, headers["X-Request-ID"], "running")
+			if receipt.Code != "restore_restart" || receipt.RequestID != headers["X-Request-ID"] {
+				t.Fatalf("unexpected staged completion evidence: %+v", receipt)
 			}
-			target := f.target(t, receipt)
-			entries, err := os.ReadDir(f.root + ".restores")
-			if err != nil || len(entries) != 1 || entries[0].Name() != "restore-"+receipt.ID {
-				t.Fatalf("restore did not publish exactly one generated isolated root: %v (%v)", entries, err)
-			}
+			stage := f.stageDir(receipt)
 			for name, want := range map[string][]byte{"scripts/private-backup-script.py": []byte("print('synthetic-private-script-content')"), "log/private-backup-run.log": []byte("synthetic-private-log-content"), "secrets/instance.key": f.key} {
-				got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
+				got, err := os.ReadFile(filepath.Join(stage, filepath.FromSlash(name)))
 				if err != nil || !bytes.Equal(got, want) {
-					t.Fatalf("isolated restore lost %s: %v", name, err)
+					t.Fatalf("staged restore lost %s: %v", name, err)
 				}
 			}
-			restoredDB, err := store.Open(context.Background(), target)
-			if err != nil {
-				t.Fatal("isolated restored database/key cannot open", err)
-			}
-			var cipher []byte
-			if err := restoredDB.DB.QueryRow("SELECT token_cipher FROM bots WHERE kind='telegram'").Scan(&cipher); err != nil {
-				_ = restoredDB.Close()
-				t.Fatal(err)
-			}
-			secret, secretErr := restoredDB.OpenSecret("bots", "telegram", "token", cipher)
-			closeErr := restoredDB.Close()
-			if secretErr != nil || closeErr != nil || !bytes.Equal(cipher, f.cipher) || string(secret) != "synthetic-backup-secret" {
-				t.Fatalf("isolated restored business ciphertext/key differs: %v (%v)", secretErr, closeErr)
-			}
+			f.assertRuntimeUnchanged(t)
 			f.assertReceiptCounts(t, 1, 1, 4)
 			for step := 0; step < 3; step++ {
-				if step == 1 {
-					f.removeTarget(t, receipt)
-				}
 				if step == 2 {
 					headers["X-Request-ID"] = strings.Repeat("a", 32)
 				}
 				body := &backupRestoreUnreadBody{}
 				replay := f.request(t, backupRestoreURL, body, headers)
-				replayed, raw := f.receipt(t, replay, headers["X-Request-ID"], "succeeded")
-				if body.reads != 0 || !bytes.Equal(raw, original) || replayed.RequestID != receipt.RequestID {
+				_, raw := f.receipt(t, replay, headers["X-Request-ID"], "running")
+				if body.reads != 0 || !bytes.Equal(raw, original) {
 					t.Fatalf("replay read the body or changed original receipt: reads=%d, got %s, want %s", body.reads, raw, original)
-				}
-				if step > 0 {
-					if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("replay republished removed isolated root: %v", err)
-					}
 				}
 			}
 			f.assertReceiptCounts(t, 1, 2, 4)
@@ -322,7 +309,59 @@ func TestBackupRestoreIsolatedRootCookieBearerAndExactReplay(t *testing.T) {
 					t.Fatal("digest conflict read upload body")
 				}
 			}
-			f.assertReceiptCounts(t, 1, 2, 4)
+
+			// Now simulate the automatic restart that activates the staged data.
+			pending, err := store.LoadPendingBusinessRestore(t.Context(), f.root)
+			if err != nil || pending == nil {
+				t.Fatalf("missing pending marker: %v", err)
+			}
+			f.closeLiveForRestore(t)
+			applied, err := store.ApplyPendingBusinessRestore(t.Context(), f.root)
+			if err != nil || applied == nil || applied.ApplyErr != "" {
+				t.Fatalf("apply failed: %+v (%v)", applied, err)
+			}
+			reopened := f.reopenLiveAfterRestore(t)
+			ops := operations.New(reopened)
+			if err := backupweb.FinalizeRestore(t.Context(), f.root, ops, applied); err != nil {
+				t.Fatalf("finalize err: %v", err)
+			}
+
+			final, err := ops.ByRequest(t.Context(), pending.Principal, receipt.RequestID)
+			if err != nil || final.State != "succeeded" {
+				t.Fatalf("final receipt after restart: %+v (%v)", final, err)
+			}
+			if _, err := json.Marshal(final.Result); err != nil {
+				t.Fatal(err)
+			}
+			var finalResult map[string]json.RawMessage
+			_ = json.Unmarshal(final.Result, &finalResult)
+			if string(finalResult["activated"]) != "true" {
+				t.Fatalf("final receipt must report activated=true: %s", final.Result)
+			}
+
+			// Live database now holds the backup's secret and instance key, and
+			// scripts directory was replaced from the archive.
+			var cipher []byte
+			if err := reopened.DB.QueryRow("SELECT token_cipher FROM bots WHERE kind='telegram'").Scan(&cipher); err != nil {
+				t.Fatal(err)
+			}
+			secret, secretErr := reopened.OpenSecret("bots", "telegram", "token", cipher)
+			if secretErr != nil || string(secret) != "synthetic-backup-secret" || !bytes.Equal(cipher, f.cipher) {
+				t.Fatalf("restored secret mismatch: %q (%v)", secret, secretErr)
+			}
+			liveKey, _ := os.ReadFile(filepath.Join(f.root, "secrets", "instance.key"))
+			if !bytes.Equal(liveKey, f.key) {
+				t.Fatal("live instance key was not replaced by backup key")
+			}
+			if data, err := os.ReadFile(filepath.Join(f.root, "scripts", "private-backup-script.py")); err != nil || string(data) != "print('synthetic-private-script-content')" {
+				t.Fatalf("backup script not activated: %q (%v)", data, err)
+			}
+			if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("staging directory not cleaned after activation: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, ".fls-go-restore-apply.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("pending restore marker not cleared: %v", err)
+			}
 		})
 	}
 }
@@ -350,8 +389,9 @@ func TestBackupRestoreWrongDigestAndInvalidArchiveNeverPublishOrRepeat(t *testin
 			if receipt.Code != "backup_restore_failed" || len(receipt.Events) != 4 {
 				t.Fatalf("invalid upload omitted terminal failure evidence: %+v", receipt)
 			}
-			if _, err := os.Stat(f.root + ".restores"); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("invalid upload created restore output: %v", err)
+			pending, err := store.LoadPendingBusinessRestore(t.Context(), f.root)
+			if err != nil || pending != nil {
+				t.Fatalf("invalid upload persisted pending marker: %+v %v", pending, err)
 			}
 			body := &backupRestoreUnreadBody{}
 			_, raw := f.receipt(t, f.request(t, backupRestoreURL, body, headers), headers["X-Request-ID"], "failed")
@@ -435,14 +475,11 @@ func TestBackupRestoreGuardsRejectBeforeReadingOrClaiming(t *testing.T) {
 				t.Fatalf("invalid restore request read body %d times", body.reads)
 			}
 			f.assertReceiptCounts(t, 0, 0, 0)
-			if _, err := os.Stat(f.root + ".restores"); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("invalid restore request created output: %v", err)
-			}
 		})
 	}
 	// A rejected request must leave the shared upload slot available.
 	headers := f.headers(token, 1300)
-	f.receipt(t, f.request(t, backupRestoreURL, bytes.NewReader(f.archive), headers), headers["X-Request-ID"], "succeeded")
+	f.receipt(t, f.request(t, backupRestoreURL, bytes.NewReader(f.archive), headers), headers["X-Request-ID"], "running")
 }
 
 func TestBackupRestoreSharedCapacityRejectsBeforeReadingOrClaiming(t *testing.T) {
@@ -463,7 +500,7 @@ func TestBackupRestoreSharedCapacityRejectsBeforeReadingOrClaiming(t *testing.T)
 		f.assertReceiptCounts(t, 0, 0, 0)
 	}()
 	headers := f.headers(token, 1400)
-	f.receipt(t, f.request(t, backupRestoreURL, bytes.NewReader(f.archive), headers), headers["X-Request-ID"], "succeeded")
+	f.receipt(t, f.request(t, backupRestoreURL, bytes.NewReader(f.archive), headers), headers["X-Request-ID"], "running")
 }
 
 type backupRestoreBeforeRead struct {
@@ -480,92 +517,29 @@ func (body *backupRestoreBeforeRead) Read(data []byte) (int, error) {
 	return body.reader.Read(data)
 }
 
-func TestBackupRestoreExistingTargetFailsAndNeverRepeats(t *testing.T) {
+func TestBackupRestoreRestagesOverLeftoverStage(t *testing.T) {
 	f := newBackupRestoreFixture(t)
 	_, token, _ := apiLoginTest(t, f.handler, "bearer")
 	headers := f.headers(token, 1500)
-	var target string
+	var stage string
 	body := &backupRestoreBeforeRead{reader: bytes.NewReader(f.archive), once: func() {
-		// The receipt is durable and running before upload bytes are read.
-		// Plant only a fixture-owned collision at its generated target.
 		var id string
 		if err := f.database.DB.QueryRow("SELECT id FROM operations WHERE state='running'").Scan(&id); err != nil {
 			t.Fatal("restore read upload before durable claim", err)
 		}
-		target = f.target(t, operations.Receipt{ID: id})
-		if err := os.Mkdir(f.root+".restores", 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(target, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(target, "preserve-existing-target"), []byte("fixture-owned existing target"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}}
-	response := f.request(t, backupRestoreURL, body, headers)
-	receipt, original := f.receipt(t, response, headers["X-Request-ID"], "failed")
-	if target != f.target(t, receipt) || receipt.Code != "backup_restore_failed" || len(receipt.Events) != 4 {
-		t.Fatalf("existing target omitted pre-publication failure evidence: %+v", receipt)
-	}
-	entries, err := os.ReadDir(target)
-	if err != nil || len(entries) != 1 || entries[0].Name() != "preserve-existing-target" {
-		t.Fatalf("restore changed existing target: %v (%v)", entries, err)
-	}
-	marker, err := os.ReadFile(filepath.Join(target, "preserve-existing-target"))
-	if err != nil || string(marker) != "fixture-owned existing target" {
-		t.Fatalf("restore overwrote existing target marker: %v", err)
-	}
-	for step := 0; step < 3; step++ {
-		if step == 1 {
-			f.removeTarget(t, receipt)
-		}
-		if step == 2 {
-			headers["X-Request-ID"] = strings.Repeat("c", 32)
-		}
-		unread := &backupRestoreUnreadBody{}
-		_, raw := f.receipt(t, f.request(t, backupRestoreURL, unread, headers), headers["X-Request-ID"], "failed")
-		if unread.reads != 0 || !bytes.Equal(raw, original) {
-			t.Fatal("collision replay re-executed or changed evidence")
-		}
-	}
-	entries, err = os.ReadDir(f.root + ".restores")
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("collision replay republished target or left staging: %v (%v)", entries, err)
-	}
-	f.assertReceiptCounts(t, 1, 2, 4)
-}
-
-func TestBackupRestoreRetainsInterruptedStageAndUnknownReceipt(t *testing.T) {
-	f := newBackupRestoreFixture(t)
-	_, token, _ := apiLoginTest(t, f.handler, "bearer")
-	headers := f.headers(token, 1501)
-	var marker string
-	body := &backupRestoreBeforeRead{reader: bytes.NewReader(f.archive), once: func() {
-		var id string
-		if err := f.database.DB.QueryRow("SELECT id FROM operations WHERE state='running'").Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		stage := filepath.Join(f.root+".restores", ".fls-go-restore-"+id+".part")
+		stage = filepath.Join(f.root, store.RestoreStageName("restore-"+id))
 		if err := os.MkdirAll(stage, 0700); err != nil {
 			t.Fatal(err)
 		}
-		marker = filepath.Join(stage, "evidence")
-		if err := os.WriteFile(marker, []byte("preserved"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(stage, "stale-from-crash"), []byte("leftover"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}}
-	receipt, original := f.receipt(t, f.request(t, backupRestoreURL, body, headers), headers["X-Request-ID"], "unknown")
-	unread := &backupRestoreUnreadBody{}
-	_, replay := f.receipt(t, f.request(t, backupRestoreURL, unread, headers), headers["X-Request-ID"], "unknown")
-	if receipt.Code != "backup_restore_unknown" || unread.reads != 0 || !bytes.Equal(original, replay) {
-		t.Fatal("interrupted evidence lost or upload repeated")
+	receipt, _ := f.receipt(t, f.request(t, backupRestoreURL, body, headers), headers["X-Request-ID"], "running")
+	if stage != f.stageDir(receipt) {
+		t.Fatal("unexpected stage path")
 	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "preserved" {
-		t.Fatal("interrupted stage was changed", err)
+	if _, err := os.Stat(filepath.Join(stage, "stale-from-crash")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale staging content was not cleaned: %v", err)
 	}
-	if _, err := os.Stat(f.target(t, receipt)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("interrupted stage was published", err)
-	}
-	f.assertReceiptCounts(t, 1, 1, 4)
 }

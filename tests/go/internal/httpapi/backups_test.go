@@ -185,9 +185,10 @@ func (f backupHTTPFixture) assertSanitized(t *testing.T, response *httptest.Resp
 		"format_version": f.manifest.FormatVersion, "created_at": f.manifest.CreatedAt,
 		"schema_version": f.manifest.SchemaVersion, "total_bytes": f.manifest.TotalBytes,
 		"entry_count": len(f.manifest.Entries),
+		"contents":    store.BackupContents(f.manifest),
 	}
 	if len(envelope.Data) != len(want) {
-		t.Fatalf("preview must expose exactly five summary fields: %s", response.Body.String())
+		t.Fatalf("preview must expose exactly six summary fields: %s", response.Body.String())
 	}
 	for field, value := range want {
 		expected, err := json.Marshal(value)

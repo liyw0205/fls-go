@@ -2,7 +2,7 @@ import { api } from './api'
 
 export interface ProxyBindings { [scope: string]: string }
 
-const scopes = ['panel_update', 'online_scripts', 'notify', 'bots']
+const scopes = ['panel_update', 'online_scripts', 'bots', 'auth_telegram']
 
 export async function getServiceProxies(): Promise<ProxyBindings> {
   const r = await fetch('/api/v1/service-proxies', { headers: { Accept: 'application/json' } })

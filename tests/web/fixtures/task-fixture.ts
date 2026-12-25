@@ -7,7 +7,7 @@ export function taskFixture(overrides: Partial<Task> = {}): Task {
     id: `task_${'a'.repeat(32)}`, name: '每日同步', remark: '第一行\n第二行', command: 'echo one\necho two', cron: '', config_path: 'configs/main.toml',
     collection_id: null, proxy_id: null, enabled: true, pinned: false, env_set: {}, notify: { mode: 'none', ids: [] },
     random_delay: { mode: 'none', seconds: 0 }, retry: { attempts: 0, interval_seconds: 60 }, run_count: 0, revision: 1,
-    created_at: date, updated_at: date, last_run_at: null, ...overrides,
+    created_at: date, updated_at: date, last_run_at: null, last_run_status: null, last_run_log_id: null, ...overrides,
   }
 }
 

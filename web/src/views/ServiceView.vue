@@ -149,7 +149,7 @@ onBeforeUnmount(() => controller?.abort())
 
       <section v-if="pending" class="operation-receipt" aria-label="上次服务控制结果"><p class="body-6">{{ unresolved ? '服务控制结果尚未确认，请不要重复操作。' : previousInstance ? '这是服务重启前的操作结果。' : '最近的服务控制结果' }}</p>
 
-      <details><summary>查看操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" /></details>
+      <OperationPanel v-if="unresolved" compact :request-id="pending.request_id" @reference-change="syncReference" />
       </section>
 
     <div v-if="controls?.available" class="button-row" aria-label="服务控制">

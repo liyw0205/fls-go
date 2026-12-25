@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock3, Info, LoaderCircle, MoreHorizontal, Pencil, Pin, Plus, RefreshCw, XCircle } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Info, MoreHorizontal, Pencil, Pin, Plus, RefreshCw, ScrollText } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
 import TaskRunControls from '../components/TaskRunControls.vue'
+import LogDialog from '../components/LogDialog.vue'
 import { api, ApiError, newRequestRef } from '../api'
 import { isCollectionID } from '../collections'
-import { isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
+import { getTask, isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
 import { peekCache, putCache } from '../page-cache'
 import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
@@ -24,7 +25,6 @@ const result = ref<TaskPage | null>(null)
 const loading = ref(false)
 const error = ref('')
 const storageError = ref('')
-const request = ref<StoredReference | null>(null)
 const runs = ref<Run[]>([])
 const operations = ref<Operation[]>([])
 const references = ref<StoredReference[]>([])
@@ -65,15 +65,41 @@ const actionLabels: Record<TaskBulkAction, string> = { enable: '启用', disable
 const actionBusy = ref<Record<string, TaskBulkAction>>({})
 const actionToast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
 const detailTask = ref<Task | null>(null)
-const runDetailTask = ref<Task | null>(null)
-function runStatus(task: Task) {
-  const view = taskRunViews.value.get(task.id)
-  const run = view?.run ?? null
-  const readError = Boolean(runError.value)
-  const error = readError || run?.status === 'unknown' || run?.status === 'failed' || run?.status === 'timeout' || run?.status === 'start_failed'
-  const active = Boolean(run && !run.slot_released && ['starting', 'running', 'queued', 'retry_wait', 'delaying'].includes(run.status))
-  const label = readError ? '状态加载失败' : run ? ({ queued: '排队中', retry_wait: '等待重试', delaying: '延迟等待', starting: '正在启动', running: '运行中', success: '已成功', failed: '已失败', timeout: '已超时', stopped: '已停止', start_failed: '启动失败', unknown: '状态未知' } as Record<string, string>)[run.status] ?? '状态未知' : ''
-  return { run, label, icon: error ? XCircle : active ? LoaderCircle : run?.status === 'success' ? CheckCircle2 : run?.status === 'stopped' ? Clock3 : Clock3, tone: error ? 'danger' : active ? 'active' : run?.status === 'success' ? 'success' : 'neutral', has: Boolean(run || readError) }
+const logTaskId = ref('')
+const logTask = computed(() => result.value?.items.find(task => task.id === logTaskId.value))
+const lastResultLabels: Record<Task['last_run_status'] & string, string> = { queued: '排队中', retry_wait: '等待重试', delaying: '延迟等待', starting: '正在启动', running: '运行中', success: '成功', failed: '失败', timeout: '超时', stopped: '已停止', start_failed: '启动失败', unknown: '未知' }
+function activeRun(task: Task) {
+  const run = taskRunViews.value.get(task.id)?.run
+  return run && !run.slot_released ? run : null
+}
+function lastResult(task: Task) {
+  const status = activeRun(task)?.status ?? task.last_run_status
+  return status ? lastResultLabels[status] : '暂无'
+}
+const currentLog = computed(() => {
+  const task = logTask.value
+  if (!task) return { id: '', live: false }
+  const active = activeRun(task)
+  return { id: (active ? active.log_id : task.last_run_log_id) ?? '', live: Boolean(active) }
+})
+async function refreshBrief(task: Task) {
+  const scope = captureScope()
+  const epoch = generation
+  if (!scope || !controller) return
+  const signal = controller.signal
+  try {
+    const fresh = await getTask(task.id, signal)
+    if (!isScopeCurrent(scope, epoch, signal)) return
+    task.last_run_at = fresh.last_run_at
+    task.last_run_status = fresh.last_run_status
+    task.last_run_log_id = fresh.last_run_log_id
+    task.run_count = fresh.run_count
+  } catch { /* Keep the last known summary if the task was removed or unavailable. */ }
+}
+function openTaskLog(task: Task) {
+  openTaskMenu.value = null
+  logTaskId.value = task.id
+  if (!activeRun(task)) void refreshBrief(task)
 }
 const deleteTask = ref<Task | null>(null)
 const deletePreview = ref<TaskBulkPreview | null>(null)
@@ -345,6 +371,7 @@ async function poll() {
   const currentController = new AbortController()
   pollController = currentController
   const signal = currentController.signal
+  const activeIDs = new Set(runs.value.filter(run => !run.slot_released).map(run => run.id))
   const outcomes = await mapBounded(ids, 4, id => readRunChain(id, signal))
   if (!isScopeCurrent(scope, epoch, signal)) return
   const chains = new Map<string, Run[]>()
@@ -358,6 +385,8 @@ async function poll() {
       return
     }
     chains.set(id, outcome.value)
+    const finished = outcome.value.find(run => activeIDs.has(run.id) && run.slot_released)
+    if (finished) updateBrief(finished)
     mergeRuns(outcome.value)
     if (outcome.value.length > 1 || outcome.value.some(run => run.slot_released)) needsDiscovery = true
   }
@@ -386,8 +415,18 @@ async function poll() {
   schedulePoll()
 }
 
+function updateBrief(run: Run) {
+  const task = result.value?.items.find(item => item.id === run.task_id)
+  if (!task) return
+  task.last_run_status = run.status
+  task.last_run_log_id = run.log_id
+  if (run.start_at) task.last_run_at = run.start_at
+  void refreshBrief(task)
+}
+
 function runChanged(value: { runs: Run[]; run: Run; operation: Operation; reference: StoredReference }) {
   if (!captureScope()) return
+  if (value.run.slot_released) updateBrief(value.run)
   setChain(value.reference, value.runs)
   mergeRuns(value.runs.length ? value.runs : [value.run])
   mergeOperations([value.operation])
@@ -411,7 +450,6 @@ async function refresh() {
   if (!scope) { loading.value = false; return }
   controller = new AbortController()
   const signal = controller.signal
-  request.value = null
   storageError.value = ''
   runError.value = ''
   error.value = ''
@@ -442,27 +480,14 @@ async function refresh() {
     if (!isScopeCurrent(scope, epoch, signal)) return
     error.value = safeMessage(cause)
     if (cause instanceof ApiError && cause.kind === 'unknown' && cause.reference) {
-      request.value = { ...cause.reference, target: 'operations.by_request', status: 'unknown' }
-      try { saveReference(scope.instanceId, scope.subject, request.value) }
+      try { saveReference(scope.instanceId, scope.subject, { ...cause.reference, target: 'operations.by_request', status: 'unknown' }) }
       catch {
-        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存操作记录，仍可用下方的操作编号查看。'
+        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存操作记录，请在面板设置的“操作记录”中查询。'
       }
     }
   } finally {
     if (isScopeCurrent(scope, epoch, signal)) loading.value = false
   }
-}
-
-function resumeOperation() {
-  const value = request.value
-  const scope = captureScope()
-  if (!value || !scope) return
-  storageError.value = ''
-  try {
-    const existing = listReferences(scope.instanceId, scope.subject).some(item => item.request_id === value.request_id)
-    if (!existing) saveReference(scope.instanceId, scope.subject, value)
-  } catch { storageError.value = '无法保存操作记录，仍可用下方的操作编号查看。' }
-  void router.push({ name: 'operations', query: { request_id: value.request_id } })
 }
 
 interface TaskRunView {
@@ -680,7 +705,6 @@ watch([() => session.instanceId, () => session.session], () => {
   openTaskMenu.value = null
   selectedTaskIDs.value = new Set()
   result.value = null
-  request.value = null
   runs.value = []
   operations.value = []
   references.value = []
@@ -700,7 +724,6 @@ onBeforeUnmount(() => {
   stop()
   if (toastTimer) clearTimeout(toastTimer)
   result.value = null
-  request.value = null
   runs.value = []
   operations.value = []
   references.value = []
@@ -729,18 +752,14 @@ defineExpose({ refresh })
       <p v-if="storageError" class="error body-6">{{ storageError }}</p>
       <div class="error-actions">
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
-        <button v-if="request" type="button" class="button-sm" @click="resumeOperation">查看操作记录</button>
       </div>
-      <p v-if="request" class="request-id body-6 mono">{{ request.request_id }}</p>
     </div>
     <template v-else-if="result">
       <p v-if="result.total" class="list-summary body-6" role="status">共 {{ result.total }} 项，第 {{ result.page }} / {{ totalPages }} 页</p>
       <div v-if="runError || storageError || unresolved.length" class="run-notice" role="alert">
         <span v-if="runError" class="body-6">{{ runError }}</span>
         <span v-if="storageError" class="body-6">{{ storageError }}</span>
-        <template v-for="item in unresolved" :key="item.request_id">
-          <RouterLink class="body-6 mono" :to="{ name: 'operations', query: { request_id: item.request_id } }">{{ item.request_id }}</RouterLink>
-        </template>
+        <span v-if="unresolved.length" class="body-6">上次运行结果尚未确认，请不要重复操作。</span>
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重新加载</button>
       </div>
       <div v-if="empty" class="empty-state">
@@ -759,7 +778,8 @@ defineExpose({ refresh })
             </div>
             <div class="task-brief body-6">
               <span>{{ task.cron ? `计划：${task.cron}` : '手动执行' }}</span>
-              <span>最近运行：{{ formatDate(task.last_run_at) }}</span>
+              <span>最近运行：{{ formatDate(activeRun(task)?.start_at ?? task.last_run_at) }}</span>
+              <span class="last-result">最近结果：<strong :data-result="lastResult(task)">{{ lastResult(task) }}</strong></span>
               <span>已运行 {{ task.run_count }} 次</span>
             </div>
           </div>
@@ -776,12 +796,10 @@ defineExpose({ refresh })
               @pending="runPending"
             />
             <RouterLink :to="`/tasks/${task.id}/edit`" class="edit-link button-sm" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="18" aria-hidden="true" />编辑</RouterLink>
-            <span class="task-run-status-slot">
-              <button v-if="runStatus(task).has" class="icon-button task-run-status" :data-tone="runStatus(task).tone" type="button" :aria-label="`查看运行状态 ${runStatus(task).label}`" :title="runStatus(task).label" @click="runDetailTask = runDetailTask?.id === task.id ? null : task"><component :is="runStatus(task).icon" :size="16" aria-hidden="true" /></button>
-            </span>
             <div class="task-menu" @keydown.esc.stop.prevent="openTaskMenu = null">
               <button class="icon-button" type="button" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多任务操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="20" aria-hidden="true" /></button>
               <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items" role="group" :aria-label="`${task.name}操作`">
+                <button type="button" @click="openTaskLog(task)"><ScrollText :size="16" aria-hidden="true" />日志</button>
                 <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)">停用</button>
                 <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)">启用</button>
                 <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)">取消置顶</button>
@@ -799,20 +817,7 @@ defineExpose({ refresh })
         <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">下一页<ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
-    <Teleport to="body">
-      <div v-if="runDetailTask && runStatus(runDetailTask).run" class="task-overlay" @click.self="runDetailTask = null">
-        <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="run-status-title">
-          <header class="task-dialog-heading"><div><p class="task-dialog-kicker">运行状态</p><h2 id="run-status-title" class="title-2">{{ runDetailTask.name }}</h2></div><button class="icon-button" type="button" aria-label="关闭运行详情" @click="runDetailTask = null">×</button></header>
-          <div class="task-dialog-body">
-            <span class="run-status-pill" :data-status="runStatus(runDetailTask).run?.status">{{ runStatus(runDetailTask).label }}</span>
-            <p class="body-6">运行编号：<span class="mono">{{ runStatus(runDetailTask).run?.id }}</span></p>
-            <p class="body-6">程序退出码：{{ runStatus(runDetailTask).run?.return_code ?? '未知' }}</p>
-            <p class="body-6">开始时间：{{ formatDate(runStatus(runDetailTask).run?.start_at ?? null) }}</p>
-            <p class="body-6">结束时间：{{ formatDate(runStatus(runDetailTask).run?.end_at ?? null) }}</p>
-          </div>
-        </section>
-      </div>
-    </Teleport>
+    <LogDialog v-if="logTask" :log-id="currentLog.id" :title="logTask.name" :live="currentLog.live" @close="logTaskId = ''" />
     <Teleport to="body">
       <div v-if="detailTask" class="task-overlay" @click.self="detailTask = null">
         <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title">
@@ -902,19 +907,19 @@ defineExpose({ refresh })
 .task-row:hover { border-color: #cfd5f5; box-shadow: 0 10px 26px -16px rgba(24, 32, 45, .26); }
 .task-main { min-width: 0; display: grid; gap: 5px; }
 .task-brief { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
-.task-brief span { white-space: nowrap; }
+.task-brief span { min-width: 0; overflow-wrap: anywhere; }
+.task-brief .last-result { flex-basis: 100%; order: 1; }
+.last-result strong { font-weight: 600; }
+.last-result [data-result="成功"] { color: #057a65; }
+.last-result [data-result$="失败"], .last-result [data-result="超时"] { color: #b92f4a; }
 .task-detail-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-soft); font-size: 12px; }
 .task-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .task-actions > * { flex: 0 0 auto; }
-.task-run-status-slot { display: inline-grid; place-items: center; width: 36px; min-width: 36px; height: 36px; flex: 0 0 36px; }
-.task-run-status { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 6px; color: #60646c; }
-.task-run-status[data-tone="active"] { color: #4a4bc4; }
-.task-run-status[data-tone="success"] { color: #0b7a5d; }
-.task-run-status[data-tone="danger"] { color: #b92f4a; }
+.task-actions :deep(.run-controls) { flex-shrink: 1; }
 .task-menu { position: relative; }
 .task-menu > button { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
-.task-menu-items { display: grid; width: 148px; max-height: min(60vh, 320px); margin-top: 4px; padding: 5px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 30px -12px rgba(24, 32, 45, .28); position: absolute; z-index: 20; }
-.task-menu-items button { min-height: 40px; border: 0; padding: 8px 10px; background: transparent; color: #202124; text-align: left; cursor: pointer; }
+.task-menu-items { right: 0; top: 100%; display: grid; width: 148px; max-height: min(60vh, 320px); margin-top: 4px; padding: 5px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 30px -12px rgba(24, 32, 45, .28); position: absolute; z-index: 20; }
+.task-menu-items button { display: flex; align-items: center; gap: 6px; min-height: 40px; border: 0; padding: 8px 10px; background: transparent; color: #202124; text-align: left; cursor: pointer; }
 .task-menu-items button:hover { background: #ecedf0; }
 .task-menu-items button.danger { color: #a0263b; }
 .run-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid #e6c3c9; border-radius: 4px; background: #fff7f8; color: #9d2938; overflow-wrap: anywhere; }

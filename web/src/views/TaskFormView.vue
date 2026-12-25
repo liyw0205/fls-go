@@ -259,7 +259,7 @@ function newTaskPlaceholder(): Task {
   return {
     id: 'task_' + '0'.repeat(32), name: '', remark: '', command: '', cron: '', config_path: null, collection_id: null, proxy_id: null,
     enabled: true, pinned: false, env_set: {}, notify: { mode: 'none', ids: [] }, random_delay: { mode: 'none', seconds: 0 },
-    retry: { attempts: 0, interval_seconds: 60 }, run_count: 0, revision: 1, created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), last_run_at: null,
+    retry: { attempts: 0, interval_seconds: 60 }, run_count: 0, revision: 1, created_at: new Date(0).toISOString(), updated_at: new Date(0).toISOString(), last_run_at: null, last_run_status: null, last_run_log_id: null,
   }
 }
 
@@ -583,11 +583,9 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 
 
 
-        <section v-if="operationReference && operationUncertain" class="operation-recovery" aria-label="操作记录"><p class="mono body-6 request-id">{{ operationReference.request_id }}</p>
-          <h2 class="title-3">查看操作记录</h2><p class="body-6">无法确认是否保存成功，请查看操作记录，不要重复操作。</p>
+        <section v-if="operationReference && operationUncertain" class="operation-recovery" aria-label="保存状态"><p class="body-6">暂时无法确认是否保存成功，请不要重复操作。</p>
 
 
-          <button type="button" class="button-sm" @click="router.push({ name: 'operations', query: { request_id: operationReference.request_id } })">查看操作记录</button>
         </section>
 
       <section v-if="editing && source && sourceRevision" class="task-context" aria-label="任务信息">

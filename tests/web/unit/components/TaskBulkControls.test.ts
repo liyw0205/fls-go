@@ -105,8 +105,7 @@ it('keeps an unknown submission locked and never creates a replacement request',
   clickExact(document, '确认停用')
   await vi.waitFor(() => expect(view.root.textContent).toContain('上次批量操作结果尚未确认'))
   clickText(view.root, '预览')
-  await nextTick()
-  expect(previewCalls(fetcher)).toHaveLength(1)
+  await vi.waitFor(() => expect(previewCalls(fetcher)).toHaveLength(2))
   expect(bulkCalls(fetcher)).toHaveLength(1)
   expect(listReferences(instance, 'admin')).toHaveLength(1)
 })
@@ -121,9 +120,11 @@ it('restores the no-retry lock from the saved reference after the controls remou
   first.root.remove()
   const second = await mount()
   const previewButton = Array.from(second.root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === '预览')!
-  expect(previewButton.disabled).toBe(true)
+  expect(previewButton.disabled).toBe(false)
   expect(second.root.textContent).toContain('结果尚未确认')
-  expect(fetcher).not.toHaveBeenCalled()
+  clickText(second.root, '预览')
+  await vi.waitFor(() => expect(previewCalls(fetcher)).toHaveLength(1))
+  expect(bulkCalls(fetcher)).toHaveLength(0)
 })
 
 it('does not retain the previous subject reference when the next scope storage is unreadable', async () => {
@@ -131,13 +132,14 @@ it('does not retain the previous subject reference when the next scope storage i
   saveReference(instance, 'admin', { request_id: requestId, idempotency_key: 'e'.repeat(32), target: 'tasks.bulk', status: 'unknown' })
   vi.stubGlobal('fetch', vi.fn())
   const view = await mount()
-  expect(view.root.textContent).toContain(requestId)
+  expect(view.root.textContent).toContain('结果尚未确认')
+  expect(view.root.textContent).not.toContain(requestId)
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
   view.session.session = { ...view.session.session!, subject: 'another-admin' }
   await nextTick()
   expect(view.root.textContent).not.toContain(requestId)
   expect(view.root.querySelector('a')).toBeNull()
-  expect(Array.from(view.root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === '预览')?.disabled).toBe(true)
+  expect(Array.from(view.root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === '预览')?.disabled).toBe(false)
 })
 
 it('disables an open confirmation as its preview expires without sending a write', async () => {

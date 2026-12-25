@@ -134,11 +134,18 @@ it('locks a lost-response deletion through remount without replacing the origina
   apps.splice(apps.indexOf(view.app), 1)
   view.root.remove()
   const next = await mount(CollectionEditor, { mode: 'create', collection: null })
-  expect(next.root.textContent).toContain(reference.request_id)
-  input(next.root, 'input', '不再创建')
+  expect(next.root.textContent).not.toContain(reference.request_id)
+  expect(next.root.textContent).toContain('结果尚未确认')
+  input(next.root, 'input', '改名后可预览但不重复写')
   submit(next.root)
-  await nextTick()
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  await vi.waitFor(() => expect(fetcher.mock.calls.some(call => call[0] !== '/api/v1/operations/by-request/' + reference.request_id)).toBe(true))
+  // Only read-only preview requests were issued; never a second write POST.
+  const writes = fetcher.mock.calls.filter(call => String(call[0]) !== '/api/v1/operations/preview' && !String(call[0]).startsWith('/api/v1/operations/'))
+  expect(writes).toHaveLength(1)
+  for (const call of fetcher.mock.calls.slice(2).filter(call => String(call[0]).startsWith('/api/v1/operations/by-request/'))) {
+    expect(call[0]).toBe('/api/v1/operations/by-request/' + reference.request_id)
+    expect(call[1]).toEqual(expect.objectContaining({ method: 'GET' }))
+  }
   expect(listReferences(instance, 'admin')).toHaveLength(1)
 })
 
@@ -158,15 +165,16 @@ it('does not reuse an expired confirmation and clears the previous scope recover
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
-it('keeps not-found recovery references unresolved instead of permitting a replacement write', async () => {
+it('keeps not-found recovery references unresolved for writes while allowing read-only preview', async () => {
   saveReference(instance, 'admin', { request_id: '8'.repeat(32), idempotency_key: '9'.repeat(32), target: 'collections.create', status: 'not_found' })
   const fetcher = vi.fn()
   vi.stubGlobal('fetch', fetcher)
   const view = await mount(CollectionEditor, { mode: 'create', collection: null })
   input(view.root, 'input', 'x')
   submit(view.root)
-  await nextTick()
-  expect(fetcher).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(fetcher.mock.calls.some(call => call[0] === '/api/v1/operations/preview')).toBe(true))
+  const writes = fetcher.mock.calls.filter(call => String(call[0]) !== '/api/v1/operations/preview' && !String(call[0]).startsWith('/api/v1/operations/'))
+  expect(writes).toHaveLength(0)
   expect(view.root.textContent).toContain('结果尚未确认')
 })
 

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Trash2, X, Activity } from '@lucide/vue'
-import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listProxies, proxyTypes, writeProxy, type ProxyConfig, type ProxyInput, type ProxyPage } from '../proxies'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
@@ -15,7 +14,6 @@ import ToastStack from '../components/ToastStack.vue'
 const props = defineProps<{ embedded?: boolean }>()
 
 const session = useSessionStore()
-const router = useRouter()
 const page = ref(1)
 const q = ref('')
 const result = ref<ProxyPage | null>(null)
@@ -163,11 +161,10 @@ defineExpose({ refresh })
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 
-      <div v-if="pending && pending.status !== 'rejected'" class="original-request body-6"><p>{{ unresolved.has(pending.status ?? 'unknown') ? '上次代理操作结果尚未确认，请不要重复操作' : '上次代理操作已结束' }}</p>
-
-      <RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink>
-      <details><summary>操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
-      </div>
+    <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
+      上次代理操作结果尚未确认，请不要重复操作
+      <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
+    </div>
 
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" @click="syncReference">刷新操作记录</button>

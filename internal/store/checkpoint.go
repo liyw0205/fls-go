@@ -219,7 +219,11 @@ func validateCheckpointReader(ctx context.Context, reader migrationReader, versi
 	if err := reader.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
 		return errors.Join(ErrCheckpoint, err)
 	}
-	applied, err := migrationVersion(ctx, reader, migrations())
+	steps := migrations()
+	if version < 0 || version > len(steps) {
+		return ErrCheckpoint
+	}
+	applied, err := migrationVersion(ctx, reader, steps[:version])
 	if err != nil || applied != version {
 		return errors.Join(ErrCheckpoint, err)
 	}

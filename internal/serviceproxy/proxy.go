@@ -26,7 +26,7 @@ var ErrProxyUnavailable = errors.New("绑定的代理不存在或已停用")
 // Bindings maps scope names to proxy IDs (empty string means direct connection).
 type Bindings map[string]string
 
-var Scopes = []string{"panel_update", "online_scripts", "notify", "bots", "auth_telegram"}
+var Scopes = []string{"panel_update", "online_scripts", "bots", "auth_telegram"}
 
 type Manager struct {
 	db *store.Store
@@ -79,9 +79,9 @@ func (m *Manager) Save(ctx context.Context, next Bindings) (Bindings, error) {
 		if !regexpProxyID(id) {
 			return nil, errors.New("代理 ID 格式不正确")
 		}
-		// Validate existence and enabled state
 		var enabled bool
-		if err := m.db.DB.QueryRowContext(ctx, "SELECT enabled FROM proxies WHERE id=?", id).Scan(&enabled); err != nil {
+		var typ string
+		if err := m.db.DB.QueryRowContext(ctx, "SELECT enabled,type FROM proxies WHERE id=?", id).Scan(&enabled, &typ); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, errors.New("选择的代理不存在")
 			}
@@ -89,6 +89,9 @@ func (m *Manager) Save(ctx context.Context, next Bindings) (Bindings, error) {
 		}
 		if !enabled {
 			return nil, errors.New("所选代理已停用，请先启用该代理")
+		}
+		if typ == "github" && (k == "bots" || k == "auth_telegram") {
+			return nil, ErrProxyUnavailable
 		}
 		clean[k] = id
 	}
@@ -124,6 +127,7 @@ func (m *Manager) Save(ctx context.Context, next Bindings) (Bindings, error) {
 }
 
 func regexpProxyID(id string) bool {
+	id = strings.TrimPrefix(id, "proxy_")
 	if len(id) != 32 {
 		return false
 	}
@@ -155,14 +159,19 @@ func (m *Manager) spec(ctx context.Context, scope string) (*proxySpec, error) {
 	if id == "" {
 		return nil, nil
 	}
+	return m.proxySpec(ctx, id)
+}
+
+func (m *Manager) proxySpec(ctx context.Context, id string) (*proxySpec, error) {
 	var s proxySpec
 	var cipher []byte
-	err = m.db.DB.QueryRowContext(ctx, "SELECT id,type,host,port,username,password_cipher,url,enabled FROM proxies WHERE id=?", id).
-		Scan(&s.ID, &s.Type, &s.Host, &s.Port, &s.User, &cipher, &s.GitURL, new(bool))
-	// Re-read enabled explicitly.
 	var enabled bool
-	if err := m.db.DB.QueryRowContext(ctx, "SELECT enabled FROM proxies WHERE id=?", id).Scan(&enabled); err != nil {
-		return nil, ErrProxyUnavailable
+	if err := m.db.DB.QueryRowContext(ctx, "SELECT id,type,host,port,username,password_cipher,url,enabled FROM proxies WHERE id=?", id).
+		Scan(&s.ID, &s.Type, &s.Host, &s.Port, &s.User, &cipher, &s.GitURL, &enabled); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrProxyUnavailable
+		}
+		return nil, err
 	}
 	if !enabled {
 		return nil, ErrProxyUnavailable
@@ -174,9 +183,6 @@ func (m *Manager) spec(ctx context.Context, scope string) (*proxySpec, error) {
 		}
 		s.Pass = string(plain)
 	}
-	if s.Port.Valid {
-		_ = strconv.Itoa(int(s.Port.Int64))
-	}
 	return &s, nil
 }
 
@@ -187,7 +193,34 @@ func (m *Manager) HTTPClient(ctx context.Context, scope string, timeout time.Dur
 	if err != nil {
 		return nil, err
 	}
+	return m.clientForSpec(s, timeout), nil
+}
+
+// SenderTransport resolves both fixed service bindings and individual channels.
+func (m *Manager) SenderTransport(ctx context.Context, scope string) (*http.Transport, error) {
+	var s *proxySpec
+	var err error
+	if id, ok := strings.CutPrefix(scope, "channel:"); ok {
+		s, err = m.proxySpec(ctx, id)
+		if errors.Is(err, ErrProxyUnavailable) {
+			// Channel-bound proxy was disabled or deleted: fall back to direct.
+			return transportForSpec(nil), nil
+		}
+	} else {
+		s, err = m.spec(ctx, scope)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s != nil && s.Type == "github" {
+		return nil, ErrProxyUnavailable
+	}
+	return transportForSpec(s), nil
+}
+
+func transportForSpec(s *proxySpec) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	if s != nil {
 		if s.Type == "github" {
 			// GitHub prefix proxies are URL rewrites, not HTTP CONNECT proxies.
@@ -204,10 +237,15 @@ func (m *Manager) HTTPClient(ctx context.Context, scope string, timeout time.Dur
 			transport.Proxy = http.ProxyURL(u)
 		}
 	}
+	return transport
+}
+
+func (m *Manager) clientForSpec(s *proxySpec, timeout time.Duration) *http.Client {
+	transport := transportForSpec(s)
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	return &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // GitPrefix returns the GitHub acceleration prefix (like https://gh.llkk.cc/) if

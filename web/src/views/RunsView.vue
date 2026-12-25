@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Download, RefreshCw } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, ScrollText, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
+import LogDialog from '../components/LogDialog.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
 import { peekCache, putCache } from '../page-cache'
-import { hasRunLog, type RunPage, type RunSource, type RunStatus } from '../runs'
+import { hasRunLog, type Run, type RunPage, type RunSource, type RunStatus } from '../runs'
 import { useSessionStore } from '../session'
 
 const route = useRoute()
@@ -17,6 +18,8 @@ const query = ref<RunHistoryQuery>({ q: '', taskId: '', status: '', source: '', 
 const loading = ref(false)
 const error = ref('')
 const invalidFilter = ref(false)
+const logRun = ref<Run | null>(null)
+const detailRun = ref<Run | null>(null)
 let controller: AbortController | null = null
 let generation = 0
 
@@ -202,21 +205,19 @@ defineExpose({ refresh })
                 <h2 class="title-3">{{ run.task_name }}</h2>
                 <span class="run-status body-6" :data-status="run.status">{{ statusLabels[run.status] }}</span>
                 <span class="run-source body-6">{{ sourceLabels[run.source] }}</span>
+                <span class="run-duration body-6">时长 {{ formatDuration(run.duration_seconds) }}</span>
               </div>
-              <p class="run-command mono body-6" :title="run.command">{{ run.command }}</p>
               <dl class="run-meta">
-                <div class="run-id"><dt>运行编号</dt><dd><RouterLink :to="{ name: 'run', params: { id: run.id }, query: { return: route.fullPath } }" class="run-detail-link mono" :aria-label="`查看运行 ${run.id} 的详情`">{{ run.id }}</RouterLink></dd></div>
                 <div><dt>任务</dt><dd><RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="task-link mono">{{ run.task_id }}</RouterLink><span v-else>任务已删除</span></dd></div>
-                <div><dt>来源</dt><dd>{{ sourceLabels[run.source] }}</dd></div>
                 <div><dt>程序退出码</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
                 <div><dt>开始时间</dt><dd><time v-if="run.start_at" :datetime="run.start_at">{{ formatDate(run.start_at) }}</time><span v-else>未记录</span></dd></div>
-                <div><dt>结束时间</dt><dd><time v-if="run.end_at" :datetime="run.end_at">{{ formatDate(run.end_at) }}</time><span v-else>未记录</span></dd></div>
-                <div><dt>时长</dt><dd>{{ formatDuration(run.duration_seconds) }}</dd></div>
               </dl>
               <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">重试来源 <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">重试运行 <b class="mono">{{ run.retry_run_id }}</b></span></p>
               <p v-if="run.message" class="run-message body-6">{{ run.message }}</p>
             </div>
             <div class="run-actions">
+              <button type="button" class="button-sm" :aria-label="`查看运行 ${run.id} 的详情`" @click="detailRun = run">详情</button>
+              <button v-if="hasRunLog(run)" type="button" class="log-link button-sm" :aria-label="`查看运行 ${run.id} 的日志`" title="查看运行日志" @click="logRun = run"><ScrollText :size="18" aria-hidden="true" />查看日志</button>
               <a v-if="hasRunLog(run)" class="log-link button-sm" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载运行日志"><Download :size="18" aria-hidden="true" />下载日志</a>
             </div>
           </li>
@@ -228,6 +229,37 @@ defineExpose({ refresh })
         </nav>
       </template>
     </template>
+    <div v-if="detailRun" class="dialog-overlay" @click.self="detailRun = null">
+      <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="run-detail-dialog-title">
+        <header class="dialog-heading">
+          <div>
+            <p class="dialog-kicker">运行详情</p>
+            <h2 id="run-detail-dialog-title" class="title-2">{{ detailRun.task_name }}</h2>
+          </div>
+          <button class="icon-button" type="button" aria-label="关闭运行详情" title="关闭运行详情" @click="detailRun = null"><X :size="18" aria-hidden="true" /></button>
+        </header>
+        <div class="dialog-body">
+          <dl class="run-detail-list">
+            <div><dt>运行编号</dt><dd class="mono">{{ detailRun.id }}</dd></div>
+            <div><dt>任务命令</dt><dd><pre class="mono run-command-text">{{ detailRun.command }}</pre></dd></div>
+            <div><dt>来源</dt><dd>{{ sourceLabels[detailRun.source] }}</dd></div>
+            <div><dt>程序退出码</dt><dd>{{ formatExitCode(detailRun.return_code) }}</dd></div>
+            <div><dt>开始时间</dt><dd>{{ formatDate(detailRun.start_at) }}</dd></div>
+            <div><dt>结束时间</dt><dd>{{ formatDate(detailRun.end_at) }}</dd></div>
+            <div><dt>时长</dt><dd>{{ formatDuration(detailRun.duration_seconds) }}</dd></div>
+            <div v-if="detailRun.retry_of"><dt>重试来源</dt><dd class="mono">{{ detailRun.retry_of }}</dd></div>
+            <div v-if="detailRun.retry_run_id"><dt>重试运行</dt><dd class="mono">{{ detailRun.retry_run_id }}</dd></div>
+          </dl>
+          <p v-if="detailRun.message" class="body-6">{{ detailRun.message }}</p>
+        </div>
+        <div class="dialog-actions">
+          <RouterLink class="button-sm" :to="{ name: 'run', params: { id: detailRun.id }, query: { return: route.fullPath } }"><ExternalLink :size="16" aria-hidden="true" />打开运行详情页</RouterLink>
+          <span class="spacer"></span>
+          <button class="button-sm" type="button" @click="detailRun = null">关闭</button>
+        </div>
+      </section>
+    </div>
+    <LogDialog v-if="logRun" :log-id="logRun.log_id ?? ''" :title="logRun.task_name" :live="!logRun.slot_released && ['queued', 'retry_wait', 'delaying', 'starting', 'running'].includes(logRun.status)" @close="logRun = null" />
   </section>
 </template>
 
@@ -254,6 +286,12 @@ defineExpose({ refresh })
 .run-status[data-status="failed"], .run-status[data-status="timeout"], .run-status[data-status="start_failed"] { background: #fff0f2; color: #9d2938; }
 .run-status[data-status="running"], .run-status[data-status="starting"], .run-status[data-status="delaying"], .run-status[data-status="retry_wait"], .run-status[data-status="queued"] { background: #edf4ff; color: #28558a; }
 .run-source { padding: 2px 8px; border: 1px solid #dfe2e7; border-radius: 4px; color: #60646c; white-space: nowrap; }
+.run-duration { padding: 2px 8px; border: 1px solid #dfe2e7; border-radius: 4px; color: #60646c; white-space: nowrap; }
+.run-detail-list { display: grid; gap: 8px; margin: 0; }
+.run-detail-list > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 0; }
+.run-detail-list dt { white-space: nowrap; }
+.run-detail-list dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.run-command-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 18px; }
 .run-command { margin: 0; max-height: 88px; padding: 8px 12px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; border-radius: 4px; background: #f1f3f5; color: #30343a; }
 .run-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 20px; }
 .run-meta > div { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 2px; padding: 0; }

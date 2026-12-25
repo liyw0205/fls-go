@@ -13,7 +13,7 @@ import { tailDependencyInstallLog } from '../dependencies'
 import ConfirmDialog from './ConfirmDialog.vue'
 import ToastStack from './ToastStack.vue'
 
-const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; recordReference?: boolean; jobLog?: boolean }>(), { recordReference: true, jobLog: false })
+const props = withDefaults(defineProps<{ requestId?: string; operationId?: string; compact?: boolean; recordReference?: boolean; jobLog?: boolean }>(), { recordReference: true, jobLog: false })
 const emit = defineEmits<{ 'reference-change': []; 'inspect-request': [requestId: string]; 'inspect-operation': [operationId: string] }>()
 const session = useSessionStore()
 const operation = ref<Operation | null>(null)
@@ -253,7 +253,11 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
 </script>
 
 <template>
-  <section class="operation-panel" aria-label="操作记录" :aria-busy="loading || writing">
+  <template v-if="compact">
+    <button v-if="readError || storageError || operation?.state === 'unknown'" class="button-sm" type="button" :disabled="loading" @click="refresh"><RefreshCw :size="16" aria-hidden="true" />刷新结果</button>
+    <p v-if="bulkResult" class="body-6" role="status">成功 {{ bulkResult.applied }} 项，失败 {{ bulkResult.failed }} 项，未处理 {{ bulkResult.unprocessed }} 项</p>
+  </template>
+  <section v-else class="operation-panel" aria-label="操作记录" :aria-busy="loading || writing">
     <div class="section-heading"><h2 class="title-2">操作记录</h2><button class="icon-button" type="button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
     <p v-if="loading" role="status" class="body-6">正在加载</p>
     <ToastStack><p v-if="readError || actionError || storageError" class="error body-6" role="alert">{{ readError || actionError || storageError }}</p></ToastStack>

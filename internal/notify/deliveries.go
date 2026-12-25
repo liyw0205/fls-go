@@ -329,14 +329,15 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 			return operations.Change{}, err
 		}
 	}
+	sendCtx := WithChannelProxy(ctx, c.ProxyID)
 	if c.Channel == "bot" {
 		target, targetErr := botTarget(c.Fields)
 		if targetErr != nil {
 			return finish("failed", "channel_invalid")
 		}
-		err = s.bots.SendNotification(ctx, job.Principal, target, botMessage(payload.Title, payload.Content))
+		err = s.bots.SendNotification(sendCtx, job.Principal, target, botMessage(payload.Title, payload.Content))
 	} else {
-		err = s.sender.Send(ctx, c.Channel, config, payload.Title, payload.Content)
+		err = s.sender.Send(sendCtx, c.Channel, config, payload.Title, payload.Content)
 	}
 	if err == nil {
 		return finish("succeeded", "")

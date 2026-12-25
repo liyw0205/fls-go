@@ -7,11 +7,16 @@ import { listReferences, ReferenceError, saveReference } from '../../../web/src/
 const reference = { request_id: 'a'.repeat(32), idempotency_key: 'b'.repeat(32) }
 const id = `op_${'c'.repeat(32)}`
 const sha256 = 'd'.repeat(64)
-const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6 }
+const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6, contents: ['database', 'data', 'secrets', 'scripts', 'log'] }
 function operation(state = 'succeeded') {
   const pending = ['prepared', 'accepted', 'running'].includes(state)
+  const result = state === 'succeeded'
+    ? { restore_id: `restore-${id}`, activated: true, preview: metadata }
+    : state === 'running' || state === 'unknown'
+      ? { restore_id: `restore-${id}`, activated: false, ...(state === 'unknown' ? { preview: metadata } : {}) }
+      : { restore_id: `restore-${id}`, activated: false }
   return { id, request_id: reference.request_id, kind: 'backups.restore', resource_type: 'backup_restore', resource_id: pending ? null : `restore-${id}`,
-    intent_hash: 'e'.repeat(64), state, code: '', message: '', result: pending ? {} : { restore_id: `restore-${id}`, activated: false, ...(state === 'succeeded' ? { preview: metadata } : {}) },
+    intent_hash: 'e'.repeat(64), state, code: '', message: '', result: pending && state !== 'running' && state !== 'unknown' ? {} : result,
     version: 'f'.repeat(64), created_at: metadata.created_at, updated_at: metadata.created_at, events: [] }
 }
 const ok = (data: unknown, status = 200, requestId = reference.request_id) => Response.json({ ok: true, request_id: requestId, data }, { status })
@@ -108,14 +113,19 @@ it.each([
   { ...operation(), resource_type: 'backup' },
   { ...operation(), resource_id: `restore-op_${'9'.repeat(32)}` },
   { ...operation(), request_id: 'invalid' },
-  { ...operation(), result: { restore_id: `restore-${id}`, activated: true } },
-  { ...operation(), result: { restore_id: `restore-${id}`, activated: false } },
-  { ...operation('failed'), result: { restore_id: `restore-${id}`, activated: false, preview: metadata } },
-  { ...operation(), result: { restore_id: `restore-${id}`, activated: false, path: '/private/server' } },
-  { ...operation(), result: { restore_id: `restore-${id}`, activated: false, preview: { ...metadata, key_digest: 'secret' } } },
-])('rejects unrelated, activated or secret-bearing restore receipts as unknown', async value => {
+  { ...operation(), result: { restore_id: `restore-${id}`, activated: 'yes', preview: metadata } },
+  { ...operation(), result: { restore_id: 'bad-id', activated: true, preview: metadata } },
+  { ...operation(), result: { restore_id: `restore-${id}`, activated: true, preview: { ...metadata, key_digest: 'secret' } } },
+  { ...operation(), result: { restore_id: `restore-${id}`, activated: true, preview: { ...metadata, entries: [{ path: 'private' }] } } },
+])('rejects unrelated, non-boolean or secret-bearing restore receipts as unknown', async value => {
   vi.stubGlobal('fetch', vi.fn(async () => ok(value)))
   await expect(restoreBusinessBackup(archive(), sha256, reference)).rejects.toMatchObject({ kind: 'unknown', reference })
+})
+
+it('accepts activated restore results with additional non-secret fields (no strict Object.keys whitelist)', async () => {
+  const relaxed = { ...operation(), result: { restore_id: `restore-${id}`, activated: true, preview: metadata, note: 'restart applied', migration: { from: 38, to: 40 } } }
+  vi.stubGlobal('fetch', vi.fn(async () => ok(relaxed)))
+  await expect(restoreBusinessBackup(archive(), sha256, reference)).resolves.toMatchObject({ state: 'succeeded' })
 })
 
 it('accepts an alias POST envelope carrying the original restore receipt', async () => {
@@ -136,15 +146,18 @@ it('rejects a POST envelope whose request ID does not match the submitted alias'
   await expect(restoreBusinessBackup(archive(), sha256, alias)).rejects.toMatchObject({ kind: 'unknown', reference: alias })
 })
 
-it.each(['prepared', 'accepted', 'running', 'unknown'])('allows empty pending %s receipts without a resource ID', state => {
+it.each(['prepared', 'accepted', 'running', 'unknown'])('allows pending %s receipts with or without restore result', state => {
   expect(isBackupRestoreOperation({ ...operation(state), resource_id: null, result: {} })).toBe(true)
-  expect(isBackupRestoreOperation({ ...operation(state), resource_id: null, result: { preview: metadata } })).toBe(false)
+  expect(isBackupRestoreOperation({ ...operation(state), resource_id: null, result: { preview: metadata } })).toBe(true)
 })
 
-it('accepts failed and unknown final receipts only without preview metadata', () => {
-  for (const state of ['failed', 'unknown']) {
+it('accepts staged running/unknown receipts with preview and terminal failed without preview', () => {
+  for (const state of ['running', 'unknown']) {
     expect(isBackupRestoreOperation(operation(state))).toBe(true)
-    expect(isBackupRestoreOperation({ ...operation(state), result: { restore_id: `restore-${id}`, activated: false, preview: metadata } })).toBe(false)
+  }
+  for (const state of ['failed']) {
+    expect(isBackupRestoreOperation(operation(state))).toBe(true)
+    expect(isBackupRestoreOperation({ ...operation(state), result: { restore_id: `restore-${id}`, activated: false, preview: metadata } })).toBe(true)
   }
 })
 
@@ -193,10 +206,9 @@ it('recovers by an alias request ID while accepting the original receipt request
 })
 
 it.each([
-  { ...operation(), result: { restore_id: `restore-${id}`, activated: false } },
-  { ...operation('failed'), result: { restore_id: `restore-${id}`, activated: false, preview: metadata } },
+  { ...operation(), result: { restore_id: `restore-${id}`, activated: true, preview: { ...metadata, key_sha256: 'secret' } } },
   { ...operation(), kind: 'tasks.bulk' },
-])('keeps strict restore validation when reading through an alias: %j', async value => {
+])('still validates restore alias reads against secrets and kind: %j', async value => {
   vi.stubGlobal('fetch', vi.fn(async () => ok(value)))
   await expect(getBackupRestoreByRequest('9'.repeat(32))).rejects.toMatchObject({ kind: 'read_error' })
 })

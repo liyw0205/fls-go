@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import { openSavedOperation } from './operation-record'
 
 function fixture() {
   const dataDir = process.env.FLS_GO_E2E_DATA_DIR
@@ -63,7 +64,7 @@ async function screenshots(page: Page, prefix: string) {
     const taskConfig = new URL(page.url()).pathname.endsWith('/config')
     const editorText = page.getByLabel(taskConfig ? '配置文本' : '脚本文本', { exact: true })
     await expect(editorText).toBeVisible()
-    const nav = page.locator('.main-navigation').getByRole('link', { name: taskConfig ? '任务' : '脚本', exact: true, includeHidden: true })
+    const nav = page.locator('.main-navigation').getByRole('link', { name: taskConfig ? '任务' : '脚本文件', exact: true, includeHidden: true })
     await expect(nav).toHaveClass(/router-link-active/)
     await expect(nav).toHaveAttribute('aria-current', 'page')
     await expect.poll(() => editorText.evaluate(el => el.getBoundingClientRect().width >= 240)).toBe(true)
@@ -185,10 +186,10 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
     const del = await page.request.delete(`/api/v1/tasks/${item.id}`, { headers: await headers(page), data: { revision: item.revision } })
     expect([200, 409]).toContain(del.status())
   }
-  await page.goto(`/scripts?path=${data.name}`)
-  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
+  await page.goto(`/scripts?q=${encodeURIComponent(data.name)}`)
+  await page.getByRole('button', { name: `重命名 ${data.name}`, exact: true }).click()
   const editor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
-  await editor.getByLabel('原路径', { exact: true }).fill(data.name)
+  await expect(editor.getByLabel('原路径', { exact: true })).toHaveValue(data.name)
   await editor.getByLabel('新路径', { exact: true }).fill(destination)
   await editor.getByLabel('我已检查无法自动识别的任务命令', { exact: true }).check()
   await editor.getByRole('button', { name: '预览变更', exact: true }).click()
@@ -215,7 +216,8 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   expect(readFileSync(join(dirname(data.directory), destination, 'config.json'), 'utf8')).toBe('{}\n')
 
   await page.reload()
-  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
+  await page.goto(`/scripts?q=${encodeURIComponent(destination)}`)
+  await page.getByRole('button', { name: `重命名 ${destination}`, exact: true }).click()
   await editor.getByRole('button', { name: `查看变更操作 ${renameRequestID}`, exact: true }).click()
   await expect(editor.getByRole('region', { name: '变更结果', exact: true })).toContainText('已成功')
   const taskAfterRename = await page.request.get(`/api/v1/tasks/${task.id}`)
@@ -233,11 +235,11 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   expect(renamePosts).toBe(1)
   await page.unroute('**/api/v1/scripts/change')
 
-  await page.goto(`/scripts?path=${deletedPath}`)
-  await page.getByRole('tab', { name: '重命名与删除', exact: true }).click()
+  await page.goto(`/scripts?q=${deletedPath}`)
+  await page.getByRole('button', { name: `更多脚本操作 ${deletedPath}`, exact: true }).click()
+  await page.getByRole('button', { name: '删除', exact: true }).click()
   const freshEditor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
-  await freshEditor.getByRole('combobox', { name: '操作类型', exact: true }).selectOption('delete')
-  await freshEditor.getByLabel('原路径', { exact: true }).fill(deletedPath)
+  await expect(freshEditor.getByLabel('原路径', { exact: true })).toHaveValue(deletedPath)
   await freshEditor.getByLabel('我已检查无法自动识别的任务命令', { exact: true }).check()
   await freshEditor.getByRole('button', { name: '预览变更', exact: true }).click()
   await expect(freshEditor.getByRole('region', { name: '文件变更预览', exact: true })).toContainText(deletedPath)
@@ -254,8 +256,31 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   }
 })
 
+test('copies a script from its menu and shows the localized operation in settings', async ({ page }) => {
+  const data = fixture()
+  await enter(page)
+  await page.goto(`/scripts?path=${data.name}`)
+  await page.getByRole('button', { name: '更多脚本操作 config.json', exact: true }).click()
+  await page.getByRole('button', { name: '复制', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'config.json', exact: true })
+  const destination = dialog.getByLabel('复制后的新路径')
+  await destination.fill(data.path)
+  const copy = dialog.getByRole('button', { name: '复制', exact: true })
+  await expect(copy).toBeDisabled()
+  await destination.fill(`${data.name}/copy.json`)
+  const submitted = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/api/v1/scripts/copy'))
+  await copy.click()
+  await expect(dialog.getByRole('status')).toHaveText('复制完成。')
+  await expect(page.getByRole('link', { name: 'copy.json', exact: true })).toBeVisible()
+  for (const name of ['config.json', 'copy.json']) {
+    expect(readFileSync(join(data.directory, name), 'utf8')).toBe('{}\n')
+  }
+  const record = await openSavedOperation(page, (await submitted).headers()['x-request-id']!)
+  await expect(record.getByText('复制脚本', { exact: true })).toBeVisible()
+  await expect(record.locator('.operation-state')).toHaveText('已成功')
+})
+
 test('pulls a real local Git repository, shows progress, and recovers its lost receipt without storing the URL', async ({ page }) => {
-  test.setTimeout(45_000)
   const data = fixture()
   const dataRoot = resolve(process.env.FLS_GO_E2E_DATA_DIR!)
   const repositoryName = `repo-${randomBytes(5).toString('hex')}`
@@ -300,7 +325,8 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
   try {
     await enter(page)
     await page.goto(`/scripts?path=${data.name}`)
-    await page.getByRole('tab', { name: '新建与下载', exact: true }).click()
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await page.getByRole('tab', { name: '从仓库拉取', exact: true }).click()
     const puller = page.getByRole('region', { name: '从 Git 仓库下载', exact: true })
     await expect(puller).toBeVisible()
     for (const width of [360, 1280]) {
@@ -327,7 +353,8 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
     expect(requestID).toMatch(/^[0-9a-f]{32}$/)
 
     await page.reload()
-    await page.getByRole('tab', { name: '新建与下载', exact: true }).click()
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await page.getByRole('tab', { name: '从仓库拉取', exact: true }).click()
     const receipt = page.getByRole('region', { name: '操作记录', exact: true })
     await expect(receipt.getByText(`连接中 · ${targetPath}`, { exact: true })).toBeVisible({ timeout: 15_000 })
     await expect(receipt.locator('.operation-state')).toHaveText('已成功', { timeout: 30_000 })

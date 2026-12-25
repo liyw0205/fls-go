@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
 import { Search, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { previewCollection, validCollectionInput, writeCollection, type Collection, type CollectionAction, type CollectionChange, type CollectionPreview } from '../collections'
@@ -14,7 +13,6 @@ import ToastStack from './ToastStack.vue'
 const props = defineProps<{ mode: CollectionAction | null; collection: Collection | null }>()
 const emit = defineEmits<{ cancel: []; reload: []; saved: [receipt: Operation, action: CollectionAction] }>()
 const session = useSessionStore()
-const router = useRouter()
 const id = useId()
 const name = ref('')
 const remark = ref('')
@@ -35,7 +33,9 @@ let writeGeneration = 0
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
 const names: Record<CollectionAction, string> = { create: '新建合集', update: '编辑合集', delete: '删除合集' }
-const blocked = computed(() => loading.value || writing.value || !session.authenticated || Boolean(storageError.value)
+// Read-only previews never lock behind an unresolved write; confirming a write still does.
+const previewBlocked = computed(() => loading.value || writing.value || !session.authenticated)
+const blocked = computed(() => previewBlocked.value || Boolean(storageError.value)
   || Boolean(pending.value && unresolved.has(pending.value.status ?? 'unknown')))
 const expired = computed(() => Boolean(preview.value && Date.parse(preview.value.expires_at) <= now.value))
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
@@ -62,7 +62,7 @@ function invalidate() {
 async function makePreview() {
   syncReference()
   const value = scope()
-  if (!value || !props.mode || blocked.value) return
+  if (!value || !props.mode || previewBlocked.value) return
   const input = { name: name.value, remark: remark.value }
   if (props.mode !== 'delete' && !validCollectionInput(input)) { error.value = '名称必填且最多 200 个字符，备注最多 2000 个字符。'; return }
   invalidate()
@@ -109,7 +109,9 @@ async function confirm() {
     if (epoch !== writeGeneration || !current(value)) return
     error.value = message(cause)
     stale.value = cause instanceof ApiError && cause.code === 'stale_revision'
-    if (cause instanceof ApiError && cause.kind !== 'unknown' && cause.kind !== 'busy') {
+    // Any error other than an explicit unknown/busy outcome is a known rejection
+    // (including plain network TypeError before the server could commit).
+    if (!(cause instanceof ApiError) || cause.kind !== 'unknown' && cause.kind !== 'busy') {
       try {
         updateReference(value.instance, value.session.subject, reference.request_id, { status: 'rejected' })
         pending.value = { ...reference, status: 'rejected' }
@@ -158,7 +160,7 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
         <div class="field"><label :for="`${id}-remark`">合集备注</label><textarea :id="`${id}-remark`" v-model="remark" rows="3" :disabled="writing" /></div>
       </template>
       <p v-else class="body-6">{{ collection?.name }}：删除合集只解除 {{ collection?.task_count }} 项任务的归属，任务与运行记录保留，不停止执行。</p>
-      <button type="submit" class="button-sm" :disabled="blocked"><Search aria-hidden="true" />{{ loading ? '正在预览' : '预览合集变更' }}</button>
+      <button type="submit" class="button-sm" :disabled="previewBlocked"><Search aria-hidden="true" />{{ loading ? '正在预览' : '预览合集变更' }}</button>
     </form>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
     <div v-if="stale" class="body-6" role="alert"><p>合集已在别处更新，你的修改已保留。</p><button type="button" class="button-sm" :disabled="writing" @click="emit('reload')">载入最新内容</button></div>
@@ -172,12 +174,10 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
       <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
       <button type="button" class="button-sm" :disabled="blocked || expired" @click="confirmation = true">{{ names[snapshot.action] }}确认</button>
     </div>
-    <div v-if="pending && pending.status !== 'rejected'" class="editor-reference body-6" role="status">
-      <span>{{ unresolved.has(pending.status ?? 'unknown') ? '上次合集操作结果尚未确认，请不要重复操作' : '上次合集操作已结束' }}</span>
-      <span class="mono">{{ pending.request_id }}</span>
-      <RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink>
+    <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
+      上次合集操作结果尚未确认，请不要重复操作
+      <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
     </div>
-    <details v-if="pending?.operation_id" :open="unresolved.has(pending.status ?? 'unknown')" class="editor-receipt"><summary class="body-6">操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="syncReference" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
     <ConfirmDialog v-if="confirmation && preview && snapshot" :title="names[snapshot.action]" :target="snapshot.action === 'create' ? snapshot.input.name : snapshot.collection?.id ?? ''" target-label="合集" :version="String(snapshot.collection?.revision ?? 0)" :confirm-label="`确认${names[snapshot.action]}`" :disabled="blocked || expired" @cancel="confirmation = false" @confirm="confirm">
       <p class="body-6">{{ snapshot.action === 'delete' ? `解除 ${preview.effects.detached} 项任务归属，保留任务与运行记录。` : snapshot.input.name }}</p>
       <p v-if="expired" class="error body-6">预览已过期，请重新预览。</p>

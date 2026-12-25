@@ -173,6 +173,9 @@ export interface TaskRetry {
   interval_seconds: number
 }
 
+export const taskRunStatuses = ['queued', 'retry_wait', 'delaying', 'starting', 'running', 'success', 'failed', 'timeout', 'stopped', 'start_failed', 'unknown'] as const
+export type TaskRunStatus = typeof taskRunStatuses[number]
+
 export interface Task {
   id: string
   name: string
@@ -193,6 +196,8 @@ export interface Task {
   created_at: string
   updated_at: string
   last_run_at: string | null
+  last_run_status: TaskRunStatus | null
+  last_run_log_id: string | null
 }
 
 export interface TaskInput {
@@ -227,7 +232,7 @@ export interface TaskWrite {
 
 export const taskID = (value: string) => /^(?:task_)?[a-f0-9]{32}$/.test(value)
 export function isTaskID(value: unknown): value is string { return typeof value === 'string' && taskID(value) }
-const taskFields = ['id', 'name', 'remark', 'command', 'cron', 'config_path', 'collection_id', 'proxy_id', 'enabled', 'pinned', 'env_set', 'notify', 'random_delay', 'retry', 'run_count', 'revision', 'created_at', 'updated_at', 'last_run_at']
+const taskFields = ['id', 'name', 'remark', 'command', 'cron', 'config_path', 'collection_id', 'proxy_id', 'enabled', 'pinned', 'env_set', 'notify', 'random_delay', 'retry', 'run_count', 'revision', 'created_at', 'updated_at', 'last_run_at', 'last_run_status', 'last_run_log_id']
 const allowedKeys = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every(key => names.includes(key))
 const integer = (value: unknown, min: number, max: number) => typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max
 const optionalText = (value: unknown, max: number) => value === null || typeof value === 'string' && utf8Length(value) <= max && !value.includes('\u0000')
@@ -261,6 +266,8 @@ export function isTask(value: unknown): value is Task {
     && Object.entries(value.env_set).every(([key, flag]) => /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(key) && flag === true)
     && integer(value.run_count, 0, Number.MAX_SAFE_INTEGER) && integer(value.revision, 1, Number.MAX_SAFE_INTEGER)
     && date(value.created_at) && date(value.updated_at) && (value.last_run_at === null || date(value.last_run_at))
+    && (value.last_run_status === null || taskRunStatuses.includes(value.last_run_status as TaskRunStatus))
+    && (value.last_run_log_id === null || typeof value.last_run_log_id === 'string' && /^log_[a-f0-9]{32}$/.test(value.last_run_log_id))
 }
 
 export function isTaskPage(value: unknown): value is TaskPage {

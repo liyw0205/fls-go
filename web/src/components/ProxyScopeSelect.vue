@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId } from 'vue'
+import { computed, onMounted, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import { getServiceProxies, saveServiceProxies } from '../service-proxies'
 import { cachedProxyId, cachedProxyItems, ensureProxyCache, updateCachedBindings } from '../service-proxy-cache'
 
-const props = defineProps<{ scope: string; label?: string; hint?: string; allowGithub?: boolean }>()
+const props = defineProps<{ scope: string; label?: string; hint?: string; allowGithub?: boolean; modal?: boolean; modelValue?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const controlled = computed(() => props.modelValue !== undefined)
 const uid = useId()
 const opened = ref(false)
 const loaded = ref(false)
-const selected = ref(cachedProxyId(props.scope))
+const selected = ref(props.modelValue ?? cachedProxyId(props.scope))
 const q = ref('')
 const page = ref(1)
 const pageSize = 20
@@ -25,11 +27,13 @@ const filtered = computed(() => {
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const visibleItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const selectedProxy = computed(() => allItems.value.find(p => p.id === selected.value) || null)
+const summary = computed(() => saving.value ? '保存中…' : selectedProxy.value ? selectedProxy.value.name : selected.value ? '已选代理' : '未设置（直连）')
+watch(() => props.modelValue, value => { if (value !== undefined) selected.value = value })
 
 onMounted(async () => {
   // Warm silently from shared cache if already available (no request fired if cache cold).
   if (cachedProxyItems().length) {
-    selected.value = cachedProxyId(props.scope)
+    if (!controlled.value) selected.value = cachedProxyId(props.scope)
     loaded.value = true
   }
 })
@@ -41,7 +45,7 @@ async function toggleOpen(e: Event) {
     loading.value = true
     try {
       await ensureProxyCache()
-      selected.value = cachedProxyId(props.scope)
+      if (!controlled.value) selected.value = cachedProxyId(props.scope)
       loaded.value = true
     } catch (err) {
       error.value = err instanceof Error ? err.message : '加载代理失败'
@@ -51,10 +55,32 @@ async function toggleOpen(e: Event) {
   }
 }
 
+async function openModal() {
+  opened.value = true
+  loading.value = true
+  error.value = ''
+  try {
+    await ensureProxyCache()
+    if (!controlled.value) selected.value = cachedProxyId(props.scope)
+    loaded.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '加载代理失败'
+  } finally {
+    loading.value = false
+  }
+}
+function closeModal() { opened.value = false }
+
 async function choose(id: string) {
   selected.value = id
   opened.value = false
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  if (controlled.value) {
+    error.value = ''
+    status.value = '已选择，保存渠道后生效'
+    emit('update:modelValue', id)
+    return
+  }
   saving.value = true
   error.value = ''
   status.value = ''
@@ -74,8 +100,52 @@ async function choose(id: string) {
 
 <template>
   <div class="proxy-scope-wrap">
-    <details class="proxy-picker" :open="opened" @toggle="toggleOpen">
-      <summary class="body-6">{{ label || '使用代理' }}：{{ saving ? '保存中…' : (selectedProxy ? selectedProxy.name : (selected ? '已选代理' : '未设置（直连）')) }}</summary>
+    <template v-if="modal">
+      <button type="button" class="proxy-modal-trigger body-6" aria-haspopup="dialog" :aria-label="`${label || '使用代理'}：${summary}`" @click="openModal">{{ label || '使用代理' }}：{{ summary }}</button>
+      <Teleport to="body">
+        <div v-if="opened" class="dialog-overlay" @click.self="closeModal">
+          <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="proxy-dialog-title">
+            <header class="dialog-heading">
+              <div><p class="dialog-kicker">{{ label || '使用代理' }}</p><h2 id="proxy-dialog-title" class="title-2">选择代理</h2></div>
+              <button class="icon-button" type="button" aria-label="关闭代理选择" title="关闭代理选择" @click="closeModal"><X :size="18" aria-hidden="true" /></button>
+            </header>
+            <div class="dialog-body">
+              <fieldset class="picker-content modal-content" :disabled="saving">
+                <div class="field">
+                  <label :for="`${uid}-search`">搜索代理</label>
+                  <div class="picker-row">
+                    <input :id="`${uid}-search`" v-model="q" type="search" placeholder="名称或类型" @input="page = 1" @keydown.enter.prevent />
+                    <button type="button" class="icon-button" title="清空搜索" aria-label="清空搜索" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
+                  </div>
+                </div>
+                <p v-if="loading || !loaded" class="body-6" role="status">正在加载代理列表…</p>
+                <template v-if="loaded">
+                  <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
+                  <ul class="picker-list">
+                    <li v-for="proxy in visibleItems" :key="proxy.id">
+                      <label class="body-6">
+                        <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
+                        <span class="p-name">{{ proxy.name }}</span>
+                        <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
+                      </label>
+                    </li>
+                  </ul>
+                  <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
+                  <div class="picker-row body-6"><span>共 {{ filtered.length }} 项，第 {{ page }} / {{ pages }} 页</span>
+                    <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
+                    <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
+                  </div>
+                  <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />清除代理</button>
+                </template>
+              </fieldset>
+            </div>
+            <div class="dialog-actions"><button class="button-sm" type="button" @click="closeModal">关闭</button></div>
+          </section>
+        </div>
+      </Teleport>
+    </template>
+    <details v-else class="proxy-picker" :open="opened" @toggle="toggleOpen">
+      <summary class="body-6">{{ label || '使用代理' }}：{{ summary }}</summary>
       <fieldset class="picker-content" :disabled="saving">
         <div class="field">
           <label :for="`${uid}-search`">搜索代理</label>
@@ -113,6 +183,8 @@ async function choose(id: string) {
 
 <style scoped>
 .proxy-scope-wrap { min-width: 0; margin: 8px 0; max-width: 560px; }
+.proxy-modal-trigger { display: block; width: 100%; min-height: 40px; padding: 9px 12px; text-align: left; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; }
+.modal-content { margin: 0; border: 0; padding: 0; }
 .proxy-picker summary { min-height: 40px; padding: 9px 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; overflow-wrap: anywhere; }
 .picker-content { min-width: 0; padding: 12px; margin: 6px 0 0; border: 1px solid #dfe2e7; border-radius: 8px; background: #fff; }
 .picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

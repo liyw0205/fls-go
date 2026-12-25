@@ -24,7 +24,7 @@ const apps: VueApp[] = []
 const stores: ReturnType<typeof useSessionStore>[] = []
 const channelFixture = (overrides: Partial<Channel> = {}): Channel => ({
   id: 'channel-1', name: 'Task channel', channel: 'webhook', enabled: true, log_mode: 'full', revision: 1,
-  fields: {}, secret_set: { WEBHOOK_URL: true }, auth_bound: false, task_count: 0, default: false,
+  fields: {}, secret_set: { WEBHOOK_URL: true }, proxy_id: '', auth_bound: false, task_count: 0, default: false,
   created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z', ...overrides,
 })
 
@@ -244,7 +244,8 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
   await vi.waitFor(() => expect(button(document.body, '确认离开')).toBeDefined())
   button(document.body, '确认离开')!.click(); await navigation
   await view.router.push(`/tasks/${taskId}/edit`)
-  await vi.waitFor(() => expect(view.root.textContent).toContain(original.request_id))
+  await vi.waitFor(() => expect(view.root.textContent).toContain('暂时无法确认是否保存成功'))
+  expect(view.root.textContent).not.toContain(original.request_id)
   expect(picker().querySelector<HTMLFieldSetElement>('.notification-modes')!.disabled).toBe(true)
   submit(view.root); await tick()
   expect(writes).toHaveLength(4)
@@ -302,16 +303,16 @@ it('blocks a duplicate submit and storage failure before any API write', async (
   await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('task-edit'))
 })
 
-it('keeps an unknown original request visible and never generates a second request ID', async () => {
+it('keeps an unknown request recoverable without exposing its ID or sending a second write', async () => {
   const fetcher = vi.fn().mockRejectedValue(new TypeError('transport detail'))
   const view = await mount('/tasks/new', { fetcher })
   input(view.root, '#task-name', '未知')
   input(view.root, '#task-command', 'echo secret-command')
   submit(view.root)
   await vi.waitFor(() => expect(view.root.textContent).toContain('无法确认是否保存成功'))
-  expect(view.root.textContent).toContain('查看操作记录')
+  expect(button(view.root, '查看操作记录')).toBeFalsy()
   const firstId = listReferences(instance, 'admin')[0]!.request_id
-  expect(view.root.textContent).toContain(firstId)
+  expect(view.root.textContent).not.toContain(firstId)
   submit(view.root)
   await tick()
   expect(fetcher).toHaveBeenCalledOnce()
@@ -451,8 +452,8 @@ it('keeps an unacknowledged original request attached to its task after a 404', 
   const fetcher = vi.fn().mockImplementation(async (url: string) => url.startsWith('/api/v1/tasks?')
     ? ok(page()) : Response.json({ ok: false, error: { code: 'not_found', message: 'Synthetic missing receipt' } }, { status: 404 }))
   const view = await mount('/tasks', { fetcher })
-  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查看操作记录'))
-  expect(view.root.querySelector(`.task-row a[href*="request_id=${requestId}"]`)).not.toBeNull()
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('每日同步'))
+  expect(view.root.querySelector(`.task-row a[href*="request_id=${requestId}"]`)).toBeNull()
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)
   expect(view.root.querySelector('.task-row')?.textContent).not.toContain('退出码')
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
@@ -484,7 +485,7 @@ it.each(['success', 'error'] as const)('ignores an old list recovery %s after th
   else rejectOld(new TypeError('Synthetic stale read'))
   await tick()
   await tick()
-  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('查看操作记录'))
+  await vi.waitFor(() => expect(view.root.querySelector('.task-row')?.textContent).toContain('每日同步'))
   expect(view.root.textContent).not.toContain(run.id)
   expect(view.root.textContent).not.toContain('退出码 7')
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')

@@ -179,6 +179,20 @@ export async function executeScriptChange(change: ChangeRequest, confirmation: C
     method: 'POST', reference, signal, body: { ...change, ...(change.destination ? { destination: change.destination } : {}), confirmation_token: confirmation.confirmation_token },
   })
 }
+export function isCopyOperation(value: unknown): value is Operation {
+  return isOperation(value) && value.kind === 'scripts.copy' && value.resource_type === 'file_tree' && value.resource_id === null
+    && ['succeeded', 'failed'].includes(value.state)
+    && isObject(value.result) && value.result.action === 'copy' && validScriptPath(value.result.path) && validScriptPath(value.result.destination)
+    && (value.result.outcome === 'applied' || value.result.outcome === 'not_applied')
+    && Object.keys(value.result).every(key => ['action', 'path', 'destination', 'outcome'].includes(key))
+}
+export async function copyScript(path: string, destination: string, reference: RequestRef, signal?: AbortSignal): Promise<Operation> {
+  if (!validScriptPath(path) || !validScriptPath(destination) || path === destination
+    || destination.startsWith(`${path}/`) || path.startsWith(`${destination}/`)) throw new ApiError('invalid_request')
+  return api.request('scripts/copy', (value, status): value is Operation => status === 200 && isCopyOperation(value) && value.request_id === reference.request_id, {
+    method: 'POST', reference, signal, body: { path, destination },
+  })
+}
 export function isChangeAudit(value: unknown): value is Operation & { result: { operation: Operation; cleanup_pending: boolean } } {
   return isOperation(value) && value.kind === 'operations.reconcile' && value.resource_type === 'operation' && isObject(value.result)
     && isChangeOperation(value.result.operation) && value.resource_id === value.result.operation.id && typeof value.result.cleanup_pending === 'boolean'

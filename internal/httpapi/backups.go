@@ -6,6 +6,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"fls-go/internal/auth"
@@ -15,11 +17,189 @@ import (
 )
 
 const maxBackupUploadBytes = backupweb.MaxUploadBytes
+const storedBackupTimeout = 10 * time.Minute
+
+func longBackupRequest(r *http.Request) bool {
+	const base = "/api/v1/backups"
+	if r.Method == http.MethodPost && (r.URL.Path == base || r.URL.Path == base+"/preview" || r.URL.Path == base+"/restore") {
+		return true
+	}
+	path, ok := strings.CutPrefix(r.URL.Path, base+"/")
+	name, action, found := strings.Cut(path, "/")
+	return ok && found && name != "" && (r.Method == http.MethodPost && action == "restore" || r.Method == http.MethodGet && action == "download")
+}
+
+// Only authenticated, admitted backup operations replace the server's 15s
+// deadlines. Leave time to send the receipt after the work itself times out.
+func storedBackupContext(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(storedBackupTimeout)
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(deadline)
+	_ = controller.SetWriteDeadline(deadline)
+	return context.WithDeadline(r.Context(), deadline.Add(-5*time.Second))
+}
+
+func backupStorageError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, backupweb.ErrRestorePending):
+		apiError(w, http.StatusConflict, "restore_in_progress", "Another restore is already pending restart")
+	case errors.Is(err, os.ErrNotExist):
+		apiError(w, http.StatusNotFound, "not_found", "Backup does not exist")
+	case errors.Is(err, store.ErrBusinessBackupContents), errors.Is(err, store.ErrUnsafePath), errors.Is(err, backupweb.ErrInvalid):
+		apiError(w, http.StatusBadRequest, "invalid_request", "Invalid backup request")
+	case errors.Is(err, store.ErrBusinessBackup):
+		apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "Backup archive failed validation")
+	default:
+		businessError(w, err)
+	}
+}
+
+func backupSession(w http.ResponseWriter, r *http.Request) (auth.Session, bool) {
+	session, ok := r.Context().Value(sessionKey{}).(auth.Session)
+	if !ok {
+		authError(w, auth.ErrUnauthenticated)
+		return auth.Session{}, false
+	}
+	return session, true
+}
+
+func backupDownload(w http.ResponseWriter, r *http.Request, service *backupweb.Service) {
+	if _, ok := backupSession(w, r); !ok {
+		return
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+		return
+	}
+	name := chi.URLParam(r, "name")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(storedBackupTimeout))
+	file, info, err := service.OpenDownload(name)
+	if err != nil {
+		backupStorageError(w, err)
+		return
+	}
+	defer file.Close()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, name, info.ModTime(), file)
+}
 
 func registerBackup(router chi.Router, service *backupweb.Service) {
 	if service == nil {
 		return
 	}
+	router.Get("/api/v1/backups", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if _, ok := backupSession(w, r); !ok {
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		items, err := service.List(r.Context())
+		if err != nil {
+			backupStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": items, "limit": store.MaxStoredBusinessBackups}})
+	})
+	router.Post("/api/v1/backups", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		var input struct {
+			Contents []string `json:"contents"`
+		}
+		if !decodeBusinessLimit(w, r, &input, 8192) {
+			return
+		}
+		release, err := service.Acquire()
+		if err != nil {
+			w.Header().Set("Retry-After", "5")
+			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "A backup operation is active")
+			return
+		}
+		defer release()
+		ctx, cancel := storedBackupContext(w, r)
+		defer cancel()
+		if _, err := service.Create(ctx, input.Contents); err != nil {
+			backupStorageError(w, err)
+			return
+		}
+		items, err := service.List(ctx)
+		if err != nil {
+			backupStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "request_id": request.RequestID, "data": map[string]any{"items": items, "limit": store.MaxStoredBusinessBackups}})
+	})
+	router.Get("/api/v1/backups/{name}/download", func(w http.ResponseWriter, r *http.Request) {
+		backupDownload(w, r, service)
+	})
+	router.Delete("/api/v1/backups/{name}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		var input struct{}
+		if !decodeBusinessLimit(w, r, &input, 1024) {
+			return
+		}
+		if err := service.Delete(r.Context(), chi.URLParam(r, "name")); err != nil {
+			backupStorageError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": request.RequestID, "data": map[string]any{"deleted": true}})
+	})
+	router.Post("/api/v1/backups/{name}/restore", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			return
+		}
+		var input struct {
+			Contents []string `json:"contents"`
+		}
+		if !decodeBusinessLimit(w, r, &input, 8192) {
+			return
+		}
+		release, err := service.Acquire()
+		if err != nil {
+			w.Header().Set("Retry-After", "5")
+			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "A backup operation is active")
+			return
+		}
+		defer release()
+		ctx, cancel := storedBackupContext(w, r)
+		defer cancel()
+		receipt, err := service.RestoreStored(ctx, request, chi.URLParam(r, "name"), input.Contents)
+		if err != nil {
+			backupStorageError(w, err)
+			return
+		}
+		status := http.StatusOK
+		if receipt.State == "prepared" || receipt.State == "running" || receipt.State == "accepted" || receipt.State == "unknown" {
+			status = http.StatusAccepted
+		}
+		writeJSON(w, status, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
+	})
 	router.Post("/api/v1/backups/restore", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -52,14 +232,19 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 		_ = control.SetWriteDeadline(deadline)
 		ctx, cancel := context.WithDeadline(r.Context(), deadline.Add(-5*time.Second))
 		defer cancel()
-		r.Body = http.MaxBytesReader(w, r.Body, maxBackupUploadBytes+1)
-		receipt, err := service.Restore(ctx, request, r.Header.Get("X-Backup-SHA256"), r.Body)
-		if err != nil {
-			if errors.Is(err, backupweb.ErrInvalid) {
-				apiError(w, 400, "invalid_request", "Invalid archive identity")
-			} else {
-				businessError(w, err)
+		contents := []string(nil)
+		if values := r.Header.Values("X-Backup-Contents"); len(values) > 1 {
+			apiError(w, http.StatusBadRequest, "invalid_request", "Invalid backup contents selection")
+			return
+		} else if len(values) == 1 {
+			for _, value := range strings.Split(values[0], ",") {
+				contents = append(contents, strings.TrimSpace(value))
 			}
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBackupUploadBytes+1)
+		receipt, err := service.Restore(ctx, request, r.Header.Get("X-Backup-SHA256"), r.Body, contents...)
+		if err != nil {
+			backupStorageError(w, err)
 			return
 		}
 		status := http.StatusOK

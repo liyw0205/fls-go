@@ -236,7 +236,7 @@ func buildFixtures(t *testing.T) fixtures {
 		"go.mod":                     "module fls-go\n\ngo 1.26.0\n",
 		".gitignore":                 "/web/dist/\n",
 		"web/assets.go":              "package web\nimport (\"embed\";\"crypto/sha256\";\"fmt\";\"io/fs\";\"strings\")\n//go:embed dist\nvar embedded embed.FS\nfunc Digest() string {h:=sha256.New();fs.WalkDir(embedded,\"dist\",func(p string,e fs.DirEntry,err error)error {if err!=nil{return err};if e.IsDir(){return nil};b,_:=embedded.ReadFile(p);h.Write([]byte(strings.TrimPrefix(p,\"dist/\")));h.Write([]byte{0});h.Write(b);h.Write([]byte{0});return nil});return fmt.Sprintf(\"%x\",h.Sum(nil))}\n",
-		"internal/buildinfo/info.go": "package buildinfo\nimport \"fls-go/web\"\nvar Version=\"unreleased\"\nvar Commit=\"unknown\"\nvar BuildTime=\"unknown\"\nvar SchemaMinVar=\"0\"\nvar SchemaMaxVar=\"38\"\nfunc Info() map[string]string {return map[string]string{\"version\":Version,\"commit\":Commit,\"build_time\":BuildTime,\"web\":web.Digest(),\"schema\":SchemaMinVar+SchemaMaxVar}}\n",
+		"internal/buildinfo/info.go": "package buildinfo\nimport \"fls-go/web\"\nvar Version=\"unreleased\"\nvar Commit=\"unknown\"\nvar BuildTime=\"unknown\"\nvar SchemaMinVar=\"0\"\nvar SchemaMaxVar=\"40\"\nfunc Info() map[string]string {return map[string]string{\"version\":Version,\"commit\":Commit,\"build_time\":BuildTime,\"web\":web.Digest(),\"schema\":SchemaMinVar+SchemaMaxVar}}\n",
 		"cmd/fls-go/main.go":         "package main\nimport (\"encoding/json\";\"os\";\"fls-go/internal/buildinfo\")\nfunc main(){json.NewEncoder(os.Stdout).Encode(buildinfo.Info())}\n",
 	}
 	for name, data := range files {

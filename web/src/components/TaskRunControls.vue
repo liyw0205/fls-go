@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleStop, Play } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import type { Operation, Task } from '../models'
 import { saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
@@ -45,8 +44,6 @@ const statusLabel = computed(() => {
 const active = computed(() => Boolean(props.run && !props.run.slot_released))
 const canRun = computed(() => !active.value && !props.blocked && !props.readError && !submitting.value && !needsRefresh.value && !receiptStorageError.value && session.authenticated)
 const canStop = computed(() => active.value && !props.run?.stop_requested && !stopSubmitted.value && !props.blocked && !props.readError && !submitting.value && !needsRefresh.value && !receiptStorageError.value && session.authenticated)
-const operationLink = computed(() => props.operation ? { name: 'operations', query: { operation_id: props.operation.id } } : null)
-const requestReference = computed(() => localReference.value ?? props.reference)
 
 function currentScope() {
   const instanceId = session.instanceId
@@ -83,7 +80,7 @@ function persistReceipt(scope: NonNullable<ReturnType<typeof currentScope>>, ref
   } catch {
     if (isCurrent(scope)) {
       receiptStorageError.value = true
-      actionError.value = '已找到操作记录，但无法更新本机记录；请点击“查看操作记录”确认状态。'
+      actionError.value = '已找到操作，但无法更新本机记录；请在面板设置的“操作记录”中确认状态。'
     }
     return false
   }
@@ -229,15 +226,12 @@ onBeforeUnmount(() => { mounted = false; if (toastTimer) clearTimeout(toastTimer
       <span v-else-if="run">程序退出码未知</span>
       <span v-if="run">{{ run.id }}</span>
       <a v-if="run && hasRunLog(run)" :href="`/api/v1/logs/${run.log_id}/download`">日志</a>
-      <RouterLink v-if="operationLink" :to="operationLink">操作记录</RouterLink>
       <span v-if="actionError">{{ actionError }}</span>
       <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
-      <RouterLink v-if="requestReference" :to="{ name: 'operations', query: { request_id: requestReference.request_id } }">查看操作记录</RouterLink>
     </div>
-    <div v-if="actionError || receiptStorageError || requestReference" class="run-inline-notice" role="alert">
+    <div v-if="actionError || receiptStorageError" class="run-inline-notice" role="alert">
       <span v-if="actionError">{{ actionError }}</span>
       <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
-      <RouterLink v-if="requestReference" :to="{ name: 'operations', query: { request_id: requestReference.request_id } }">查看操作记录</RouterLink>
     </div>
   </div>
 </template>

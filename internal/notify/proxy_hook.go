@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,39 +33,41 @@ func proxyFuncFor(defaultScope string) func(*http.Request) (*url.URL, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		scope := defaultScope
-		if v, ok := r.Context().Value(telegramScopeKey{}).(string); ok && v != "" {
+		if v, ok := ChannelProxy(r.Context()); ok {
+			if v == "" {
+				return nil, nil
+			}
+			scope = "channel:" + v
+		} else if v, ok := r.Context().Value(telegramScopeKey{}).(string); ok && v != "" {
 			scope = v
 		}
 		tr, err := fn(ctx, scope)
-		if err != nil || tr == nil || tr.Proxy == nil {
+		if err != nil {
+			if strings.HasPrefix(scope, "channel:") {
+				// Per-channel proxy unavailable: degrade to direct connection.
+				return nil, nil
+			}
 			return nil, err
+		}
+		if tr == nil || tr.Proxy == nil {
+			return nil, nil
 		}
 		return tr.Proxy(r)
 	}
 }
 
-func applyProxyToSender(s *ChannelSender) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DisableKeepAlives = true
-	proxyHook.RLock()
-	hasHook := proxyHook.fn != nil
-	proxyHook.RUnlock()
-	if hasHook {
-		transport.Proxy = proxyFuncFor("notify")
-	}
-	s.client = &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	s.telegram = NewTelegramSender()
+type channelProxyKey struct{}
+
+// WithChannelProxy binds one notification channel's own proxy to the send
+// context. An empty id explicitly means a direct connection for that channel.
+func WithChannelProxy(ctx context.Context, proxyID string) context.Context {
+	return context.WithValue(ctx, channelProxyKey{}, proxyID)
 }
 
-func applyProxyToTelegram(ts *TelegramSender) {
-	if ts == nil || ts.client == nil {
-		return
-	}
-	if tr, ok := ts.client.Transport.(*http.Transport); ok {
-		c := tr.Clone()
-		c.Proxy = proxyFuncFor("notify")
-		ts.client.Transport = c
-	}
+// ChannelProxy returns the per-channel proxy decision carried by ctx.
+func ChannelProxy(ctx context.Context) (string, bool) {
+	value, ok := ctx.Value(channelProxyKey{}).(string)
+	return value, ok
 }
 
 type telegramScopeKey struct{}

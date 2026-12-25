@@ -4,7 +4,6 @@ import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Bell, Bot, CheckCircle2, RefreshCw, Server } from '@lucide/vue'
 import { useOnboardingStore, type BotConfiguration, type NotificationConfiguration, type OnboardingStepName, type OnboardingStepStatus } from '../onboarding'
 import { safeReturnPath } from '../router'
-import OperationPanel from '../components/OperationPanel.vue'
 
 const NotificationsView = defineAsyncComponent(() => import('./NotificationsView.vue'))
 const BotsView = defineAsyncComponent(() => import('./BotsView.vue'))
@@ -136,12 +135,7 @@ onMounted(() => {
 
         <div v-if="showRecovery" class="onboarding-alert" role="alert">
           <p>{{ onboarding.error }}</p>
-          <p v-if="onboarding.uncertain" class="onboarding-request">
-            待确认的操作 <code>{{ onboarding.uncertain.request_id }}</code>
-            <RouterLink :to="{ name: 'operations', query: { request_id: onboarding.uncertain.request_id } }">查看操作记录</RouterLink>
-          </p>
-          <details v-if="onboarding.uncertain"><summary>操作记录</summary><OperationPanel :request-id="onboarding.uncertain.request_id" :record-reference="false" /></details>
-          <p v-else-if="missingApi" class="onboarding-request">
+          <p v-if="missingApi && !onboarding.uncertain" class="onboarding-request">
             <RouterLink :to="destination">直接进入面板</RouterLink>
           </p>
         </div>

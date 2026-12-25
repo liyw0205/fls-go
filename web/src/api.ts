@@ -40,7 +40,7 @@ export interface RequestOptions {
   csrf?: string
   query?: Record<string, string | number | boolean>
   // Raw uploads and these two headers belong exclusively to this restore contract.
-  backupRestore?: { sha256: string; confirm: 'new-isolated-root' }
+  backupRestore?: { sha256: string; confirm: 'new-isolated-root'; contents?: string[] }
 }
 
 export function newRequestRef(): RequestRef {
@@ -60,8 +60,10 @@ export interface FileResponse<T> { data: T; cleanupPending: boolean | null; pend
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isRef = (value: RequestRef): boolean => /^[0-9a-f]{32}$/.test(value.request_id) && /^[0-9a-f]{32}$/.test(value.idempotency_key)
 
+const storedBackupPath = /^backups\/backup-\d{8}-\d{6}-[a-f0-9]{8}\.zip(?:\/restore)?$/
+
 function apiPath(path: string, query?: RequestOptions['query'], file = false): string {
-  if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) throw new ApiError('invalid_request')
+  if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) && !storedBackupPath.test(path)) throw new ApiError('invalid_request')
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(query ?? {})) {
     const longPath = file && (path === 'scripts/tree' || path === 'scripts/file' || path === 'scripts/change-preview' || path === 'tasks/file-references/preview')
@@ -150,12 +152,13 @@ export class ApiClient {
     const restore = options.backupRestore
     const rawRestore = path === 'backups/restore' && method === 'POST' && !file && restore !== undefined
     if (restore !== undefined && (!rawRestore || options.query !== undefined || !/^[0-9a-f]{64}$/.test(restore.sha256)
-      || restore.confirm !== 'new-isolated-root' || !(options.body instanceof Blob) || options.body.size < 22 || options.body.size > 64 * 1024 * 1024)) throw new ApiError('invalid_request')
+      || restore.confirm !== 'new-isolated-root' || restore.contents !== undefined && (!Array.isArray(restore.contents) || restore.contents.length > 8 || restore.contents.some(value => !/^[a-z]{1,32}$/.test(value))) || !(options.body instanceof Blob) || options.body.size < 22 || options.body.size > 64 * 1024 * 1024)) throw new ApiError('invalid_request')
     if (business && !options.reference) throw new ApiError('invalid_request')
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !write && options.body !== undefined || options.reference && !isRef(options.reference)) throw new ApiError('invalid_request')
     if (options.signal?.aborted) throw new ApiError('cancelled', undefined, options.reference)
     const timeout = options.timeout ?? 8000
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 120000) throw new ApiError('invalid_request')
+    const onlineBackup = method === 'POST' && (path === 'backups' || storedBackupPath.test(path) && path.endsWith('/restore'))
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > (onlineBackup ? 600000 : 120000)) throw new ApiError('invalid_request')
     const headers = new Headers({ Accept: 'application/json' })
     let body: BodyInit | undefined
     if (options.body !== undefined) {
@@ -165,6 +168,7 @@ export class ApiClient {
         headers.set('Content-Type', 'application/zip')
         headers.set('X-Backup-SHA256', restore!.sha256)
         headers.set('X-Confirm-Restore', restore!.confirm)
+        if (restore!.contents?.length) headers.set('X-Backup-Contents', restore!.contents.join(','))
       } else if (typeof FormData !== 'undefined' && options.body instanceof FormData) {
         body = options.body
       } else {

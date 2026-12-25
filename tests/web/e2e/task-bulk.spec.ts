@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import { openSavedOperation } from './operation-record'
 
 const username = process.env.FLS_GO_E2E_USERNAME!
 const password = process.env.FLS_GO_E2E_PASSWORD!
@@ -75,17 +76,17 @@ test('previews, confirms and reads every result from a real bulk task job', asyn
   const response = await submitted
   expect(response.status()).toBe(202)
 
-  const bulkControls = page.getByRole('region', { name: '批量任务管理' })
-  await expect(bulkControls.getByRole('link', { name: '查看操作记录', exact: true })).toBeVisible({ timeout: 30000 })
-  await bulkControls.getByRole('link', { name: '查看操作记录', exact: true }).click()
-  await expect(page.getByRole('region', { name: '操作记录' }).getByRole('button', { name: '查看该项记录', exact: true })).toHaveCount(2)
+  await expect(controls.getByText('成功 2 项，失败 0 项，未处理 0 项')).toBeVisible({ timeout: 30000 })
+  await expect(controls.getByRole('link', { name: '查看操作记录' })).toHaveCount(0)
+  const record = await openSavedOperation(page, response.request().headers()['x-request-id']!)
+  await expect(record.getByRole('button', { name: '查看该项记录', exact: true })).toHaveCount(2)
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   const pageData = await page.request.get('/api/v1/tasks', { params: { page: 1, page_size: 100, q: prefix } })
   expect(pageData.status()).toBe(200)
   const tasks = (await pageData.json()).data.items as Array<{ id: string; enabled: boolean }>
   expect(tasks).toHaveLength(2)
   expect(tasks.map(task => [task.id, task.enabled]).sort()).toEqual(ids.map(id => [id, false]).sort())
-    for (const width of [1440, 1280, 1024, 430, 390, 360]) {
+  for (const width of [1440, 1280, 1024, 430, 390, 360]) {
     await page.setViewportSize({ width, height: 900 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`task-bulk-results-${width}.png`), fullPage: true })
@@ -116,7 +117,7 @@ test('previews, confirms and reads every result from a real bulk task job', asyn
   const singleSubmission = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/tasks/bulk')
   await page.getByRole('alertdialog').getByRole('button', { name: '确认启用', exact: true }).click()
   expect((await singleSubmission).status()).toBe(202)
-  await expect(singleControls.getByRole('link', { name: '查看操作记录', exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(singleControls.getByText('成功 1 项，失败 0 项，未处理 0 项')).toBeVisible({ timeout: 30000 })
   expect(singleWrites).toBe(1)
   const stored = await page.request.get(`/api/v1/tasks/${ids[0]}`)
   expect(stored.status()).toBe(200)
@@ -146,10 +147,10 @@ test('preserves stale-revision failures alongside the successful item receipt', 
   await controls.getByRole('button', { name: '预览', exact: true }).click()
   await expect(controls.getByText('无法处理：stale_revision', { exact: true })).toBeVisible()
   await controls.getByRole('button', { name: '确认停用 2 项', exact: true }).click()
+  const submission = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/v1/tasks/bulk'))
   await page.getByRole('alertdialog').getByRole('button', { name: '确认停用', exact: true }).click()
-  await expect(controls.getByRole('link', { name: '查看操作记录', exact: true })).toBeVisible({ timeout: 30000 })
-  await controls.getByRole('link', { name: '查看操作记录', exact: true }).click()
-  const opRegion = page.getByRole('region', { name: '操作记录' })
+  await expect(controls.getByText('成功 1 项，失败 1 项，未处理 0 项')).toBeVisible({ timeout: 30000 })
+  const opRegion = await openSavedOperation(page, (await submission).headers()['x-request-id']!)
   await expect(opRegion.getByText('成功 1 项，失败 1 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
   await expect(opRegion.getByText('失败 · stale_revision', { exact: true })).toBeVisible()
   await expect(opRegion.getByRole('button', { name: '查看该项记录', exact: true })).toHaveCount(2)
@@ -169,8 +170,10 @@ test('locks a lost-response submission across remount until its original request
   await createTask(page, prefix)
   await selectTasks(page, prefix, [prefix])
   let writes = 0
+  let requestID = ''
   await page.route('**/api/v1/tasks/bulk', async route => {
     writes++
+    requestID = route.request().headers()['x-request-id']!
     const response = await route.fetch()
     expect(response.status()).toBe(202)
     await route.abort('failed')
@@ -180,13 +183,16 @@ test('locks a lost-response submission across remount until its original request
   await controls.getByRole('button', { name: '确认停用 1 项', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '确认停用', exact: true }).click()
   await expect(controls.getByText('上次批量操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
-  const originalLink = await controls.getByRole('link', { name: '查看操作记录', exact: true }).getAttribute('href')
+  await expect(controls.getByRole('link', { name: '查看操作记录' })).toHaveCount(0)
   await selectTasks(page, prefix, [prefix])
-  await expect(controls.getByRole('button', { name: '预览', exact: true })).toBeDisabled()
-  await expect(controls.getByRole('link', { name: '查看操作记录', exact: true })).toHaveAttribute('href', originalLink!)
+  // Read-only preview remains usable while replacement writes are blocked.
+  await expect(controls.getByRole('button', { name: '预览', exact: true })).toBeEnabled()
+  await controls.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(controls.getByRole('heading', { name: /预览/ })).toBeVisible()
+  await expect(controls.getByText('上次批量操作结果尚未确认，请不要重复操作')).toBeVisible()
   expect(writes).toBe(1)
-  await controls.getByRole('link', { name: '查看操作记录', exact: true }).click()
-  await expect(page.getByRole('region', { name: '操作记录' }).getByRole('status').filter({ hasText: '已成功' })).toBeVisible({ timeout: 30000 })
+  const record = await openSavedOperation(page, requestID)
+  await expect(record.getByRole('status').filter({ hasText: '已成功' })).toBeVisible({ timeout: 30000 })
   await selectTasks(page, prefix, [prefix])
   await expect(controls.getByRole('button', { name: '预览', exact: true })).toBeEnabled()
   expect(writes).toBe(1)

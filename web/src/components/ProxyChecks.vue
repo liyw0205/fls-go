@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, RefreshCw, RotateCcw } from '@lucide/vue'
-import { RouterLink, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { checkResult, getCheck, listChecks, retryCheck, submitDraftCheck, submitSavedCheck, type CheckMode, type CheckPage, type CheckSubmission, type ProxyCheck } from '../proxy-checks'
 import { getProxy, type ProxyConfig, type ProxyInput } from '../proxies'
@@ -13,7 +12,6 @@ import ToastStack from './ToastStack.vue'
 
 const emit = defineEmits<{ 'lock-change': [locked: boolean] }>()
 const session = useSessionStore()
-const router = useRouter()
 const selectedMode = ref<CheckMode>('test')
 const targetText = ref('')
 const result = ref<CheckPage | null>(null)
@@ -149,7 +147,10 @@ defineExpose({ check })
     <div class="check-settings"><fieldset :disabled="locked"><legend class="body-6">检测模式</legend><label><input v-model="selectedMode" type="radio" value="test" />连接</label><label><input v-model="selectedMode" type="radio" value="quality" />质量</label></fieldset><div class="field"><label for="proxy-check-targets">检测地址（每行一个，可留空）</label><textarea id="proxy-check-targets" v-model="targetText" :disabled="locked" rows="3" /></div></div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
     <button v-if="storageError" type="button" class="button-sm" @click="sync">重读操作记录</button>
-    <details v-if="pending && pending.status !== 'rejected'" :open="Boolean(uncertain)" class="check-request"><summary>{{ uncertain ? '上次检测操作结果待确认' : '上次检测操作' }}</summary><OperationPanel :request-id="pending.request_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
+    <div v-if="pending && uncertain && !writing">
+      <p class="body-6" role="status">上次检测操作结果待确认，请勿重复检测。</p>
+      <OperationPanel compact :request-id="pending.request_id" @reference-change="sync" />
+    </div>
     <p v-if="loading" role="status" class="body-6">正在加载检测结果</p>
     <ul v-if="result" class="check-list"><li v-for="item in result.items" :key="item.job.id"><button class="check-row" type="button" :disabled="loading || writing" :aria-pressed="selected?.job.id === item.job.id" @click="load(item.job.id)"><span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? '质量' : '连接' }} · {{ labels[item.job.status] }}<small class="mono">{{ item.job.id }}</small></span><time>{{ new Date(item.job.created_at).toLocaleString() }}</time></button></li></ul>
     <p v-if="result && !result.total" class="body-6">暂无检测记录</p>
@@ -159,8 +160,6 @@ defineExpose({ check })
       <dl class="body-6"><div><dt>配置来源</dt><dd>{{ selected.snapshot.origin === 'saved' ? '已保存' : '未保存的修改' }}</dd></div><div><dt>代理</dt><dd>{{ selected.snapshot.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ selected.snapshot.type === 'github' ? selected.snapshot.url : `${selected.snapshot.host}:${selected.snapshot.port}` }}</dd></div><div><dt>密码</dt><dd>{{ selected.snapshot.password_set ? '已设置' : '未设置' }}</dd></div><div v-if="selected.retry_of"><dt>上次检测</dt><dd><button type="button" class="link-button mono" @click="load(selected.retry_of)">{{ selected.retry_of }}</button></dd></div><div v-if="selected.job.code"><dt>结果</dt><dd>{{ codes[selected.job.code] ?? selected.job.code }}</dd></div></dl>
       <ul class="probe-list"><li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`"><p class="mono body-6">{{ item.target }}</p><p class="body-6">第 {{ item.attempt }} 次：{{ item.complete ? '成功' : codes[item.code] ?? item.code }}，耗时 {{ item.duration_ms }} 毫秒<template v-if="item.http_status">，响应状态 {{ item.http_status }}</template></p></li></ul>
       <p v-if="!readings?.items.length" class="body-6">暂无检测结果</p>
-      <details class="check-request"><summary>任务与操作记录</summary><OperationPanel :operation-id="selected.job.operation_id" @reference-change="sync" @inspect-request="router.push({ name: 'operations', query: { request_id: $event } })" @inspect-operation="router.push({ name: 'operation', params: { id: $event } })" /></details>
-      <RouterLink :to="{ name: 'operation', params: { id: selected.job.operation_id } }">查看操作记录</RouterLink>
     </div>
     <ConfirmDialog v-if="confirmation" title="重新检测代理" :target="confirmation.check.job.id" :version="confirmation.check.job.version" confirm-label="确认开始检测" :disabled="locked" @cancel="confirmation = null" @confirm="confirmRetry"><p class="body-6">{{ confirmation.proxy ? confirmation.proxy.name : '沿用上次检测内容' }}</p></ConfirmDialog>
   </section>

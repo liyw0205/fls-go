@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
 import { RefreshCw, Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import type { Task } from '../models'
@@ -15,7 +14,6 @@ const props = defineProps<{ tasks: Task[]; collection?: Collection; actions?: re
 const action = defineModel<TaskBulkAction>('action', { required: true })
 const emit = defineEmits<{ completed: [] }>()
 const session = useSessionStore()
-const router = useRouter()
 const preview = ref<TaskBulkPreview | null>(null)
 const previewAction = ref<TaskBulkAction | null>(null)
 const collectionID = ref('')
@@ -55,7 +53,9 @@ const hasUnresolvedReference = computed(() => Boolean(pendingReference.value
     && ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown', 'not_found'].includes(pendingReference.value.status ?? 'unknown')))
 const completedReference = computed(() => Boolean(pendingReference.value?.operation_id
   && ['succeeded', 'failed', 'partial', 'cancelled'].includes(pendingReference.value.status ?? '')))
-const blocked = computed(() => loading.value || writing.value || recoveryBlocked.value || hasUnresolvedReference.value || !props.tasks.length || !session.authenticated)
+// Read-only previews are never locked by unresolved write receipts.
+const previewBlocked = computed(() => loading.value || writing.value || !props.tasks.length || !session.authenticated)
+const blocked = computed(() => previewBlocked.value || recoveryBlocked.value || hasUnresolvedReference.value)
 
 function syncStoredReference() {
   const scope = scoped()
@@ -130,7 +130,7 @@ function onConfirmKeydown(event: KeyboardEvent) {
 async function makePreview() {
   syncStoredReference()
   const scope = scoped()
-  if (!scope || blocked.value || !isTaskBulkAction(action.value) || props.actions && !props.actions.includes(action.value)) return
+  if (!scope || previewBlocked.value || !isTaskBulkAction(action.value) || props.actions && !props.actions.includes(action.value)) return
   if (membership.value && !targetCollectionID.value) { error.value = '请先选择目标合集。'; return }
   const requestedAction = action.value
   const requestedCollectionID = targetCollectionID.value
@@ -195,7 +195,7 @@ async function confirmBulk() {
   } catch (cause) {
     if (epoch !== writeGeneration || !current(scope, generation)) return
     error.value = safeMessage(cause)
-    if (cause instanceof ApiError && cause.kind !== 'unknown' && cause.kind !== 'busy') {
+    if (!(cause instanceof ApiError) || cause.kind !== 'unknown' && cause.kind !== 'busy') {
       try {
         updateReference(scope.instanceId, scope.subject, reference.request_id, { status: 'rejected' })
         pendingReference.value = { ...reference, status: 'rejected' }
@@ -260,22 +260,15 @@ onBeforeUnmount(() => {
 
 defineExpose({ previewSelected })
 
-function inspectRequest(id: string) {
-  void router.push({ name: 'operations', query: { request_id: id } })
-}
-
-function inspectOperation(id: string) {
-  void router.push({ name: 'operation', params: { id } })
-}
 </script>
 
 <template>
   <section class="task-bulk" aria-label="批量任务管理">
     <div class="task-bulk-toolbar">
-      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="blocked || writing"><option v-for="item in actions ?? taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
-      <CollectionPicker v-if="membership && !collection" v-model="collectionID" label="目标合集" :disabled="blocked || writing" />
+      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="previewBlocked"><option v-for="item in actions ?? taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
+      <CollectionPicker v-if="membership && !collection" v-model="collectionID" label="目标合集" :disabled="previewBlocked" />
       <span v-if="membership && collection" class="body-5">目标合集：{{ collection.name }}</span>
-      <button type="button" class="button-sm" :disabled="blocked || loading || writing" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? '正在预览' : '预览' }}</button>
+      <button type="button" class="button-sm" :disabled="previewBlocked" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? '正在预览' : '预览' }}</button>
       <span class="body-6">已选 {{ tasks.length }} 项</span>
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
@@ -291,10 +284,8 @@ function inspectOperation(id: string) {
     </div>
     <div v-if="pendingReference && pendingReference.status !== 'rejected'" class="task-bulk-reference">
       <span class="body-6" role="status">{{ writing ? '正在处理批量操作' : recoveryBlocked || hasUnresolvedReference ? '上次批量操作结果尚未确认，请不要重复操作' : submission ? '已开始处理' : '上次批量操作已结束' }}</span>
-      <span class="mono body-6">{{ pendingReference.request_id }}</span>
-      <RouterLink :to="{ name: 'operations', query: { request_id: pendingReference.request_id } }" class="button-sm"><Search :size="18" aria-hidden="true" />查看操作记录</RouterLink>
     </div>
-    <OperationPanel v-if="pendingReference?.operation_id" :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" @inspect-request="inspectRequest" @inspect-operation="inspectOperation" />
+    <OperationPanel v-if="pendingReference?.operation_id" compact :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" />
     <button v-if="completedReference" type="button" class="button-sm" @click="emit('completed')"><RefreshCw :size="18" aria-hidden="true" />刷新任务列表</button>
     <Teleport to="body">
       <div v-if="confirmation && preview" class="task-bulk-backdrop" @click.self="closeConfirmation">

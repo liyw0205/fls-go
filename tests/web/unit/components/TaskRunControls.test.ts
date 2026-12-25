@@ -114,7 +114,7 @@ it('persists task attribution before a lost response and keeps the original requ
   expect(stored.target).toBe(`tasks.run.${view.state.task.id}`)
   expect(stored.status).toBe('unknown')
   expect(view.root.textContent).toContain('无法确认是否保存成功')
-  expect(view.root.querySelector('a')!.getAttribute('href')).toContain(stored.request_id)
+  expect(view.root.querySelector('a')).toBeNull()
   expect(JSON.stringify({ ...localStorage })).not.toContain(view.state.task.command)
   click(view.root, '运行任务')
   expect(fetcher.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1)
@@ -191,7 +191,7 @@ it('retains an uncertain reference for 503 instead of marking the write rejected
   expect(listReferences(instance, 'admin')[0]!.status).toBe('unknown')
   expect(view.pending[0]!.status).toBe('unknown')
   expect(view.root.textContent).toContain('服务正忙，请稍后重试。')
-  expect(view.root.textContent).toContain('查看操作记录')
+  expect(view.root.querySelector('a')).toBeNull()
 })
 
 it.each([
@@ -229,7 +229,7 @@ it.each([false, true])('locks after receipt storage failure even when slot relea
   click(view.root, '运行任务')
   await vi.waitFor(() => expect(view.changes).toHaveLength(1))
   expect(view.root.textContent).toContain('无法更新本机记录')
-  expect(view.root.textContent).toContain('查看操作记录')
+  expect(view.root.textContent).toContain('面板设置的“操作记录”')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'unknown', target: `tasks.run.${view.state.task.id}` })
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
   expect(view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')!.disabled).toBe(true)

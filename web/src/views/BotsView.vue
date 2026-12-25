@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { fetchLLMModels, readLLM, writeLLM, type LLMSettings } from '../bot-llm'
@@ -11,7 +10,6 @@ import { isObject, type Job, type Operation } from '../models'
 import { isBotConfiguration, type BotConfiguration } from '../onboarding'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
-import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
 
@@ -248,11 +246,11 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
     <p v-if="loading" class="body-6" role="status">正在加载机器人</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
-      <div v-if="pending" class="original body-6"><p>{{ uncertain.has(pending.status ?? 'unknown') ? '上次机器人操作结果尚未确认，请不要重复操作' : '上次机器人操作已恢复' }}</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />查看操作记录</button><RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink><details><summary>操作记录</summary><OperationPanel :request-id="pending.request_id" :record-reference="false" @reference-change="recover" /></details></div>
+      <div v-if="pending && uncertain.has(pending.status ?? 'unknown')" class="original body-6"><p>上次机器人操作结果尚未确认，请不要重复操作</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />刷新结果</button></div>
 
     <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">刷新操作记录</button>
     <div v-if="current && selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
-      <ProxyScopeSelect scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
+      <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
     </div>
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">

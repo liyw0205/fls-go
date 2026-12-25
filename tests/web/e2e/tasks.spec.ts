@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type Request } from '@playwright/test'
 import { viewportMatrix } from './viewports'
+import { openSavedOperation } from './operation-record'
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -96,8 +97,8 @@ test('creates, edits and recovers a real task without persisting commands or rep
   await page.goto(`/tasks/${id}/edit`)
   await expect(page.getByLabel('备注')).toHaveValue('响应丢失后的备注')
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
-  await page.getByRole('button', { name: '查看操作记录', exact: true }).click()
-  await expect.poll(() => new URL(page.url()).pathname).toBe('/operations')
+  const record = await openSavedOperation(page, writes[2]!.headers()['x-request-id']!)
+  await expect(record.locator('.operation-state')).toHaveText('已成功')
   await expect(page.getByRole('heading', { name: '操作记录', exact: true, level: 1 })).toBeVisible()
   expect(writes).toHaveLength(3)
 

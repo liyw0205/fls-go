@@ -23,6 +23,7 @@ var (
 	ErrDisabled   = errors.New("notification channel is disabled")
 )
 var channelID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
+var proxyIDPattern = regexp.MustCompile(`^(?:proxy_)?[0-9a-f]{32}$`)
 
 type Patch struct {
 	Mode  string  `json:"mode"`
@@ -34,6 +35,7 @@ type Input struct {
 	Enabled     bool             `json:"enabled"`
 	LogMode     string           `json:"log_mode"`
 	ResetFields bool             `json:"reset_fields"`
+	ProxyID     string           `json:"proxy_id"`
 	Fields      map[string]Patch `json:"fields"`
 }
 type Channel struct {
@@ -45,6 +47,7 @@ type Channel struct {
 	Revision  int64             `json:"revision"`
 	Fields    map[string]string `json:"fields"`
 	SecretSet map[string]bool   `json:"secret_set"`
+	ProxyID   string            `json:"proxy_id"`
 	AuthBound bool              `json:"auth_bound"`
 	TaskCount int               `json:"task_count"`
 	Default   bool              `json:"default"`
@@ -85,6 +88,9 @@ func normalize(input Input) (Input, error) {
 	if input.LogMode != "full" && input.LogMode != "trimmed" {
 		return Input{}, ErrConfig
 	}
+	if input.ProxyID != "" && !proxyIDPattern.MatchString(input.ProxyID) {
+		return Input{}, ErrConfig
+	}
 	allowed := map[string]Field{}
 	for _, f := range d.Fields {
 		allowed[f.Key] = f
@@ -114,10 +120,10 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Channel, map
 	c := Channel{Fields: map[string]string{}, SecretSet: map[string]bool{}}
 	var fields string
 	var cipher []byte
-	err := tx.QueryRowContext(ctx, `SELECT c.id,c.name,c.channel,c.enabled,c.log_mode,c.revision,c.fields_json,c.secrets_cipher,c.created_at,c.updated_at,
+	err := tx.QueryRowContext(ctx, `SELECT c.id,c.name,c.channel,c.enabled,c.log_mode,c.revision,c.fields_json,c.secrets_cipher,c.proxy_id,c.created_at,c.updated_at,
 EXISTS(SELECT 1 FROM auth_notification WHERE channel_id=c.id),
 (SELECT count(*) FROM tasks t WHERE EXISTS(SELECT 1 FROM json_each(t.notify_json,'$.ids') WHERE value=c.id)),
-EXISTS(SELECT 1 FROM notification_defaults WHERE channel_id=c.id) FROM notification_channels c WHERE c.id=?`, id).Scan(&c.ID, &c.Name, &c.Channel, &c.Enabled, &c.LogMode, &c.Revision, &fields, &cipher, &c.CreatedAt, &c.UpdatedAt, &c.AuthBound, &c.TaskCount, &c.Default)
+EXISTS(SELECT 1 FROM notification_defaults WHERE channel_id=c.id) FROM notification_channels c WHERE c.id=?`, id).Scan(&c.ID, &c.Name, &c.Channel, &c.Enabled, &c.LogMode, &c.Revision, &fields, &cipher, &c.ProxyID, &c.CreatedAt, &c.UpdatedAt, &c.AuthBound, &c.TaskCount, &c.Default)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, nil, operations.ErrNotFound
 	}
@@ -306,11 +312,39 @@ func (s *Service) Write(ctx context.Context, request operations.Request, id stri
 				return operations.Change{}, err
 			}
 		}
+		// SMTP and the existing OneBot socket do not use an HTTP transport.
+		if input.Channel == "smtp" || input.Channel == "bot" && public["BOT_KIND"] == "onebot-v11" {
+			input.ProxyID = ""
+		}
+		if input.ProxyID != "" {
+			// A proxy that was later disabled or deleted must not block editing
+			// unrelated channel fields (name, token, etc.). Keep an unchanged
+			// binding (delivery falls back to direct); clear a newly submitted
+			// binding that points at an unavailable proxy.
+			var usable bool
+			err := tx.QueryRowContext(ctx, "SELECT enabled=1 AND type != 'github' FROM proxies WHERE id=?", input.ProxyID).Scan(&usable)
+			if errors.Is(err, sql.ErrNoRows) {
+				usable = false
+			} else if err != nil {
+				return operations.Change{}, err
+			}
+			if !usable {
+				unchanged := false
+				if id != "" {
+					if checkErr := tx.QueryRowContext(ctx, "SELECT proxy_id=? FROM notification_channels WHERE id=?", input.ProxyID, id).Scan(&unchanged); checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+						return operations.Change{}, checkErr
+					}
+				}
+				if !unchanged {
+					input.ProxyID = ""
+				}
+			}
+		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if revision == 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO notification_channels(id,name,channel,enabled,log_mode,fields_json,secrets_cipher,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Channel, input.Enabled, input.LogMode, string(fields), cipher, now, now)
+			_, err = tx.ExecContext(ctx, `INSERT INTO notification_channels(id,name,channel,enabled,log_mode,fields_json,secrets_cipher,proxy_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Channel, input.Enabled, input.LogMode, string(fields), cipher, input.ProxyID, now, now)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE notification_channels SET name=?,channel=?,enabled=?,log_mode=?,fields_json=?,secrets_cipher=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.Channel, input.Enabled, input.LogMode, string(fields), cipher, now, id, revision)
+			_, err = tx.ExecContext(ctx, `UPDATE notification_channels SET name=?,channel=?,enabled=?,log_mode=?,fields_json=?,secrets_cipher=?,proxy_id=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.Channel, input.Enabled, input.LogMode, string(fields), cipher, input.ProxyID, now, id, revision)
 		}
 		if err != nil {
 			return operations.Change{}, err

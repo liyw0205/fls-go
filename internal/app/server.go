@@ -40,7 +40,20 @@ import (
 )
 
 func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
-	return run(ctx, cfg, logger, nil)
+	serviceMode := os.Getenv("FLS_GO_SERVICE_MODE")
+	if serviceMode != "" {
+		return run(ctx, cfg, logger, nil)
+	}
+	// Unmanaged `serve`: loop in-process on restart requests so restores and
+	// service restart work even without systemd/Windows Service supervision.
+	for {
+		err := run(ctx, cfg, logger, nil)
+		if errors.Is(err, servicecontrol.ErrRestart) && ctx.Err() == nil {
+			logger.Info("restarting service in-process")
+			continue
+		}
+		return err
+	}
 }
 
 func RunWithReady(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (runErr error) {
@@ -70,6 +83,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 			return err
 		}
 	}
+	appliedRestore, err := store.ApplyPendingBusinessRestore(ctx, cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	database, err := store.Open(ctx, cfg.DataDir)
 	if err != nil {
 		return err
@@ -78,6 +95,12 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if err := legacyimport.CheckFilesReady(ctx, database); err != nil {
 		return err
 	}
+	// Senders capture their transport when constructed, including the login sender.
+	proxyMgr := serviceproxy.New(database)
+	notify.SetProxyProvider(proxyMgr.SenderTransport)
+	bots.SetProxyProvider(proxyMgr.SenderTransport)
+	defer notify.SetProxyProvider(nil)
+	defer bots.SetProxyProvider(nil)
 	authentication, err := auth.New(ctx, database, cfg.DataDir)
 	if err != nil {
 		return err
@@ -104,31 +127,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	onlineScriptService, err := onlinescripts.New(database, nil)
-	proxyMgr := serviceproxy.New(database)
-	onlineScriptService.SetProxyManager(proxyMgr)
-	notify.SetProxyProvider(func(ctx context.Context, scope string) (*http.Transport, error) {
-		c, err := proxyMgr.HTTPClient(ctx, scope, 15*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		if tr, ok := c.Transport.(*http.Transport); ok {
-			return tr, nil
-		}
-		return nil, errors.New("unsupported transport")
-	})
-	bots.SetProxyProvider(func(ctx context.Context, scope string) (*http.Transport, error) {
-		c, err := proxyMgr.HTTPClient(ctx, scope, 15*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		if tr, ok := c.Transport.(*http.Transport); ok {
-			return tr, nil
-		}
-		return nil, errors.New("unsupported transport")
-	})
 	if err != nil {
 		return err
 	}
+	onlineScriptService.SetProxyManager(proxyMgr)
 	if err := onlineScriptService.SetRuntimeRoot(cfg.DataDir); err != nil {
 		return err
 	}
@@ -236,6 +238,12 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	}
 	if err := jobService.Recover(ctx); err != nil {
 		return err
+	}
+	if appliedRestore != nil {
+		if finalizeErr := backupweb.FinalizeRestore(ctx, cfg.DataDir, receipts, appliedRestore); finalizeErr != nil {
+			logger.Error("restore receipt finalize failed", "error", finalizeErr)
+		}
+		logger.Info("backup restore activation completed", "restore_id", appliedRestore.Pending.RestoreID, "failed", appliedRestore.ApplyErr != "")
 	}
 	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService})
 	if err != nil {
@@ -358,7 +366,11 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	backupService, err := backupweb.New(cfg.DataDir, receipts)
+	triggerRestart := func() {
+		restartRequested.Store(true)
+		cancelShutdown()
+	}
+	backupService, err := backupweb.NewWithRestart(cfg.DataDir, triggerRestart, receipts)
 	if err != nil {
 		return err
 	}
@@ -393,6 +405,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 			serveErr = nil
 		}
 		if restartRequested.Load() {
+			// Unmanaged runs loop in Run(); supervised runs exit non-zero so
+			// systemd (Restart=on-failure) and Windows recovery relaunch us.
 			return errors.Join(err, serveErr, servicecontrol.ErrRestart)
 		}
 		return errors.Join(err, serveErr)

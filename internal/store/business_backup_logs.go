@@ -66,14 +66,14 @@ func rebindBusinessBackupLogs(ctx context.Context, stage *os.Root, manifest Busi
 		return err
 	}
 	defer tx.Rollback()
-	guard, err := validateBusinessBackupLogSchema(ctx, tx)
+	guard, hasLegacyTrigger, err := validateBusinessBackupLogSchema(ctx, tx)
 	if err != nil {
 		return errors.Join(ErrBusinessBackup, err)
 	}
 	// Bound both scanned rows and retained bindings; uploaded log IDs are not
 	// constrained in length by the schema. The canonical table's primary key
 	// bounds each subsequent UPDATE to one row.
-	type binding struct{ id, identity string }
+	type binding = logBinding
 	var bindings []binding
 	identities := make(map[string]string)
 	bindingBytes := 0
@@ -125,22 +125,37 @@ func rebindBusinessBackupLogs(ctx context.Context, stage *os.Root, manifest Busi
 	if len(bindings) == 0 {
 		return tx.Commit()
 	}
-	// Legacy evidence is immutable during normal operation. The entire logs
-	// schema was checked before reading it, not just this guard: an extra UPDATE
-	// trigger, expression index, view or CHECK could otherwise execute uploaded
-	// SQL. Restore the trusted migration SQL, never SQL obtained from the upload.
-	if _, err := tx.ExecContext(ctx, "DROP TRIGGER legacy_logs_immutable_update"); err != nil {
-		return err
-	}
-	for _, binding := range bindings {
-		if _, err := tx.ExecContext(ctx, "UPDATE logs SET file_identity_json=? WHERE id=?", binding.identity, binding.id); err != nil {
+	if hasLegacyTrigger {
+		if _, err := tx.ExecContext(ctx, "DROP TRIGGER legacy_logs_immutable_update"); err != nil {
 			return err
 		}
+		for _, binding := range bindings {
+			if _, err := tx.ExecContext(ctx, "UPDATE logs SET file_identity_json=? WHERE id=?", binding.identity, binding.id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, guard); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, guard); err != nil {
+	// Pre-021 backups predate the immutable trigger; update under our own
+	// trusted schema after validating the logs table itself.
+	if err := updateRestoredLogBindings(ctx, tx, bindings); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+type logBinding struct{ id, identity string }
+
+func updateRestoredLogBindings(ctx context.Context, tx *sql.Tx, bindings []logBinding) error {
+	for _, item := range bindings {
+		if _, err := tx.ExecContext(ctx, "UPDATE logs SET file_identity_json=? WHERE id=?", item.identity, item.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func boundBusinessBackupLogDatabase(ctx context.Context, conn *sql.Conn) error {
@@ -189,26 +204,35 @@ func boundBusinessBackupLogDatabase(ctx context.Context, conn *sql.Conn) error {
 	return nil
 }
 
-func validateBusinessBackupLogSchema(ctx context.Context, tx *sql.Tx) (string, error) {
+func validateBusinessBackupLogSchema(ctx context.Context, tx *sql.Tx) (string, bool, error) {
+	var hasTrigger int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='legacy_logs_immutable_update'").Scan(&hasTrigger); err != nil {
+		return "", false, err
+	}
 	type schemaObject struct{ kind, sql string }
 	expected := map[string]schemaObject{
 		"sqlite_autoindex_logs_1": {kind: "index"},
 	}
-	for _, object := range []struct{ file, kind, name, end string }{
+	objects := []struct{ file, kind, name, end string }{
 		{"002_business.sql", "table", "logs", ";"},
 		{"002_business.sql", "index", "logs_resource", ";"},
-		{"021_legacy_run_logs.sql", "trigger", "legacy_logs_immutable_update", "END;"},
-		{"021_legacy_run_logs.sql", "trigger", "legacy_logs_immutable_delete", "END;"},
-	} {
+	}
+	if hasTrigger == 1 {
+		objects = append(objects,
+			struct{ file, kind, name, end string }{"021_legacy_run_logs.sql", "trigger", "legacy_logs_immutable_update", "END;"},
+			struct{ file, kind, name, end string }{"021_legacy_run_logs.sql", "trigger", "legacy_logs_immutable_delete", "END;"},
+		)
+	}
+	for _, object := range objects {
 		migration, err := scripts.ReadFile("migrations/" + object.file)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		prefix := "CREATE " + strings.ToUpper(object.kind) + " " + object.name + " "
 		_, statement, found := strings.Cut(string(migration), prefix)
 		body, _, ended := strings.Cut(statement, object.end)
 		if !found || !ended {
-			return "", ErrBusinessBackup
+			return "", false, ErrBusinessBackup
 		}
 		expected[object.name] = schemaObject{object.kind, prefix + body + strings.TrimSuffix(object.end, ";")}
 	}
@@ -217,27 +241,27 @@ func validateBusinessBackupLogSchema(ctx context.Context, tx *sql.Tx) (string, e
 	// also catches a replacement logs view. Do this even if no files match.
 	rows, err := tx.QueryContext(ctx, "SELECT type,name,coalesce(sql,'') FROM sqlite_schema WHERE tbl_name='logs' COLLATE NOCASE OR name='logs' COLLATE NOCASE")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, name, statement string
 		if err := rows.Scan(&kind, &name, &statement); err != nil {
-			return "", err
+			return "", false, err
 		}
 		object, ok := expected[name]
 		if !ok || object.kind != kind || object.sql != strings.TrimSpace(strings.TrimSuffix(statement, ";")) {
-			return "", ErrBusinessBackup
+			return "", false, ErrBusinessBackup
 		}
 		delete(expected, name)
 	}
 	if err := rows.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(expected) != 0 {
-		return "", ErrBusinessBackup
+		return "", false, ErrBusinessBackup
 	}
-	return guard, nil
+	return guard, hasTrigger == 1, nil
 }
 
 func restoredBusinessLogIdentity(ctx context.Context, stage *os.Root, entry BusinessBackupEntry) (string, error) {

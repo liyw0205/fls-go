@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
+import { openSavedOperation } from './operation-record'
 
 const username = process.env.FLS_GO_E2E_USERNAME!
 const password = process.env.FLS_GO_E2E_PASSWORD!
@@ -56,10 +57,7 @@ async function bulk(page: Page, action: string) {
   await expect(controls.getByRole('heading', { name: `${action}预览`, exact: true })).toBeVisible()
   await controls.getByRole('button', { name: `确认${action} 1 项`, exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: `确认${action}`, exact: true }).click()
-  const recordLink = controls.getByRole('link', { name: '查看操作记录', exact: true })
-  await expect(recordLink).toBeVisible({ timeout: 30000 })
-  await recordLink.click()
-  await expect(page.getByRole('region', { name: '操作记录' }).getByText('成功 1 项，失败 0 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(controls.getByText('成功 1 项，失败 0 项，未处理 0 项', { exact: true })).toBeVisible({ timeout: 30000 })
   await page.goto(returnUrl)
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
 }
@@ -146,21 +144,38 @@ test('preserves a lost create response through reload and resolves only the orig
   await page.getByRole('button', { name: '预览合集变更', exact: true }).click()
   await page.getByRole('button', { name: '新建合集确认', exact: true }).click()
   let writes = 0
+  let requestID = ''
   await page.route('**/api/v1/collections', async route => {
     if (route.request().method() !== 'POST') { await route.continue(); return }
     writes++
+    requestID = route.request().headers()['x-request-id']!
     const response = await route.fetch()
     expect(response.status()).toBe(201)
     await route.abort('failed')
   })
+  // Hold status lookups pending so the embedded OperationPanel cannot immediately resolve the reference.
+  let releaseLookups!: () => void
+  const lookupGate = new Promise<void>(resolve => { releaseLookups = resolve })
+  await page.route('**/api/v1/operations/by-request/**', async route => {
+    await lookupGate
+    await route.continue()
+  })
   await page.getByRole('alertdialog').getByRole('button', { name: '确认新建合集', exact: true }).click()
   await expect(page.getByText('上次合集操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByText('上次合集操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '新建合集', exact: true }).click()
-  await expect(page.getByRole('button', { name: '预览合集变更', exact: true })).toBeDisabled()
-  await page.getByRole('link', { name: '查看操作记录', exact: true }).click()
-  await expect(page.getByText('已成功', { exact: true }).first()).toBeVisible({ timeout: 30000 })
+  await expect(page.getByText('上次合集操作结果尚未确认，请不要重复操作', { exact: true })).toBeVisible()
+  // Read-only preview is no longer locked by an unresolved write; writes stay locked.
+  await expect(page.getByRole('button', { name: '预览合集变更', exact: true })).toBeEnabled()
+  await page.getByLabel('合集名称', { exact: true }).fill(`${name}-只读预览`)
+  await page.getByRole('button', { name: '预览合集变更', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '合集变更预览' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '新建合集确认', exact: true })).toBeDisabled()
+  expect(writes).toBe(1)
+  releaseLookups()
+  await page.unroute('**/api/v1/operations/by-request/**')
+  const record = await openSavedOperation(page, requestID)
+  await expect(record.locator('.operation-state')).toHaveText('已成功', { timeout: 30000 })
   await page.goto(`/collections?q=${encodeURIComponent(name)}`)
   await expect(page.getByRole('list', { name: '合集列表', exact: true }).getByRole('link', { name, exact: true })).toHaveCount(1)
   expect(writes).toBe(1)

@@ -40,25 +40,27 @@ type Input struct {
 	Retry        Retry              `json:"retry"`
 }
 type Task struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Remark       string          `json:"remark"`
-	Command      string          `json:"command"`
-	Cron         string          `json:"cron"`
-	ConfigPath   *string         `json:"config_path"`
-	CollectionID *string         `json:"collection_id"`
-	ProxyID      *string         `json:"proxy_id"`
-	Enabled      bool            `json:"enabled"`
-	Pinned       bool            `json:"pinned"`
-	EnvSet       map[string]bool `json:"env_set"`
-	Notify       Notify          `json:"notify"`
-	RandomDelay  Delay           `json:"random_delay"`
-	Retry        Retry           `json:"retry"`
-	RunCount     int64           `json:"run_count"`
-	Revision     int64           `json:"revision"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
-	LastRunAt    *string         `json:"last_run_at"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Remark        string          `json:"remark"`
+	Command       string          `json:"command"`
+	Cron          string          `json:"cron"`
+	ConfigPath    *string         `json:"config_path"`
+	CollectionID  *string         `json:"collection_id"`
+	ProxyID       *string         `json:"proxy_id"`
+	Enabled       bool            `json:"enabled"`
+	Pinned        bool            `json:"pinned"`
+	EnvSet        map[string]bool `json:"env_set"`
+	Notify        Notify          `json:"notify"`
+	RandomDelay   Delay           `json:"random_delay"`
+	Retry         Retry           `json:"retry"`
+	RunCount      int64           `json:"run_count"`
+	Revision      int64           `json:"revision"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+	LastRunAt     *string         `json:"last_run_at"`
+	LastRunStatus *string         `json:"last_run_status"`
+	LastRunLogID  *string         `json:"last_run_log_id"`
 }
 type Page struct {
 	Items    []Task `json:"items"`

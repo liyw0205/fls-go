@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Download, Eye, FilePlus, RefreshCw, Save, Search, ShieldCheck, X } from '@lucide/vue'
-import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef, type FileResponse } from '../api'
 import { isObject, type Operation } from '../models'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -237,7 +236,7 @@ defineExpose({ refresh })
     <p v-if="loading" class="body-6" role="status">正在加载文件</p>
     <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p><p v-if="cleanupPending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">清理结果尚未确认</p></ToastStack>
 
-          <section v-if="operation" class="file-receipt" aria-label="文件操作结果"><h3 class="title-3">{{ isFileAudit(operation) ? '文件确认结果' : '文件操作结果' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] }}</p><dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>上次操作编号</dt><dd class="mono">{{ original.id }}</dd></div><div v-if="receiptPath"><dt>原路径</dt><dd class="mono">{{ receiptPath }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><p v-if="cleanupPending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">清理结果尚未确认</p><div class="file-actions"><button v-if="original" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />查看上次操作结果</button><RouterLink v-if="selected" class="body-6" :to="{ name: 'operations', query: { request_id: selected.request_id } }">查看操作记录</RouterLink></div></section>
+          <section v-if="operation" class="file-receipt" aria-label="文件操作结果"><h3 class="title-3">{{ isFileAudit(operation) ? '文件确认结果' : '文件操作结果' }}</h3><p class="body-5" role="status" :data-state="operation.state">{{ stateLabels[operation.state] }}</p><dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div v-if="original"><dt>上次操作编号</dt><dd class="mono">{{ original.id }}</dd></div><div v-if="receiptPath"><dt>原路径</dt><dd class="mono">{{ receiptPath }}</dd></div><div v-if="operation.code"><dt>结果代码</dt><dd>{{ operation.code }}</dd></div></dl><p v-if="cleanupPending" class="error body-6" role="status">清理尚未完成，原路径仍被占用</p><p v-else-if="cleanupPending === null && original" class="body-6">清理结果尚未确认</p><div class="file-actions"><button v-if="original" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />查看上次操作结果</button></div></section>
 
     <p v-if="needsRead" class="body-6" role="status">请重新加载文件后继续编辑</p>
     <template v-if="createAvailable && creating">

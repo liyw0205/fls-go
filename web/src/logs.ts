@@ -57,8 +57,12 @@ export async function listLogs(query: string, page: number, signal?: AbortSignal
 }
 
 export async function tailLog(id: string, signal?: AbortSignal): Promise<LogTail> {
-  if (!idPattern.test(id)) throw new ApiError('invalid_request')
-  return api.request(`logs/${id}/tail`, (value, status): value is LogTail => status === 200 && isTail(value), { signal, query: { lines: 200 } })
+  return tailLogLines(id, 200, signal)
+}
+
+export async function tailLogLines(id: string, lines: number, signal?: AbortSignal): Promise<LogTail> {
+  if (!idPattern.test(id) || !Number.isSafeInteger(lines) || lines < 1 || lines > 1200) throw new ApiError('invalid_request')
+  return api.request(`logs/${id}/tail`, (value, status): value is LogTail => status === 200 && isTail(value), { signal, query: { lines } })
 }
 
 export async function getLogPolicy(signal?: AbortSignal): Promise<LogPolicy> {

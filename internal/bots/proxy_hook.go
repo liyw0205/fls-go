@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"sync"
 	"time"
+
+	"fls-go/internal/notify"
 )
 
 type botProxyFunc func(ctx context.Context, scope string) (*http.Transport, error)
@@ -31,7 +33,14 @@ func botProxyURLFunc() func(*http.Request) (*url.URL, error) {
 	return func(r *http.Request) (*url.URL, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		t, err := fn(ctx, "bots")
+		scope := "bots"
+		if id, ok := notify.ChannelProxy(r.Context()); ok {
+			if id == "" {
+				return nil, nil
+			}
+			scope = "channel:" + id
+		}
+		t, err := fn(ctx, scope)
 		if err != nil || t == nil || t.Proxy == nil {
 			return nil, err
 		}

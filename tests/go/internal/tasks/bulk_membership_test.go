@@ -118,7 +118,7 @@ func TestBulkMembershipMovesAcrossCollectionsAndRetainsTaskSecretsAndRuns(t *tes
 	if err != nil || current.Revision != 2 || current.CollectionID == nil || *current.CollectionID != target.ID || !current.UpdatedAt.After(task.UpdatedAt) {
 		t.Fatal(current, err)
 	}
-	current.Revision, current.CollectionID, current.UpdatedAt, current.RunCount, current.LastRunAt = task.Revision, task.CollectionID, task.UpdatedAt, task.RunCount, task.LastRunAt
+	current.Revision, current.CollectionID, current.UpdatedAt, current.RunCount, current.LastRunAt, current.LastRunStatus, current.LastRunLogID = task.Revision, task.CollectionID, task.UpdatedAt, task.RunCount, task.LastRunAt, task.LastRunStatus, task.LastRunLogID
 	if !reflect.DeepEqual(current, task) {
 		t.Fatal("membership changed unrelated task fields", current, task)
 	}

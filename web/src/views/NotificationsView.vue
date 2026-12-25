@@ -55,7 +55,9 @@ const pending = ref<StoredReference | null>(null)
 const editing = ref<Channel | null>(null), editor = ref(false), chooser = ref(false), deleting = ref<Channel | null>(null)
 const selected = ref<Delivery | null>(null), retry = ref<{ delivery: Delivery; channel: Channel } | null>(null)
 const form = reactive({ name: '', channel: 'webhook', enabled: true, log_mode: 'full', reset_fields: false })
+const proxyId = ref('')
 const values = reactive<Record<string, string>>({}), modes = reactive<Record<string, 'keep' | 'replace' | 'clear'>>({})
+const supportsProxy = computed(() => form.channel !== 'smtp' && !(form.channel === 'bot' && values.BOT_KIND === 'onebot-v11'))
 const fields = computed(() => definitions.value.find(d => d.id === form.channel)?.fields ?? [])
 const typeName = computed(() => definitions.value.find(d => d.id === form.channel)?.name ?? form.channel)
 const botStates = ref<BotState[]>([]), targetLoading = ref(false), targetError = ref('')
@@ -96,7 +98,7 @@ function sync() {
     storageError.value = ''
   } catch (cause) { storageError.value = message(cause) }
 }
-function clearValues() { for (const key of Object.keys(values)) delete values[key]; for (const key of Object.keys(modes)) delete modes[key] }
+function clearValues() { proxyId.value = ''; for (const key of Object.keys(values)) delete values[key]; for (const key of Object.keys(modes)) delete modes[key] }
 function stopTargets() { targetGeneration++; targetController?.abort(); targetLoading.value = false; botStates.value = []; targetError.value = '' }
 async function loadTargets() {
   stopTargets(); const s = scope(); if (!s || form.channel !== 'bot' || !editor.value) return
@@ -115,6 +117,7 @@ function begin(channel: Channel | null, kind = 'webhook') {
   sync(); if (blocked.value || !definitions.value.length || channel?.auth_bound) return
   cancel(); editing.value = channel; editor.value = true
   Object.assign(form, channel ? { name: channel.name, channel: channel.channel, enabled: channel.enabled, log_mode: channel.log_mode, reset_fields: false } : { name: '', channel: kind, enabled: true, log_mode: 'full', reset_fields: false })
+  proxyId.value = channel?.proxy_id ?? ''
   for (const field of fields.value) { values[field.key] = channel?.fields[field.key] ?? ''; modes[field.key] = field.sensitive ? 'keep' : 'replace' }
   if (form.channel === 'bot') void loadTargets()
 }
@@ -181,7 +184,7 @@ async function execute(action: string, send: (reference: StoredReference, s: Non
 }
 async function save(action: 'create' | 'update' | 'delete') {
   const channel = action === 'delete' ? deleting.value : editing.value
-  const input: ChannelInput = { ...form, fields: {} }
+  const input: ChannelInput = { ...form, proxy_id: supportsProxy.value ? proxyId.value : '', fields: {} }
   if (action !== 'delete') {
     if (!form.name.trim() || editing.value && form.channel !== editing.value.channel && !form.reset_fields) { error.value = '请填写名称，并确认清空原来的渠道内容。'; return }
     if (form.channel === 'bot' && (targetLoading.value || form.enabled && !targetValid.value)) { error.value = '请选择已启用的机器人和有效的身份绑定。'; return }
@@ -237,11 +240,10 @@ defineExpose({ refresh })
   <section class="notifications-page" aria-labelledby="notifications-title" :aria-busy="loading || writing">
     <div v-if="!show" class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component></div>
     <div v-show="(props.show ?? 'channels') === 'channels'">
-    <div class="notify-proxy-config"><ProxyScopeSelect scope="notify" label="通知发送代理" hint="通知渠道发送消息时使用的网络代理（如 Webhook、推送服务等；选择 http/socks5 类型代理）" /></div>
     <div class="toolbar"><div class="field"><label for="notify-search">搜索渠道</label><input id="notify-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button type="button" class="icon-button" title="搜索渠道" aria-label="搜索渠道" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><div class="toolbar-side"><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="openChooser"><Plus aria-hidden="true" />新建渠道</button><button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div></div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
-      <div v-if="pending && pending.status !== 'rejected'" class="original-request body-6"><p>{{ uncertain.has(pending.status ?? 'unknown') ? '上次通知操作结果尚未确认，请不要重复操作' : '上次通知操作已保存' }}</p><RouterLink :to="{ name: 'operations', query: { request_id: pending.request_id } }">查看操作记录</RouterLink><details><summary>操作记录</summary><OperationPanel :request-id="pending.request_id" @reference-change="sync" /></details></div>
+      <div v-if="pending && !writing && uncertain.has(pending.status ?? 'unknown')" class="original-request body-6"><p>上次通知操作结果尚未确认，请不要重复操作</p><OperationPanel compact :request-id="pending.request_id" @reference-change="sync" /></div>
 
     <button v-if="storageError" type="button" class="button-sm" @click="sync">刷新操作记录</button>
     <div v-if="chooser" class="notify-overlay" @click.self="closeChooser">
@@ -302,6 +304,7 @@ defineExpose({ refresh })
                 </div>
               </template>
               <div class="fields"><label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用渠道</span></label><div class="field"><label for="notify-log-mode">日志模式</label><select id="notify-log-mode" v-model="form.log_mode"><option value="full">完整</option><option value="trimmed">精简</option></select></div></div>
+              <ProxyScopeSelect v-if="supportsProxy" v-model="proxyId" scope="notify" label="该渠道发送代理" hint="仅用于这个通知渠道；不设置时直连。选择 http/socks5 类型代理，保存渠道后生效。" />
             </fieldset>
           </div>
           <footer class="notify-dialog-footer">
@@ -346,7 +349,7 @@ defineExpose({ refresh })
             <button type="button" class="icon-button" title="上一页记录" aria-label="上一页记录" :disabled="loading || writing || recordPage <= 1" @click="recordPage--"><ChevronLeft aria-hidden="true" /></button>
             <button type="button" class="icon-button" title="下一页记录" aria-label="下一页记录" :disabled="loading || writing || recordPage >= recordPages" @click="recordPage++"><ChevronRight aria-hidden="true" /></button>
           </div>
-          <div v-if="selected" class="delivery-detail body-6"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><p class="mono">{{ selected.job.id }}</p><p v-if="selected.event"><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p><p v-else-if="selected.system_event">{{ systemEventLabel(selected.system_event) }} · {{ selected.system_event.event_id }}</p><p v-else>渠道测试</p><p v-if="selected.retry_of" class="mono">上次发送：{{ selected.retry_of }}</p><p>{{ codes[selected.job.code] ?? selected.job.code }}</p><div class="actions"><button type="button" class="icon-button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="inspect(selected)"><RefreshCw aria-hidden="true" /></button><button v-if="['failed', 'unknown', 'cancelled'].includes(selected.job.status)" type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="prepareRetry(selected)"><Send aria-hidden="true" />重新发送</button></div><details><summary>上次发送结果</summary><OperationPanel :operation-id="selected.job.operation_id" @reference-change="sync" /></details></div>
+          <div v-if="selected" class="delivery-detail body-6"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><p class="mono">{{ selected.job.id }}</p><p v-if="selected.event"><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p><p v-else-if="selected.system_event">{{ systemEventLabel(selected.system_event) }} · {{ selected.system_event.event_id }}</p><p v-else>渠道测试</p><p v-if="selected.retry_of" class="mono">上次发送：{{ selected.retry_of }}</p><p>{{ codes[selected.job.code] ?? selected.job.code }}</p><div class="actions"><button type="button" class="icon-button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="inspect(selected)"><RefreshCw aria-hidden="true" /></button><button v-if="['failed', 'unknown', 'cancelled'].includes(selected.job.status)" type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="prepareRetry(selected)"><Send aria-hidden="true" />重新发送</button></div></div>
           <button v-if="onboarding && selected?.job.kind === 'notifications.test' && selected.job.status === 'succeeded'" type="button" class="button-sm" :disabled="blocked" @click="configure"><Save aria-hidden="true" />确认通知配置并继续</button>
         </template>
       </template>
@@ -362,7 +365,6 @@ defineExpose({ refresh })
                 <p v-if="job.code" class="body-6">{{ codes[job.code] ?? job.code }}</p>
                 <p class="body-6 mono">{{ job.id }}</p>
               </div>
-              <RouterLink :to="{ name: 'operation', params: { id: job.operation_id } }" class="button-sm">查看操作记录</RouterLink>
             </li>
           </ul>
           <p v-else class="body-6">暂无指令响应记录</p>
@@ -417,5 +419,4 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .delivery-detail { padding: 16px 0; }
 .delivery-detail .actions { margin-bottom: 16px; }
 @media (max-width: 760px) { .fields, .notify-type-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .notify-type-grid { gap: 10px; } .channel-list > li { flex-wrap: wrap; } .channel-list .row-info { flex-basis: 100%; } .notify-dialog-heading { padding: 12px 14px; } .notify-dialog-body { padding: 12px 14px; } .notify-dialog-footer { padding: 10px 14px; } }
-.notify-proxy-config { margin-bottom: 10px; }
 </style>

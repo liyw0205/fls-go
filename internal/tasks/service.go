@@ -139,9 +139,9 @@ func (s *Service) refs(ctx context.Context, tx *sql.Tx, input Input) error {
 
 func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Task, error) {
 	var task Task
-	var config, collection, proxy, last sql.NullString
+	var config, collection, proxy, last, lastStatus, lastLogID sql.NullString
 	var notify, delay, retry, created, updated string
-	err := tx.QueryRowContext(ctx, `SELECT id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,run_count,revision,created_at,updated_at,last_run_at FROM tasks WHERE id=?`, id).Scan(&task.ID, &task.Name, &task.Remark, &task.Command, &task.Cron, &config, &collection, &proxy, &task.Enabled, &task.Pinned, &notify, &delay, &retry, &task.RunCount, &task.Revision, &created, &updated, &last)
+	err := tx.QueryRowContext(ctx, `SELECT id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,run_count,revision,created_at,updated_at,last_run_at,(SELECT status FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1),(SELECT log_id FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1) FROM tasks WHERE id=?`, id).Scan(&task.ID, &task.Name, &task.Remark, &task.Command, &task.Cron, &config, &collection, &proxy, &task.Enabled, &task.Pinned, &notify, &delay, &retry, &task.RunCount, &task.Revision, &created, &updated, &last, &lastStatus, &lastLogID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, operations.ErrNotFound
 	}
@@ -159,6 +159,12 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Task, error)
 	}
 	if last.Valid {
 		task.LastRunAt = &last.String
+	}
+	if lastStatus.Valid {
+		task.LastRunStatus = &lastStatus.String
+	}
+	if lastLogID.Valid {
+		task.LastRunLogID = &lastLogID.String
 	}
 	if len(notify) > 65536 || len(delay) > 4096 || len(retry) > 4096 || json.Unmarshal([]byte(notify), &task.Notify) != nil || json.Unmarshal([]byte(delay), &task.RandomDelay) != nil || json.Unmarshal([]byte(retry), &task.Retry) != nil {
 		return Task{}, operations.ErrCorrupt

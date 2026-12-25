@@ -289,7 +289,11 @@ func (s *Service) Delete(ctx context.Context, request operations.Request, id str
 		if proxy.Revision != revision {
 			return operations.Change{}, ErrStale
 		}
-		if proxy.TaskCount > 0 {
+		var channelBound bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM notification_channels WHERE proxy_id=?)", id).Scan(&channelBound); err != nil {
+			return operations.Change{}, err
+		}
+		if proxy.TaskCount > 0 || channelBound {
 			return operations.Change{}, ErrReferenced
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM proxies WHERE id=?", id); err != nil {

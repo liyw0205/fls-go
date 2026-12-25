@@ -87,8 +87,9 @@ it('keeps an uncertain write locked across remount and unlocks only after origin
   recovered = true
   const second = mount()
   try {
-    await vi.waitFor(() => expect(second.root.textContent).toContain('上次配置操作已结束'))
-    expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: requestID, status: 'succeeded' })
+    await vi.waitFor(() => expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: requestID, status: 'succeeded' }))
+    expect(second.root.querySelector('a[href="/operations"]')?.textContent).toContain('查看操作记录')
+    expect(second.root.querySelector('.operation-panel')).toBeNull()
     expect(second.root.querySelector<HTMLInputElement>('#max-active-runs')?.value).toBe('5')
     const next = second.root.querySelector<HTMLInputElement>('#max-active-runs')!
     next.value = '6'

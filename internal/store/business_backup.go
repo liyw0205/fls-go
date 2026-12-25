@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +32,8 @@ const (
 	maxBackupEntries       = 50000
 	maxBackupManifestBytes = 16 << 20
 )
+
+var MaxSupportedBackupSchema = schema.Current().Max
 
 var ErrBusinessBackup = errors.New("business backup is invalid, incomplete, unsafe, or incompatible")
 var ErrBusinessBackupPublished = errors.New("backup or restore was published but its parent directory could not be synced")
@@ -55,10 +58,11 @@ type BusinessBackup struct {
 }
 
 type backupInput struct {
-	entry BusinessBackupEntry
-	root  *os.Root
-	name  string
-	info  os.FileInfo
+	entry      BusinessBackupEntry
+	root       *os.Root
+	name       string
+	info       os.FileInfo
+	appendOnly bool
 }
 
 // CreateBusinessBackup requires the caller to stop the instance. It also
@@ -100,6 +104,12 @@ func CreateBusinessBackup(ctx context.Context, runtimeRoot, destination string) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
+	return writeBusinessArchive(ctx, root, parent, name, nil, func() error { return lock.Verify(root, "instance.lock") })
+}
+
+// A nil selection denotes the offline, instance-locked full backup.
+func writeBusinessArchive(ctx context.Context, root, parent *os.Root, name string, selected map[string]bool, verifyLock func() error) (BusinessBackup, error) {
+	var result BusinessBackup
 	id, err := backupID()
 	if err != nil {
 		return result, err
@@ -124,12 +134,15 @@ func CreateBusinessBackup(ctx context.Context, runtimeRoot, destination string) 
 	}()
 
 	imagePath := filepath.Join(parent.Name(), databaseImage)
-	manifest, err := createBackupDatabaseImage(ctx, root, imagePath)
-	if err != nil {
-		archive.Close()
-		return result, err
+	manifest := BusinessBackup{FormatVersion: BusinessBackupFormat, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), SchemaVersion: schema.Current().Max}
+	if selected == nil || selected["database"] {
+		manifest, err = createBackupDatabaseImage(ctx, root, imagePath, selected != nil)
+		if err != nil {
+			archive.Close()
+			return result, err
+		}
 	}
-	inputs, roots, err := collectBusinessBackupInputs(root, imagePath)
+	inputs, roots, err := collectBusinessBackupInputs(root, imagePath, selected)
 	if err != nil {
 		archive.Close()
 		closeBackupRoots(roots)
@@ -181,6 +194,11 @@ func CreateBusinessBackup(ctx context.Context, runtimeRoot, destination string) 
 			return BusinessBackup{}, ErrBusinessBackup
 		}
 	}
+	if len(BackupContents(result)) == 0 {
+		writer.Close()
+		archive.Close()
+		return BusinessBackup{}, ErrBusinessBackupContents
+	}
 	manifestBytes, err := json.Marshal(result)
 	if err == nil && len(manifestBytes) > maxBackupManifestBytes {
 		err = ErrBusinessBackup
@@ -201,8 +219,10 @@ func CreateBusinessBackup(ctx context.Context, runtimeRoot, destination string) 
 	if err != nil {
 		return BusinessBackup{}, err
 	}
-	if err := lock.Verify(root, "instance.lock"); err != nil {
-		return BusinessBackup{}, err
+	if verifyLock != nil {
+		if err := verifyLock(); err != nil {
+			return BusinessBackup{}, err
+		}
 	}
 	if err := removeBackupDatabaseImage(parent, databaseImage); err != nil {
 		return BusinessBackup{}, err
@@ -347,40 +367,47 @@ func PreviewBusinessBackupUpload(ctx context.Context, runtimeRoot string, source
 
 // RestoreBusinessBackupUpload never accepts a filesystem target from HTTP.
 // The target is a new generated root under a private sibling of runtimeRoot.
-func RestoreBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64, sha256, restoreID string) (BusinessBackup, error) {
+func RestoreBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64, sha256, restoreID string, contents ...string) (BusinessBackup, error) {
 	if !hexValue(sha256, 32) || !strings.HasPrefix(restoreID, "restore-op_") || !hexValue(strings.TrimPrefix(restoreID, "restore-op_"), 16) {
 		return BusinessBackup{}, ErrBusinessBackup
 	}
 	return processBusinessBackupUpload(ctx, runtimeRoot, source, maxBytes, sha256, func(reader *zip.Reader, manifest BusinessBackup) (BusinessBackup, error) {
-		root, err := openRuntimeRoot(runtimeRoot)
-		if err != nil {
-			return BusinessBackup{}, err
-		}
-		defer root.Close()
-		if filepath.Dir(root.Name()) == root.Name() {
-			return BusinessBackup{}, ErrUnsafePath
-		}
-		parent, err := openRuntimeRoot(filepath.Dir(root.Name()))
-		if err != nil {
-			return BusinessBackup{}, err
-		}
-		defer parent.Close()
-		isolated, err := privateDirectory(parent, filepath.Base(root.Name())+".restores", true)
-		if err != nil {
-			return BusinessBackup{}, err
-		}
-		defer isolated.Close()
-		list, err := isolated.Open(".")
-		if err != nil {
-			return BusinessBackup{}, err
-		}
-		entries, err := list.ReadDir(11)
-		list.Close()
-		if err != nil && !errors.Is(err, io.EOF) || len(entries) >= 10 {
-			return BusinessBackup{}, ErrBusinessBackup
-		}
-		return restoreVerifiedBackup(ctx, reader, manifest, isolated, restoreID, ".fls-go-"+restoreID+".part", nil)
+		return restoreIsolated(ctx, runtimeRoot, restoreID, reader, manifest, contents)
 	})
+}
+
+func restoreIsolated(ctx context.Context, runtimeRoot, restoreID string, reader *zip.Reader, manifest BusinessBackup, contents []string) (BusinessBackup, error) {
+	if !strings.HasPrefix(restoreID, "restore-op_") || !hexValue(strings.TrimPrefix(restoreID, "restore-op_"), 16) {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	root, err := openRuntimeRoot(runtimeRoot)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	defer root.Close()
+	if filepath.Dir(root.Name()) == root.Name() {
+		return BusinessBackup{}, ErrUnsafePath
+	}
+	parent, err := openRuntimeRoot(filepath.Dir(root.Name()))
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	defer parent.Close()
+	isolated, err := privateDirectory(parent, filepath.Base(root.Name())+".restores", true)
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	defer isolated.Close()
+	list, err := isolated.Open(".")
+	if err != nil {
+		return BusinessBackup{}, err
+	}
+	entries, err := list.ReadDir(11)
+	list.Close()
+	if err != nil && !errors.Is(err, io.EOF) || len(entries) >= 10 {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	return restoreVerifiedBackup(ctx, reader, manifest, isolated, restoreID, ".fls-go-"+restoreID+".part", nil, contents...)
 }
 
 func processBusinessBackupUpload(ctx context.Context, runtimeRoot string, source io.Reader, maxBytes int64, expectedSHA string, action func(*zip.Reader, BusinessBackup) (BusinessBackup, error)) (result BusinessBackup, resultErr error) {
@@ -548,20 +575,22 @@ func preflightPreviewZIP(ctx context.Context, file io.ReaderAt, size int64, maxE
 	return nil
 }
 
-func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination string) (BusinessBackup, error) {
+func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination string, online bool) (BusinessBackup, error) {
 	manifest := BusinessBackup{FormatVersion: BusinessBackupFormat, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), SchemaVersion: schema.Current().Max}
-	for _, name := range []string{"panel.sqlite-journal", "panel.sqlite-wal", "panel.sqlite-shm"} {
-		file, err := root.OpenRoot("data")
-		if err != nil {
-			return manifest, err
-		}
-		info, statErr := file.Lstat(name)
-		file.Close()
-		if errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() != 0 {
-			return manifest, errors.Join(ErrBusinessBackup, statErr)
+	if !online {
+		for _, name := range []string{"panel.sqlite-journal", "panel.sqlite-wal", "panel.sqlite-shm"} {
+			file, err := root.OpenRoot("data")
+			if err != nil {
+				return manifest, err
+			}
+			info, statErr := file.Lstat(name)
+			file.Close()
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			if statErr != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+				return manifest, errors.Join(ErrBusinessBackup, statErr)
+			}
 		}
 	}
 	databasePath := filepath.Join(root.Name(), "data", "panel.sqlite")
@@ -571,10 +600,12 @@ func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination s
 	}
 	database.SetMaxOpenConns(1)
 	defer database.Close()
-	version, err := migrationVersion(ctx, database, migrations())
-	if err != nil || version != manifest.SchemaVersion {
+	steps := migrations()
+	version, err := migrationVersion(ctx, database, steps)
+	if err != nil || version < 1 || version > len(steps) {
 		return manifest, errors.Join(ErrBusinessBackup, err)
 	}
+	manifest.SchemaVersion = version
 	manifest.KeySHA256, err = checkpointKey(ctx, database, version)
 	if err != nil || !hexValue(manifest.KeySHA256, 32) {
 		return manifest, errors.Join(ErrBusinessBackup, err)
@@ -582,8 +613,10 @@ func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination s
 	if _, err := readCheckpointKey(root, manifest.KeySHA256); err != nil {
 		return manifest, err
 	}
-	if err := validateCheckpointDatabase(ctx, databasePath, version, manifest.KeySHA256); err != nil {
-		return manifest, err
+	if !online {
+		if err := validateCheckpointDatabase(ctx, databasePath, version, manifest.KeySHA256); err != nil {
+			return manifest, err
+		}
 	}
 	image, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
@@ -645,7 +678,7 @@ func createBackupDatabaseImage(ctx context.Context, root *os.Root, destination s
 	return manifest, nil
 }
 
-func collectBusinessBackupInputs(root *os.Root, imagePath string) ([]backupInput, []*os.Root, error) {
+func collectBusinessBackupInputs(root *os.Root, imagePath string, selected map[string]bool) ([]backupInput, []*os.Root, error) {
 	inputs := make([]backupInput, 0)
 	roots := make([]*os.Root, 0, 4)
 	for _, name := range []string{"data", "secrets", "scripts", "log"} {
@@ -660,7 +693,11 @@ func collectBusinessBackupInputs(root *os.Root, imagePath string) ([]backupInput
 			return nil, roots, err
 		}
 		roots = append(roots, directory)
-		found, err := collectBackupTree(directory, ".", name)
+		if selected != nil && !selected[name] && !(name == "secrets" && selected["database"]) {
+			inputs = append(inputs, backupInput{entry: BusinessBackupEntry{Path: name, Mode: 0700, Directory: true}, root: directory})
+			continue
+		}
+		found, err := collectBackupTree(directory, ".", name, selected)
 		if err != nil {
 			return nil, roots, err
 		}
@@ -674,6 +711,9 @@ func collectBusinessBackupInputs(root *os.Root, imagePath string) ([]backupInput
 			}
 		}
 	}
+	if selected != nil && !selected["database"] {
+		return inputs, roots, nil
+	}
 	imageInfo, err := os.Stat(imagePath)
 	if err != nil {
 		return nil, roots, err
@@ -683,7 +723,7 @@ func collectBusinessBackupInputs(root *os.Root, imagePath string) ([]backupInput
 	return inputs, roots, nil
 }
 
-func collectBackupTree(root *os.Root, diskRoot, archiveRoot string) ([]backupInput, error) {
+func collectBackupTree(root *os.Root, diskRoot, archiveRoot string, selected map[string]bool) ([]backupInput, error) {
 	inputs := []backupInput{{entry: BusinessBackupEntry{Path: archiveRoot, Mode: 0700, Directory: true}, root: root}}
 	var total int64
 	var walk func(string, string) error
@@ -710,6 +750,9 @@ func collectBackupTree(root *os.Root, diskRoot, archiveRoot string) ([]backupInp
 			}
 			diskPath := path.Join(diskName, child.Name())
 			archivePath := path.Join(archiveName, child.Name())
+			if selected != nil && (!selected[BackupContentCategory(archivePath)] || archivePath == "data/panel.sqlite" || archivePath == "data/panel.sqlite-journal" || archivePath == "data/panel.sqlite-wal" || archivePath == "data/panel.sqlite-shm") {
+				continue
+			}
 			if !validBusinessBackupPath(archivePath) {
 				return ErrBusinessBackup
 			}
@@ -734,7 +777,7 @@ func collectBackupTree(root *os.Root, diskRoot, archiveRoot string) ([]backupInp
 			if total > MaxBusinessBackupBytes {
 				return ErrBusinessBackup
 			}
-			inputs = append(inputs, backupInput{entry: BusinessBackupEntry{Path: archivePath, Size: info.Size(), Mode: uint32(info.Mode().Perm())}, root: root, name: diskPath, info: info})
+			inputs = append(inputs, backupInput{entry: BusinessBackupEntry{Path: archivePath, Size: info.Size(), Mode: uint32(info.Mode().Perm())}, root: root, name: diskPath, info: info, appendOnly: selected != nil && archiveRoot == "log"})
 			if len(inputs) > maxBackupEntries {
 				return ErrBusinessBackup
 			}
@@ -771,21 +814,29 @@ func writeBackupEntry(ctx context.Context, writer *zip.Writer, input backupInput
 	if err != nil {
 		return entry, err
 	}
+	// Capture just the prefix present at enumeration, even if a running task appends more output.
+	unchanged := func(a, b os.FileInfo) bool {
+		return os.SameFile(a, b) && (input.appendOnly && b.Size() > a.Size() || b.Size() == a.Size() && a.ModTime().Equal(b.ModTime()))
+	}
 	before, err := source.Stat()
-	if err != nil || !before.Mode().IsRegular() || input.info != nil && (!os.SameFile(input.info, before) || input.info.Size() != before.Size() || !input.info.ModTime().Equal(before.ModTime())) || backupRegularFile(source) != nil {
+	if err != nil || !before.Mode().IsRegular() || input.info != nil && !unchanged(input.info, before) || backupRegularFile(source) != nil {
 		source.Close()
 		return entry, errors.Join(ErrBusinessBackup, err)
 	}
 	hash := sha256.New()
-	count, err := io.Copy(io.MultiWriter(target, hash), io.LimitReader(&contextReader{ctx: ctx, reader: source}, before.Size()+1))
-	if err != nil || count != before.Size() {
+	limit := entry.Size + 1
+	if input.appendOnly {
+		limit = entry.Size
+	}
+	count, err := io.Copy(io.MultiWriter(target, hash), io.LimitReader(&contextReader{ctx: ctx, reader: source}, limit))
+	if err != nil || count != entry.Size {
 		source.Close()
 		return entry, errors.Join(ErrBusinessBackup, err)
 	}
 	after, err := source.Stat()
 	regularErr := backupRegularFile(source)
 	closeErr := source.Close()
-	if err != nil || closeErr != nil || regularErr != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+	if err != nil || closeErr != nil || regularErr != nil || !unchanged(before, after) {
 		return entry, errors.Join(ErrBusinessBackup, err, regularErr, closeErr)
 	}
 	entry.Size, entry.SHA256 = count, hex.EncodeToString(hash.Sum(nil))
@@ -867,7 +918,7 @@ func verifyBusinessBackupLimit(ctx context.Context, reader *zip.Reader, maxBytes
 	if err := decoder.Decode(&result); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
 	}
-	if result.FormatVersion != BusinessBackupFormat || result.SchemaVersion != schema.Current().Max || !hexValue(result.KeySHA256, 32) || result.TotalBytes < 100 || result.TotalBytes > MaxBusinessBackupBytes || result.Entries == nil || len(result.Entries) != len(reader.File)-1 {
+	if result.FormatVersion != BusinessBackupFormat || result.SchemaVersion < 0 || result.SchemaVersion > MaxSupportedBackupSchema || result.KeySHA256 != "" && !hexValue(result.KeySHA256, 32) || result.TotalBytes < 0 || result.TotalBytes > MaxBusinessBackupBytes || result.Entries == nil || len(result.Entries) != len(reader.File)-1 {
 		return BusinessBackup{}, ErrBusinessBackup
 	}
 	if result.TotalBytes > maxBytes {
@@ -911,6 +962,12 @@ func verifyBusinessBackupLimit(ctx context.Context, reader *zip.Reader, maxBytes
 		}
 	}
 	if total != result.TotalBytes || !seen["data"].Directory || !seen["secrets"].Directory || !seen["scripts"].Directory || !seen["log"].Directory || seen["data/panel.sqlite"].Directory || seen["secrets/instance.key"].Directory {
+		return BusinessBackup{}, ErrBusinessBackup
+	}
+	// The database, key and expected key digest must be present together or all absent.
+	db, hasDB := seen["data/panel.sqlite"]
+	key, hasKey := seen["secrets/instance.key"]
+	if hasDB != hasKey || hasDB != (result.KeySHA256 != "") || hasDB && (db.Path != "data/panel.sqlite" || key.Path != "secrets/instance.key") {
 		return BusinessBackup{}, ErrBusinessBackup
 	}
 	for archiveName := range files {
@@ -1016,12 +1073,18 @@ func verifyBusinessBackupPayloads(ctx context.Context, reader *zip.Reader, manif
 			key = keyData.Bytes()
 		}
 	}
-	keyHash := sha256.Sum256(key)
-	if len(key) != 32 || hex.EncodeToString(keyHash[:]) != manifest.KeySHA256 {
+	if len(key) > 0 {
+		keyHash := sha256.Sum256(key)
+		if len(key) != 32 || manifest.KeySHA256 == "" || hex.EncodeToString(keyHash[:]) != manifest.KeySHA256 {
+			return BusinessBackup{}, ErrBusinessBackup
+		}
+	} else if manifest.KeySHA256 != "" {
 		return BusinessBackup{}, ErrBusinessBackup
 	}
-	if err := validateBusinessBackupDatabase(ctx, databasePath, manifest.SchemaVersion, manifest.KeySHA256); err != nil {
-		return BusinessBackup{}, err
+	if manifest.KeySHA256 != "" {
+		if err := validateBusinessBackupDatabase(ctx, databasePath, manifest.SchemaVersion, manifest.KeySHA256); err != nil {
+			return BusinessBackup{}, err
+		}
 	}
 	return manifest, nil
 }
@@ -1101,7 +1164,34 @@ func restoreBusinessBackup(ctx context.Context, archivePath, target string, poin
 }
 
 // Extraction checks every copied payload against the already verified manifest.
-func restoreVerifiedBackup(ctx context.Context, reader *zip.Reader, manifest BusinessBackup, parent *os.Root, name, stageName string, point func(string) error) (result BusinessBackup, resultErr error) {
+func restoreVerifiedBackup(ctx context.Context, reader *zip.Reader, manifest BusinessBackup, parent *os.Root, name, stageName string, point func(string) error, contents ...string) (result BusinessBackup, resultErr error) {
+	if len(contents) != 0 {
+		available := BackupContents(manifest)
+		selected, err := BackupSelection(contents)
+		if err != nil {
+			return BusinessBackup{}, err
+		}
+		for _, category := range selected {
+			if !slices.Contains(available, category) {
+				return BusinessBackup{}, ErrBusinessBackupContents
+			}
+		}
+		// All subsequent steps (including directory sync and log rebinding) must
+		// operate on the exact subset that will be extracted.
+		entries := make([]BusinessBackupEntry, 0, len(manifest.Entries))
+		manifest.TotalBytes = 0
+		for _, entry := range manifest.Entries {
+			category := BackupContentCategory(entry.Path)
+			if category == "" || slices.Contains(selected, category) {
+				entries = append(entries, entry)
+				manifest.TotalBytes += entry.Size
+			}
+		}
+		manifest.Entries = entries
+		if !slices.Contains(selected, "database") {
+			manifest.KeySHA256 = ""
+		}
+	}
 	available, err := platform.AvailableBytes(parent)
 	if err != nil || uint64(manifest.TotalBytes+(16<<20)) > available {
 		return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
@@ -1194,14 +1284,18 @@ func restoreVerifiedBackup(ctx context.Context, reader *zip.Reader, manifest Bus
 			return BusinessBackup{}, errors.Join(ErrBusinessBackup, err)
 		}
 	}
-	if err := validateBusinessBackupDatabase(ctx, filepath.Join(stagePath, "data", "panel.sqlite"), manifest.SchemaVersion, manifest.KeySHA256); err != nil {
-		return BusinessBackup{}, err
-	}
-	if _, err := readCheckpointKey(stage, manifest.KeySHA256); err != nil {
-		return BusinessBackup{}, err
-	}
-	if err := rebindBusinessBackupLogs(ctx, stage, manifest); err != nil {
-		return BusinessBackup{}, err
+	if manifest.KeySHA256 != "" {
+		if err := validateBusinessBackupDatabase(ctx, filepath.Join(stagePath, "data", "panel.sqlite"), manifest.SchemaVersion, manifest.KeySHA256); err != nil {
+			return BusinessBackup{}, err
+		}
+
+		if _, err := readCheckpointKey(stage, manifest.KeySHA256); err != nil {
+			return BusinessBackup{}, err
+		}
+
+		if err := rebindBusinessBackupLogs(ctx, stage, manifest); err != nil {
+			return BusinessBackup{}, err
+		}
 	}
 	for index := len(manifest.Entries) - 1; index >= 0; index-- {
 		entry := manifest.Entries[index]
@@ -1236,4 +1330,45 @@ func restoreVerifiedBackup(ctx context.Context, reader *zip.Reader, manifest Bus
 		return manifest, errors.Join(ErrBusinessBackupPublished, err)
 	}
 	return manifest, nil
+}
+
+// Backup content categories let callers create and restore a subset of a
+// backup. Category membership is derived from entry paths only.
+var BackupContentCategories = []string{"database", "data", "secrets", "scripts", "log"}
+
+// BackupContentCategory maps an archive entry path to its selectable category.
+func BackupContentCategory(name string) string {
+	switch {
+	case name == "data/panel.sqlite":
+		return "database"
+	case strings.HasPrefix(name, "data/"):
+		return "data"
+	case name == "secrets/instance.key":
+		return "database"
+	case strings.HasPrefix(name, "secrets/"):
+		return "secrets"
+	case strings.HasPrefix(name, "scripts/"):
+		return "scripts"
+	case strings.HasPrefix(name, "log/"):
+		return "log"
+	default:
+		return ""
+	}
+}
+
+// BackupContents reports the non-empty selectable categories present in a manifest.
+func BackupContents(manifest BusinessBackup) []string {
+	seen := map[string]bool{}
+	for _, entry := range manifest.Entries {
+		if category := BackupContentCategory(entry.Path); category != "" {
+			seen[category] = true
+		}
+	}
+	result := make([]string, 0, len(seen))
+	for _, category := range BackupContentCategories {
+		if seen[category] {
+			result = append(result, category)
+		}
+	}
+	return result
 }

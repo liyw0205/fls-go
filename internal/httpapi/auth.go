@@ -228,9 +228,8 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 				if !ok {
 					return
 				}
-				if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/backups/preview" || r.URL.Path == "/api/v1/backups/restore" || r.URL.Path == "/api/v1/bot-llm/models") {
-					// Keep authentication bounded to five seconds while the upload
-					// handler applies its separate deadline to the original context.
+				if longBackupRequest(r) || r.Method == http.MethodPost && r.URL.Path == "/api/v1/bot-llm/models" {
+					// Authenticate within five seconds; the handler sets its own deadline.
 					cancel()
 					r = r.WithContext(requestContext)
 				}

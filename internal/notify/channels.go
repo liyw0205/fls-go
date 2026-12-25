@@ -30,10 +30,9 @@ type ChannelSender struct {
 
 func NewChannelSender() *ChannelSender {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport.Proxy = proxyFuncFor("notify")
 	transport.DisableKeepAlives = true
 	s := &ChannelSender{client: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, telegram: NewTelegramSender()}
-	applyProxyToSender(s)
 	return s
 }
 

@@ -12,7 +12,7 @@ export const operationKindLabels: Record<string, string> = {
   'collections.create': '新建合集', 'collections.update': '保存合集', 'collections.delete': '删除合集',
   'collections.members.add': '添加任务到合集', 'collections.members.remove': '从合集移除任务',
   'scripts.repo_pull': '下载脚本仓库', 'scripts.online_install': '安装在线脚本', 'scripts.online_refresh': '刷新在线脚本目录',
-  'scripts.debug': '调试脚本', 'scripts.create': '新建脚本', 'scripts.update': '保存脚本', 'scripts.change': '重命名或删除脚本',
+  'scripts.debug': '调试脚本', 'scripts.create': '新建脚本', 'scripts.update': '保存脚本', 'scripts.copy': '复制脚本', 'scripts.change': '重命名、移动或删除脚本',
   'scripts.change.verify': '确认脚本变更', 'scripts.directory.create': '新建目录', 'scripts.import': '导入脚本',
   'dependencies.install': '安装 Python 包', 'runners.install': '安装运行环境',
   'environment.create': '新建变量', 'environment.update': '修改变量', 'environment.delete': '删除变量',

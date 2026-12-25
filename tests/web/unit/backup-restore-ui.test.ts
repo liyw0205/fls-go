@@ -9,7 +9,7 @@ import { useSessionStore } from '../../../web/src/session'
 import BackupView from '../../../web/src/views/BackupView.vue'
 
 const instance = 'backup-restore-instance'
-const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6 }
+const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6, contents: ['database', 'data', 'secrets', 'scripts', 'log'] }
 const id = `op_${'c'.repeat(32)}`
 const digest = 'd'.repeat(64)
 const stored = { request_id: 'a'.repeat(32), idempotency_key: 'b'.repeat(32), target: 'backups.restore', status: 'unknown' as const }
@@ -17,7 +17,7 @@ const mounted: Array<() => void> = []
 function operation(requestId: string, state = 'succeeded'): Operation {
   const pending = ['prepared', 'accepted', 'running'].includes(state)
   return { id, request_id: requestId, kind: 'backups.restore', resource_type: 'backup_restore', resource_id: pending ? null : `restore-${id}`,
-    intent_hash: 'e'.repeat(64), state: state as OperationState, code: '', message: '', result: pending ? {} : { restore_id: `restore-${id}`, activated: false, ...(state === 'succeeded' ? { preview: metadata } : {}) },
+    intent_hash: 'e'.repeat(64), state: state as OperationState, code: '', message: '', result: pending && state !== 'unknown' ? {} : { restore_id: `restore-${id}`, activated: state === 'succeeded', ...(state === 'succeeded' || state === 'unknown' ? { preview: metadata } : {}) },
     version: 'f'.repeat(64), created_at: metadata.created_at, updated_at: metadata.created_at, events: [] }
 }
 function mount(instanceId = instance, subject = 'admin') {
@@ -28,6 +28,13 @@ function mount(instanceId = instance, subject = 'admin') {
   session.status = 'ready'
   session.session = { subject, verification: 'verified', csrf_token: '1'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }
   api.csrf = session.session.csrf_token
+  const baseFetch = globalThis.fetch
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url === '/api/v1/backups' && (options?.method ?? 'GET') === 'GET') return Response.json({ ok: true, data: { items: [], limit: 5 } })
+    if (baseFetch) return baseFetch(input as RequestInfo, options)
+    throw new TypeError('fetch unavailable')
+  }))
   const root = document.createElement('div')
   document.body.append(root)
   const app = createApp(BackupView).use(pinia)
@@ -56,10 +63,10 @@ async function preview(root: ParentNode) {
   return file
 }
 async function confirm(root: ParentNode) {
-  button(root, '恢复到新的独立目录').click()
+  button(root, '恢复所选内容').click()
   await nextTick()
-  expect(document.querySelector('[role="alertdialog"]')).toBeTruthy()
-  button(document, '确认恢复').click()
+  expect(document.querySelector('.dialog-card')).toBeTruthy()
+  button(document, '确定').click()
   await nextTick()
 }
 
@@ -98,15 +105,15 @@ it('restores only after preview and explicit confirmation, saves the scoped refe
   vi.stubGlobal('fetch', fetcher)
   const hash = vi.spyOn(backups, 'hashBusinessBackup').mockResolvedValue(digest)
   const { root } = mount()
-  expect(button(root, '恢复到新的独立目录')).toBeUndefined()
+  expect(button(root, '恢复所选内容')).toBeUndefined()
   const file = await preview(root)
   expect(localStorage.length).toBe(0)
-  button(root, '恢复到新的独立目录').click()
+  button(root, '恢复所选内容').click()
   await nextTick()
-  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('不会覆盖、启用或启动当前服务')
+  expect(document.querySelector('.dialog-card')?.textContent).toContain('自动重启并应用所选备份')
   expect(hash).not.toHaveBeenCalled()
   expect(fetcher).toHaveBeenCalledTimes(1)
-  button(document, '返回').click()
+  button(document, '取消').click()
   await nextTick()
   expect(hash).not.toHaveBeenCalled()
   expect(localStorage.length).toBe(0)
@@ -114,8 +121,8 @@ it('restores only after preview and explicit confirmation, saves the scoped refe
   await vi.waitFor(() => expect(root.querySelector('[aria-label="恢复结果"]')).toBeTruthy())
   expect(hash.mock.calls[0]?.[0]).toBe(file)
   expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain(`restore-${id}`)
-  expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain(`<runtimeRoot>.restores/restore-${id}`)
-  expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain('未启用')
+  expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain('已生效')
+  expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain('备份已恢复并生效')
   expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).not.toContain('/root/')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'succeeded', operation_id: id })
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
@@ -136,7 +143,7 @@ it.each([[429, 'backup_preview_busy'], [403, 'csrf_failed'], [400, 'invalid_requ
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
 
-it.each(['accepted', 'prepared', 'running', 'unknown', 'lost'])('blocks new preview/restore across remount for %s without resending the archive', async state => {
+it.each(['accepted', 'prepared', 'running', 'unknown', 'lost'])('blocks replacement restore writes but allows read-only preview across remount for %s', async state => {
   let requestId = ''
   const fetcher = vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/backups/preview') return Response.json({ ok: true, data: metadata })
@@ -155,25 +162,25 @@ it.each(['accepted', 'prepared', 'running', 'unknown', 'lost'])('blocks new prev
   await preview(first.root)
   await confirm(first.root)
   await vi.waitFor(() => expect(first.root.textContent).toContain('上次恢复结果尚未确认'))
-  expect(input(first.root).disabled).toBe(true)
-  expect(previewButton(first.root).disabled).toBe(true)
+  await vi.waitFor(() => expect(input(first.root).disabled).toBe(false))
+  expect(previewButton(first.root).disabled).toBe(false)
+  expect(button(first.root, '恢复所选内容').disabled).toBe(true)
+  // Read-only preview still works while the restore write is locked.
   submit(first.root)
-  button(first.root, '恢复到新的独立目录').click()
-  await nextTick()
-  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+  await vi.waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(2))
+  expect(document.querySelector('.dialog-card')).toBeNull()
   first.close()
   const second = mount()
   await vi.waitFor(() => expect(second.root.querySelector('[aria-label="操作记录"]')).toBeTruthy())
+  await vi.waitFor(() => expect(input(second.root).disabled).toBe(false))
   expect(second.root.textContent).toContain(requestId)
   expect(second.root.textContent).not.toContain('private-archive.zip')
-  expect(input(second.root).files).toHaveLength(0)
-  expect(input(second.root).disabled).toBe(true)
-  expect(previewButton(second.root).disabled).toBe(true)
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(1)
+  await choose(second.root)
+  await vi.waitFor(() => expect(previewButton(second.root).disabled).toBe(false))
+  expect(previewButton(second.root).disabled).toBe(false)
 })
 
-it('recovers success using the original request, releases the lock and displays unactivated directory metadata', async () => {
+it('recovers success using the original request, releases the lock and displays activated status', async () => {
   saveReference(instance, 'admin', stored)
   const fetcher = vi.fn(async (url: string, options: RequestInit) => {
     expect(options.method).toBe('GET')
@@ -184,7 +191,7 @@ it('recovers success using the original request, releases the lock and displays 
   const { root } = mount()
   await vi.waitFor(() => expect(root.querySelector('[aria-label="恢复结果"]')).toBeTruthy())
   expect(input(root).disabled).toBe(false)
-  expect(root.textContent).toContain('未启用')
+  expect(root.textContent).toContain('已生效')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'succeeded', operation_id: id })
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
 })
@@ -207,8 +214,9 @@ it('recovers an alias reference from the original receipt and updates the alias 
 
 it.each(['succeeded', 'failed'] as const)('keeps malformed %s restore evidence locked across remount without success', async state => {
   let requestId = ''
+  // Malformed non-boolean activated is rejected by the receipt validator.
   const malformed = () => ({ ...operation(requestId, state), result: {
-    restore_id: `restore-${id}`, activated: false, ...(state === 'failed' ? { preview: metadata } : {}),
+    restore_id: `restore-${id}`, activated: 'unknown', ...(state === 'failed' ? { preview: metadata } : {}),
   } })
   const fetcher = vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/backups/preview') return Response.json({ ok: true, data: metadata })
@@ -222,8 +230,8 @@ it.each(['succeeded', 'failed'] as const)('keeps malformed %s restore evidence l
   await preview(first.root)
   await confirm(first.root)
   await vi.waitFor(() => expect(first.root.querySelector('[role="alert"]')).toBeTruthy())
-  expect(input(first.root).disabled).toBe(true)
-  expect(previewButton(first.root).disabled).toBe(true)
+  await vi.waitFor(() => expect(input(first.root).disabled).toBe(false))
+  expect(previewButton(first.root).disabled).toBe(false)
   expect(first.root.querySelector('[aria-label="恢复结果"]')).toBeNull()
   expect(first.root.textContent).not.toContain('已恢复到新的独立目录')
   expect(first.root.querySelector('[role="status"]')?.textContent).not.toContain('恢复已发布')
@@ -231,21 +239,22 @@ it.each(['succeeded', 'failed'] as const)('keeps malformed %s restore evidence l
   first.close()
   const second = mount()
   await vi.waitFor(() => expect(second.root.querySelector('[role="alert"]')).toBeTruthy())
-  expect(input(second.root).disabled).toBe(true)
-  expect(previewButton(second.root).disabled).toBe(true)
+  await vi.waitFor(() => expect(input(second.root).disabled).toBe(false))
+  await choose(second.root)
+  await vi.waitFor(() => expect(previewButton(second.root).disabled).toBe(false))
   expect(second.root.querySelector('[aria-label="恢复结果"]')).toBeNull()
   expect(listReferences(instance, 'admin')[0]?.status).toBe('unknown')
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(1)
 })
 
-it('does not unlock not-found or malformed recovery and does not resend', async () => {
+it('does not unlock not-found or malformed recovery and does not resend, but allows read-only preview', async () => {
   saveReference(instance, 'admin', stored)
   const fetcher = vi.fn(async () => Response.json({ ok: false, error: { code: 'not_found', message: '/private/detail' } }, { status: 404 }))
   vi.stubGlobal('fetch', fetcher)
   const { root } = mount()
   await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
-  expect(input(root).disabled).toBe(true)
+  expect(input(root).disabled).toBe(false)
   expect(root.textContent).not.toContain('/private/detail')
   expect(listReferences(instance, 'admin')[0]?.status).toBe('unknown')
 })
@@ -263,7 +272,7 @@ it('renders a terminal failed receipt without announcing success or activation',
   await confirm(root)
   await vi.waitFor(() => expect(root.textContent).toContain('恢复失败'))
   expect(root.querySelector('[aria-label="恢复结果"]')).toBeNull()
-  expect(root.textContent).not.toContain('已恢复到新的独立目录')
+  expect(root.textContent).not.toContain('备份已恢复并生效')
   expect(root.textContent).not.toContain('恢复已发布')
   expect(root.textContent).not.toContain('激活状态')
   expect(listReferences(instance, 'admin')[0]?.status).toBe('failed')
@@ -275,7 +284,8 @@ it('keeps unknown evidence locked when a recovery receipt belongs to another kin
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, data: { ...operation(stored.request_id), kind: 'tasks.bulk' } })))
   const { root } = mount()
   await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
-  expect(input(root).disabled).toBe(true)
+  expect(input(root).disabled).toBe(false)
+  expect(button(root, '恢复所选内容')?.disabled ?? true).toBe(true)
   expect(listReferences(instance, 'admin')[0]?.status).toBe('unknown')
   expect(root.querySelector('[aria-label="恢复结果"]')).toBeNull()
 })

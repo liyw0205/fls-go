@@ -68,7 +68,7 @@ type TelegramSender struct{ client *http.Client }
 
 func NewTelegramSender() *TelegramSender {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = proxyFuncFor("notify")
+	transport.Proxy = proxyFuncFor("bots")
 	ts := &TelegramSender{client: &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	return ts
 }

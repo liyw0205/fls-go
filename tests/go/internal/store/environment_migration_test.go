@@ -25,7 +25,7 @@ func TestSchemaThirtySevenPreservesEnvironmentCiphertextAndAddsRevisionHistory(t
 	}
 	execTest(t, migrated.DB, "INSERT INTO environment_retired_revisions(key,revision) VALUES('REMOVED',4)")
 	var version int
-	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 38 {
-		t.Fatalf("migration version = %d, want 38: %v", version, err)
+	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 40 {
+		t.Fatalf("migration version = %d, want 40: %v", version, err)
 	}
 }

@@ -104,6 +104,33 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 			ReferencesVersion: input.ReferencesVersion, ManualReviewed: *input.ManualReviewed})
 		fileOperationResponse(w, request.RequestID, receipt, err, "script_change_unknown", "Query the original request before retrying this change")
 	})
+	router.Post("/api/v1/scripts/copy", func(w http.ResponseWriter, r *http.Request) {
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		if _, ok := fileQuery(w, r); !ok {
+			return
+		}
+		var input map[string]*string
+		if !decodeBusinessLimit(w, r, &input, 8192) {
+			return
+		}
+		for name, value := range input {
+			if value == nil || name != "path" && name != "destination" {
+				apiError(w, 400, "invalid_request", "Invalid request fields")
+				return
+			}
+		}
+		source, sourceOK := input["path"]
+		destination, destinationOK := input["destination"]
+		if !sourceOK || !destinationOK || source == nil || destination == nil || *source == "" || *destination == "" || !files.ValidPath(*source) || !files.ValidPath(*destination) || files.PathsOverlap(*source, *destination) {
+			apiError(w, 400, "invalid_request", "Invalid copy paths")
+			return
+		}
+		receipt, err := writer.Copy(r.Context(), files.CopyRequest{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, SourcePath: *source, DestinationPath: *destination})
+		fileOperationResponse(w, request.RequestID, receipt, err, "script_copy_unknown", "Query the original request before retrying this copy")
+	})
 	router.Post("/api/v1/scripts/directory", func(w http.ResponseWriter, r *http.Request) {
 		request, ok := businessRequest(w, r)
 		if !ok {

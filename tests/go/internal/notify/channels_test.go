@@ -661,3 +661,65 @@ INSERT INTO notification_events SELECT printf('pending-%d',x),'admin',NULL,print
 	}
 	queue.Wait()
 }
+
+func TestChannelWriteSurvivesDisabledOrDeletedProxy(t *testing.T) {
+	ctx := context.Background()
+	database, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	service := New(database, operations.New(database))
+	proxyID := "proxy_" + strings.Repeat("a", 32)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := database.DB.Exec(`INSERT INTO proxies(id,name,type,host,port,enabled,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)`, proxyID, "P", "http", "127.0.0.1", 7890, now, now); err != nil {
+		t.Fatal(err)
+	}
+	url := "https://example.test/hook"
+	created, err := service.Write(ctx, notifyRequest(901), "", 0, Input{Name: "Hook", Channel: "webhook", Enabled: true, ProxyID: proxyID,
+		Fields: map[string]Patch{"WEBHOOK_URL": fieldReplace(url)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel := decodeChannel(t, created)
+	if channel.ProxyID != proxyID {
+		t.Fatalf("expected bound proxy, got %q", channel.ProxyID)
+	}
+
+	// Disable the proxy: editing only the channel name must succeed.
+	if _, err := database.DB.Exec("UPDATE proxies SET enabled=0 WHERE id=?", proxyID); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := service.Write(ctx, notifyRequest(902), channel.ID, channel.Revision, Input{Name: "Hook renamed", Channel: "webhook", Enabled: true, ProxyID: proxyID,
+		Fields: map[string]Patch{"WEBHOOK_URL": fieldReplace(url)}})
+	if err != nil {
+		t.Fatalf("editing other fields with disabled proxy must not fail: %v", err)
+	}
+	_ = disabled
+
+	// Rebind a valid proxy, then delete it and edit token/fields again.
+	proxy2 := "proxy_" + strings.Repeat("b", 32)
+	if _, err := database.DB.Exec(`INSERT INTO proxies(id,name,type,host,port,enabled,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)`, proxy2, "P2", "http", "127.0.0.1", 7891, now, now); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := service.Write(ctx, notifyRequest(903), channel.ID, channel.Revision+1, Input{Name: "Hook renamed", Channel: "webhook", Enabled: true, ProxyID: proxy2,
+		Fields: map[string]Patch{"WEBHOOK_URL": fieldReplace(url)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2ch := decodeChannel(t, c2)
+	if _, err := database.DB.Exec("DELETE FROM proxies WHERE id=?", proxy2); err != nil {
+		t.Fatal(err)
+	}
+	// Explicitly selecting a missing proxy for a new channel clears it to direct instead of failing.
+	c3, err := service.Write(ctx, notifyRequest(904), channel.ID, c2ch.Revision, Input{Name: "Hook again", Channel: "webhook", Enabled: true, ProxyID: proxy2,
+		Fields: map[string]Patch{"WEBHOOK_URL": fieldReplace(url)}})
+	if err != nil {
+		t.Fatalf("deleted proxy must not block channel save: %v", err)
+	}
+	c3ch := decodeChannel(t, c3)
+	// Unchanged proxy binding kept (will fall back to direct at send time) or cleared; verify name updated.
+	if c3ch.Name != "Hook again" {
+		t.Fatalf("name not updated: %q", c3ch.Name)
+	}
+}

@@ -3,7 +3,7 @@ import { api } from '../../../web/src/api'
 import { previewBusinessBackup } from '../../../web/src/backups'
 
 const maximumBytes = 64 * 1024 * 1024
-const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6 }
+const metadata = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6, contents: ['database', 'data', 'secrets', 'scripts', 'log'] }
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status })
 
 function archive(size = 128) {
@@ -121,4 +121,24 @@ it('does not send an already cancelled upload', async () => {
   controller.abort()
   await expect(previewBusinessBackup(archive(), controller.signal)).rejects.toMatchObject({ kind: 'cancelled', reference: undefined })
   expect(fetcher).not.toHaveBeenCalled()
+})
+
+it('accepts rotated backup lists larger than five and relaxed item/page shapes', async () => {
+  const items = Array.from({ length: 8 }, (_, i) => ({
+    name: `backup-20261225-1200${String(i).padStart(2, '0')}-abcdef0${i}.zip`,
+    size: 1024, created_at: '2026-12-25T12:00:00Z', contents: ['scripts'],
+    extra: 'ignored',
+  }))
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, data: { items, limit: 20 } })))
+  const { listBackups } = await import('../../../web/src/backups')
+  const page = await listBackups()
+  expect(page.items).toHaveLength(8)
+  expect(page.limit).toBe(20)
+})
+
+it('relaxes restore receipt Object.keys and activated===false restrictions while still rejecting secrets', async () => {
+  const { isBackupRestoreResult } = await import('../../../web/src/backups')
+  expect(isBackupRestoreResult({ restore_id: 'restore-op_0123456789abcdef0123456789abcdef', activated: true, preview: metadata, extra: 1 }, 'op_0123456789abcdef0123456789abcdef')).toBe(true)
+  expect(isBackupRestoreResult({ restore_id: 'restore-op_0123456789abcdef0123456789abcdef', activated: false }, '')).toBe(true)
+  expect(isBackupRestoreResult({ restore_id: 'restore-op_0123456789abcdef0123456789abcdef', activated: true, preview: { ...metadata, key_digest: 'secret' } }, '')).toBe(false)
 })
