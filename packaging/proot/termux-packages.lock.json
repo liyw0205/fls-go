@@ -31,10 +31,10 @@
       },
       {
         "name": "libtalloc",
-        "version": "2.5.0",
-        "filename": "pool/main/libt/libtalloc/libtalloc_2.5.0_aarch64.deb",
-        "size": 34036,
-        "sha256": "556591f43bb773ad8777e1a29522640866a55f95dab71914418b94a8c58ad5a7"
+        "version": "2.6.0",
+        "filename": "pool/main/libt/libtalloc/libtalloc_2.6.0_aarch64.deb",
+        "size": 34444,
+        "sha256": "9e1a28ccd53d96cf3f45ee51275f006f642cada4ee551dc38a1a96d4978d753d"
       }
     ],
     "arm": [
