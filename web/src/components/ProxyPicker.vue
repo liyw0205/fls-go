@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import { listProxies, type ProxyPage } from '../proxies'
 import { useSessionStore } from '../session'
+import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
 
 const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean; label?: string }>(), { label: '任务使用的代理' })
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
@@ -53,7 +54,11 @@ onBeforeUnmount(stop)
       <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
       <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
       <ul v-if="result" class="picker-list">
-        <li v-for="proxy in result.items" :key="proxy.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span>{{ proxy.name }}</span><span>{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label></li>
+        <li v-for="proxy in result.items" :key="proxy.id" class="proxy-option-row">
+          <label class="body-6 proxy-option-label"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span class="p-name">{{ proxy.name }}</span><span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label>
+          <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
+          <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click.prevent.stop="testProxyLatency(proxy, session)"><Activity :size="16" aria-hidden="true" /></button>
+        </li>
       </ul>
       <p v-if="result && !result.total" class="body-6">没有符合条件的代理</p>
       <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
@@ -73,4 +78,10 @@ summary[aria-disabled="true"] { opacity: .6; cursor: default; }
 .picker-list label { min-height: 44px; }
 .picker-list label span { min-width: 0; overflow-wrap: anywhere; }
 .picker-list label span:first-of-type { flex: 1; }
+.proxy-option-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid #f1f3f6; }
+.proxy-option-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.p-latency { min-width: 44px; text-align: right; font-size: 12px; color: var(--muted); }
+.p-latency.ok { color: #047857; font-weight: 600; }
+.p-latency.bad { color: #b91c1c; }
+.proxy-latency-btn { width: 32px; min-width: 32px; height: 32px; padding: 4px; }
 </style>

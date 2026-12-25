@@ -106,7 +106,6 @@ function formatExitCode(value: number | null): string {
 
 async function refresh() {
   stop()
-  result.value = null
   error.value = ''
   if (invalidFilter.value) return
   const scope = captureScope()
@@ -117,12 +116,13 @@ async function refresh() {
   controller = currentController
   const signal = currentController.signal
   const cacheKey = 'runs:' + JSON.stringify(currentQuery)
-  const cached = peekCache<Awaited<ReturnType<typeof listRunHistory>>>(cacheKey)
+  const scopedKey = `${cacheKey}:${scope.instanceId}:${scope.subject}`
+  const cached = peekCache<Awaited<ReturnType<typeof listRunHistory>>>(scopedKey)
   if (cached && !result.value) result.value = cached
   loading.value = result.value === null
   try {
     const page = await listRunHistory(currentQuery, signal)
-    putCache(cacheKey, page)
+    putCache(scopedKey, page)
     if (!isScopeCurrent(scope, epoch, signal)) return
     const lastPage = Math.max(1, Math.ceil(page.total / page.page_size))
     if (currentQuery.page > lastPage) {
@@ -144,6 +144,11 @@ async function refresh() {
 function loadRoute() {
   stop()
   result.value = null
+  try {
+    const parsed = parseRunHistorySearch(new URL(route.fullPath, 'http://panel.invalid').search)
+    const hit = session.instanceId && session.session ? peekCache<NonNullable<typeof result.value>>(`runs:${JSON.stringify(parsed)}:${session.instanceId}:${session.session.subject}`) : undefined
+    if (hit) { result.value = hit; loading.value = false }
+  } catch { /* handled below */ }
   error.value = ''
   invalidFilter.value = false
   try {

@@ -51,7 +51,7 @@ async function refresh() {
   const scope = { instance: session.instanceId, session: session.session }
   const current = () => epoch === generation && !request.signal.aborted && scope.instance === session.instanceId && scope.session === session.session
   selected.value = new Set()
-  loading.value = true
+  loading.value = detailID.value ? members.value === null : result.value === null
   error.value = ''
   try {
     if (detailID.value) {

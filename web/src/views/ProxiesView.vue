@@ -12,6 +12,7 @@ import OperationPanel from '../components/OperationPanel.vue'
 import ProxyChecks from '../components/ProxyChecks.vue'
 import ProxyOverviewView from './ProxyOverviewView.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import { peekCache } from '../page-cache'
 import ToastStack from '../components/ToastStack.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
@@ -21,7 +22,7 @@ const router = useRouter()
 const session = useSessionStore()
 const page = ref(1)
 const q = ref('')
-const result = ref<ProxyPage | null>(null)
+const result = ref<ProxyPage | null>(peekCache<ProxyPage>('proxies:1:') ?? null)
 const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
@@ -32,9 +33,9 @@ const editing = ref<ProxyConfig | null>(null)
 const deleting = ref<ProxyConfig | null>(null)
 const pending = ref<StoredReference | null>(null)
 const checks = ref<InstanceType<typeof ProxyChecks> | null>(null)
-type ProxyTab = 'overview'|'proxies'|'diagnostics'
+type ProxyTab = 'overview'|'proxies'
 function tabFromQuery(value: unknown): ProxyTab {
-  return value === 'proxies' || value === 'diagnostics' ? value : 'overview'
+  return value === 'proxies' ? 'proxies' : 'overview'
 }
 const activeTab = ref<ProxyTab>(tabFromQuery(route.query.tab))
 watch(() => route.query.tab, value => { activeTab.value = tabFromQuery(value) })
@@ -42,7 +43,6 @@ function switchTab(next: ProxyTab) {
   activeTab.value = next
   void router.replace({ path: route.path, query: next === 'overview' ? {} : { tab: next } })
 }
-const diagnosticsBlocked = ref(true)
 const emptyInput = (): ProxyInput => ({ name: '', type: 'http', host: '', port: 8080, username: '', url: '', enabled: true, password_mode: 'keep' })
 const form = reactive<ProxyInput>(emptyInput())
 const password = ref('')
@@ -79,7 +79,6 @@ async function load(next = page.value) {
   const signal = controller.signal
   loading.value = true
   error.value = ''
-  result.value = null
   try {
     const found = await listProxies(next, q.value.trim(), signal)
     if (epoch !== generation || signal.aborted || !same(value)) return
@@ -92,12 +91,11 @@ async function load(next = page.value) {
 }
 function cancel() { if (writing.value) return; mode.value = null; editing.value = null; password.value = ''; form.password_mode = 'keep' }
 function checkDraft() {
-  if (blocked.value || diagnosticsBlocked.value || !mode.value) return
+  if (blocked.value || !mode.value) return
   const input: ProxyInput = { ...form }
   if (input.type === 'github') { input.host = ''; input.port = null; input.username = ''; input.password_mode = 'clear' }
   else if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
-  activeTab.value = 'diagnostics'
-  void nextTick(() => checks.value?.check(null, input, editing.value))
+  void nextTick(() => checks.value?.open(null, input, editing.value))
   password.value = ''
 }
 function begin(proxy: ProxyConfig | null) {
@@ -152,7 +150,7 @@ async function submit(action: 'create' | 'update' | 'delete') {
 async function refresh() { if (writing.value) return; syncReference(); cancel(); await load() }
 watch(() => form.type, () => { password.value = ''; form.password_mode = 'keep'; if (form.type === 'github') { form.host = ''; form.port = null; form.username = '' } else { form.url = ''; form.port ??= 8080 } })
 watch([() => session.instanceId, () => session.session], () => {
-  stopRead(); writeGeneration++; writing.value = false; mode.value = null; editing.value = null; deleting.value = null; result.value = null; pending.value = null; password.value = ''; Object.assign(form, emptyInput()); q.value = ''; page.value = 1; error.value = ''; notice.value = ''; storageError.value = ''
+  stopRead(); writeGeneration++; writing.value = false; mode.value = null; editing.value = null; deleting.value = null; pending.value = null; password.value = ''; Object.assign(form, emptyInput()); q.value = ''; page.value = 1; error.value = ''; notice.value = ''; storageError.value = ''
   syncReference()
   if (session.authenticated) void load(1)
 }, { immediate: true, flush: 'sync' })
@@ -176,7 +174,6 @@ defineExpose({ refresh })
     <nav class="page-tabs" role="tablist" aria-label="代理功能">
       <button type="button" role="tab" :aria-selected="activeTab === 'overview'" @click="switchTab('overview')">代理总览</button>
       <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="switchTab('proxies')">代理列表</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'diagnostics'" @click="switchTab('diagnostics')">连接检测</button>
     </nav>
     <div v-show="activeTab === 'overview'"><ProxyOverviewView v-if="activeTab === 'overview'" embedded /></div>
     <div v-show="activeTab === 'proxies'">
@@ -202,20 +199,18 @@ defineExpose({ refresh })
         <div v-else class="field"><label for="proxy-url">GitHub 地址前缀</label><input id="proxy-url" v-model="form.url" type="url" required autocomplete="off" /></div>
         <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
         <button type="submit" class="button-sm"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button>
-        <button type="button" class="button-sm" :disabled="diagnosticsBlocked" @click="checkDraft"><Activity aria-hidden="true" />检测当前填写内容</button>
+        <button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity aria-hidden="true" />检测当前填写内容</button>
       </fieldset>
     </form>
     <p v-if="loading" class="body-6" role="status">正在加载代理</p>
     <ul v-if="result" class="proxy-list">
-      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked || diagnosticsBlocked" @click="activeTab = 'diagnostics'; $nextTick(() => checks?.check(proxy))"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
+      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
     </ul>
     <p v-if="result && !result.total" class="body-6">{{ q ? '没有符合条件的代理' : '暂无代理' }}</p>
     <div v-if="result" class="proxy-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     </div>
-    <div v-show="activeTab === 'diagnostics'">
     <ConfirmDialog v-if="deleting" title="删除代理" :target="deleting.name" target-label="代理" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
-    <ProxyChecks ref="checks" @lock-change="diagnosticsBlocked = $event" />
-    </div>
+    <ProxyChecks ref="checks" />
   </section>
 </template>
 

@@ -2,23 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CheckCircle2, Eye, RefreshCw, X } from '@lucide/vue'
 import {
-  getUpdateInfo, getUpdateReleases, getUpdateSources, getUpdateState, testUpdateSource, startUpdate, updatePhaseLabels,
-  type UpdateInfo, type UpdateRelease, type UpdateSource, type UpdateState,
+  getUpdateInfo, getUpdateReleases, getUpdateState, startUpdate, updatePhaseLabels,
+  type UpdateInfo, type UpdateRelease, type UpdateState,
 } from '../panel-update'
 import { renderMarkdown } from '../markdown'
 import ProxyScopeSelect from './ProxyScopeSelect.vue'
 
 const info = ref<UpdateInfo | null>(null)
 const releases = ref<UpdateRelease[]>([])
-const sources = ref<UpdateSource[]>([])
-const customSources = ref<string[]>([])
-const customInput = ref('')
 const selectedVersion = ref('')
-const selectedSource = ref(localStorage.getItem('fls-go-update-source') || 'gh-proxy')
-const customSelectedUrl = ref(localStorage.getItem('fls-go-custom-source-url') || '')
 const acknowledged = ref(false)
 const loading = ref(false)
-const currentStatusText = ref('')
 const error = ref('')
 const notice = ref('')
 const state = ref<UpdateState>({ id: '', phase: 'idle', version: '', bytes: 0, total: 0 })
@@ -41,32 +35,14 @@ const bytesText = computed(() => {
   return state.value.total > 0 ? `${mb(state.value.bytes)} / ${mb(state.value.total)} MB` : `${mb(state.value.bytes)} MB`
 })
 
-const sourceOptions = computed(() => [
-  ...sources.value,
-  ...customSources.value.map(url => {
-    try { return { id: 'custom:' + url, name: '自定义：' + new URL(url).host, base: url } }
-    catch { return { id: 'custom:' + url, name: '自定义：' + url, base: url } }
-  }),
-])
-
-function currentSourceUrl(): string {
-  if (selectedSource.value === '__custom_new') return customInput.value.trim()
-  if (selectedSource.value.startsWith('custom:')) return selectedSource.value.slice('custom:'.length)
-  return ''
-}
 
 async function loadAll() {
   loading.value = true
   error.value = ''
   try {
-    const [s, rel] = await Promise.all([getUpdateSources(), getUpdateReleases()])
-    sources.value = s.sources
-    customSources.value = s.custom
+    const rel = await getUpdateReleases()
     releases.value = rel
     if (!selectedVersion.value && rel.length) selectedVersion.value = rel[0]!.tag_name
-    if (selectedSource.value === 'custom' && customSelectedUrl.value) {
-      selectedSource.value = 'custom:' + customSelectedUrl.value
-    }
     getUpdateInfo().then(i => { info.value = i }).catch(() => {})
     const st = await getUpdateState().catch(() => null)
     if (st) state.value = st
@@ -78,77 +54,12 @@ async function loadAll() {
 }
 
 
-const showSpeedModal = ref(false)
-const testingCurrent = ref(false)
-const busyTesting = ref(false)
-interface SpeedRow { id: string; name: string; status: 'pending' | 'running' | 'ok' | 'fail'; latency_ms?: number; error?: string }
-const speedRows = ref<SpeedRow[]>([])
-
-
-async function runSpeedTests(onlyCurrent: boolean) {
-  showSpeedModal.value = true
-  if (onlyCurrent) {
-    speedRows.value = [{ id: selectedSource.value, name: sourceOptions.value.find(x => x.id === selectedSource.value)?.name || (selectedSource.value === '__custom_new' ? '自定义源' : selectedSource.value), status: 'running' }]
-  } else {
-    speedRows.value = sourceOptions.value.map(s => ({ id: s.id, name: s.name, status: 'pending' }))
-  }
-  testingCurrent.value = true
-  busyTesting.value = true
-
-  const runRow = async (row: SpeedRow) => {
-    row.status = 'running'
-    const customUrl = row.id === '__custom_new' || row.id === selectedSource.value && isCustomRow(row) ? currentSourceUrl() : ''
-    try {
-      const res = await testUpdateSource(row.id, customUrl)
-      if (res.ok) {
-        row.status = 'ok'; row.latency_ms = res.latency_ms
-      } else {
-        row.status = 'fail'; row.error = res.error || '连接失败'
-      }
-    } catch (e) {
-      row.status = 'fail'; row.error = e instanceof Error ? e.message : '测速超时'
-    }
-  }
-  function isCustomRow(row: SpeedRow) { return row.id.startsWith('custom:') || row.id === '__custom_new' }
-
-  if (onlyCurrent) {
-    await runRow(speedRows.value[0]!)
-  } else {
-    // Run with concurrency of 3 so live results appear progressively
-    const queue = [...speedRows.value]
-    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
-      while (queue.length) {
-        const next = queue.shift()
-        if (next) await runRow(next)
-      }
-    })
-    await Promise.all(workers)
-  }
-  testingCurrent.value = false
-  busyTesting.value = false
-}
-
-function chooseSpeedRow(row: SpeedRow) {
-  if (row.status !== 'ok') return
-  selectSource(row.id)
-  showSpeedModal.value = false
-}
-
-function selectSource(id: string) {
-  selectedSource.value = id
-  localStorage.setItem('fls-go-update-source', id)
-  const u = currentSourceUrl()
-  if (u) localStorage.setItem('fls-go-custom-source-url', u)
-}
-
 async function start() {
   if (!selectedVersion.value || !acknowledged.value || active.value) return
-  const url = currentSourceUrl()
-  if (selectedSource.value === '__custom_new' && !url) { error.value = '请输入自定义加速源地址'; return }
   error.value = ''
   notice.value = ''
   try {
-    const st = await startUpdate(selectedVersion.value, selectedSource.value.startsWith('custom:') ? 'custom:' + url : selectedSource.value, url)
+    const st = await startUpdate(selectedVersion.value, 'direct')
     state.value = st
     failedStreak = 0
     startPolling()
@@ -244,27 +155,9 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
         </select>
       </div>
 
-      <div class="field source-field">
-        <label for="update-source">GitHub 下载加速源</label>
-        <div class="source-row">
-          <select id="update-source" :value="selectedSource" :disabled="active" @change="selectSource(($event.target as HTMLSelectElement).value)">
-            <option v-for="s in sourceOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
-            <option value="__custom_new">自定义加速源…</option>
-          </select>
-          <button type="button" class="button-sm source-btn" :disabled="testingCurrent || active" @click="runSpeedTests(true)">{{ testingCurrent ? '测速中' : '测速' }}</button>
-          <button type="button" class="button-sm source-btn" :disabled="busyTesting || active" @click="runSpeedTests(false)">{{ busyTesting ? '测速中…' : '全部测速' }}</button>
-        </div>
-        <input
-          v-if="selectedSource === '__custom_new'"
-          v-model="customInput"
-          class="custom-source-input"
-          type="text"
-          placeholder="输入加速源前缀，如 https://gh-proxy.com/"
-          aria-label="自定义加速源地址"
-          :disabled="active"
-          @blur="customInput = customInput.trim()"
-        />
-        <p v-if="currentStatusText" class="caption-2 source-status-text" aria-live="polite">{{ currentStatusText }}</p>
+      <div class="proxy-update-field">
+        <label class="proxy-update-label">面板更新代理</label>
+        <ProxyScopeSelect modal scope="panel_update" label="面板更新代理" allow-github hint="更新版本检测、包下载与测速均使用这里绑定的代理；在「代理管理」可添加或删除 GitHub 加速源（类型选 GitHub），不绑定时代理直连并自动尝试备用源。" />
       </div>
 
       <div v-if="selectedRelease" class="field">
@@ -285,7 +178,6 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
         <p v-if="reconnectFailed" class="error body-6">自动重连超时，请稍后手动刷新页面确认状态。</p>
       </div>
 
-      <ProxyScopeSelect scope="panel_update" label="面板更新代理" allow-github />
       <label class="checkbox-field body-6">
         <input type="checkbox" v-model="acknowledged" :disabled="active" />
         <span>我确认更新后重启服务（更新失败会自动回滚到当前版本）</span>
@@ -305,46 +197,15 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
           <div class="markdown-body" v-html="renderMarkdown(selectedRelease.body || '该版本暂无更新说明')"></div>
         </section>
       </div>
-      <div v-if="showSpeedModal" class="changelog-backdrop" @click.self="showSpeedModal = false">
-        <section class="changelog-dialog speed-dialog" role="dialog" aria-modal="true" aria-label="加速源测速">
-          <header class="changelog-dialog-header">
-            <h3 class="heading-6">下载加速源测速</h3>
-            <button type="button" class="icon-button" aria-label="关闭测速窗口" :disabled="busyTesting" @click="showSpeedModal = false"><X :size="20" /></button>
-          </header>
-          <div class="speed-body">
-            <p class="caption-2 speed-tip">测速通过请求更新包前 256 字节验证真实下载可用性并计算延迟。测完后点击「使用」可直接选用。</p>
-            <ul class="speed-list">
-              <li v-for="row in speedRows" :key="row.id" class="speed-item">
-                <span class="speed-name">{{ row.name }}</span>
-                <span class="speed-state" :class="row.status" :title="row.status === 'fail' ? row.error : undefined">
-                  <template v-if="row.status === 'pending'">等待中</template>
-                  <template v-else-if="row.status === 'running'">测速中…</template>
-                  <template v-else-if="row.status === 'ok'">可用 · {{ row.latency_ms }} ms</template>
-                  <template v-else>失败 · {{ row.error }}</template>
-                </span>
-                <button v-if="row.status === 'ok'" type="button" class="button-sm speed-use-btn" @click="chooseSpeedRow(row)">使用</button>
-                <span v-else class="speed-action-slot" aria-hidden="true"></span>
-              </li>
-            </ul>
-            <div class="speed-footer">
-              <button type="button" class="button-sm" :disabled="busyTesting" @click="runSpeedTests(false)">重新全部测速</button>
-              <button type="button" class="button-sm primary-button" :disabled="busyTesting" @click="showSpeedModal = false">关闭</button>
-            </div>
-          </div>
-        </section>
-      </div>
     </Teleport>
   </section>
 </template>
 
 <style scoped>
 .update-form { display: grid; gap: 14px; margin-top: 12px; max-width: 620px; }
-.source-field label { display: block; margin-bottom: 6px; font-weight: 500; }
-.source-row { display: flex; gap: 8px; align-items: stretch; }
-.source-row select { flex: 1; min-width: 0; }
-.source-btn { flex-shrink: 0; white-space: nowrap; padding: 0 12px; }
-.custom-source-input { margin-top: 8px; width: 100%; }
-.source-status-text { margin: 6px 0 0; min-height: 18px; }
+.proxy-update-field { display: grid; gap: 6px; }
+.proxy-update-label { font-size: 13px; font-weight: 500; color: var(--ink-soft); }
+.proxy-update-field :deep(.proxy-scope-wrap) { margin: 0; max-width: none; }
 .changelog-header { display: flex; align-items: center; gap: 8px; }
 .changelog-header label { font-weight: 500; }
 .changelog-view-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 6px; color: var(--primary, #2563eb); }
@@ -355,20 +216,6 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 .proxy-settings-details { margin: 4px 0; }
 .proxy-settings-details summary { cursor: pointer; color: var(--primary, #2563eb); }
 .proxy-settings-details :deep(.service-proxy-box) { margin-top: 10px; margin-bottom: 0; }
-.speed-dialog { width: min(560px, 100%); max-width: calc(100vw - 32px); }
-.speed-body { padding: 12px 16px 16px; min-width: 0; }
-.speed-tip { margin: 0 0 10px; color: #4b5563; font-size: 12px; line-height: 18px; }
-.speed-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; max-height: 48vh; overflow-y: auto; overflow-x: hidden; }
-.speed-item { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) 46px; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fafbfe; min-width: 0; min-height: 42px; }
-.speed-name { min-width: 0; font-size: 12px; line-height: 17px; font-weight: 500; overflow-wrap: anywhere; }
-.speed-state { min-width: 0; font-size: 11px; line-height: 16px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.speed-state.ok { color: #047857; }
-.speed-state.fail { color: #b91c1c; }
-.speed-state.running { color: #2563eb; }
-.speed-use-btn { min-height: 28px; height: 28px; padding: 2px 8px; font-size: 11px; min-width: 0; }
-.speed-action-slot { width: 0; }
-.speed-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.speed-footer .button-sm { min-height: 34px; height: 34px; padding: 5px 11px; font-size: 12px; }
 </style>
 
 <style>

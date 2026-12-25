@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, FileText, Folder, MoreHorizontal, Plus, RefreshCw, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, FileArchive, FileCode2, FileText, Folder, Image, MoreHorizontal, Plus, RefreshCw, Terminal, X } from '@lucide/vue'
 import { ApiError } from '../api'
 import DirectoryCreator from '../components/DirectoryCreator.vue'
 import ChangeEditor from '../components/ChangeEditor.vue'
@@ -47,7 +47,6 @@ function target(path: string, page = 1, q = '', file = '') {
 async function refresh() {
   generation++
   controller?.abort()
-  loading.value = false
   error.value = ''
   try { selection.value = parseScriptsSearch(route.fullPath.slice(route.path.length)) }
   catch (cause) { selection.value = { path: '', file: '', q: '', page: 1 }; error.value = cause instanceof ApiError ? cause.message : '目录路径有误，请重试。'; return }
@@ -58,7 +57,7 @@ async function refresh() {
   controller = new AbortController()
   const signal = controller.signal
   const current = () => generation === epoch && !signal.aborted && scope.instance === session.instanceId && scope.session === session.session
-  loading.value = true
+  loading.value = result.value === null
   try {
     const value = await listScriptTree({ ...selection.value, pageSize: 20 }, signal)
     if (!current()) return
@@ -74,6 +73,38 @@ function searchFiles() {
   if (router.resolve(next).fullPath === route.fullPath) void refresh()
   else void router.replace(next)
 }
+
+function formatSize(size: number): string {
+  if (!Number.isFinite(size) || size < 0) return '0 B'
+  if (size < 1024) return `${size} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = size / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++ }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2).replace(/0$/, '')} ${units[unit]}`
+}
+function entryVisual(entry: ScriptEntry): { icon: unknown; cls: string; tag: string } {
+  if (entry.kind === 'directory') return { icon: Folder, cls: 'kind-folder', tag: '' }
+  if (entry.kind !== 'file') return { icon: FileText, cls: 'kind-other', tag: '' }
+  const ext = (entry.name.split('.').at(-1) || '').toLowerCase()
+  if (['sh', 'bash', 'py', 'js', 'ts', 'mjs', 'go', 'rb', 'pl'].includes(ext)) return { icon: FileCode2, cls: 'kind-code', tag: ext.toUpperCase() }
+  if (['json', 'yaml', 'yml', 'toml', 'ini', 'conf', 'env', 'xml', 'sql'].includes(ext)) return { icon: Terminal, cls: 'kind-config', tag: ext.toUpperCase() }
+  if (['zip', 'tar', 'gz', '7z', 'rar', 'tgz'].includes(ext)) return { icon: FileArchive, cls: 'kind-archive', tag: ext.toUpperCase() }
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return { icon: Image, cls: 'kind-image', tag: ext.toUpperCase() }
+  if (['md', 'txt'].includes(ext)) return { icon: FileText, cls: 'kind-doc', tag: ext.toUpperCase() }
+  return { icon: FileText, cls: 'kind-doc', tag: ext.toUpperCase() }
+}
+function menuStyle(entry: ScriptEntry): Record<string, string> {
+  const el = document.querySelector<HTMLElement>(`[data-menu-btn="${CSS.escape(entry.path)}"]`)
+  const rect = el?.getBoundingClientRect()
+  if (!rect) return { position: 'fixed', right: '16px', top: '120px' }
+  const left = Math.max(12, Math.min(window.innerWidth - 136, rect.right - 128))
+  const below = rect.bottom + 6
+  const top = below + 170 > window.innerHeight ? Math.max(12, rect.top - 176) : below
+  return { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(top)}px`, zIndex: '190' }
+}
+function openMenuKey(event: KeyboardEvent) { if (event.key === 'Escape') openMenu.value = null }
+
 function refreshPage() { void refresh() }
 function fileSaved(path?: string) {
   createOpen.value = false
@@ -122,12 +153,13 @@ watch(() => route.fullPath, () => {
   if (path) dialog.value = { kind: 'edit', entry: { path, name: path.split('/').at(-1) ?? path } }
 }, { immediate: true })
 watch([() => session.instanceId, () => session.session], () => { closeDialogs(); void refresh() }, { flush: 'sync' })
-onBeforeUnmount(() => { generation++; controller?.abort() })
+window.addEventListener('keydown', openMenuKey)
+onBeforeUnmount(() => { generation++; controller?.abort(); window.removeEventListener('keydown', openMenuKey) })
 defineExpose({ refresh: refreshPage })
 </script>
 
 <template>
-  <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading" @click="openMenu = null">
+  <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading" @click="openMenu = null" @scroll="openMenu = null">
     <div class="section-heading">
       <h1 id="scripts-title" class="heading-6">脚本文件</h1>
       <div class="heading-actions">
@@ -147,24 +179,20 @@ defineExpose({ refresh: refreshPage })
       <p v-if="!result.items.length" class="body-6">{{ selection.q ? '没有符合条件的文件' : '目录为空' }}</p>
       <ul class="script-list" aria-label="脚本目录">
         <li v-for="entry in result.items" :key="entry.path">
-          <div class="script-row-main">
-            <Folder v-if="entry.kind === 'directory'" :size="20" aria-hidden="true" /><FileText v-else :size="20" aria-hidden="true" />
-            <RouterLink v-if="entry.kind === 'directory' || entry.kind === 'file'" class="body-5 script-name" :to="entry.kind === 'directory' ? target(entry.path) : target(selection.path, selection.page, selection.q, entry.path)" :aria-current="entry.path === selection.file ? 'true' : undefined">{{ entry.name }}</RouterLink><span v-else class="body-5 script-name">{{ entry.name }}</span>
-            <span class="body-6 script-size">{{ entry.kind === 'directory' ? '目录' : entry.kind === 'file' ? `${entry.size} 字节` : '无法打开' }}</span>
-            <time class="body-6">{{ new Date(entry.modified_at).toLocaleString('zh-CN', { hour12: false }) }}</time>
+          <div class="script-row-left">
+            <div class="script-row-main">
+              <span class="kind-badge" :class="entryVisual(entry).cls"><component :is="entryVisual(entry).icon" :size="17" aria-hidden="true" /></span>
+              <div class="script-text-wrap">
+                <RouterLink v-if="entry.kind === 'directory' || entry.kind === 'file'" class="body-5 script-name" :class="entryVisual(entry).cls + '-text'" :to="entry.kind === 'directory' ? target(entry.path) : target(selection.path, selection.page, selection.q, entry.path)" :aria-current="entry.path === selection.file ? 'true' : undefined">{{ entry.name }}</RouterLink><span v-else class="body-5 script-name">{{ entry.name }}</span>
+                <span class="script-meta-line caption-2"><span v-if="entry.kind === 'file'" class="script-size">{{ formatSize(entry.size) }}</span><span class="script-size-sep" v-if="entry.kind === 'file'"> · </span><time class="script-time">{{ new Date(entry.modified_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</time></span>
+              </div>
+            </div>
           </div>
-          <div v-if="entry.kind === 'directory' || entry.kind === 'file'" class="script-row-actions">
+          <div v-if="entry.kind === 'directory' || entry.kind === 'file'" class="script-row-actions" @click.stop>
             <button v-if="entry.kind === 'file'" type="button" class="button-sm script-action" :aria-label="`编辑 ${entry.name}`" @click="openDialog('edit', entry)">编辑</button>
             <button type="button" class="button-sm script-action" :aria-label="`重命名 ${entry.name}`" @click="openDialog('rename', entry)">重命名</button>
-            <button v-if="entry.kind === 'file'" type="button" class="button-sm script-action" :aria-label="`调试 ${entry.name}`" @click="openDialog('debug', entry)">调试</button>
-            <div class="script-menu" @click.stop @keydown.esc.stop.prevent="openMenu = null">
-              <button class="icon-button" type="button" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" :title="`更多脚本操作 ${entry.name}`" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="18" aria-hidden="true" /></button>
-              <div v-if="openMenu === entry.path" class="script-menu-items" role="group" :aria-label="`${entry.name} 操作`">
-                <button type="button" @click="openMenu = null; copyEntry = entry">复制</button>
-                <button type="button" @click="openDialog('move', entry)">移动</button>
-                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)">下载</button>
-                <button class="danger" type="button" @click="openDialog('delete', entry)">删除</button>
-              </div>
+            <div class="script-menu">
+              <button class="icon-button script-menu-trigger" type="button" :data-menu-btn="entry.path" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" :title="`更多脚本操作 ${entry.name}`" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="18" aria-hidden="true" /></button>
             </div>
           </div>
         </li>
@@ -207,6 +235,15 @@ defineExpose({ refresh: refreshPage })
           <div class="dialog-actions"><button class="button-sm" type="button" @click="createOpen = false">关闭</button></div>
         </section>
       </div>
+      <div v-for="entry in (openMenu ? (result?.items ?? []).filter(item => item.path === openMenu) : [])" :key="`menu-${entry.path}`" class="script-menu-popover" role="group" :aria-label="`${entry.name} 操作`" :style="menuStyle(entry)" @click.stop>
+        <button type="button" @click="openDialog('edit', entry); openMenu = null">编辑</button>
+        <button type="button" @click="openDialog('rename', entry); openMenu = null">重命名</button>
+        <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null">调试</button>
+        <button type="button" @click="openMenu = null; copyEntry = entry">复制</button>
+        <button type="button" @click="openDialog('move', entry)">移动</button>
+        <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)">下载</button>
+        <button type="button" class="danger" @click="openDialog('delete', entry)">删除</button>
+      </div>
       <ScriptCopyDialog v-if="copyEntry" :path="copyEntry.path" :directory="selection.path" @done="refresh" @close="copyEntry = null" />
     </Teleport>
   </section>
@@ -224,17 +261,37 @@ a { color: #056451; }
 .script-search-button { padding: 6px 10px; font-size: 13px; line-height: 18px; min-height: 36px; height: 36px; white-space: nowrap; }
 .script-create { padding: 6px 12px; font-size: 13px; line-height: 18px; min-height: 36px; height: 36px; white-space: nowrap; }
 .script-list { list-style: none; margin: 0; padding: 0; }
-.script-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; border-top: 1px solid #dfe2e7; padding: 10px 0; }
-.script-row-main { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; flex: 1 1 320px; min-width: 0; }
-.script-row-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
-.script-action { padding: 4px 8px; min-height: 36px; }
-.script-name, time { overflow-wrap: anywhere; min-width: 0; }
-.script-size, time { color: #60646c; }
-.script-menu { position: relative; }
-.script-menu-items { position: absolute; right: 0; top: 100%; z-index: 20; display: grid; min-width: 116px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 30px -12px rgba(24, 32, 45, .28); }
-.script-menu-items button { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 13px; text-align: left; cursor: pointer; }
-.script-menu-items button:hover { background: rgba(5, 100, 81, .08); }
-.script-menu-items .danger { color: #b92f4a; }
+.script-list { list-style: none; margin: 0; padding: 0; }
+.script-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; border-top: 1px solid #edf0f7; padding: 10px 12px; min-width: 0; overflow: visible; }
+.script-list li:hover { background: #fafbfe; }
+.script-row-left { flex: 1 1 200px; min-width: 0; }
+.script-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
+.script-text-wrap { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.script-meta-line { color: #8a91a3; font-size: 12px; line-height: 16px; }
+.kind-badge { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; }
+.kind-folder { background: #fff4d9; color: #b97b16; }
+.kind-code { background: #e8f0ff; color: #2f5fd0; }
+.kind-config { background: #e9f7f1; color: #12805c; }
+.kind-archive { background: #f3eaff; color: #7b49c9; }
+.kind-image { background: #fdeef5; color: #c13c78; }
+.kind-doc { background: #f0f3f8; color: #5a6478; }
+.kind-other { background: #f3f4f6; color: #6b7280; }
+.kind-folder-text { color: #3b4458 !important; font-weight: 600; }
+.kind-code-text { color: #2856b8 !important; }
+.kind-config-text { color: #147353 !important; }
+.kind-archive-text { color: #6f3fc0 !important; }
+.kind-image-text { color: #a93468 !important; }
+.kind-doc-text { color: #424b5c !important; }
+.script-row-actions { margin-left: auto; display: flex; flex-shrink: 0; align-items: center; gap: 2px; position: relative; z-index: 1; }
+.script-action { padding: 4px 9px; min-height: 32px; font-size: 12px; border-color: transparent; background: transparent; box-shadow: none; color: var(--ink-soft); }
+.script-action:hover { background: var(--primary-wash); }
+.script-menu-trigger { width: 34px; min-width: 34px; height: 34px; }
+.script-name { display: inline-block; min-width: 0; text-decoration: none; overflow-wrap: anywhere; line-height: 20px; }
+.script-size, .script-time { color: #8a91a3; font-size: 12px; white-space: nowrap; }
+.script-menu-popover { display: grid; min-width: 128px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 34px -10px rgba(24, 32, 45, .26); }
+.script-menu-popover button { justify-content: flex-start; min-height: 34px; min-width: 0; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--ink); font-size: 13px; text-align: left; cursor: pointer; }
+.script-menu-popover button:hover { background: var(--primary-wash); }
+.script-menu-popover .danger { color: #b92f4a; }
 .script-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
 .script-dialog .dialog-body { padding-bottom: 4px; }
 .script-dialog { grid-template-rows: auto minmax(0, 1fr); }
@@ -247,5 +304,5 @@ a { color: #056451; }
 .dialog-body :deep(.script-import) { border-top: 0; margin-top: 0; padding-top: 0; }
 .dialog-body :deep(.script-repo) { border-top: 0; margin-top: 0; padding-top: 0; }
 .dialog-body :deep(.directory-creator) { border-top: 0; margin-top: 0; padding-top: 0; }
-@media (max-width: 760px) { .script-row-main { grid-template-columns: 20px minmax(0, 1fr); gap: 4px 12px; } .script-size, time { grid-column: 2; } }
+@media (max-width: 760px) { .script-action { padding: 4px 5px; font-size: 11px; } .script-list li { padding: 10px; gap: 6px; } .script-row-main { gap: 8px; } }
 </style>

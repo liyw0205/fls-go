@@ -18,16 +18,35 @@ export const operationKindLabels: Record<string, string> = {
   'environment.create': '新建变量', 'environment.update': '修改变量', 'environment.delete': '删除变量',
   'logs.delete': '删除日志', 'logs.policy.update': '更新日志清理设置',
   'notifications.create': '新建通知渠道', 'notifications.update': '保存通知渠道', 'notifications.delete': '删除通知渠道',
-  'notifications.test': '测试通知', 'notifications.defaults': '更新默认通知策略', 'notifications.event': '登录提醒', 'notifications.page_open': '登录提醒',
+  'notifications.test': '测试发送通知', 'notifications.defaults': '更新默认通知策略', 'notifications.event': '系统通知提醒', 'notifications.page_open': '页面打开提醒',
   'proxies.create': '新建代理', 'proxies.update': '保存代理', 'proxies.delete': '删除代理', 'proxies.check': '检测代理',
   'service.control': '服务控制', 'operations.reconcile': '确认操作结果', 'jobs.cancel': '取消后台任务',
   'bots.telegram.test': '测试 Telegram 机器人', 'bots.qq.test': '测试 QQ 机器人', 'bots.onebot-v11.test': '测试 OneBot 机器人',
   'bots.telegram.configure': '保存 Telegram 机器人配置', 'bots.qq.configure': '保存 QQ 机器人配置', 'bots.onebot-v11.configure': '保存 OneBot 机器人配置',
   'bots.configure': '保存机器人配置', 'bots.binding.create': '生成机器人身份绑定', 'bots.binding.delete': '删除机器人身份绑定',
   'bots.telegram.command': 'Telegram 指令响应', 'bots.qq.command': 'QQ 机器人指令响应', 'bots.onebot-v11.command': 'OneBot 指令响应',
-  'backups.restore': '恢复备份', 'onboarding.skip': '跳过首次配置', 'onboarding.configure': '保存首次配置',
+  'backups.restore': '恢复备份', 'backups.create': '创建备份', 'backups.delete': '删除备份',
+  'proxies.check_retry': '重新检测代理', 'service.restart': '重启服务', 'settings.panel.update': '保存面板设置', 'onboarding.skip': '跳过首次配置', 'onboarding.configure': '保存首次配置',
   'onboarding.skip.notification': '跳过通知配置', 'onboarding.skip.bots': '跳过机器人配置',
   'onboarding.configure.notification': '保存通知配置', 'onboarding.configure.bots': '保存机器人配置',
 }
 
+
 export function operationKindLabel(kind: string): string { return operationKindLabels[kind] ?? kind }
+
+const targetPageNames: Record<string, string> = {
+  dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '操作记录', operation: '操作记录',
+  tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件',
+  collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理',
+  notifications: '通知渠道', bots: '机器人', environment: '环境变量', backups: '备份与恢复', settings: '系统设置',
+  security: '账户安全', logs: '日志管理', dependencies: '运行环境', 'online-scripts': '在线脚本',
+}
+
+export function referenceTargetLabel(target?: string): string {
+  if (!target) return '未命名操作'
+  const pageMatch = target.match(/^notifications\.page_open\.(.+)$/)
+  if (pageMatch) return `页面打开提醒（${targetPageNames[pageMatch[1]] ?? pageMatch[1]}）`
+  if (target === 'jobs.proxy_check') return '代理连接/质量检测'
+  if (target === 'jobs.proxy_check_retry') return '重新检测代理'
+  return operationKindLabels[target] ?? target
+}

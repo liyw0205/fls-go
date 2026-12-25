@@ -46,9 +46,9 @@ async function mountAt(path: string, extraFetch?: (url: string, options: Request
 it('places proxy overview as the first tab inside proxy management without a standalone sidebar link', async () => {
   const view = await mountAt('/proxies')
   try {
-    await vi.waitFor(() => expect(view.root.querySelectorAll('[role="tab"]').length).toBe(3))
+    await vi.waitFor(() => expect(view.root.querySelectorAll('[role="tab"]').length).toBe(2))
     const tabs = Array.from(view.root.querySelectorAll<HTMLButtonElement>('.page-tabs [role="tab"]'))
-    expect(tabs.map(t => t.textContent?.trim())).toEqual(['代理总览', '代理列表', '连接检测'])
+    expect(tabs.map(t => t.textContent?.trim())).toEqual(['代理总览', '代理列表'])
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
     expect(view.root.querySelector('.main-navigation a[href="/proxy-overview"]')).toBeNull()
     tabs[1]!.click(); await nextTick()

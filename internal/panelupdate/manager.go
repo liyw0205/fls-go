@@ -194,8 +194,15 @@ func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...
 		return SourceTestResult{}, errors.New("没有可用版本")
 	}
 	rawURL := fmt.Sprintf("https://github.com/liyw0205/fls-go/releases/download/%s/%s", releases[0].Tag, assetName(releases[0].Tag))
+	// When testing "direct" (the default bound-proxy test), also apply a bound
+	// GitHub acceleration prefix so the result reflects real panel update downloads.
+	if s.Base == "" {
+		if prefix := m.gitPrefix(ctx); prefix != "" {
+			rawURL = prefix + rawURL
+		}
+	}
 	testURL := s.Base + rawURL
-	if s.Base != "" && !strings.HasPrefix(s.Base, "https://") {
+	if s.Base != "" && !strings.HasPrefix(s.Base, "https://") || !strings.HasPrefix(testURL, "https://") && !strings.HasPrefix(testURL, "http://") {
 		return SourceTestResult{}, errors.New("下载源必须使用 HTTPS")
 	}
 	start := time.Now()
@@ -220,6 +227,47 @@ func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...
 		return SourceTestResult{Source: s.ID, Latency: latency, Error: "下载源未返回有效的程序包（可能返回了错误页）"}, nil
 	}
 	return SourceTestResult{Source: s.ID, OK: true, Latency: latency}, nil
+}
+
+// gitPrefix returns the GitHub URL acceleration prefix configured in Proxy
+// Management for panel_update (empty when none or when a network proxy is bound).
+func (m *Manager) gitPrefix(ctx context.Context) string {
+	if m.proxyMgr == nil {
+		return ""
+	}
+	prefix, err := m.proxyMgr.GitPrefix(ctx, "panel_update")
+	if err != nil {
+		return ""
+	}
+	return prefix
+}
+
+// downloadURLs builds the download candidate list: the bound panel_update proxy
+// (GitHub prefix or HTTP/SOCKS via transport) first, then fallback mirrors/direct.
+func (m *Manager) downloadURLs(ctx context.Context, s Source, rawURL string) []string {
+	prefix := m.gitPrefix(ctx)
+	out := make([]string, 0, 8)
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	if prefix != "" {
+		add(prefix + rawURL)
+	}
+	if s.Base != "" {
+		add(s.Base + rawURL)
+	}
+	for _, cand := range sources {
+		if cand.Base != "" {
+			add(cand.Base + rawURL)
+		}
+	}
+	add(rawURL)
+	return out
 }
 
 func assetName(tag string) string {
@@ -280,29 +328,17 @@ func (m *Manager) run(id, tag string, s Source) {
 	defer cancel()
 
 	sumsURL := "https://github.com/liyw0205/fls-go/releases/download/" + tag + "/SHA256SUMS"
-	mirrorOrder := []string{s.ID}
-	for _, cand := range sources {
-		if cand.ID != s.ID {
-			mirrorOrder = append(mirrorOrder, cand.ID)
-		}
-	}
+	sumsURLs := m.downloadURLs(ctx, s, sumsURL)
 	var sumsText []byte
 	var lastErr error
-	for _, id := range mirrorOrder {
-		cand := sourceByID[id]
-		if cand.Base == "" {
-			continue
-		}
-		sumsText, lastErr = m.downloadSmall(ctx, cand.Base+sumsURL)
+	for _, u := range sumsURLs {
+		sumsText, lastErr = m.downloadSmall(ctx, u)
 		if lastErr == nil {
 			break
 		}
 	}
-	if len(sumsText) == 0 {
-		sumsText, lastErr = m.downloadSmall(ctx, sumsURL)
-	}
 	if lastErr != nil {
-		m.setPhase("failed", "获取校验文件失败（直连与加速源均超时）："+lastErr.Error())
+		m.setPhase("failed", "获取校验文件失败（已尝试绑定代理与直连）："+lastErr.Error())
 		return
 	}
 	lastErr = nil
@@ -321,13 +357,7 @@ func (m *Manager) run(id, tag string, s Source) {
 
 	// 2. Download archive via selected mirror (fallback to direct if mirror fails).
 	rawURL := fmt.Sprintf("https://github.com/liyw0205/fls-go/releases/download/%s/%s", tag, asset)
-	urls := []string{s.Base + rawURL}
-	for _, cand := range sources {
-		if cand.ID != s.ID && cand.Base != "" {
-			urls = append(urls, cand.Base+rawURL)
-		}
-	}
-	urls = append(urls, rawURL)
+	urls := m.downloadURLs(ctx, s, rawURL)
 	for _, dlURL := range urls {
 		lastErr = m.downloadFile(ctx, dlURL, archivePath, wantSHA)
 		if lastErr == nil {

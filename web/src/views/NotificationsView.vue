@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Send, Trash2 } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { getChannel, getDefaults, getDelivery, getNotifySchema, listChannels, listDeliveries, notificationChannelLabel, submitDelivery, systemEventLabel, writeChannel, writeDefaults, type Channel, type ChannelInput, type ChannelPage, type Delivery, type DeliveryPage, type NotifyDefaults, type NotifyDefinition } from '../notifications'
@@ -79,7 +79,7 @@ const commandPageItems = computed(() => sortedCommandJobs.value.slice((recordPag
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
 const blocked = computed(() => props.disabled || loading.value || writing.value || !session.authenticated || Boolean(storageError.value) || Boolean(pending.value && uncertain.has(pending.value.status ?? 'unknown')))
 watch(() => loading.value || writing.value, busy => emit('busyChange', busy), { immediate: true, flush: 'sync' })
-const labels: Record<string, string> = { queued: '排队中', running: '发送中', succeeded: '发送成功', failed: '失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知' }
+const labels: Record<string, string> = { queued: '排队中', running: '发送中', succeeded: '已发送成功', failed: '发送失败', cancelled: '已取消', partial: '部分送达', unknown: '结果未知' }
 const commandKindLabel = (kind: string) => botCommandKindLabels[kind as keyof typeof botCommandKindLabels] ?? kind
 const commandLabels: Record<string, string> = { queued: '排队中', running: '处理中', succeeded: '已响应', failed: '失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知' }
 const codes: Record<string, string> = { channel_missing: '渠道已删除', channel_changed: '渠道内容已更新', channel_disabled: '渠道已停用', channel_invalid: '渠道内容不完整或有误', bot_target_unavailable: '机器人已停用、绑定已撤销或配置已更新', auth_channel_protected: '登录验证渠道受保护', delivery_rejected: '接收方拒收', delivery_unknown: '无法确认发送结果', delivery_cancelled: '发送前已取消' }
@@ -230,6 +230,7 @@ async function prepareRetry(delivery: Delivery) {
   try { const channel = await getChannel(delivery.snapshot.id); if (same(s) && epoch === generation) retry.value = { delivery, channel } }
   catch (cause) { if (same(s) && epoch === generation) error.value = message(cause) }
 }
+async function retryFromDetail() { const current = selected.value; if (!current) return; await prepareRetry(current); selected.value = null }
 async function confirmRetry() { const current = retry.value; if (!current) return; retry.value = null; await execute('retry', async reference => (await submitDelivery(current.channel, reference, current.delivery)).operation, true) }
 function configure() {
   sync()
@@ -342,36 +343,36 @@ defineExpose({ refresh })
     <div v-if="channels" class="pagination body-6"><span>共 {{ channels.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页渠道" aria-label="上一页渠道" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页渠道" aria-label="下一页渠道" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     </div>
     <section v-show="(props.show ?? 'channels') === 'deliveries'" class="delivery-history" aria-labelledby="delivery-title">
-      <div class="section-heading"><h2 id="delivery-title" class="heading-6">投递记录</h2></div>
+      <div class="section-heading"><div><h2 id="delivery-title" class="heading-6">发送记录</h2><p class="caption-2">查看每条通知消息的发送结果、触发原因和失败详情。</p></div></div>
       <nav class="page-tabs" role="tablist" aria-label="记录类型">
-        <button type="button" role="tab" :aria-selected="recordTab === 'notifications'" @click="selectRecordTab('notifications')">通知记录</button>
-        <button type="button" role="tab" :aria-selected="recordTab === 'bot-notifications'" @click="selectRecordTab('bot-notifications')">机器人通知记录</button>
-        <button type="button" role="tab" :aria-selected="recordTab === 'commands'" @click="selectRecordTab('commands')">指令响应记录</button>
+        <button type="button" role="tab" :aria-selected="recordTab === 'notifications'" @click="selectRecordTab('notifications')">渠道通知</button>
+        <button type="button" role="tab" :aria-selected="recordTab === 'bot-notifications'" @click="selectRecordTab('bot-notifications')">机器人通知</button>
+        <button type="button" role="tab" :aria-selected="recordTab === 'commands'" @click="selectRecordTab('commands')">指令响应</button>
       </nav>
       <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
       <template v-if="recordTab !== 'commands'">
         <p v-if="deliveries?.pending_count" class="body-6" role="status">{{ deliveries.pending_count }} 条通知待确认</p>
-        <p v-if="loading" class="body-6" role="status">正在加载投递记录</p>
+        <p v-if="loading" class="body-6" role="status">正在加载发送记录</p>
         <template v-else-if="deliveries">
           <ul v-if="recordPageItems.length" class="channel-list">
-            <li v-for="delivery in recordPageItems" :key="delivery.job.id">
+            <li v-for="delivery in recordPageItems" :key="delivery.job.id" class="delivery-card">
+              <button type="button" class="icon-button card-top-right" :title="`查看发送记录 ${delivery.job.id}`" :aria-label="`查看发送记录 ${delivery.job.id}`" :disabled="loading || writing" @click="inspect(delivery)"><Eye :size="17" aria-hidden="true" /></button>
               <div class="row-info">
                 <h3 class="title-3">{{ delivery.snapshot.name }}</h3>
                 <p class="body-6">{{ labels[delivery.job.status] ?? delivery.job.status }} · {{ notificationChannelLabel(delivery.snapshot.channel) }}</p>
                 <p v-if="delivery.system_event" class="body-6">{{ systemEventLabel(delivery.system_event) }}</p>
                 <p class="body-6">{{ codes[delivery.job.code] ?? delivery.job.code }}</p>
               </div>
-              <button type="button" class="icon-button" :title="`查看发送记录 ${delivery.job.id}`" :aria-label="`查看发送记录 ${delivery.job.id}`" :disabled="loading || writing" @click="inspect(delivery)"><Search aria-hidden="true" /></button>
             </li>
           </ul>
-          <p v-else class="body-6">{{ recordTab === 'notifications' ? '暂无通知记录' : '暂无机器人通知记录' }}</p>
+          <p v-else class="body-6">{{ recordTab === 'notifications' ? '暂无渠道通知发送记录' : '暂无机器人通知发送记录' }}</p>
           <p v-if="deliveries.total > deliveries.items.length" class="caption-2">仅显示最近 {{ deliveries.items.length }} 条记录；当前分类共 {{ currentRecordTotal }} 条。</p>
           <div class="pagination body-6">
             <span>共 {{ currentRecordTotal }} 条，第 {{ recordPage }} / {{ recordPages }} 页</span>
             <button type="button" class="icon-button" title="上一页记录" aria-label="上一页记录" :disabled="loading || writing || recordPage <= 1" @click="recordPage--"><ChevronLeft aria-hidden="true" /></button>
             <button type="button" class="icon-button" title="下一页记录" aria-label="下一页记录" :disabled="loading || writing || recordPage >= recordPages" @click="recordPage++"><ChevronRight aria-hidden="true" /></button>
           </div>
-          <div v-if="selected" class="delivery-detail body-6"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><p class="mono">{{ selected.job.id }}</p><p v-if="selected.event"><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p><p v-else-if="selected.system_event">{{ systemEventLabel(selected.system_event) }} · {{ selected.system_event.event_id }}</p><p v-else>渠道测试</p><p v-if="selected.retry_of" class="mono">上次发送：{{ selected.retry_of }}</p><p>{{ codes[selected.job.code] ?? selected.job.code }}</p><div class="actions"><button type="button" class="icon-button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="inspect(selected)"><RefreshCw aria-hidden="true" /></button><button v-if="['failed', 'unknown', 'cancelled'].includes(selected.job.status)" type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="prepareRetry(selected)"><Send aria-hidden="true" />重新发送</button></div></div>
+
           <button v-if="onboarding && selected?.job.kind === 'notifications.test' && selected.job.status === 'succeeded'" type="button" class="button-sm" :disabled="blocked" @click="configure"><Save aria-hidden="true" />确认通知配置并继续</button>
         </template>
       </template>
@@ -398,6 +399,28 @@ defineExpose({ refresh })
         </template>
       </template>
     </section>
+    <div v-if="selected" class="delivery-detail-overlay" @click.self="selected = null">
+      <section class="delivery-detail notify-dialog body-6" role="dialog" aria-modal="true" aria-label="发送详情">
+        <header class="notify-dialog-heading">
+          <div><h3 class="title-2">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><p class="caption-2">{{ notificationChannelLabel(selected.snapshot.channel) }} · {{ formatTime(selected.job.created_at) }}</p></div>
+          <button type="button" class="icon-button" aria-label="关闭发送详情" title="关闭" @click="selected = null">×</button>
+        </header>
+        <div class="notify-dialog-body">
+          <p class="mono caption-2">任务编号：{{ selected.job.id }}</p>
+          <p v-if="selected.event"><strong>关联运行：</strong><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p>
+          <p v-else-if="selected.system_event"><strong>触发来源：</strong>{{ systemEventLabel(selected.system_event) }}</p>
+          <p v-else><strong>发送类型：</strong>手动测试发送</p>
+          <p v-if="selected.job.code && codes[selected.job.code]"><strong>结果说明：</strong>{{ codes[selected.job.code] }}</p>
+          <p v-if="selected.retry_of" class="mono caption-2">上次发送编号：{{ selected.retry_of }}</p>
+        </div>
+        <footer class="notify-dialog-footer">
+          <button type="button" class="icon-button" title="刷新记录" aria-label="刷新记录" :disabled="loading || writing" @click="inspect(selected)"><RefreshCw aria-hidden="true" /></button>
+          <button v-if="['failed', 'unknown', 'cancelled'].includes(selected.job.status)" type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="retryFromDetail"><Send aria-hidden="true" />重新发送</button>
+          <button v-if="onboarding && selected?.job.kind === 'notifications.test' && selected.job.status === 'succeeded'" type="button" class="button-sm primary-button" :disabled="blocked" @click="configure">确认通知配置并继续</button>
+          <button type="button" class="button-sm" @click="selected = null">关闭</button>
+        </footer>
+      </section>
+    </div>
     <ConfirmDialog v-if="deleting" title="删除通知渠道" :target="deleting.name" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="save('delete')" />
     <ConfirmDialog v-if="retry" title="重新发送通知" :target="retry.delivery.job.id" :version="retry.delivery.job.version" confirm-label="确认重新发送" :disabled="loading || writing || Boolean(storageError)" @cancel="retry = null" @confirm="confirmRetry"><p class="body-6">{{ retry.channel.name }}</p><p v-if="retry.delivery.job.status === 'unknown'" class="body-6">上次发送结果未确认，再次发送可能会重复送达。</p></ConfirmDialog>
   </section>
@@ -434,13 +457,18 @@ defineExpose({ refresh })
 fieldset { border: 0; padding: 0; margin: 0; }
 .notify-dialog .checkbox-field { margin-bottom: 0; }
 .channel-list { padding: 0; margin: 0; list-style: none; }
-.channel-list > li { display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
+.channel-list > li { position: relative; display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
+.delivery-card { padding-right: 44px !important; }
+.card-top-right { position: absolute; top: 12px; right: 6px; width: 34px; min-width: 34px; height: 34px; }
+.error-text { color: #b91c1c; }
+.delivery-detail-overlay { position: fixed; inset: 0; z-index: 180; display: grid; place-items: center; padding: 16px; background: rgba(24, 32, 45, .42); }
+.delivery-detail.notify-dialog { position: relative; width: min(100%, 480px); margin: 0; max-height: calc(100dvh - 32px); }
 .row-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row-info p { margin: 8px 0 0; }
 .pagination { margin-top: 16px; }
 .original-request, .delivery-detail { overflow-wrap: anywhere; }
 .delivery-history { margin-top: 0; padding-top: 0; border-top: 0; }
-.delivery-detail { padding: 16px 0; }
+
 .delivery-detail .actions { margin-bottom: 16px; }
 @media (max-width: 760px) { .fields, .notify-type-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .notify-type-grid { gap: 10px; } .channel-list > li { flex-wrap: wrap; } .channel-list .row-info { flex-basis: 100%; } .notify-dialog-heading { padding: 12px 14px; } .notify-dialog-body { padding: 12px 14px; } .notify-dialog-footer { padding: 10px 14px; } }
 </style>

@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import { getServiceProxies, saveServiceProxies } from '../service-proxies'
 import { cachedProxyId, cachedProxyItems, ensureProxyCache, updateCachedBindings } from '../service-proxy-cache'
+import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
+import { useSessionStore } from '../session'
+
+const session = useSessionStore()
+function runLatency(proxy: Parameters<typeof testProxyLatency>[0], event: Event) {
+  event.preventDefault(); event.stopPropagation()
+  void testProxyLatency(proxy, session)
+}
 
 const props = defineProps<{ scope: string; label?: string; hint?: string; allowGithub?: boolean; modal?: boolean; modelValue?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
@@ -122,12 +130,16 @@ async function choose(id: string) {
                 <template v-if="loaded">
                   <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
                   <ul class="picker-list">
-                    <li v-for="proxy in visibleItems" :key="proxy.id">
-                      <label class="body-6">
+                    <li v-for="proxy in visibleItems" :key="proxy.id" class="proxy-option-row">
+                      <label class="body-6 proxy-option-label">
                         <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
                         <span class="p-name">{{ proxy.name }}</span>
                         <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
                       </label>
+                      <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
+                      <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
+                        <Activity :size="16" :class="{ spin: proxyLatencyState(proxy.id).status === 'running' }" aria-hidden="true" />
+                      </button>
                     </li>
                   </ul>
                   <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
@@ -158,12 +170,16 @@ async function choose(id: string) {
         <template v-if="loaded">
           <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
           <ul class="picker-list">
-            <li v-for="proxy in visibleItems" :key="proxy.id">
-              <label class="body-6">
+            <li v-for="proxy in visibleItems" :key="proxy.id" class="proxy-option-row">
+              <label class="body-6 proxy-option-label">
                 <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
                 <span class="p-name">{{ proxy.name }}</span>
                 <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
               </label>
+              <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
+              <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
+                <Activity :size="16" :class="{ spin: proxyLatencyState(proxy.id).status === 'running' }" aria-hidden="true" />
+              </button>
             </li>
           </ul>
           <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
@@ -193,7 +209,14 @@ async function choose(id: string) {
 .picker-row input { flex: 1; min-width: 0; }
 .direct-option { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; font-weight: 600; }
 .picker-list { list-style: none; padding: 0; margin: 0 0 10px; }
-.picker-list label { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; padding: 4px 0; border-bottom: 1px solid #f1f3f6; }
+.proxy-option-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid #f1f3f6; }
+.proxy-option-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; padding: 4px 0; }
+.p-latency { min-width: 44px; text-align: right; font-size: 12px; color: var(--muted); }
+.p-latency.ok { color: #047857; font-weight: 600; }
+.p-latency.bad { color: #b91c1c; }
+.proxy-latency-btn { width: 32px; min-width: 32px; height: 32px; padding: 4px; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .p-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .p-type { color: #6b7280; font-size: 12px; }
 .proxy-scope-hint { margin: 4px 0 0; color: #6b7280; }

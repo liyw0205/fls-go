@@ -9,7 +9,7 @@ import LogDialog from '../components/LogDialog.vue'
 import { api, ApiError, newRequestRef } from '../api'
 import { isCollectionID } from '../collections'
 import { getTask, isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
-import { peekCache, putCache } from '../page-cache'
+import { dedupFetch, peekCache, putCache, taskCacheKey } from '../page-cache'
 import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import {
@@ -453,12 +453,12 @@ async function refresh() {
   storageError.value = ''
   runError.value = ''
   error.value = ''
-  const cacheKey = 'tasks:' + JSON.stringify(query.value)
+  const cacheKey = taskCacheKey(query.value)
   const cached = peekCache<TaskPage>(cacheKey)
   if (cached && !result.value) result.value = cached
   loading.value = result.value === null
   try {
-    const page = await listTasks(query.value, signal)
+    const page = await dedupFetch(cacheKey, () => listTasks(query.value, signal))
     putCache(cacheKey, page)
     if (!isScopeCurrent(scope, epoch, signal)) return
     result.value = page

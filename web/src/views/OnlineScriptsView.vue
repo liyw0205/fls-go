@@ -147,7 +147,6 @@ async function load() {
   const epoch = generation
   controller?.abort()
   loading.value = false
-  catalog.value = null
   error.value = ''
   let page = 1
   let q = ''
@@ -172,7 +171,7 @@ async function load() {
   controller = new AbortController()
   const signal = controller.signal
   const valid = () => epoch === generation && !signal.aborted && current(instance, subject, sessionSnapshot)
-  loading.value = true
+  loading.value = catalog.value === null
   void loadHistory()
   try {
     const value = await listOnlineScripts(page, 20, q, signal)
@@ -468,7 +467,7 @@ defineExpose({ refresh: load })
       <OperationPanel v-if="selectedHistoryRequest" :request-id="selectedHistoryRequest.request_id" :job-log="selectedHistoryRequest.target === 'scripts.online_install'" @reference-change="loadReference" />
     </div>
     <div class="tab-panel" v-show="activeTab === 'catalog'">
-    <template v-if="catalog && !error && !loading">
+    <template v-if="catalog && !error">
       <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q ? '没有符合条件的在线脚本' : '目录为空' }}</p>
       <ul class="online-list" aria-label="在线脚本列表">
         <li v-for="script in catalog.items" :key="script.id" class="online-card">

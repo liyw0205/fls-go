@@ -1,185 +1,255 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, RefreshCw, RotateCcw } from '@lucide/vue'
+import { Activity, RefreshCw, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
-import { checkResult, getCheck, listChecks, retryCheck, submitDraftCheck, submitSavedCheck, type CheckMode, type CheckPage, type CheckSubmission, type ProxyCheck } from '../proxy-checks'
-import { getProxy, type ProxyConfig, type ProxyInput } from '../proxies'
-import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
+import { checkResult, getCheck, listChecks, submitDraftCheck, submitSavedCheck, type CheckMode, type CheckPage, type CheckSubmission, type ProxyCheck } from '../proxy-checks'
+import type { ProxyConfig, ProxyInput } from '../proxies'
+import { listReferences, saveReference, updateReference } from '../references'
 import { useSessionStore } from '../session'
-import ConfirmDialog from './ConfirmDialog.vue'
 import OperationPanel from './OperationPanel.vue'
-import ToastStack from './ToastStack.vue'
 
 const emit = defineEmits<{ 'lock-change': [locked: boolean] }>()
 const session = useSessionStore()
+
+const opened = ref(false)
+const targetProxy = ref<ProxyConfig | null>(null)
+const draftConfig = ref<ProxyInput | null>(null)
+const draftBase = ref<ProxyConfig | null>(null)
 const selectedMode = ref<CheckMode>('test')
 const targetText = ref('')
+
 const result = ref<CheckPage | null>(null)
 const selected = ref<ProxyCheck | null>(null)
-const pending = ref<StoredReference | null>(null)
-const confirmation = ref<{ check: ProxyCheck; proxy: ProxyConfig | null } | null>(null)
+const pending = ref<{ request_id: string; operation_id?: string; status?: string } | null>(null)
 const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
-const storageError = ref('')
-const page = ref(1)
-const labels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '成功', partial: '部分完成', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
-const codes: Record<string, string> = { sample_limit: '超过检测上限', timeout: '连接超时', cancelled: '已取消', client_unavailable: '检测工具不可用', proxy_changed: '代理配置已更新', proxy_missing: '代理已删除', proxy_disabled: '代理已停用', secret_unavailable: '密码不可用', dns_failed: '域名解析失败', connect_failed: '连接失败', tls_or_proxy_failed: '加密连接或代理连接失败', request_failed: '访问失败', target_http_error: '目标地址返回错误', proxy_auth_failed: '代理身份验证失败', credentials_unsupported: '检测工具不支持这种密码格式', git_failed: 'Git 仓库访问失败', client_output_invalid: '检测结果无效' }
-const uncertain = computed(() => pending.value && !pending.value.operation_id && pending.value.status !== 'rejected')
-const locked = computed(() => writing.value || loading.value || Boolean(storageError.value) || Boolean(uncertain.value) || !session.authenticated)
+
+const labels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '检测成功', partial: '部分成功', failed: '检测失败', cancelled: '已取消', unknown: '结果未知' }
+const codes: Record<string, string> = { sample_limit: '超过检测上限', timeout: '连接超时', cancelled: '已取消', client_unavailable: '检测工具不可用', proxy_changed: '代理配置已更新', proxy_missing: '代理已删除', proxy_disabled: '代理已停用', secret_unavailable: '密码不可用', dns_failed: '域名解析失败', connect_failed: '连接失败', tls_or_proxy_failed: '加密连接或代理连接失败', request_failed: '访问失败', target_http_error: '目标地址返回错误', proxy_auth_failed: '代理身份验证失败', credentials_unsupported: '密码格式不支持', git_failed: 'Git 访问失败', client_output_invalid: '检测结果无效' }
+const uncertain = computed(() => Boolean(pending.value && !pending.value.operation_id && pending.value.status !== 'rejected'))
+// Only an unconfirmed write blocks starting a new check; normal viewing and page lists are never locked.
+const submitBlocked = computed(() => writing.value || Boolean(uncertain.value) || !session.authenticated)
 const readings = computed(() => selected.value ? checkResult(selected.value.job.result, selected.value) ?? checkResult(selected.value.job.progress, selected.value) : null)
-const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / 20)))
-const canRetry = computed(() => !locked.value && selected.value && ['succeeded', 'failed', 'partial', 'cancelled', 'unknown'].includes(selected.value.job.status))
-const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
-let controller: AbortController | null = null
+const dialogTitle = computed(() => targetProxy.value ? `检测 ${targetProxy.value.name}` : draftConfig.value ? `检测 ${draftConfig.value.name || '草稿配置'}` : '代理检测')
+
+let pollTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let writeGeneration = 0
-let pollTimer: ReturnType<typeof setTimeout> | undefined
 let disposed = false
-const same = (value: NonNullable<ReturnType<typeof scope>>) => !disposed && value.instance === session.instanceId && value.session === session.session
-const message = (cause: unknown) => cause instanceof Error ? cause.message : '无法完成连接检测，请查看操作记录。'
-function stop() { generation++; controller?.abort(); if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined } loading.value = false }
+const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
+const same = (value: NonNullable<ReturnType<typeof scope>>, epoch: number) => !disposed && value.instance === session.instanceId && value.session === session.session && epoch === writeGeneration
+const message = (cause: unknown) => cause instanceof Error ? cause.message : '无法完成检测，请查看操作记录。'
+
+function stopPolling() { if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined } }
 function sync() {
   const value = scope()
-  if (!value) return
+  if (!value) { pending.value = null; return }
   try {
     const refs = listReferences(value.instance, value.session.subject).filter(ref => ref.target === 'jobs.proxy_check' || ref.target === 'jobs.proxy_check_retry')
-    pending.value = refs.filter(ref => !ref.operation_id && ref.status !== 'rejected').at(-1) ?? refs.find(ref => ref.request_id === pending.value?.request_id) ?? null
-    storageError.value = ''
-  } catch (cause) { storageError.value = message(cause) }
+    pending.value = refs.filter(ref => !ref.operation_id && ref.status !== 'rejected').at(-1) ?? null
+  } catch { pending.value = null }
 }
-async function load(id = selected.value?.job.id, next = page.value) {
-  stop()
+
+async function loadHistory() {
   const value = scope()
   if (!value || !session.authenticated) return
-  const epoch = generation
-  controller = new AbortController()
-  const signal = controller.signal
-  loading.value = true; error.value = ''; selected.value = null; confirmation.value = null; result.value = null
+  loading.value = true
   try {
-    const found = await listChecks(next, signal)
-    const detail = id ? await getCheck(id, signal) : null
-    if (signal.aborted || epoch !== generation || !same(value)) return
-    const last = Math.max(1, Math.ceil(found.total / 20))
-    if (next > last) { await load(id, last); return }
-    result.value = found; page.value = next; selected.value = detail
-    if (detail) {
-      const refs = listReferences(value.instance, value.session.subject).filter(ref => ref.operation_id === detail.job.operation_id)
-      for (const ref of refs) updateReference(value.instance, value.session.subject, ref.request_id, { status: detail.job.status })
-      sync()
-    }
-  } catch (cause) { if (!signal.aborted && epoch === generation && same(value)) error.value = message(cause) }
-  finally { if (epoch === generation && same(value)) loading.value = false }
+    const found = await listChecks(1)
+    if (disposed) return
+    result.value = found
+
+  } catch { /* History is supplementary */ }
+  finally { if (!disposed) loading.value = false }
 }
-async function write(action: 'new' | 'retry', execute: (reference: StoredReference) => Promise<CheckSubmission>) {
+
+async function openDetail(jobId: string) {
+  const found = await getCheck(jobId)
+  if (disposed) return
+  selected.value = found
+  const value = scope()
+  if (value) {
+    for (const ref of listReferences(value.instance, value.session.subject).filter(r => r.operation_id === found.job.operation_id)) {
+      updateReference(value.instance, value.session.subject, ref.request_id, { status: found.job.status })
+    }
+    sync()
+  }
+}
+
+function open(proxy: ProxyConfig | null, configuration?: ProxyInput, base: ProxyConfig | null = null) {
+  sync()
+  targetProxy.value = proxy
+  draftConfig.value = configuration ?? null
+  draftBase.value = base
+  selectedMode.value = 'test'
+  targetText.value = ''
+  selected.value = null
+  result.value = null
+  error.value = ''
+  opened.value = true
+  void loadHistory()
+}
+function close() {
+  opened.value = false
+  stopPolling()
+  generation++
+  writeGeneration++
+  writing.value = false
+}
+function schedulePoll(jobId: string, epoch: number) {
+  stopPolling()
+  pollTimer = setTimeout(async () => {
+    if (epoch !== writeGeneration || disposed || !opened.value) return
+    try {
+      await openDetail(jobId)
+      if (selected.value && ['queued', 'running'].includes(selected.value.job.status)) schedulePoll(jobId, epoch)
+      else await loadHistory()
+    } catch { if (epoch === writeGeneration) schedulePoll(jobId, epoch) }
+  }, 900)
+}
+
+async function submit() {
   sync()
   const value = scope()
-  if (!value || locked.value) return
-  const reference: StoredReference = { ...newRequestRef(), target: action === 'new' ? 'jobs.proxy_check' : 'jobs.proxy_check_retry', status: 'unknown' }
+  if (!value || submitBlocked.value || !opened.value) return
+  const targets = targetText.value.split('\n').map(item => item.trim()).filter(Boolean)
+  if (targets.length > 3) { error.value = '最多设置三个检测地址。'; return }
+  const reference = { ...newRequestRef(), target: 'jobs.proxy_check', status: 'unknown' as const }
   try { saveReference(value.instance, value.session.subject, reference) }
-  catch (cause) { storageError.value = message(cause); return }
+  catch (cause) { error.value = message(cause); return }
   const epoch = ++writeGeneration
-  writing.value = true; pending.value = reference; error.value = ''; confirmation.value = null
+  writing.value = true
+  error.value = ''
+  pending.value = { ...reference, status: 'unknown' }
+  const mode = selectedMode.value
   try {
-    const response = await execute(reference)
-    if (epoch !== writeGeneration || !same(value)) return
+    const response: CheckSubmission = await (targetProxy.value
+      ? submitSavedCheck(targetProxy.value, mode, targets, reference)
+      : submitDraftCheck(draftConfig.value!, draftBase.value, mode, targets, reference))
+    if (!same(value, epoch) || !opened.value) return
     updateReference(value.instance, value.session.subject, reference.request_id, { status: response.operation.state, operation_id: response.operation.id })
     pending.value = { ...reference, status: response.operation.state, operation_id: response.operation.id }
-    await load(response.job.id, 1)
-    if (selected.value && ['queued', 'running'].includes(selected.value.job.status)) schedulePoll(selected.value.job.id)
+    await openDetail(response.job.id)
+    if (selected.value && ['queued', 'running'].includes(selected.value.job.status)) schedulePoll(response.job.id, epoch)
+    else await loadHistory()
   } catch (cause) {
-    if (epoch !== writeGeneration || !same(value)) return
+    if (!same(value, epoch) || !opened.value) return
     error.value = message(cause)
     if (cause instanceof ApiError && !['unknown', 'busy', 'unauthenticated'].includes(cause.kind)) {
-      try { updateReference(value.instance, value.session.subject, reference.request_id, { status: 'rejected' }); sync() }
-      catch (storageCause) { storageError.value = message(storageCause) }
+      try { updateReference(value.instance, value.session.subject, reference.request_id, { status: 'rejected' }) } catch { /* keep reference */ }
+      sync()
     }
-  } finally { if (epoch === writeGeneration && same(value)) writing.value = false }
+  } finally { if (epoch === writeGeneration) writing.value = false }
 }
-function schedulePoll(jobId: string) {
-  if (pollTimer) clearTimeout(pollTimer)
-  pollTimer = setTimeout(async () => {
-    try {
-      const fresh = await getCheck(jobId)
-      selected.value = fresh
-      result.value = await listChecks(page.value)
-      if (['queued', 'running'].includes(fresh.job.status)) schedulePoll(jobId)
-    } catch { /* retry on next user refresh */ }
-  }, 1200)
-}
-async function check(proxy: ProxyConfig | null, configuration?: ProxyInput, base: ProxyConfig | null = null) {
-  const mode = selectedMode.value
-  const targets = targetText.value.split('\n').map(value => value.trim()).filter(Boolean)
-  if (targets.length > 3) { error.value = '最多设置三个检测目标。'; return }
-  await write('new', reference => proxy ? submitSavedCheck(proxy, mode, targets, reference) : submitDraftCheck(configuration!, base, mode, targets, reference))
-}
-async function prepareRetry() {
+
+async function recoverPending() {
+  sync()
   const value = scope()
-  const check = selected.value
-  if (!value || !check || !canRetry.value) return
-  const epoch = generation
-  loading.value = true; error.value = ''
+  if (!value || !pending.value) return
   try {
-    const proxy = check.snapshot.origin === 'saved' ? await getProxy(check.snapshot.proxy_id) : null
-    if (same(value) && epoch === generation) confirmation.value = { check, proxy }
-  } catch (cause) { if (same(value) && epoch === generation) error.value = message(cause) }
-  finally { if (same(value) && epoch === generation) loading.value = false }
+    const fresh = await listChecks(1)
+    result.value = fresh
+    const found = fresh.items.find(item => item.job.operation_id && item.job.operation_id === pending.value?.operation_id)
+      ?? fresh.items[0]
+    if (found) await openDetail(found.job.id)
+    sync()
+  } catch { /* keep pending state */ }
 }
-function confirmRetry() {
-  const value = confirmation.value
-  if (value) void write('retry', reference => retryCheck(value.check, value.proxy?.revision ?? 0, reference))
-}
-watch(locked, value => emit('lock-change', value), { immediate: true, flush: 'sync' })
-watch([() => session.instanceId, () => session.session], () => {
-  stop(); writeGeneration++; writing.value = false; result.value = null; selected.value = null; pending.value = null; confirmation.value = null; page.value = 1; error.value = ''; storageError.value = ''; targetText.value = ''; selectedMode.value = 'test'
-  sync(); if (session.authenticated) void load(undefined, 1)
-}, { immediate: true, flush: 'sync' })
-function foreground() { if (document.visibilityState === 'visible') sync() }
-window.addEventListener('pageshow', foreground)
-document.addEventListener('visibilitychange', foreground)
-onBeforeUnmount(() => { disposed = true; if (pollTimer) clearTimeout(pollTimer); stop(); writeGeneration++; window.removeEventListener('pageshow', foreground); document.removeEventListener('visibilitychange', foreground) })
-defineExpose({ check })
+
+watch(uncertain, value => emit('lock-change', value), { immediate: true, flush: 'sync' })
+watch([() => session.instanceId, () => session.session], () => { if (opened.value) close() })
+onBeforeUnmount(() => { disposed = true; close() })
+defineExpose({ open, check: open })
 </script>
 
 <template>
-  <section class="proxy-checks" aria-labelledby="proxy-checks-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h2 id="proxy-checks-title" class="heading-6">连接检测</h2><button type="button" class="icon-button" title="刷新检测结果" aria-label="刷新检测结果" :disabled="loading || writing" @click="sync(); load()"><RefreshCw aria-hidden="true" /></button></div>
-    <div class="check-settings"><fieldset :disabled="locked"><legend class="body-6">检测模式</legend><label><input v-model="selectedMode" type="radio" value="test" />连接</label><label><input v-model="selectedMode" type="radio" value="quality" />质量</label></fieldset><div class="field"><label for="proxy-check-targets">检测地址（每行一个，可留空）</label><textarea id="proxy-check-targets" v-model="targetText" :disabled="locked" rows="3" /></div></div>
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
-    <button v-if="storageError" type="button" class="button-sm" @click="sync">重读操作记录</button>
-    <div v-if="pending && uncertain && !writing">
-      <p class="body-6" role="status">上次检测操作结果待确认，请勿重复检测。</p>
-      <OperationPanel compact :request-id="pending.request_id" @reference-change="sync" />
+  <Teleport to="body">
+    <div v-if="opened" class="check-backdrop" @click.self="close">
+      <section class="check-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle">
+        <header class="check-dialog-header">
+          <div><h3 class="title-2">{{ dialogTitle }}</h3><p class="caption-2">选择检测模式后点击「开始检测」，不会自动发起测试。</p></div>
+          <button type="button" class="icon-button" aria-label="关闭代理检测浮窗" title="关闭" @click="close"><X :size="18" aria-hidden="true" /></button>
+        </header>
+        <div class="check-body">
+          <div class="mode-bar" role="radiogroup" aria-label="检测模式">
+            <label class="mode-option" :class="{ active: selectedMode === 'test' }"><input v-model="selectedMode" type="radio" value="test" :disabled="writing" /><span>连接检测</span></label>
+            <label class="mode-option" :class="{ active: selectedMode === 'quality' }"><input v-model="selectedMode" type="radio" value="quality" :disabled="writing" /><span>质量检测</span></label>
+          </div>
+          <div class="field">
+            <label for="proxy-check-targets">检测地址（可选，每行一个，最多 3 个；留空使用默认目标）</label>
+            <textarea id="proxy-check-targets" v-model="targetText" rows="2" :disabled="writing" placeholder="留空自动使用默认测试地址" />
+          </div>
+          <div class="action-bar">
+            <button type="button" class="button-sm primary-button" :disabled="submitBlocked" @click="submit"><Activity :size="16" aria-hidden="true" />{{ writing || selected && ['queued', 'running'].includes(selected.job.status) ? '检测中…' : '开始检测' }}</button>
+            <button v-if="selected" type="button" class="button-sm" :disabled="submitBlocked || selected.job.status === 'running' || selected.job.status === 'queued'" @click="submit"><Activity :size="15" aria-hidden="true" />重新检测</button>
+            <button type="button" class="icon-button" title="刷新检测记录" aria-label="刷新检测记录" :disabled="loading || writing" @click="loadHistory()"><RefreshCw :size="16" aria-hidden="true" /></button>
+          </div>
+          <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+          <div v-if="uncertain" class="pending-box body-6" role="status">
+            <p>上次检测操作结果待确认，请勿重复检测。</p>
+            <div class="action-bar"><button type="button" class="button-sm" :disabled="writing" @click="recoverPending">核对最新结果</button><OperationPanel compact :request-id="pending!.request_id" @reference-change="recoverPending" /></div>
+          </div>
+
+          <div v-if="selected" class="current-result" aria-live="polite">
+            <div class="result-head"><strong class="body-5">{{ selected.mode === 'quality' ? '质量检测' : '连接检测' }} · {{ labels[selected.job.status] ?? selected.job.status }}</strong><span v-if="selected.job.code" class="error body-6">{{ codes[selected.job.code] ?? selected.job.code }}</span></div>
+            <ul class="probe-list">
+              <li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`" class="probe-item">
+                <span class="mono probe-url">{{ item.target }}</span>
+                <span class="probe-meta">
+                  <b :class="item.complete ? 'ok-text' : 'bad-text'">{{ item.complete ? `${item.duration_ms} ms` : codes[item.code] ?? item.code }}</b>
+                  <span v-if="item.http_status" class="caption-2">HTTP {{ item.http_status }}</span>
+                  <span class="caption-2">第 {{ item.attempt }} 次</span>
+                </span>
+              </li>
+            </ul>
+            <p v-if="!readings?.items.length" class="caption-2">正在等待检测结果…</p>
+          </div>
+
+          <details v-if="result?.items.length" class="history-box">
+            <summary class="body-6">历史检测记录（{{ result.total }}）</summary>
+            <ul class="history-list">
+              <li v-for="item in result.items" :key="item.job.id">
+                <button type="button" class="history-btn" :class="{ active: selected?.job.id === item.job.id }" @click="openDetail(item.job.id)">
+                  <span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? '质量' : '连接' }} · {{ labels[item.job.status] ?? item.job.status }}</span>
+                  <time class="caption-2">{{ new Date(item.job.created_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</time>
+                </button>
+              </li>
+            </ul>
+          </details>
+        </div>
+      </section>
     </div>
-    <p v-if="loading" role="status" class="body-6">正在加载检测结果</p>
-    <ul v-if="result" class="check-list"><li v-for="item in result.items" :key="item.job.id"><button class="check-row" type="button" :disabled="loading || writing" :aria-pressed="selected?.job.id === item.job.id" @click="load(item.job.id)"><span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? '质量' : '连接' }} · {{ labels[item.job.status] }}<small class="mono">{{ item.job.id }}</small></span><time>{{ new Date(item.job.created_at).toLocaleString() }}</time></button></li></ul>
-    <p v-if="result && !result.total" class="body-6">暂无检测记录</p>
-    <div v-if="result" class="check-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页检测" aria-label="上一页检测" :disabled="loading || writing || page <= 1" @click="load(undefined, page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页检测" aria-label="下一页检测" :disabled="loading || writing || page >= pages" @click="load(undefined, page + 1)"><ChevronRight aria-hidden="true" /></button></div>
-    <div v-if="selected" class="check-detail">
-      <div class="section-heading"><h3 class="title-3">{{ selected.snapshot.name }} · {{ labels[selected.job.status] }}</h3><button type="button" class="button-sm" :disabled="!canRetry" @click="prepareRetry"><RotateCcw aria-hidden="true" />重新检测</button></div>
-      <dl class="body-6"><div><dt>配置来源</dt><dd>{{ selected.snapshot.origin === 'saved' ? '已保存' : '未保存的修改' }}</dd></div><div><dt>代理</dt><dd>{{ selected.snapshot.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ selected.snapshot.type === 'github' ? selected.snapshot.url : `${selected.snapshot.host}:${selected.snapshot.port}` }}</dd></div><div><dt>密码</dt><dd>{{ selected.snapshot.password_set ? '已设置' : '未设置' }}</dd></div><div v-if="selected.retry_of"><dt>上次检测</dt><dd><button type="button" class="link-button mono" @click="load(selected.retry_of)">{{ selected.retry_of }}</button></dd></div><div v-if="selected.job.code"><dt>结果</dt><dd>{{ codes[selected.job.code] ?? selected.job.code }}</dd></div></dl>
-      <ul class="probe-list"><li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`"><p class="mono body-6">{{ item.target }}</p><p class="body-6">第 {{ item.attempt }} 次：{{ item.complete ? '成功' : codes[item.code] ?? item.code }}，耗时 {{ item.duration_ms }} 毫秒<template v-if="item.http_status">，响应状态 {{ item.http_status }}</template></p></li></ul>
-      <p v-if="!readings?.items.length" class="body-6">暂无检测结果</p>
-    </div>
-    <ConfirmDialog v-if="confirmation" title="重新检测代理" :target="confirmation.check.job.id" :version="confirmation.check.job.version" confirm-label="确认开始检测" :disabled="locked" @cancel="confirmation = null" @confirm="confirmRetry"><p class="body-6">{{ confirmation.proxy ? confirmation.proxy.name : '沿用上次检测内容' }}</p></ConfirmDialog>
-  </section>
+  </Teleport>
 </template>
 
 <style scoped>
-.proxy-checks { min-width: 0; margin-top: 20px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04), 0 10px 28px -20px rgba(24, 32, 45, .22); }
-.check-settings { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 14px; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
-fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
-fieldset label { display: inline-flex; align-items: center; gap: 8px; margin: 8px 16px 8px 0; }
-textarea { box-sizing: border-box; width: 100%; resize: vertical; }
-.check-list, .probe-list { list-style: none; padding: 0; margin: 0; } .check-list { display: grid; gap: 10px; margin-top: 10px; } .check-list li { border: 1px solid #e5e7eb; border-radius: 10px; background: #fafbfe; padding: 4px 12px; } .check-list li:has([aria-pressed="true"]) { border-color: #93c5fd; background: #f0f7ff; } .check-row { border-bottom: 0; }
-.check-row { display: flex; justify-content: space-between; text-align: left; width: 100%; border: 0; border-bottom: 1px solid #dfe2e7; border-radius: 0; padding: 12px 0; background: transparent; gap: 16px; }
-.check-row span { min-width: 0; overflow-wrap: anywhere; }
-.check-row small { display: block; margin-top: 8px; }
-.check-row time { flex-shrink: 0; }
-.check-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.check-detail { margin-top: 20px; overflow-wrap: anywhere; padding: 16px 18px; border: 1px solid #dfe2e7; border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(24,32,45,.04); } .probe-list { display: grid; gap: 8px; margin-top: 10px; } .probe-list li { border: 1px solid #eef0f4; border-radius: 8px; padding: 8px 10px; background: #f8f9fc; }
-.check-detail dl > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); }
-.probe-list li { border-bottom: 1px solid #dfe2e7; padding: 8px 0; }
-.check-request { margin-block: 16px; overflow-wrap: anywhere; }
-@media (max-width: 760px) { .check-settings { grid-template-columns: minmax(0, 1fr); } .check-row { flex-direction: column; gap: 8px; } }
+.check-backdrop { position: fixed; inset: 0; z-index: 180; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(24, 32, 45, .42); }
+.check-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr); width: min(560px, 100%); max-height: min(86dvh, 780px); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 50px rgba(15, 23, 42, .2); }
+.check-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.check-dialog-header h3, .check-dialog-header p { margin: 0; }
+.check-dialog-header p { margin-top: 4px; font-size: 12px; }
+.check-body { display: grid; align-content: start; gap: 12px; padding: 14px 16px; overflow-y: auto; min-height: 0; }
+.mode-bar { display: flex; gap: 8px; }
+.mode-option { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfe; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mode-option.active { border-color: #bfc9f8; background: var(--primary-wash); color: var(--primary-deep); }
+.mode-option input { margin: 0; accent-color: var(--primary); }
+.field { margin: 0; padding: 0; border: 0; background: transparent; }
+.field textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 12px; }
+.action-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.current-result { padding: 12px; border: 1px solid #dfe6f5; border-radius: 10px; background: #fafbff; }
+.result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.probe-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.probe-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border-radius: 7px; background: #fff; border: 1px solid #edf0f7; }
+.probe-url { font-size: 11px; overflow-wrap: anywhere; min-width: 0; flex: 1; color: var(--ink-soft); }
+.probe-meta { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 12px; }
+.ok-text { color: #047857; }
+.bad-text { color: #b91c1c; }
+.pending-box { padding: 10px 12px; border-radius: 10px; background: #fff9e8; border: 1px solid #f0dfa8; }
+.history-box { border-top: 1px solid var(--line); padding-top: 8px; }
+.history-box summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; }
+.history-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
+.history-btn { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 36px; padding: 6px 10px; border: 1px solid #edf0f7; border-radius: 8px; background: #fff; font-size: 12px; text-align: left; }
+.history-btn.active { border-color: #bfc9f8; background: var(--primary-wash); }
+@media (max-width: 520px) { .probe-item { flex-direction: column; align-items: flex-start; gap: 4px; } .history-btn { flex-wrap: wrap; } }
 </style>

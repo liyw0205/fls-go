@@ -34,7 +34,9 @@ describe('PanelUpdateCard', () => {
     await new Promise(r => setTimeout(r, 50))
     await nextTick()
     expect(root.textContent).toContain('更新日志（v0.1.0-dev.27）')
-    expect(root.textContent).toContain('gh-proxy 加速')
+    expect(root.textContent).toContain('面板更新代理')
+    expect(root.textContent).not.toContain('GitHub 下载加速源')
+    expect(root.querySelector('.proxy-modal-trigger')).not.toBeNull()
     const startButton = [...root.querySelectorAll('button')].find(b => b.textContent?.includes('立即更新并重启'))!
     const viewBtn = root.querySelector<HTMLButtonElement>('button[aria-label="查看完整更新日志"]')!
     viewBtn.click()

@@ -5,6 +5,7 @@ import { Search } from '@lucide/vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import { listReferences, ReferenceError, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
+import { referenceTargetLabel } from '../operation-labels'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,7 +55,7 @@ watch([() => session.instanceId, () => session.session], readReferences, { immed
   <p v-if="inputError" id="operation-query-error" role="alert" class="error body-6">{{ inputError }}</p>
   <p v-if="storageError" role="alert" class="error body-6">{{ storageError }}</p>
   <OperationPanel v-if="selected" :request-id="selected.requestId" :operation-id="selected.operationId" @reference-change="readReferences" @inspect-request="select" @inspect-operation="select" />
-  <section class="saved-requests" aria-label="本机操作记录"><h2 class="title-2">本机操作记录</h2><p v-if="!references.length" class="body-6 empty-records">暂无记录</p><ul v-else><li v-for="reference in references" :key="reference.request_id"><button type="button" class="reference-button" @click="select(reference.operation_id ?? reference.request_id)"><span class="mono">{{ reference.request_id }}</span><span class="reference-meta"><span>{{ reference.target ?? '未命名操作' }}</span><span>{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果未知' }}</span></span></button></li></ul></section>
+  <section class="saved-requests" aria-label="本机操作记录"><h2 class="title-2">本机操作记录</h2><p v-if="!references.length" class="body-6 empty-records">暂无记录</p><ul v-else><li v-for="reference in references" :key="reference.request_id"><button type="button" class="reference-button" @click="select(reference.operation_id ?? reference.request_id)"><span class="mono">{{ reference.request_id }}</span><span class="reference-meta"><span>{{ referenceTargetLabel(reference.target) }}</span><span class="mono target-tech">{{ reference.target }}</span><span>{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果未知' }}</span></span></button></li></ul></section>
 </template>
 
 <style scoped>
@@ -67,7 +68,8 @@ watch([() => session.instanceId, () => session.session], readReferences, { immed
 .saved-requests li { border-bottom: 1px solid #dfe2e7; }
 .reference-button { display: grid; justify-items: start; width: 100%; min-width: 0; border: 0; border-radius: 0; padding: 12px 0; text-align: left; background: transparent; font-size: 14px; line-height: 20px; }
 .reference-button .mono { overflow-wrap: anywhere; max-width: 100%; }
-.reference-meta { display: flex; flex-wrap: wrap; gap: 12px; color: #60646c; font-weight: 400; }
+.reference-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: #60646c; font-weight: 400; width: 100%; }
+.target-tech { color: #9aa1b5; font-size: 11px; }
 .empty-records { color: #60646c; }
 @media (max-width: 420px) { .operation-search { align-items: stretch; flex-direction: column; } .operation-search button { align-self: flex-end; } }
 </style>
