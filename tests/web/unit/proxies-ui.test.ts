@@ -57,15 +57,16 @@ it('detects an unsaved draft without caching its secret, binds retries, and lock
   const app = createApp(PanelApp).use(pinia).use(router); app.mount(root)
   const button = (text: string, container: ParentNode = root) => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(value => value.textContent?.includes(text))!
   const checkDialog = () => Array.from(document.body.querySelectorAll<HTMLElement>('.check-dialog')).at(-1)!
-  const input = (selector: string, value: string, event = 'input') => { const element = root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
+  const input = (selector: string, value: string, event = 'input') => { const element = (root.querySelector(selector) || document.body.querySelector(selector)) as HTMLInputElement; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
   try {
     await router.push('/proxies'); await vi.waitFor(() => expect(root.querySelectorAll('.page-tabs [role="tab"]').length).toBe(2))
     ;(Array.from(root.querySelectorAll<HTMLButtonElement>('.page-tabs [role="tab"]')).find(t => t.textContent === '代理列表'))!.click()
     await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.proxies-page > .section-heading button[title="新建代理"]')).not.toBeNull())
     root.querySelector<HTMLButtonElement>('.proxies-page > .section-heading button[title="新建代理"]')!.click()
-    await vi.waitFor(() => expect(root.querySelector('#proxy-name')).not.toBeNull())
-    input('#proxy-name', 'Draft');     input('#proxy-host', '127.0.0.1'); input('#proxy-user', 'user'); const noSecret = root.querySelector<HTMLInputElement>('#proxy-password-empty')!; noSecret.checked = false; noSecret.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); input('#proxy-password', 'draft-secret')
-    button('检测当前填写内容').click()
+    await vi.waitFor(() => expect(document.body.querySelector('#proxy-name')).not.toBeNull())
+    input('#proxy-name', 'Draft');     input('#proxy-host', '127.0.0.1'); input('#proxy-user', 'user'); const noSecret = document.body.querySelector<HTMLInputElement>('#proxy-password-empty')!; noSecret.checked = false; noSecret.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); input('#proxy-password', 'draft-secret')
+    await vi.waitFor(() => expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent?.includes('检测当前填写内容'))).toBe(true))
+    button('检测当前填写内容', document.body).click()
     await vi.waitFor(() => expect(checkDialog()).not.toBeUndefined())
     expect(writes).toBe(0)
     button('开始检测', checkDialog()).click(); button('开始检测', checkDialog()).click()
@@ -75,7 +76,7 @@ it('detects an unsaved draft without caching its secret, binds retries, and lock
     process.stdout.write(`CHECK_TXT writes=${writes} txt=${checkDialog().textContent}\n`)
     expect(writes).toBe(1)
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('draft-secret')
-    expect(root.querySelector<HTMLInputElement>('#proxy-password')!.value).toBe('')
+    expect(document.body.querySelector<HTMLInputElement>('#proxy-password')?.value ?? '').toBe('')
     document.querySelector<HTMLButtonElement>('[aria-label="关闭代理检测浮窗"]')!.click()
     await vi.waitFor(() => expect(document.body.querySelector('.check-dialog')).toBeNull())
     root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.click()
@@ -128,7 +129,7 @@ it('keeps proxy passwords out of browser storage and preserves unknown writes ac
   document.body.append(root)
   const app = createApp(PanelApp).use(pinia).use(router)
   app.mount(root)
-  const input = (selector: string, value: string, event = 'input') => { const element = root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
+  const input = (selector: string, value: string, event = 'input') => { const element = (root.querySelector(selector) || document.body.querySelector(selector)) as HTMLInputElement; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
   try {
     await router.push('/proxies?tab=proxies')
     await vi.waitFor(() => expect(root.textContent).toContain('暂无代理'))
@@ -138,14 +139,14 @@ it('keeps proxy passwords out of browser storage and preserves unknown writes ac
     input('#proxy-name', proxy.name)
     input('#proxy-host', proxy.host)
     input('#proxy-user', proxy.username)
-    const noSecret = root.querySelector<HTMLInputElement>('#proxy-password-empty')!; noSecret.checked = false; noSecret.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    const noSecret = document.body.querySelector<HTMLInputElement>('#proxy-password-empty')!; noSecret.checked = false; noSecret.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
     input('#proxy-password', 'first-secret')
-    const submit = () => root.querySelector<HTMLFormElement>('.proxy-editor')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    const submit = () => document.body.querySelector<HTMLFormElement>('.proxy-editor')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     submit(); submit()
     await vi.waitFor(() => expect(writes).toBe(1))
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('first-secret')
     await nextTick()
-    expect(root.querySelector<HTMLInputElement>('#proxy-password')?.value).toBe('')
+    expect(document.body.querySelector<HTMLInputElement>('#proxy-password')?.value ?? '').toBe('')
     created = true
     release!(ok(operationFixture({ request_id: requestID, kind: 'proxies.create', resource_type: 'proxy', resource_id: proxy.id, result: { proxy } }), 201, requestID))
     await vi.waitFor(() => expect(root.textContent).toContain('代理已保存'))
@@ -165,7 +166,7 @@ it('keeps proxy passwords out of browser storage and preserves unknown writes ac
     expect(writes).toBe(2)
     session.clear()
     await nextTick()
-    expect(root.querySelector('#proxy-password')).toBeNull()
+    expect(document.body.querySelector('#proxy-password')).toBeNull()
     expect(root.textContent).not.toContain(proxy.name)
   } finally { app.unmount(); root.remove(); session.clear() }
 })

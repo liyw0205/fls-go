@@ -4,6 +4,7 @@ import { FolderPlus, Search, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { isObject, type Operation } from '../models'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
+import { formatDateTime } from '../datetime'
 import { createScriptDirectory, isDirectoryCreateAudit, isDirectoryCreateOperation, previewDirectoryCreate,
   readDirectoryRequest, validScriptPath, verifyDirectoryCreate, type DirectoryCreate, type DirectoryCreatePreview } from '../scripts'
 import { useSessionStore } from '../session'
@@ -175,7 +176,7 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
       <button type="button" class="button-sm" :disabled="!writable || !validName || !validScriptPath(path)" @click="prepare"><Search :size="18" aria-hidden="true" />预览目录创建</button>
     </template>
     <section v-if="references.length" class="directory-references" aria-label="目录操作记录"><h3 class="title-3">目录操作记录</h3><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" :title="reference.target === verifyTarget ? '查看目录确认结果' : '查看目录创建结果'" :aria-label="`查看目录操作记录 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
-    <section v-if="preview" class="directory-preview" aria-label="目录创建预览"><h3 class="title-3">目录创建预览</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.effects.path }}</dd></div><div><dt>内容</dt><dd>空目录</dd></div><div><dt>有效至</dt><dd>{{ preview.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderPlus :size="18" aria-hidden="true" />确认目录创建</button></section>
+    <section v-if="preview" class="directory-preview" aria-label="目录创建预览"><h3 class="title-3">目录创建预览</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.effects.path }}</dd></div><div><dt>内容</dt><dd>空目录</dd></div><div><dt>有效至</dt><dd>{{ formatDateTime(preview.expires_at) }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderPlus :size="18" aria-hidden="true" />确认目录创建</button></section>
     <ConfirmDialog v-if="confirming && preview" title="确认目录创建" target-label="目录" :target="preview.effects.path" :version="preview.intent_hash" confirm-label="确认创建目录" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit"><p class="body-6">将在当前父目录中创建一个空目录，不会覆盖现有路径。</p></ConfirmDialog>
   </section>
 </template>

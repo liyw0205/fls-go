@@ -219,7 +219,7 @@ func runProbe(parent context.Context, proxy Proxy, password, target string, atte
 				}
 			}
 		}
-		config = "silent\nproto = \"=http,https\"\nconnect-timeout = 5\nmax-time = 10\nmax-filesize = 65536\nrange = \"0-65535\"\nnoproxy = \"\"\nproxy = " + curlQuote(proxyURL) + "\n" + auth + "url = " + curlQuote(target) + "\nwrite-out = " + curlQuote(`%{stderr}{"http_status":"%{http_code}","bytes":%{size_download},"exitcode":%{exitcode}}`) + "\n"
+		config = "silent\nproto = \"=http,https\"\nconnect-timeout = 5\nmax-time = 10\nmax-filesize = 65536\nrange = \"0-4095\"\nlocation\nmax-redirs = 3\nnoproxy = \"\"\nproxy = " + curlQuote(proxyURL) + "\n" + auth + "url = " + curlQuote(target) + "\nwrite-out = " + curlQuote(`%{stderr}{"http_status":"%{http_code}","bytes":%{size_download},"exitcode":%{exitcode}}`) + "\n"
 	}
 	code, output, overflow, err := probeProcess(ctx, args, config, environment(values))
 	probe.DurationMS = time.Since(start).Milliseconds()
@@ -257,8 +257,14 @@ func runProbe(parent context.Context, proxy Proxy, password, target string, atte
 	}
 	probe.Bytes = int64(metric.Bytes)
 	probe.Reachable = probe.HTTPStatus > 0
+	// max-filesize cut off a large download stream after receiving enough bytes: the proxy works.
+	if code == 63 && probe.HTTPStatus >= 200 && probe.HTTPStatus < 400 && probe.Bytes > 0 {
+		probe.Complete = true
+		probe.Code = ""
+		return probe, nil
+	}
 	switch {
-	case code == 63:
+	case code == 63 || code == 18:
 		probe.Code = "sample_limit"
 	case code == 28:
 		probe.Code = "timeout"

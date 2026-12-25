@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RefreshCw, Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -294,7 +295,7 @@ defineExpose({ previewSelected })
           <p class="body-5">操作：{{ actionNames[action] }}。共 {{ preview.items.length }} 项，可处理 {{ canApply }} 项，不能处理 {{ preview.items.length - canApply }} 项。</p>
           <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。不删除任务，不停止运行。</p>
           <p v-if="action === 'delete'" class="error body-6">删除后无法恢复；每项的实际结果请以操作记录为准。</p>
-          <p class="mono body-6">请在 {{ preview.expires_at }} 前确认</p>
+          <p class="mono body-6">请在 {{ formatDateTime(preview.expires_at) }} 前确认</p>
           <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">返回</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? '正在处理' : action === 'delete' ? '确认删除' : `确认${actionNames[action]}` }}</button></footer>
         </section>
       </div>

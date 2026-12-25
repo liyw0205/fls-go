@@ -103,9 +103,9 @@ it('shows Telegram proxy selector inside its config card as a modal trigger and 
     await vi.waitFor(() => expect(env.root.querySelector('.environment-list')).not.toBeNull())
     const createBtn = Array.from(env.root.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('新建变量'))!
     createBtn.click(); await nextTick()
-    expect(env.root.querySelector('#environment-key')).not.toBeNull()
+    expect(document.body.querySelector('#environment-key')).not.toBeNull()
     expect(env.root.querySelector('.environment-list')).toBeNull()
-    const cancel = env.root.querySelector<HTMLButtonElement>('[aria-label="取消变量编辑"]')!
+    const cancel = document.body.querySelector<HTMLButtonElement>('[aria-label="取消变量编辑"]')!
     cancel.click(); await nextTick()
     expect(env.root.querySelector('.environment-list')).not.toBeNull()
   } finally { env.close() }

@@ -58,6 +58,15 @@ const editing = ref<Channel | null>(null), editor = ref(false), chooser = ref(fa
 const selected = ref<Delivery | null>(null), retry = ref<{ delivery: Delivery; channel: Channel } | null>(null)
 const form = reactive({ name: '', channel: 'webhook', enabled: true, log_mode: 'full', reset_fields: false })
 const proxyId = ref('')
+const testingIds = ref<Set<string>>(new Set())
+const testToast = ref<{ kind: 'success' | 'error'; text: string } | null>(null)
+let testToastTimer: ReturnType<typeof setTimeout> | undefined
+function showTestToast(kind: 'success' | 'error', text: string) {
+  if (testToastTimer) clearTimeout(testToastTimer)
+  testToast.value = { kind, text }
+  testToastTimer = setTimeout(() => { testToast.value = null }, 5000)
+}
+function isTesting(id: string) { return testingIds.value.has(id) }
 const values = reactive<Record<string, string>>({}), modes = reactive<Record<string, 'keep' | 'replace' | 'clear'>>({})
 const supportsProxy = computed(() => form.channel !== 'smtp' && !(form.channel === 'bot' && values.BOT_KIND === 'onebot-v11'))
 const fields = computed(() => definitions.value.find(d => d.id === form.channel)?.fields ?? [])
@@ -217,7 +226,53 @@ async function changeDefault(channel: Channel, enabled: boolean) {
     return writeDefaults(policy, ids, revisions, reference)
   })
 }
-async function test(channel: Channel) { await execute('test', async reference => (await submitDelivery(channel, reference)).operation) }
+async function test(channel: Channel) {
+  const s = scope()
+  if (!s || testingIds.value.has(channel.id) || writing.value || props.disabled) return
+  const reference: StoredReference = { ...newRequestRef(), target: 'notifications.test', status: 'unknown' }
+  try { saveReference(s.instance, s.session.subject, reference) } catch (cause) { storageError.value = message(cause); return }
+  testingIds.value = new Set([...testingIds.value, channel.id])
+  actionError.value = ''
+  try {
+    const submission = await submitDelivery(channel, reference)
+    if (!same(s)) return
+    updateReference(s.instance, s.session.subject, reference.request_id, { status: submission.operation.state, operation_id: submission.operation.id })
+    // Poll actual test delivery outcome so user sees real 成功/失败 toast.
+    const jobId = submission.job.id
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 900))
+      if (!same(s) || disposed) return
+      try {
+        const fresh = await getDelivery(jobId)
+        if (!['queued', 'running', 'pending'].includes(fresh.job.status)) {
+          if (fresh.job.status === 'succeeded') showTestToast('success', `「${channel.name}」测试通知发送成功`)
+          else showTestToast('error', `「${channel.name}」测试失败：${codes[fresh.job.code || ''] ?? fresh.job.message ?? '发送未成功'}`)
+          break
+        }
+      } catch { /* keep polling */ }
+    }
+    // Refresh deliveries list silently without clearing channels (no page flicker).
+    try {
+      deliveries.value = await listDeliveries(1, undefined, 100)
+      channels.value = await listChannels(page.value, q.value.trim(), undefined)
+    } catch { /* non-fatal */ }
+    sync()
+  } catch (cause) {
+    if (cause instanceof ApiError && !['unknown', 'busy', 'unauthenticated'].includes(cause.kind)) {
+      try { updateReference(s.instance, s.session.subject, reference.request_id, { status: 'rejected' }) } catch { /* keep */ }
+      showTestToast('error', `「${channel.name}」测试失败：${message(cause)}`)
+    } else {
+      showTestToast('error', `「${channel.name}」测试请求未确认，请在发送记录中查看结果`)
+    }
+    sync()
+  } finally {
+    if (!disposed) {
+      const next = new Set(testingIds.value)
+      next.delete(channel.id)
+      testingIds.value = next
+    }
+  }
+}
 async function inspect(delivery: Delivery) {
   const s = scope(); if (!s || writing.value || loading.value) return
   const epoch = generation; error.value = ''
@@ -264,6 +319,9 @@ defineExpose({ refresh })
         <button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="testToast" class="notify-test-toast" :class="testToast.kind" role="status" aria-live="polite">{{ testToast.text }}</div>
+    </Teleport>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
       <div v-if="pending && !writing && uncertain.has(pending.status ?? 'unknown')" class="original-request body-6"><p>上次通知操作结果尚未确认，请不要重复操作</p><OperationPanel compact :request-id="pending.request_id" @reference-change="sync" /></div>
@@ -338,7 +396,7 @@ defineExpose({ refresh })
       </section>
     </div>
     <p v-if="loading && !channels" class="body-6" role="status">正在加载通知</p>
-    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ notificationChannelLabel(channel.channel) }} · {{ channel.enabled ? '启用' : '停用' }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 登录验证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">机器人：{{ botNames[channel.fields.BOT_KIND ?? ''] }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button" :title="`测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled" @click="test(channel)"><Send aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
+    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ notificationChannelLabel(channel.channel) }} · {{ channel.enabled ? '启用' : '停用' }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 登录验证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">机器人：{{ botNames[channel.fields.BOT_KIND ?? ''] }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button test-send-btn" :class="{ 'is-testing': isTesting(channel.id) }" :title="isTesting(channel.id) ? `正在测试 ${channel.name}` : `测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled || isTesting(channel.id)" @click="test(channel)"><Send :class="{ 'pulse-sending': isTesting(channel.id) }" aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
     <p v-if="channels && !channels.total" class="body-6">暂无符合条件的渠道</p>
     <div v-if="channels" class="pagination body-6"><span>共 {{ channels.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页渠道" aria-label="上一页渠道" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页渠道" aria-label="下一页渠道" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     </div>
@@ -428,6 +486,14 @@ defineExpose({ refresh })
 
 <style scoped>
 .notifications-page, fieldset { min-width: 0; }
+.test-send-btn.is-testing { color: var(--muted) !important; background: #f1f3f8 !important; cursor: wait; }
+.pulse-sending { animation: fls-test-pulse 1s ease-in-out infinite; }
+@keyframes fls-test-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.notify-test-toast { position: fixed; z-index: 300; top: 80px; right: 24px; max-width: min(360px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, .22); animation: fls-toast-in .2s ease; }
+.notify-test-toast.success { background: #eefcf6; border: 1px solid #9fe4cd; color: #086b53; }
+.notify-test-toast.error { background: #fff2f4; border: 1px solid #f3b8c2; color: #a6263b; }
+@keyframes fls-toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+@media (max-width: 560px) { .notify-test-toast { top: 70px; right: 16px; left: 16px; max-width: none; } }
 .notify-channel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .notify-channel-heading h2 { margin: 0; }
 .toolbar, .actions, .pagination { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

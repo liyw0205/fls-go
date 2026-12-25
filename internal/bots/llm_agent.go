@@ -117,7 +117,11 @@ func (s *Service) handleLLM(ctx context.Context, job jobs.Job, spec command) (op
 	defer cancel()
 	stop := context.AfterFunc(active, cancel)
 	defer stop()
-	messages := []LLMMessage{{Role: "system", Content: llmSystemPrompt(spec, time.Now())}}
+	systemPrompt := llmSystemPrompt(spec, time.Now())
+	if persona := s.llm.readPersona(ctx); persona != "" {
+		systemPrompt = "【人设与说话风格】\n" + persona + "\n\n请在以下安全规则前提下保持这个人设回答：\n" + systemPrompt
+	}
+	messages := []LLMMessage{{Role: "system", Content: systemPrompt}}
 	messages = append(messages, s.conversationHistory(spec)...)
 	messages = append(messages, LLMMessage{Role: "user", Content: text})
 	tools := llmToolList()

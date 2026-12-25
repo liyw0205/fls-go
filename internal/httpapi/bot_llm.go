@@ -53,11 +53,12 @@ func registerBotLLM(router chi.Router, service *bots.LLMService) {
 			BaseURL  string       `json:"base_url"`
 			Model    string       `json:"model"`
 			APIKey   notify.Patch `json:"api_key"`
+			Persona  *string      `json:"persona"`
 		}
 		if !decodeBusiness(w, r, &input) {
 			return
 		}
-		settings, err := service.Write(r.Context(), bots.LLMSettingsInput{Revision: input.Revision, BaseURL: input.BaseURL, Model: input.Model, APIKey: input.APIKey})
+		settings, err := service.Write(r.Context(), bots.LLMSettingsInput{Revision: input.Revision, BaseURL: input.BaseURL, Model: input.Model, APIKey: input.APIKey, Persona: input.Persona})
 		if err != nil {
 			llmError(w, err)
 			return

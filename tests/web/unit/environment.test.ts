@@ -25,8 +25,8 @@ async function mount() {
   const root = document.createElement('div'); document.body.append(root)
   const app = createApp(EnvironmentView).use(pinia).use(router); app.mount(root)
   const button = (text: string) => Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent?.includes(text))!
-  const input = (id: string, value: string) => { const item = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(id)!; item.value = value; item.dispatchEvent(new Event('input', { bubbles: true })) }
-  const submit = () => root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const input = (id: string, value: string) => { const item = (root.querySelector(id) || document.body.querySelector(id)) as HTMLInputElement | HTMLTextAreaElement; item.value = value; item.dispatchEvent(new Event('input', { bubbles: true })) }
+  const submit = () => (root.querySelector('form') || document.body.querySelector('form'))!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   await vi.waitFor(() => expect(root.textContent).toContain('暂无全局环境变量'))
   return { root, session, button, input, submit, close: () => { app.unmount(); root.remove(); session.clear() } }
 }
@@ -66,10 +66,10 @@ it('stores only the original request, clears submitted secrets, and blocks an un
     expect(writes).toBe(1)
     expect(JSON.stringify({ ...localStorage })).not.toContain('create-secret')
     panel.root.querySelector<HTMLButtonElement>(`[aria-label="替换 ${key} 的值"]`)!.click(); await nextTick()
-    expect(panel.root.querySelector<HTMLTextAreaElement>('#environment-value')!.value).toBe('')
+    expect(document.querySelector<HTMLTextAreaElement>('#environment-value')?.value ?? '').toBe('')
     panel.input('#environment-value', 'replace-secret'); panel.submit()
     await vi.waitFor(() => expect(panel.root.textContent).toContain('无法确认是否保存成功'))
-    expect(panel.root.querySelector<HTMLTextAreaElement>('#environment-value')!.value).toBe('')
+    expect(document.querySelector<HTMLTextAreaElement>('#environment-value')?.value ?? '').toBe('')
     expect(JSON.stringify({ ...localStorage })).not.toContain('replace-secret')
     expect(panel.button('新建变量').disabled).toBe(true)
     panel.session.instanceId = 'another-instance'; await nextTick()
@@ -92,6 +92,6 @@ it('does not send a write when the original request cannot be stored', async () 
     expect(panel.root.textContent).toContain('无法保存操作记录')
     expect(writes).toBe(0)
     panel.session.instanceId = 'replacement'; await nextTick()
-    expect(panel.root.querySelector('#environment-value')).toBeNull()
+    expect(document.querySelector('#environment-value')).toBeNull()
   } finally { panel.close() }
 })

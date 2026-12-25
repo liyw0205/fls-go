@@ -9,6 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import ModalCard from '../components/ModalCard.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 const session = useSessionStore()
@@ -161,6 +162,12 @@ async function savePolicy() {
   } finally { writing.value = false }
 }
 
+function closeTail() {
+  tailController?.abort()
+  tail.value = null
+  tailError.value = ''
+  tailLoading.value = false
+}
 async function showTail(item: LogEntry) {
   tailController?.abort()
   tailController = new AbortController()
@@ -279,12 +286,18 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
       </nav>
     </template>
 
-    <section v-if="tailLoading || tailError || tail" class="log-tail" aria-live="polite">
-      <div class="tail-heading"><h2 class="title-3">最新日志 <span v-if="tail" class="mono caption-2">{{ tail.id }}</span></h2><span v-if="tail?.truncated" class="caption-2">日志过长，仅显示最后一部分</span></div>
-      <p v-if="tailLoading" class="body-6">正在加载</p>
-      <p v-else-if="tailError" class="error body-6" role="alert">{{ tailError }}</p>
-      <pre v-else-if="tail" class="log-content"><code>{{ tail.text || '日志暂无内容' }}</code></pre>
-    </section>
+    <ModalCard v-if="tailLoading || tailError || tail" title="查看日志" kicker="日志管理" label="日志内容" :wide="true" close-label="关闭日志查看" @close="closeTail">
+      <div class="log-tail-modal">
+        <div class="tail-meta-bar">
+          <span class="mono caption-2">{{ tail?.id }}</span>
+          <span v-if="tail?.truncated" class="caption-2">日志较长，仅显示最后一部分</span>
+          <a v-if="tail" class="button-sm log-download-btn" :href="`/api/v1/logs/${tail.id}/download`">下载完整日志</a>
+        </div>
+        <p v-if="tailLoading" class="body-6" role="status">正在加载日志内容…</p>
+        <p v-else-if="tailError" class="error body-6" role="alert">{{ tailError }}</p>
+        <pre v-else-if="tail" class="log-content"><code>{{ tail.text || '日志暂无内容' }}</code></pre>
+      </div>
+    </ModalCard>
 
     <ConfirmDialog v-if="confirmation" title="删除日志" target-label="日志编号" :target="confirmation.id" :version="confirmation.version" confirm-label="删除日志" :disabled="writing" @cancel="confirmation = null" @confirm="confirmDelete"><p class="body-6">删除后会从对应的运行或任务中移除日志；运行状态和操作记录会保留。此操作不可恢复。</p></ConfirmDialog>
       </div>
@@ -313,7 +326,10 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
 .log-meta dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .log-actions { display: flex; align-items: center; gap: 4px; }
 .danger-button { color: #a52222; }
-.log-tail { margin-top: 20px; padding-top: 16px; border-top: 1px solid #dfe2e7; }
+.log-tail-modal { display: grid; gap: 10px; }
+.tail-meta-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.tail-meta-bar .log-download-btn { margin-left: auto; min-height: 32px; height: 32px; font-size: 12px; text-decoration: none; }
+.log-content { max-height: 62vh; font-size: 12px; line-height: 19px; background: #111827; color: #e5e7eb; border-color: #1f2937; border-radius: 10px; }
 .tail-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .tail-heading h2 { margin: 0; }
 .log-content { max-height: 60vh; overflow: auto; margin: 12px 0 0; padding: 12px; border: 1px solid #dfe2e7; border-radius: 4px; background: #f6f7f8; color: #202124; white-space: pre-wrap; overflow-wrap: anywhere; }

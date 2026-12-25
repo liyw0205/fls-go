@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, ScrollText, X } from '@lucide/vue'
+import { Info, ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, ScrollText, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
 import LogDialog from '../components/LogDialog.vue'
@@ -220,10 +220,10 @@ defineExpose({ refresh })
               <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">重试来源 <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">重试运行 <b class="mono">{{ run.retry_run_id }}</b></span></p>
               <p v-if="run.message" class="run-message body-6">{{ run.message }}</p>
             </div>
-            <div class="run-actions">
-              <button type="button" class="button-sm" :aria-label="`查看运行 ${run.id} 的详情`" @click="detailRun = run">详情</button>
-              <button v-if="hasRunLog(run)" type="button" class="log-link button-sm" :aria-label="`查看运行 ${run.id} 的日志`" title="查看运行日志" @click="logRun = run"><ScrollText :size="18" aria-hidden="true" />查看日志</button>
-              <a v-if="hasRunLog(run)" class="log-link button-sm" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载运行日志"><Download :size="18" aria-hidden="true" />下载日志</a>
+            <div class="run-actions run-action-bar">
+              <button type="button" class="icon-button run-act-btn" :aria-label="`查看运行 ${run.id} 的详情`" title="详情" @click="detailRun = run"><Info :size="18" aria-hidden="true" /><span class="sr-only">详情</span></button>
+              <button v-if="hasRunLog(run)" type="button" class="icon-button run-act-btn" :aria-label="`查看运行 ${run.id} 的日志`" title="查看日志" @click="logRun = run"><ScrollText :size="18" aria-hidden="true" /><span class="sr-only">查看日志</span></button>
+              <a v-if="hasRunLog(run)" class="icon-button run-act-btn" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载日志"><Download :size="18" aria-hidden="true" /><span class="sr-only">下载日志</span></a>
             </div>
           </li>
         </ul>
@@ -269,6 +269,9 @@ defineExpose({ refresh })
 </template>
 
 <style scoped>
+.run-action-bar { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.run-action-bar .run-act-btn { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 7px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--ink-soft); text-decoration: none; }
+.run-action-bar .run-act-btn:hover { background: var(--primary-wash); color: var(--primary); }
 .runs-page { min-width: 0; }
 .heading-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .export-link, .log-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px solid #cfd2d8; border-radius: 4px; background: #fff; color: #202124; text-decoration: none; font-size: 14px; line-height: 20px; font-weight: 600; }

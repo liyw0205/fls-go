@@ -8,6 +8,7 @@ import { createScriptFile, isFileAudit, isFileOperation, maxFileContent, preview
   validFileContent, validScriptPath, verifyFileOperation, writeFileChange, type FileChange, type FileCreate, type FileCreatePreview, type FilePreview, type ScriptFile } from '../scripts'
 import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
+import { formatDateTime } from '../datetime'
 import ToastStack from './ToastStack.vue'
 
 const props = defineProps<{ path?: string; taskId?: string; createDirectory?: string }>()
@@ -310,7 +311,7 @@ defineExpose({ refresh })
       <button type="button" class="button-sm" :disabled="!canCreate || !validScriptPath(createPath) || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件创建</button>
     </template>
     <template v-if="file">
-      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ formatBytes(file.size) }}</dd></div><div><dt>修改时间</dt><dd>{{ file.modified_at }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
+      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ formatBytes(file.size) }}</dd></div><div><dt>修改时间</dt><dd>{{ formatDateTime(file.modified_at) }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
       <a class="button-sm file-download" :href="scriptDownloadURL(file)" download><Download :size="18" aria-hidden="true" />下载文件</a>
       <template v-if="file.editable">
         <div v-if="pagedMode" class="pager-bar" aria-label="大文件分页">
@@ -325,7 +326,7 @@ defineExpose({ refresh })
       </template>
       <p v-else class="body-6">只读文件</p>
     </template>
-    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'create'"><dt>大小</dt><dd>{{ formatBytes(preview.value.effects.size) }}</dd></div><div><dt>有效至</dt><dd>{{ preview.value.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
+    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'create'"><dt>大小</dt><dd>{{ formatBytes(preview.value.effects.size) }}</dd></div><div><dt>有效至</dt><dd>{{ formatDateTime(preview.value.expires_at) }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
     <section v-if="references.length" class="file-references" aria-label="文件操作记录"><h3 class="title-3">文件操作记录</h3><p v-if="unresolved.length" class="error body-6" role="status">上次文件操作结果尚未确认，请不要重复操作</p><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看文件操作记录" :aria-label="`查看文件操作记录 ${reference.request_id}`" :disabled="busy || reading || loading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
     <ConfirmDialog v-if="confirming && preview" :title="preview.mode === 'create' ? '确认文件创建' : '确认文件变更'" target-label="文件" :target="preview.value.effects.path" :version="previewVersion" :confirm-label="preview.mode === 'create' ? '确认创建文件' : '确认保存文件'" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit" />
     <ConfirmDialog v-if="replaceDraft && file" title="放弃未保存的修改" target-label="文件" :target="file.path" :version="file.version" confirm-label="载入最新内容" @cancel="replaceDraft = false" @confirm="setExternalDraft(file.content ?? ''); baseline = draft; replaceDraft = false" />

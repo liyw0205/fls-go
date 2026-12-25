@@ -24,8 +24,9 @@ const loading = ref(false), writing = ref(false), error = ref(''), storageError 
 const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, self_id: '', sources: '', users: '', chats: '', admins: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
 const llm = ref<LLMSettings | null>(null), llmModels = ref<string[]>([]), llmLoading = ref(false), llmWriting = ref(false), llmError = ref('')
 const llmOpen = ref(false)
+const personaLength = computed(() => llmForm.persona.length)
 const bindingOpen = ref(false)
-const llmForm = reactive({ base_url: '', model: '', mode: 'keep' as BotInput['bot_token']['mode'], key: '' })
+const llmForm = reactive({ base_url: '', model: '', mode: 'keep' as BotInput['bot_token']['mode'], key: '', persona: '' })
 const secretLabel = computed(() => selected.value === 'qq' ? 'Client Secret' : selected.value === 'onebot-v11' ? '接入 Token' : '机器人 Token')
 const endpoint = `${window.location.origin.replace(/^http/, 'ws')}/ws`
 const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
@@ -76,7 +77,7 @@ function fill() {
 }
 function fillLLM() {
   if (!llm.value) return
-  Object.assign(llmForm, { base_url: llm.value.base_url, model: llm.value.model, mode: 'keep', key: '' })
+  Object.assign(llmForm, { base_url: llm.value.base_url, model: llm.value.model, mode: 'keep', key: '', persona: llm.value.persona || '' })
 }
 async function loadLLM(preserveError = false) {
   if (props.onboarding || llmWriting.value) return
@@ -110,7 +111,7 @@ async function saveLLM() {
   llmWriting.value = true; llmError.value = ''
   try {
     const key = { mode: llmForm.mode, ...(llmForm.mode === 'replace' ? { value: llmForm.key } : {}) }
-    const result = await writeLLM({ revision: llm.value.revision, base_url: llmForm.base_url, model: llmForm.model, api_key: key }, reference)
+    const result = await writeLLM({ revision: llm.value.revision, base_url: llmForm.base_url, model: llmForm.model, api_key: key, persona: llmForm.persona }, reference)
     if (disposed || session.instanceId !== s.instance || session.session !== s.session) return
     llm.value = result; llmForm.base_url = result.base_url; llmForm.model = result.model; llmForm.key = ''; llmForm.mode = 'keep'
   } catch (cause) { llmError.value = message(cause) }
@@ -324,6 +325,11 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
                   <div class="field"><label for="bot-llm-model">模型名</label><input id="bot-llm-model" v-model="llmForm.model" type="text" maxlength="300" list="bot-llm-model-list" autocomplete="off" spellcheck="false" /><datalist id="bot-llm-model-list"><option v-for="model in llmModels" :key="model" :value="model" /></datalist><select v-if="llmModels.length" id="bot-llm-model-pick" v-model="llmForm.model" aria-label="从获取到的模型中选择"><option value="">选择模型</option><option v-for="model in llmModels" :key="model" :value="model">{{ model }}</option></select></div>
                   <SecretPatchField :key="`bot-llm-key-${llm.revision}-${llm.key_set}`" id="bot-llm-key" v-model="llmForm.key" v-model:mode="llmForm.mode" :label="`API 密钥${llm.key_set ? '（已设置）' : '（未设置）'}`" :existing="llm.key_set" :disabled="llmBlocked" required autocomplete="new-password" />
                 </div>
+                <div class="field persona-field">
+                  <label for="bot-llm-persona">AI 说话人设（人格提示词）</label>
+                  <textarea id="bot-llm-persona" v-model="llmForm.persona" class="persona-editor-box" rows="8" maxlength="4000" placeholder="例如：你是一个温柔、活泼、说话简短的猫娘助手，偶尔带一点撒娇语气，但执行任务和回答技术问题时依然准确清晰。" autocomplete="off" spellcheck="false" />
+                  <div class="persona-meta caption-2"><span>用于设定 AI 说话时的性格、语气与身份风格（不影响工具调用的准确性）。</span><span>{{ personaLength }} / 4000 字</span></div>
+                </div>
                 <p class="caption-2">只有已绑定且是管理员的用户才能使用 AI 对话。支持 OpenAI 兼容的模型服务。</p>
                 <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存 AI 对话配置</button><button type="button" class="button-sm" :disabled="llmBlocked || !llmForm.base_url.trim()" @click="pullModels"><RefreshCw aria-hidden="true" />获取模型列表</button><button type="button" class="button-sm" :disabled="llmBlocked" @click="loadLLM()"><RefreshCw aria-hidden="true" />刷新配置</button></div>
               </fieldset>
@@ -410,4 +416,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .llm-heading-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .llm-heading-line h2 { margin: 0; }
 .bot-dialog form { display: grid; gap: 12px; }
+.persona-editor-box { box-sizing: border-box; display: block; width: 100%; height: 200px; min-height: 200px; max-height: 200px; resize: none; padding: 10px 12px; border: 1px solid #cfd6e6; border-radius: 10px; background: #fafbfe; color: var(--ink); font-size: 13px; line-height: 20px; overflow-y: auto; white-space: pre-wrap; }
+.persona-editor-box:focus { border-color: var(--primary); background: #fff; outline: none; box-shadow: 0 0 0 3px rgba(47, 95, 208, .12); }
+.persona-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 </style>

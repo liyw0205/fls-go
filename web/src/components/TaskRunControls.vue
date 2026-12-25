@@ -190,7 +190,11 @@ async function stop() {
   }
 }
 
-watch(() => props.run?.status ?? null, status => {
+// Only toast transitions from an active run state during this component lifetime,
+// never replay success toasts when returning to the page and re-attaching a finished run.
+watch(() => props.run?.status ?? null, (status, previous) => {
+  const wasActive = previous === 'queued' || previous === 'running' || previous === 'retry_wait' || previous === 'delaying' || previous === 'starting'
+  if (!wasActive) return
   if (status === 'success') showToast('success', '任务运行成功')
   else if (status === 'failed' || status === 'timeout' || status === 'start_failed') showToast('error', `任务${labels[status]}`)
   else if (status === 'stopped') showToast('info', '任务已停止')

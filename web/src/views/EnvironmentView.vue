@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { KeyRound, Pencil, Plus, RefreshCw, Save, Trash2, X } from '@lucide/vue'
+import { KeyRound, Pencil, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { listEnvironment, validEnvironmentKey, validEnvironmentValue, writeEnvironment, type EnvironmentVariable } from '../environment'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -9,6 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import ModalCard from '../components/ModalCard.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 const session = useSessionStore()
@@ -150,14 +151,15 @@ defineExpose({ refresh })
 
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" @click="syncReference">刷新操作记录</button>
-    <form v-if="mode" class="environment-editor" @submit.prevent="submit(mode!)">
-      <div class="section-heading"><h2 class="title-3">{{ mode === 'create' ? '新建变量' : '修改变量值' }}</h2><button type="button" class="icon-button" title="取消变量编辑" aria-label="取消变量编辑" :disabled="writing" @click="cancel"><X aria-hidden="true" /></button></div>
+    <ModalCard v-if="mode" :title="mode === 'create' ? '新建变量' : '修改变量值'" kicker="全局环境变量" close-label="取消变量编辑" :close-disabled="writing" @close="cancel">
+      <form class="environment-editor-modal" @submit.prevent="submit(mode!)">
       <fieldset :disabled="blocked">
         <div class="field"><label for="environment-key">变量名</label><input id="environment-key" v-model="key" required maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" :readonly="mode === 'update'" /></div>
         <div class="field"><label for="environment-value">{{ mode === 'create' ? '值' : '新值' }}</label><textarea id="environment-value" v-model="secret" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div>
-        <button type="submit" class="button-sm"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存变量' }}</button>
+        <div class="env-editor-actions"><button type="submit" class="button-sm primary-button"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存变量' }}</button><button type="button" class="button-sm" :disabled="writing" @click="cancel">取消</button></div>
       </fieldset>
     </form>
+    </ModalCard>
     <p v-if="loading" class="body-6" role="status">正在加载环境变量</p>
     <ul v-if="items && !mode" class="environment-list">
       <li v-for="item in filtered" :key="item.key"><div class="variable-info"><h2 class="title-3 mono">{{ item.key }}</h2><p class="body-6"><KeyRound :size="14" aria-hidden="true" />已设置 · <time :datetime="item.updated_at">{{ formatDate(item.updated_at) }}</time></p></div><div class="variable-actions"><button type="button" class="icon-button" :title="`替换 ${item.key} 的值`" :aria-label="`替换 ${item.key} 的值`" :disabled="blocked" @click="begin(item)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${item.key}`" :aria-label="`删除 ${item.key}`" :disabled="blocked" @click="deleting = { ...item }"><Trash2 aria-hidden="true" /></button></div></li>
@@ -173,7 +175,8 @@ defineExpose({ refresh })
 .environment-toolbar { align-items: flex-end; margin-bottom: 24px; flex-wrap: wrap; }
 .environment-toolbar .field { flex: 1; min-width: 160px; max-width: 480px; margin: 0; }
 .environment-toolbar label { display: flex; align-items: center; gap: 8px; }
-.environment-editor { padding: 16px 0; border-block: 1px solid #dfe2e7; margin-bottom: 24px; }
+.environment-editor-modal { display: grid; gap: 4px; }
+.env-editor-actions { display: flex; gap: 10px; }
 .environment-editor .field { max-width: 640px; }
 .environment-editor textarea { width: 100%; resize: vertical; min-height: 96px; }
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }

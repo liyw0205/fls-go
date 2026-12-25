@@ -388,9 +388,7 @@ const flsKillFunction = `fls_kill() {
         _fls_pids="$_fls_pids $_fls_candidate"
     }
     _fls_usage() {
-        echo "fls_kill - FLS 内置进程清理命令"
-        echo "用法: fls_kill -p PORT | -f PATH | -n NAME | -d PID"
-        echo "示例: fls_kill -p 3000 / fls_kill -n apiService / fls_kill -d 12345"
+        echo "fls_kill -p PORT | -f PATH | -n NAME | -d PID"
     }
     if [ "$#" -eq 0 ]; then _fls_usage; return 0; fi
     while [ "$#" -gt 0 ]; do
@@ -448,19 +446,17 @@ const flsKillFunction = `fls_kill() {
         esac
     done
     _fls_unique=$(printf '%s\n' $_fls_pids | sort -u)
-    [ -n "$_fls_unique" ] || { echo "[fls_kill] no matching process"; return 0; }
+    [ -n "$_fls_unique" ] || { echo "fls_kill: no matching process"; return 0; }
     for _fls_pid in $_fls_unique; do
         if kill -0 "$_fls_pid" >/dev/null 2>&1; then
-            echo "[fls_kill] TERM $_fls_pid"
-            kill -TERM "$_fls_pid" >/dev/null 2>&1 || true
+            kill -TERM "$_fls_pid" 2>/dev/null || true
         fi
     done
     sleep 1
     for _fls_pid in $_fls_unique; do
         if kill -0 "$_fls_pid" >/dev/null 2>&1; then
-            echo "[fls_kill] KILL $_fls_pid"
-            kill -KILL "$_fls_pid" >/dev/null 2>&1 || true
+            kill -KILL "$_fls_pid" 2>/dev/null || true
         fi
     done
-    echo "[fls_kill] cleanup complete"
+    return 0
 }`

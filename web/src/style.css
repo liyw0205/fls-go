@@ -150,12 +150,12 @@ button:disabled { opacity: .52; cursor: default; }
 /* Long-press hint bubble and tactile press animations */
 .press-hint-bubble { position: fixed; z-index: 9999; max-width: min(280px, calc(100vw - 20px)); padding: 6px 11px; border-radius: 8px; background: rgba(24, 32, 45, .94); color: #fff; font-size: 12px; line-height: 17px; font-weight: 500; text-align: center; pointer-events: none; box-shadow: 0 8px 22px rgba(15, 23, 42, .24); opacity: 0; transform: translateY(4px) scale(.94); transition: opacity .14s ease, transform .14s ease; }
 .press-hint-bubble.visible { opacity: 1; transform: translateY(0) scale(1); }
-.icon-button.is-pressing { transform: scale(.9); background: var(--primary-wash); color: var(--primary); transition: transform .14s cubic-bezier(.34, 1.56, .64, 1), background-color .12s ease, color .12s ease; }
-.icon-button.is-long-pressing { transform: scale(1.12); box-shadow: 0 0 0 5px rgba(47, 95, 208, .14); transition: transform .18s cubic-bezier(.34, 1.56, .64, 1), box-shadow .18s ease; }
-button { transition: background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease, transform .14s cubic-bezier(.2, .8, .2, 1); }
-button:active:not(:disabled) { transform: scale(.97); }
+.icon-button.is-long-rotating { background: var(--primary-wash); color: var(--primary); border-radius: 10px; }
+.long-rotate-icon { animation: fls-rotate-ccw .9s linear infinite !important; }
+@keyframes fls-rotate-ccw { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+button { transition: background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease; }
 @media (prefers-reduced-motion: reduce) {
-  .icon-button.is-pressing, .icon-button.is-long-pressing, button:active:not(:disabled) { transform: none !important; }
+  .long-rotate-icon { animation: none !important; }
   .press-hint-bubble { transition: none; }
 }
 .icon-button.has-filter { color: var(--primary); background: var(--primary-wash); }

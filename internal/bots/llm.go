@@ -3,6 +3,7 @@ package bots
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -30,6 +31,41 @@ type LLMSettings struct {
 	Model      string `json:"model"`
 	KeySet     bool   `json:"key_set"`
 	Configured bool   `json:"configured"`
+	Persona    string `json:"persona"`
+}
+
+const llmPersonaKey = "bot_llm_persona"
+
+func (s *LLMService) readPersona(ctx context.Context) string {
+	var raw string
+	if err := s.db.DB.QueryRowContext(ctx, "SELECT value_json FROM settings WHERE singleton=1").Scan(&raw); err != nil {
+		return ""
+	}
+	var all map[string]any
+	if json.Unmarshal([]byte(raw), &all) != nil {
+		return ""
+	}
+	if v, ok := all[llmPersonaKey].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (s *LLMService) writePersona(ctx context.Context, tx *sql.Tx, persona string) error {
+	var rev int64
+	var raw string
+	if err := tx.QueryRowContext(ctx, "SELECT revision,value_json FROM settings WHERE singleton=1").Scan(&rev, &raw); err != nil {
+		return err
+	}
+	all := map[string]any{}
+	_ = json.Unmarshal([]byte(raw), &all)
+	all[llmPersonaKey] = persona
+	data, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE settings SET value_json=?, revision=? WHERE singleton=1", string(data), rev+1)
+	return err
 }
 
 type LLMSettingsInput struct {
@@ -37,6 +73,7 @@ type LLMSettingsInput struct {
 	BaseURL  string       `json:"base_url"`
 	Model    string       `json:"model"`
 	APIKey   notify.Patch `json:"api_key"`
+	Persona  *string      `json:"persona"`
 }
 
 type LLMService struct {
@@ -122,6 +159,7 @@ func (s *LLMService) load(ctx context.Context) (LLMSettings, string, error) {
 	}
 	settings.KeySet = key != ""
 	settings.Configured = settings.BaseURL != "" && settings.Model != ""
+	settings.Persona = s.readPersona(ctx)
 	return settings, key, nil
 }
 
@@ -143,6 +181,9 @@ func (s *LLMService) Write(ctx context.Context, input LLMSettingsInput) (LLMSett
 		return LLMSettings{}, ErrLLMInvalid
 	}
 	patch := input.APIKey
+	if input.Persona != nil && (utf8.RuneCountInString(*input.Persona) > 4000 || strings.ContainsRune(*input.Persona, 0)) {
+		return LLMSettings{}, ErrLLMInvalid
+	}
 	if patch.Mode != "keep" && patch.Mode != "clear" && patch.Mode != "replace" || patch.Mode == "replace" && (patch.Value == nil || !validLLMKey(strings.TrimSpace(*patch.Value))) || patch.Mode != "replace" && patch.Value != nil {
 		return LLMSettings{}, ErrLLMInvalid
 	}
@@ -191,6 +232,11 @@ func (s *LLMService) Write(ctx context.Context, input LLMSettingsInput) (LLMSett
 	}
 	if count != 1 {
 		return LLMSettings{}, operationsStale()
+	}
+	if input.Persona != nil {
+		if err = s.writePersona(ctx, tx, strings.TrimSpace(*input.Persona)); err != nil {
+			return LLMSettings{}, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return LLMSettings{}, err

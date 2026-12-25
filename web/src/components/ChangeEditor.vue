@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Eye, FolderInput, Search, ShieldCheck, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef, type FileResponse } from '../api'
@@ -221,7 +222,7 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
       <p v-if="preview.references.items.length || preview.references.active_runs.length" class="body-6 error">有 {{ preview.references.items.length }} 个任务引用了这个路径，{{ preview.references.active_runs.length }} 个任务正在运行。引用路径不会自动更新。</p>
       <ul v-if="preview.references.items.length" class="impact-list"><li v-for="item in preview.references.items" :key="item.task_id"><RouterLink :to="{ name: 'task-edit', params: { id: item.task_id } }">{{ item.task_name }}</RouterLink><span>{{ item.fields.join('、') }}{{ item.manual ? '，请手动确认' : '' }}</span></li></ul>
       <p v-if="preview.references.opaque_tasks" class="body-6 error">有 {{ preview.references.opaque_tasks }} 个任务命令无法自动识别，请手动确认。</p>
-      <p class="body-6">请在 {{ confirmation.expires_at }} 前确认</p>
+      <p class="body-6">请在 {{ formatDateTime(confirmation.expires_at) }} 前确认</p>
       <button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderInput v-if="action === 'rename'" :size="18" aria-hidden="true" /><Trash2 v-else :size="18" aria-hidden="true" />确认{{ action === 'rename' ? '变更' : '删除' }}</button>
     </section>
     <section v-if="unresolved.length" class="change-references" aria-label="待确认的变更"><p v-if="unresolved.length" class="error body-6">上次变更结果尚未确认，请不要重复操作。</p><ol><li v-for="ref in unresolved.slice().reverse()" :key="ref.request_id"><span class="mono body-6">{{ ref.request_id }}</span><span>{{ stateLabels[ref.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看变更操作" :aria-label="`查看变更操作 ${ref.request_id}`" :disabled="busy || reading" @click="inspect(ref)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
@@ -233,7 +234,7 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
         <input v-model="configPaths[item.task_id]" class="config-path" readonly autocomplete="off" spellcheck="false" :disabled="busy || reading || !selectedConfig[item.task_id]" aria-label="更新后的配置路径" />
       </li></ul>
       <button type="button" class="button-sm" :disabled="!referenceInput || busy || reading" @click="previewReferences"><Eye :size="18" aria-hidden="true" />预览配置变更</button>
-      <p v-if="referenceConfirmation" class="body-6">请在 {{ referenceConfirmation.expires_at }} 前确认，将更新 {{ referenceConfirmation.effects.updated }} 个任务。</p>
+      <p v-if="referenceConfirmation" class="body-6">请在 {{ formatDateTime(referenceConfirmation.expires_at) }} 前确认，将更新 {{ referenceConfirmation.effects.updated }} 个任务。</p>
       <button v-if="referenceConfirmation" type="button" class="primary-button button-sm" :disabled="!referenceReady || busy || reading" @click="submitReferences"><FolderInput :size="18" aria-hidden="true" />确认配置变更</button>
       <p v-if="referenceOperation" class="body-6" role="status">配置路径变更：{{ stateLabels[referenceOperation.state] ?? '结果待确认' }}</p>
     </section>

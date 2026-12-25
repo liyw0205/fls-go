@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
 import { ArrowLeft, Download, ExternalLink, RefreshCw } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -408,7 +409,7 @@ defineExpose({ refresh: loadTarget })
           </div>
           <div>
             <dt>创建时间</dt>
-            <dd><time :datetime="run.created_at" class="mono break-value">{{ run.created_at }}</time></dd>
+            <dd><time :datetime="run.created_at" class="break-value">{{ formatDateTime(run.created_at) }}</time></dd>
           </div>
         </dl>
       </section>
@@ -481,11 +482,11 @@ defineExpose({ refresh: loadTarget })
             </div>
                         <div>
               <dt>创建时间</dt>
-              <dd><time :datetime="operation.created_at" class="mono break-value">{{ operation.created_at }}</time></dd>
+              <dd><time :datetime="operation.created_at" class="break-value">{{ formatDateTime(operation.created_at) }}</time></dd>
             </div>
             <div>
               <dt>更新时间</dt>
-              <dd><time :datetime="operation.updated_at" class="mono break-value">{{ operation.updated_at }}</time></dd>
+              <dd><time :datetime="operation.updated_at" class="break-value">{{ formatDateTime(operation.updated_at) }}</time></dd>
             </div>
           </dl>
 
@@ -505,7 +506,7 @@ defineExpose({ refresh: loadTarget })
                 <dl class="event-fields">
                   <div><dt>结果代码</dt><dd class="mono break-value">{{ textValue(event.code) }}</dd></div>
                   <div><dt>说明</dt><dd class="break-value">{{ textValue(event.message) }}</dd></div>
-                  <div><dt>时间</dt><dd><time :datetime="event.created_at" class="mono break-value">{{ event.created_at }}</time></dd></div>
+                  <div><dt>时间</dt><dd><time :datetime="event.created_at" class="break-value">{{ formatDateTime(event.created_at) }}</time></dd></div>
                 </dl>
               </li>
             </ol>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2, X, Activity } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2, Activity } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listProxies, proxyTypes, writeProxy, type ProxyConfig, type ProxyInput, type ProxyPage } from '../proxies'
@@ -12,6 +12,7 @@ import OperationPanel from '../components/OperationPanel.vue'
 import ProxyChecks from '../components/ProxyChecks.vue'
 import ProxyOverviewView from './ProxyOverviewView.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import ModalCard from '../components/ModalCard.vue'
 import { peekCache } from '../page-cache'
 import ToastStack from '../components/ToastStack.vue'
 
@@ -187,8 +188,8 @@ defineExpose({ refresh })
 
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
     <button v-if="storageError" type="button" class="button-sm" @click="syncReference">刷新操作记录</button>
-    <form v-if="mode" class="proxy-editor" @submit.prevent="submit(mode!)">
-      <div class="section-heading"><h2 class="title-3">{{ mode === 'create' ? '新建代理' : '编辑代理' }}</h2><button type="button" class="icon-button" title="取消代理编辑" aria-label="取消代理编辑" :disabled="writing" @click="cancel"><X aria-hidden="true" /></button></div>
+    <ModalCard v-if="mode" :title="mode === 'create' ? '新建代理' : '编辑代理'" kicker="代理管理" close-label="取消代理编辑" :close-disabled="writing" @close="cancel">
+      <form class="proxy-editor proxy-editor-modal" @submit.prevent="submit(mode!)">
       <fieldset :disabled="blocked">
         <div class="proxy-fields"><div class="field"><label for="proxy-name">名称</label><input id="proxy-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="proxy-type">类型</label><select id="proxy-type" v-model="form.type"><option v-for="type in proxyTypes" :key="type" :value="type">{{ type.toUpperCase() }}</option></select></div></div>
         <template v-if="form.type !== 'github'">
@@ -198,10 +199,10 @@ defineExpose({ refresh })
         </template>
         <div v-else class="field"><label for="proxy-url">GitHub 地址前缀</label><input id="proxy-url" v-model="form.url" type="url" required autocomplete="off" /></div>
         <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
-        <button type="submit" class="button-sm"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button>
-        <button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity aria-hidden="true" />检测当前填写内容</button>
+        <div class="proxy-editor-actions"><button type="submit" class="button-sm primary-button"><Save :size="16" aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button><button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity :size="16" aria-hidden="true" />检测当前填写内容</button></div>
       </fieldset>
     </form>
+    </ModalCard>
     <p v-if="loading" class="body-6" role="status">正在加载代理</p>
     <ul v-if="result" class="proxy-list">
       <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
@@ -220,7 +221,8 @@ defineExpose({ refresh })
 .proxy-toolbar { align-items: flex-end; margin-bottom: 24px; }
 .proxy-toolbar .field { flex: 1; max-width: 480px; margin: 0; }
 .proxy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-.proxy-editor { padding: 16px 0; border-block: 1px solid #dfe2e7; margin-bottom: 24px; }
+.proxy-editor-modal { display: grid; gap: 4px; }
+.proxy-editor-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .proxy-editor .checkbox-field { margin-bottom: 16px; }
 .proxy-list { list-style: none; padding: 0; margin: 0; }

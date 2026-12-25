@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { Search, X } from '@lucide/vue'
+import { Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { previewCollection, validCollectionInput, writeCollection, type Collection, type CollectionAction, type CollectionChange, type CollectionPreview } from '../collections'
 import type { Operation } from '../models'
@@ -9,6 +9,7 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
 import OperationPanel from './OperationPanel.vue'
 import ToastStack from './ToastStack.vue'
+import ModalCard from './ModalCard.vue'
 
 const props = defineProps<{ mode: CollectionAction | null; collection: Collection | null }>()
 const emit = defineEmits<{ cancel: []; reload: []; saved: [receipt: Operation, action: CollectionAction] }>()
@@ -152,9 +153,9 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
 </script>
 
 <template>
-  <section v-if="mode || pending || storageError" class="collection-editor" aria-label="合集管理" :aria-busy="loading || writing">
-    <form v-if="mode" @submit.prevent="makePreview">
-      <div class="editor-heading"><h2 class="title-3">{{ names[mode] }}</h2><button type="button" class="icon-button" title="取消编辑合集" aria-label="取消编辑合集" :disabled="writing" @click="emit('cancel')"><X aria-hidden="true" /></button></div>
+  <ModalCard v-if="mode" :title="names[mode]" kicker="合集管理" close-label="取消编辑合集" :close-disabled="writing" :z-index="160" @close="emit('cancel')">
+    <section class="collection-editor collection-editor-modal" aria-label="合集管理" :aria-busy="loading || writing">
+    <form @submit.prevent="makePreview">
       <template v-if="mode !== 'delete'">
         <div class="field"><label :for="`${id}-name`">合集名称</label><input :id="`${id}-name`" v-model="name" :disabled="writing" autocomplete="off" /></div>
         <div class="field"><label :for="`${id}-remark`">合集备注</label><textarea :id="`${id}-remark`" v-model="remark" rows="3" :disabled="writing" /></div>
@@ -178,6 +179,16 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
       上次合集操作结果尚未确认，请不要重复操作
       <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
     </div>
+    </section>
+  </ModalCard>
+  <section v-if="!mode && (pending || storageError)" class="collection-editor collection-pending-strip" aria-label="合集管理">
+    <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
+      上次合集操作结果尚未确认，请不要重复操作
+      <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
+    </div>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重新加载操作记录</button>
+  </section>
+  <section v-else class="collection-modals-inline">
     <ConfirmDialog v-if="confirmation && preview && snapshot" :title="names[snapshot.action]" :target="snapshot.action === 'create' ? snapshot.input.name : snapshot.collection?.id ?? ''" target-label="合集" :version="String(snapshot.collection?.revision ?? 0)" :confirm-label="`确认${names[snapshot.action]}`" :disabled="blocked || expired" @cancel="confirmation = false" @confirm="confirm">
       <p class="body-6">{{ snapshot.action === 'delete' ? `解除 ${preview.effects.detached} 项任务归属，保留任务与运行记录。` : snapshot.input.name }}</p>
       <p v-if="expired" class="error body-6">预览已过期，请重新预览。</p>
@@ -186,7 +197,9 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
 </template>
 
 <style scoped>
-.collection-editor { min-width: 0; padding: 16px 0; margin-bottom: 24px; border-bottom: 1px solid #dfe2e7; }
+.collection-editor { min-width: 0; }
+.collection-editor-modal { padding: 0; margin: 0; border: 0; }
+.collection-editor-modal form { display: grid; gap: 4px; }
 .editor-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
 .editor-heading h2 { min-width: 0; overflow-wrap: anywhere; }
 .editor-preview { margin-top: 16px; }

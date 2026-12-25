@@ -49,7 +49,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.confirmation-backdrop { position: fixed; inset: 0; z-index: 60; display: grid; align-items: center; justify-items: center; padding: 16px; background: rgb(32 33 36 / 35%); }
+.confirmation-backdrop { position: fixed; inset: 0; z-index: 200; display: grid; align-items: center; justify-items: center; padding: 16px; background: rgb(32 33 36 / 35%); }
 .confirmation-dialog { width: min(100%, 480px); max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; background: #fff; padding: 24px; border: 1px solid #dfe2e7; border-radius: 4px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 header h2 { min-width: 0; overflow-wrap: anywhere; }

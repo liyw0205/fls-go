@@ -124,7 +124,7 @@ func targets(input CheckInput, typ string) ([]string, error) {
 			input.Targets = append(input.Targets, "https://github.com/", "https://raw.githubusercontent.com/")
 		}
 		if typ == "github" {
-			input.Targets = []string{"https://github.com/liyw0205/fls-scripts/raw/refs/heads/main/index.json"}
+			input.Targets = []string{"https://github.com/liyw0205/fls-go/releases/download/v0.1.0-dev.49/SHA256SUMS"}
 			if input.Mode == "quality" {
 				input.Targets = append(input.Targets, "https://github.com/liyw0205/fls-scripts.git")
 			}

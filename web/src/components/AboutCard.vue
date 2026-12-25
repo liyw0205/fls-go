@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ExternalLink } from '@lucide/vue'
+import { formatDateTime } from '../datetime'
 
 interface BuildInfo { version: string; commit: string; build_time: string; platform: string; go_version: string; web_sha256: string }
 const build = ref<BuildInfo | null>(null)
@@ -20,7 +21,7 @@ onMounted(async () => {
     <dl class="data-list" v-if="build">
       <div><dt>面板版本</dt><dd>{{ build.version }}</dd></div>
       <div><dt>代码提交</dt><dd class="mono">{{ build.commit.slice(0, 12) }}</dd></div>
-      <div><dt>构建时间</dt><dd>{{ build.build_time }}</dd></div>
+      <div><dt>构建时间</dt><dd>{{ formatDateTime(build.build_time) }}</dd></div>
       <div><dt>运行平台</dt><dd>{{ build.platform }} · {{ build.go_version }}</dd></div>
     </dl>
     <dl class="data-list">

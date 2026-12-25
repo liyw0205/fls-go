@@ -3,18 +3,18 @@ import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { api } from '../../../web/src/api'
-import { installButtonFeedback, hideHint } from '../../../web/src/button-feedback'
+import { installButtonFeedback, stopPressFeedback } from '../../../web/src/button-feedback'
 import { useSessionStore } from '../../../web/src/session'
 import FileEditor from '../../../web/src/components/FileEditor.vue'
 import { fileFixture } from '../fixtures/file-fixture'
 
 afterEach(() => {
-  hideHint()
+  stopPressFeedback()
   localStorage.clear(); sessionStorage.clear(); document.body.replaceChildren()
   vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); api.invalidateSession()
 })
 
-it('shows a hint bubble on long press and hides it immediately on release', async () => {
+it('plays counter-clockwise icon rotation on long press and stops immediately on release', async () => {
   vi.useFakeTimers()
   const btn = document.createElement('button')
   btn.type = 'button'
@@ -27,14 +27,13 @@ it('shows a hint bubble on long press and hides it immediately on release', asyn
   const uninstall = installButtonFeedback()
   try {
     btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
-    expect(document.querySelector('.press-hint-bubble')).toBeNull()
+    expect(btn.classList.contains('is-long-rotating')).toBe(false)
     await vi.advanceTimersByTimeAsync(340)
-    const bubble = document.querySelector('.press-hint-bubble')
-    expect(bubble?.textContent).toBe('刷新面板设置')
-    expect(bubble?.classList.contains('visible')).toBe(true)
-    document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 110, clientY: 110 }))
+    expect(btn.classList.contains('is-long-rotating')).toBe(true)
+    expect(btn.querySelector('svg')).toBeNull()
+    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 110, clientY: 110 }))
     await vi.runAllTimersAsync()
-    expect(document.querySelector('.press-hint-bubble')).toBeNull()
+    expect(btn.classList.contains('is-long-rotating')).toBe(false)
   } finally { uninstall() }
 })
 
