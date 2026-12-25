@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { viewportMatrix } from './viewports'
 
 const username = process.env.FLS_GO_E2E_USERNAME!
@@ -6,6 +7,7 @@ const password = process.env.FLS_GO_E2E_PASSWORD!
 const requestId = 'a'.repeat(32)
 
 async function login(page: Page) {
+  await page.context().clearCookies()
   await page.goto('/login')
   await submitLogin(page)
   await expect(page).toHaveURL(/\/service$/)
@@ -13,18 +15,12 @@ async function login(page: Page) {
 }
 
 async function submitLogin(page: Page) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await page.getByLabel('用户名', { exact: true }).fill(username)
-    await page.getByLabel('密码', { exact: true }).fill(password)
-    await page.getByLabel('保持登录').check()
-    const result = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login') && response.request().method() === 'POST')
-    await page.getByRole('button', { name: '登录' }).click()
-    const response = await result
-    if (response.status() === 200) return
-    if (response.status() !== 429 || attempt !== 0) throw new Error(`Synthetic login failed (${response.status()})`)
-    // Respect the real per-source authentication limit across sequential viewports.
-    await page.waitForTimeout(61000)
-  }
+  await page.getByLabel('用户名', { exact: true }).fill(username)
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByLabel('保持登录').check()
+  const result = page.waitForResponse(response => response.url().endsWith('/api/v1/auth/login') && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '登录' }).click()
+  expect((await result).status()).toBe(200)
 }
 
 async function openOperations(page: Page) {
@@ -36,7 +32,11 @@ async function openOperations(page: Page) {
 }
 
 test('logs into the isolated service, displays live health, and logs out', async ({ page }, testInfo) => {
-  await login(page)
+  await page.context().clearCookies()
+  await page.goto('/login')
+  await submitLogin(page)
+  await expect(page).toHaveURL(/\/service$/)
+  await expect(page.getByRole('status')).toHaveText('已连接')
   const cookie = (await page.context().cookies()).find(value => value.name === 'fls_session')
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/api/v1' })
   expect(await page.evaluate(() => Object.keys(localStorage).filter(key => !key.startsWith('fls-go.references.v1:')))).toEqual([])
@@ -83,7 +83,8 @@ test('expires a cookie session, preserves a safe original request reference, and
 })
 
 test('retains the last service record while making a failed refresh explicit', async ({ page }) => {
-  await login(page)
+  await page.goto('/service')
+  await expect(page.getByRole('status')).toHaveText('已连接')
   const instance = await page.locator('dd').nth(3).textContent()
   await page.route('**/api/v1/health', route => route.fulfill({ status: 503, body: '{}' }))
   await page.getByRole('button', { name: '刷新', exact: true }).click()
@@ -96,7 +97,8 @@ test('retains the last service record while making a failed refresh explicit', a
 })
 
 test('rejects non JSON and disconnected health responses and recovers without business writes', async ({ page }) => {
-  await login(page)
+  await page.goto('/service')
+  await expect(page.getByRole('status')).toHaveText('已连接')
   await page.route('**/api/v1/health', route => route.fulfill({ status: 200, body: '<html>not json</html>', contentType: 'text/html' }))
   await page.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('服务返回的内容无法识别')

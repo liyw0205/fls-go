@@ -1,28 +1,20 @@
-import { expect, test, type Page } from '@playwright/test'
-
-const username = process.env.FLS_GO_E2E_USERNAME
-const password = process.env.FLS_GO_E2E_PASSWORD
+import type { Page } from '@playwright/test'
+import { expect, e2ePassword as password, e2eUsername as username, test } from './fixtures'
 
 function noOverflow(page: Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
 }
 
-// One login for the whole acceptance flow; a 429 is retried the same way the existing suites do it.
 async function signIn(page: Page): Promise<void> {
-  if (!username || !password) throw new Error('FLS_GO_E2E_USERNAME and FLS_GO_E2E_PASSWORD are required')
   await page.goto('/login')
   await page.getByLabel('用户名', { exact: true }).fill(username)
   await page.getByLabel('密码', { exact: true }).fill(password)
-  const submit = page.getByRole('button', { name: '登录', exact: true })
-  await submit.click()
-  const limited = page.getByText(/尝试次数过多|稍后再试/)
-  if (await limited.isVisible().catch(() => false)) {
-    await page.waitForTimeout(61_000)
-    await submit.click()
-  }
+  const response = page.waitForResponse(value => value.url().endsWith('/api/v1/auth/login') && value.request().method() === 'POST')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  expect((await response).status()).toBe(200)
 }
 
-test.use({ viewport: { width: 360, height: 800 } })
+test.use({ viewport: { width: 360, height: 800 }, freshOnboarding: true })
 
 test('first run skips notification and bots, then lands on the panel', async ({ page }) => {
   await signIn(page)

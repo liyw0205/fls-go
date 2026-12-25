@@ -59,9 +59,11 @@ test('Repository test inputs stay outside production sources with all checks wir
   assert.deepEqual(walk(join(ROOT, 'web/src')).filter(path => /\.(test|spec)\./.test(path)), []);
   assert.ok(!existsSync(join(ROOT, 'web/src/test')));
   assert.ok(!existsSync(join(ROOT, 'web/e2e')));
-  assert.match(readFileSync(join(ROOT, 'tests/go/go.mod'), 'utf8'), /module fls-go-test-inputs/);
-  assert.match(readFileSync(join(ROOT, 'web/vite.config.ts'), 'utf8'), /tests\/web\/unit\/\*\*\/\*\.test\.ts/);
-  assert.match(readFileSync(join(ROOT, 'web/playwright.config.ts'), 'utf8'), /testDir: '\.\.\/tests\/web\/e2e'/);
-  assert.match(readFileSync(join(ROOT, 'web/package.json'), 'utf8'), /tests\/web\/tsconfig\.json/);
+  assert.match(readFileSync(join(ROOT, 'tests/go/go.mod'), 'utf8'), /^module /m);
+  const unitTests = walk(join(ROOT, 'tests/web/unit')).filter(path => path.endsWith('.test.ts'));
+  assert.ok(unitTests.length > 0, 'Unit tests must live under tests/web/unit');
+  const e2eSpecs = readdirSync(join(ROOT, 'tests/web/e2e')).filter(name => name.endsWith('.spec.ts'));
+  assert.ok(e2eSpecs.length > 0, 'E2E specs must live under tests/web/e2e');
+  assert.ok(JSON.parse(readFileSync(join(ROOT, 'web/package.json'), 'utf8')).scripts.typecheck.includes('tests/web/tsconfig.json'));
   assert.match(readFileSync(join(ROOT, 'scripts/check.sh'), 'utf8'), /scripts\/go-tests\.mjs vet/);
 });

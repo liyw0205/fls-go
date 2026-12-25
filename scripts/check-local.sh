@@ -51,4 +51,4 @@ if [ "$#" -eq 0 ]; then
   set -- ./...
 fi
 printf 'Running Go tests for: %s\n' "$*"
-GO="$GO" node scripts/go-tests.mjs test -p 1 "$@"
+GO="$GO" node scripts/go-tests.mjs test -p "${GO_TEST_PARALLEL:-2}" "$@"

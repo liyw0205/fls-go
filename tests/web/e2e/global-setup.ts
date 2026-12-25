@@ -1,14 +1,18 @@
-import type { FullConfig } from '@playwright/test'
+import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
+import { e2eBinaryPath, e2eDataRoot } from './fixtures'
 
-export default async function globalSetup(config: FullConfig) {
-  const baseURL = config.projects[0]?.use.baseURL
-  const username = process.env.FLS_GO_E2E_USERNAME
-  const password = process.env.FLS_GO_E2E_PASSWORD
-  if (typeof baseURL !== 'string' || !username || !password) throw new Error('Isolated browser test configuration is incomplete')
-  const response = await fetch(`${baseURL}/api/v1/auth/setup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: baseURL },
-    body: JSON.stringify({ username, password }),
+const repoRoot = resolve(__dirname, '../../..')
+
+export default async function globalSetup() {
+  process.env.FLS_GO_E2E_USERNAME ??= 'admin'
+  process.env.FLS_GO_E2E_PASSWORD ??= 'synthetic-browser-credential'
+  const binary = e2eBinaryPath()
+  const build = spawnSync(process.env.GO || 'go', ['build', '-trimpath', '-o', binary, './cmd/fls-go'], {
+    cwd: repoRoot,
+    stdio: 'inherit',
+    env: { ...process.env },
   })
-  if (response.status !== 201) throw new Error(`Isolated browser authentication setup failed (${response.status})`)
+  if (build.status !== 0) throw new Error('Failed to build shared e2e fls-go binary')
+  e2eDataRoot()
 }

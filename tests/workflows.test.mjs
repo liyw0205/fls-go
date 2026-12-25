@@ -129,7 +129,7 @@ test('Android module candidate is manual, commit-bound, least-privilege and non-
 test('Local quick gate covers formatting, Web checks and cached Go tests without release-only gates',()=>{
   const path=join(ROOT,'scripts/check-local.sh');assert.ok(existsSync(path));
   const script=readFileSync(path,'utf8');
-  for(const gate of ['git diff --check','git diff --cached --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','GO="$GO" node scripts/go-tests.mjs test -p 1 "$@"','tests/test-layout.test.mjs'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
+  for(const gate of ['git diff --check','git diff --cached --check','gofmt','npm --prefix web run typecheck','npm --prefix web run test','npm --prefix web run build','GO="$GO" node scripts/go-tests.mjs test -p "${GO_TEST_PARALLEL:-2}" "$@"','tests/test-layout.test.mjs'])assert.ok(script.includes(gate),'Local quick gate missing '+gate);
   for(const gate of ['-race','govulncheck','test:e2e','npm audit'])assert.ok(!script.includes(gate),'Heavy gate belongs to manual CI or release validation: '+gate);
 });
 
@@ -178,8 +178,9 @@ localTest('Local check reuses dependencies, preserves spaced paths and runs cach
   assert.deepEqual(calls.filter(c=>c.tool==='npm').map(c=>c.args),['typecheck','test','build'].map(name=>['--prefix','web','run',name]));
   assert.ok(calls.some(c=>c.tool==='pinned-go'&&c.args[0]==='version'),'Use the available project Go toolchain');
   assert.deepEqual(calls.find(c=>c.tool==='pinned-gofmt'&&c.args.at(-1)==='main file.go').args,['-l','main file.go']);
-  assert.deepEqual(calls.at(-1),{tool:'pinned-go',args:['test','-p','1','./internal/store','./internal/schema']});
-  assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','1','./...']);
+  assert.deepEqual(calls.at(-1),{tool:'pinned-go',args:['test','-p','2','./internal/store','./internal/schema']});
+  assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','2','./...']);
+  assert.equal(f.run([],{GO_TEST_PARALLEL:'4'}).status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','4','./...']);
 });
 
 localTest('Local check rejects staged whitespace and formatting errors before Web or Go checks',t=>{

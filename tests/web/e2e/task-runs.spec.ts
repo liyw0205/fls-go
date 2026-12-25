@@ -1,27 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Page, type Response } from '@playwright/test'
+import type { Page, Response } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { openSavedOperation } from './operation-record'
+import { viewportMatrix } from './viewports'
 
 async function enter(page: Page, baseURL: string) {
-  let response = await page.request.post('/api/v1/auth/login', {
-    headers: { Origin: baseURL },
-    data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie' },
-  })
-  if (response.status() === 429) {
-    await page.waitForTimeout(61000)
-    response = await page.request.post('/api/v1/auth/login', {
-      headers: { Origin: baseURL },
-      data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie' },
-    })
-  }
-  expect(response.status()).toBe(200)
+  void baseURL
   await page.goto('/tasks')
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
-  }
-  await expect(page).toHaveURL(/\/tasks$/)
   await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
   const session = await page.request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
@@ -98,7 +83,7 @@ test('real execution keeps exit evidence, original IDs and layouts after refresh
   expect(await log.text()).toContain(marker)
   expect(writes).toBe(1)
   expect(await page.evaluate(secret => Object.values(localStorage).some(value => value.includes(secret) || value.includes('"command"')), marker)).toBe(false)
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 360, height: 800 }]) {
+  for (const viewport of viewportMatrix) {
     await page.setViewportSize(viewport)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await expect(row.getByRole('button', { name: '运行任务', exact: true }).locator('svg')).toBeVisible()
@@ -234,7 +219,11 @@ test('401 leaves the original write recoverable and login never replays it', asy
   await row.getByRole('button', { name: '运行任务', exact: true }).click()
   await expect(page).toHaveURL(/\/login(?:\?|$)/)
   await page.unroute(`**/api/v1/tasks/${task.id}/runs`)
-  await enter(page, baseURL!)
+  await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
+  await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.goto('/tasks')
+  await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
   await page.getByRole('searchbox', { name: '搜索任务' }).fill(task.name)
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await expect(row).toContainText(runID)

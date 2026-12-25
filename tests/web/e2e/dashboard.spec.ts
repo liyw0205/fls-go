@@ -1,25 +1,12 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import { viewportMatrix } from './viewports'
 
 async function enter(page: Page, baseURL: string) {
-  const data = { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie' }
-  let response = await page.request.post('/api/v1/auth/login', { headers: { Origin: baseURL }, data })
-  if (response.status() === 429) {
-    const delay = Number(response.headers()['retry-after'])
-    expect(Number.isInteger(delay) && delay > 0 && delay <= 60).toBe(true)
-    await page.waitForTimeout((delay + 1) * 1000)
-    response = await page.request.post('/api/v1/auth/login', { headers: { Origin: baseURL }, data })
-  }
-  expect(response.status()).toBe(200)
+  void baseURL
   await page.goto('/')
   await expect(page.locator('main h1')).toBeVisible()
-  const onboarding = page.locator('.onboarding-title')
-  if (await onboarding.isVisible()) {
-    await expect(onboarding).toHaveText('通知推送')
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await expect(onboarding).toHaveText('机器人接入')
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
-  }
   await expect(page.getByRole('heading', { name: '仪表盘', exact: true })).toBeVisible()
   const session = await page.request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
@@ -85,7 +72,7 @@ test('dashboard renders real counts and deleted-task execution evidence without 
   await expect(detail).toBeVisible()
   await expect(page.locator(`main a[href^="/tasks/${task.id}"]`)).toHaveCount(0)
   await expect(page.locator('.run-list > li').filter({ has: page.locator(`a[href="/runs/${actual.id}"]`) })).toContainText('失败')
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 430, height: 932 }, { width: 390, height: 844 }, { width: 360, height: 800 }]) {
+  for (const viewport of viewportMatrix) {
     await page.setViewportSize(viewport)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), { message: `Dashboard must fit ${viewport.width}px` }).toBe(true)
     expect(await page.locator('.metric-grid > div, .status-grid > div').evaluateAll(items => items.every(item => {
@@ -179,7 +166,17 @@ test('dashboard expires through a real login and returns to the exact root route
   await expect.poll(async () => (await run(page, (await submitted.json()).data.run.id)).slot_released).toBe(true)
   await page.getByRole('button', { name: '刷新仪表盘', exact: true }).first().click()
   await expect(page.locator('main')).toContainText(marker)
-  const logout = await page.request.post('/api/v1/auth/logout', { headers: { Origin: baseURL!, 'X-CSRF-Token': csrf }, data: {} })
+  // Issue a fresh UI session before logging out so expiry cannot touch the preloaded cookie.
+  await page.context().clearCookies()
+  await page.goto('/login')
+  await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
+  await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/login')
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: '仪表盘', exact: true })).toBeVisible()
+  const freshCsrf = (await (await page.request.get('/api/v1/auth/session')).json()).data.csrf_token as string
+  const logout = await page.request.post('/api/v1/auth/logout', { headers: { Origin: baseURL!, 'X-CSRF-Token': freshCsrf }, data: {} })
   expect(logout.status()).toBe(200)
   await page.getByRole('button', { name: '刷新仪表盘', exact: true }).first().click()
   await expect(page.getByRole('heading', { name: '管理员登录', exact: true })).toBeVisible()
@@ -189,19 +186,7 @@ test('dashboard expires through a real login and returns to the exact root route
   await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
   const loggingIn = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/login' && response.request().method() === 'POST')
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  const loginResponse = await loggingIn
-  if (loginResponse.status() === 429) {
-    const delay = Number(loginResponse.headers()['retry-after'])
-    expect(Number.isInteger(delay) && delay > 0 && delay <= 60).toBe(true)
-    await page.waitForTimeout((delay + 1) * 1000)
-    await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
-    await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
-    const retry = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/login' && response.request().method() === 'POST')
-    await page.getByRole('button', { name: '登录', exact: true }).click()
-    expect((await retry).status()).toBe(200)
-  } else {
-    expect(loginResponse.status()).toBe(200)
-  }
+  expect((await loggingIn).status()).toBe(200)
   await expect(page.getByRole('heading', { name: '仪表盘', exact: true })).toBeVisible()
   expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe('/')
   await expect(page.locator('main')).toContainText(marker)

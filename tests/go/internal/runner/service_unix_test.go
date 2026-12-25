@@ -561,6 +561,7 @@ func serviceFixtureLimits(t *testing.T, max, queued int) (*Service, *store.Store
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.recheckInterval = 10 * time.Millisecond
 	if err = s.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

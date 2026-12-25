@@ -1,27 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { openSavedOperation } from './operation-record'
-
-const username = process.env.FLS_GO_E2E_USERNAME!
-const password = process.env.FLS_GO_E2E_PASSWORD!
+import { responsiveWidths } from './viewports'
 
 async function signIn(page: Page): Promise<void> {
-  await page.context().clearCookies()
-  await page.goto('/login')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username, password, remember: false, mode: 'cookie' } })
-    if (res.status() === 200) break
-    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
-    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
-    await page.waitForTimeout((delay + 1) * 1000)
-  }
   await page.goto('/tasks')
-  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续' }).click()
-    await page.getByRole('button', { name: '跳过并完成' }).click()
-    await expect(page).toHaveURL(/\/tasks$/)
-  }
   await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
 
@@ -86,7 +70,7 @@ test('previews, confirms and reads every result from a real bulk task job', asyn
   const tasks = (await pageData.json()).data.items as Array<{ id: string; enabled: boolean }>
   expect(tasks).toHaveLength(2)
   expect(tasks.map(task => [task.id, task.enabled]).sort()).toEqual(ids.map(id => [id, false]).sort())
-  for (const width of [1440, 1280, 1024, 430, 390, 360]) {
+  for (const width of responsiveWidths) {
     await page.setViewportSize({ width, height: 900 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await page.screenshot({ path: test.info().outputPath(`task-bulk-results-${width}.png`), fullPage: true })

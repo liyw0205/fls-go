@@ -1,26 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import { viewportMatrix } from './viewports'
 
 async function enter(page: Page, baseURL: string, path = '/runs') {
-  let response = await page.request.post('/api/v1/auth/login', {
-    headers: { Origin: baseURL },
-    data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie' },
-  })
-  if (response.status() === 429) {
-    await page.waitForTimeout(61000)
-    response = await page.request.post('/api/v1/auth/login', {
-      headers: { Origin: baseURL },
-      data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie' },
-    })
-  }
-  expect(response.status()).toBe(200)
+  void baseURL
   await page.goto(path)
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
-  }
   await expect(page.getByRole('heading', { name: '运行记录', exact: true })).toBeVisible()
   const session = await page.request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
@@ -92,7 +78,7 @@ test('real history paginates and downloads every matching Run as the unchanged C
   await page.reload()
   await expect(page.locator('.run-row')).toHaveCount(1)
   expect(new URL((await exported.getAttribute('href'))!, baseURL).searchParams.has('page')).toBe(false)
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 430, height: 932 }, { width: 390, height: 844 }, { width: 360, height: 800 }]) {
+  for (const viewport of viewportMatrix) {
     await page.setViewportSize(viewport)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), { message: `History must fit ${viewport.width}px` }).toBe(true)
     await expect(exported.locator('svg')).toBeVisible()
@@ -185,14 +171,7 @@ test('read failures remain errors and a recovered session retains the selected h
     await page.getByRole('button', { name: '登录', exact: true }).click()
     return await response
   }
-  let loggedIn = await login()
-  if (loggedIn.status() === 429) {
-    const delay = Number(loggedIn.headers()['retry-after'])
-    expect(Number.isInteger(delay) && delay > 0 && delay <= 60).toBe(true)
-    await page.waitForTimeout((delay + 1) * 1000)
-    loggedIn = await login()
-  }
-  expect(loggedIn.status()).toBe(200)
+  expect((await login()).status()).toBe(200)
   await expect(page.getByRole('button', { name: `查看运行 ${finished.id} 的详情` })).toBeVisible()
   expect(new URL(page.url()).searchParams.get('q')).toBe(name)
   expect(new URL(page.url()).searchParams.get('source')).toBe('manual')

@@ -1,26 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { openSavedOperation } from './operation-record'
+import { responsiveWidths } from './viewports'
 
-const username = process.env.FLS_GO_E2E_USERNAME!
-const password = process.env.FLS_GO_E2E_PASSWORD!
 async function signIn(page: Page) {
-  await page.context().clearCookies()
-  await page.goto('/login')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username, password, remember: false, mode: 'cookie' } })
-    if (res.status() === 200) break
-    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
-    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
-    await page.waitForTimeout((delay + 1) * 1000)
-  }
   await page.goto('/tasks')
-  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续' }).click()
-    await page.getByRole('button', { name: '跳过并完成' }).click()
-    await expect(page).toHaveURL(/\/tasks$/)
-  }
   await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
 
@@ -84,7 +69,7 @@ test('creates, edits, moves members and deletes only the collection through real
   await page.getByRole('tab', { name: '成员', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: `选择任务 ${prefix} 成员`, exact: true })).toBeVisible()
   await expect(page.getByText(/1 项成员/)).toBeVisible()
-  for (const width of [1440, 1280, 1024, 430, 390, 360]) {
+  for (const width of responsiveWidths) {
     await page.setViewportSize({ width, height: 900 })
     const navigation = page.locator('.main-navigation').getByRole('link', { name: '合集', exact: true, includeHidden: true })
     await expect(navigation).toHaveClass(/router-link-active/)

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -407,9 +408,9 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 
 	ops := operations.New(liveDB)
 	sum := sha256.Sum256(patched)
-	var restarts int
+	var restartCount atomic.Int32
 	// Rebuild service with a restart callback counter (service already created without callback).
-	svc, err := backupweb.NewWithRestart(liveRoot, func() { restarts++ }, ops)
+	svc, err := backupweb.NewWithRestart(liveRoot, func() { restartCount.Add(1) }, ops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,10 +419,13 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	if err != nil || receipt.State != "running" || receipt.Code != "restore_restart" {
 		t.Fatalf("restore staging receipt: %+v (%v)", receipt, err)
 	}
-	// Allow async callback timer to fire.
-	time.Sleep(500 * time.Millisecond)
-	if restarts != 1 {
-		t.Fatalf("expected restart callback to be invoked once, got %d", restarts)
+	// Poll for the async restart callback instead of a fixed 500ms sleep.
+	restartDeadline := time.Now().Add(5 * time.Second)
+	for restartCount.Load() != 1 && time.Now().Before(restartDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := restartCount.Load(); got != 1 {
+		t.Fatalf("expected restart callback to be invoked once, got %d", got)
 	}
 
 	// Simulate restart: close old DB, apply pending marker, reopen via store.Open (migrates).

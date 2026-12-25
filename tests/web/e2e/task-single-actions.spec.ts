@@ -1,25 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Locator, type Page, type Request } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures'
 
 type TaskRecord = { id: string; name: string; command: string; enabled: boolean; pinned: boolean; revision: number }
 
 async function signIn(page: Page): Promise<void> {
-  await page.context().clearCookies()
-  await page.goto('/login')
-  const username = process.env.FLS_GO_E2E_USERNAME!, password = process.env.FLS_GO_E2E_PASSWORD!
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username, password, remember: false, mode: 'cookie' } })
-    if (res.status() === 200) break
-    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
-    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
-    await page.waitForTimeout((delay + 1) * 1000)
-  }
   await page.goto('/tasks')
-  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
-  }
   await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
 

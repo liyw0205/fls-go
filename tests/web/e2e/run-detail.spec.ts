@@ -1,30 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { expect, test, type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import { viewportMatrix } from './viewports'
 
 async function enter(page: Page, baseURL: string) {
-  let response = await page.request.post('/api/v1/auth/login', { headers: { Origin: baseURL }, data: {
-    username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie',
-  } })
-  if (response.status() === 429) {
-    const delay = Number(response.headers()['retry-after'])
-    expect(Number.isInteger(delay) && delay > 0 && delay <= 60).toBe(true)
-    await page.waitForTimeout((delay + 1) * 1000)
-    response = await page.request.post('/api/v1/auth/login', { headers: { Origin: baseURL }, data: {
-      username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: true, mode: 'cookie',
-    } })
-  }
-  expect(response.status()).toBe(200)
+  void baseURL
   await page.goto('/runs')
-  // `goto` can finish before the async auth/onboarding route guard redirects.
-  await expect(page.locator('main h1')).toBeVisible()
-  const onboardingHeading = page.locator('.onboarding-title')
-  if (await onboardingHeading.isVisible()) {
-    await expect(onboardingHeading).toHaveText('通知推送')
-    await page.getByRole('button', { name: '跳过并继续', exact: true }).click()
-    await expect(onboardingHeading).toHaveText('机器人接入')
-    await page.getByRole('button', { name: '跳过并完成', exact: true }).click()
-  }
   await expect(page.getByRole('heading', { name: '运行记录', exact: true })).toBeVisible()
   const session = await page.request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
@@ -105,7 +87,7 @@ test('real detail retains the original receipt, downloads logs and returns to th
   expect((await read(page, run.id)).task_id).toBeNull()
   expect((await (await page.request.get(`/api/v1/runs/${run.id}/operation`)).json()).data).toEqual(original)
   await expect(page.locator('main a[href^="/tasks/"]')).toHaveCount(0)
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 430, height: 932 }, { width: 390, height: 844 }, { width: 360, height: 800 }]) {
+  for (const viewport of viewportMatrix) {
     await page.setViewportSize(viewport)
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), { message: `Detail must fit ${viewport.width}px` }).toBe(true)
     await page.screenshot({ path: info.outputPath(`detail-${viewport.width}.png`), fullPage: true })

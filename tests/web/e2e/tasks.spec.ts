@@ -1,24 +1,20 @@
 import { randomBytes } from 'node:crypto'
-import { expect, test, type Page, type Request } from '@playwright/test'
+import type { Page, Request } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { viewportMatrix } from './viewports'
 import { openSavedOperation } from './operation-record'
 
 async function login(page: Page) {
+  await page.context().clearCookies()
   await page.goto('/login')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
-    await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
-    await page.getByLabel('保持登录').check()
-    const pending = page.waitForResponse(value => value.url().endsWith('/api/v1/auth/login') && value.request().method() === 'POST')
-    await page.getByRole('button', { name: '登录', exact: true }).click()
-    const response = await pending
-    if (response.status() === 200) {
-      await expect.poll(() => new URL(page.url()).pathname).toBe('/service')
-      return
-    }
-    if (response.status() !== 429 || attempt !== 0) throw new Error(`Synthetic login failed (${response.status()})`)
-    await page.waitForTimeout(61000)
-  }
+  await page.getByLabel('用户名', { exact: true }).fill(process.env.FLS_GO_E2E_USERNAME!)
+  await page.getByLabel('密码', { exact: true }).fill(process.env.FLS_GO_E2E_PASSWORD!)
+  await page.getByLabel('保持登录').check()
+  const pending = page.waitForResponse(value => value.url().endsWith('/api/v1/auth/login') && value.request().method() === 'POST')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const response = await pending
+  expect(response.status()).toBe(200)
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/service')
 }
 
 async function receipt(page: Page, write: Request) {
@@ -41,7 +37,6 @@ test('creates, edits and recovers a real task without persisting commands or rep
   page.on('request', value => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(value.method()) && /^\/api\/v1\/tasks(?:\/|$)/.test(new URL(value.url()).pathname)) writes.push(value)
   })
-  await login(page)
   await page.goto('/tasks/new')
   await page.getByLabel('任务名称').fill(name)
   await page.getByLabel('备注').fill('可恢复的草稿')

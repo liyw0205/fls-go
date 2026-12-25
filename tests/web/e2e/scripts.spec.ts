@@ -3,44 +3,22 @@ import { execFileSync } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { dirname, join, resolve, sep } from 'node:path'
+import type { Page } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { openSavedOperation } from './operation-record'
+import { responsiveWidths } from './viewports'
 
-function fixture() {
-  const dataDir = process.env.FLS_GO_E2E_DATA_DIR
-  let root = resolve(process.cwd())
-  while (!existsSync(join(root, 'go.mod')) || !existsSync(join(root, 'web/package.json'))) {
-    const parent = dirname(root)
-    if (parent === root) throw new Error('Unable to locate repository root')
-    root = parent
-  }
-  const location = dataDir ? relative(join(root, 'doc/verification/G05'), resolve(dataDir)) : '..'
-  if (!dataDir || !location || location.startsWith('..') || isAbsolute(location)) throw new Error('File tests require the isolated E2E runtime')
+function fixture(dataDir: string) {
   const name = `files-${randomBytes(5).toString('hex')}`
   const directory = join(dataDir, 'runtime/scripts', name)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   writeFileSync(join(directory, 'config.json'), '{}\n', { mode: 0o600 })
   writeFileSync(join(directory, 'other.json'), '{"other":true}\n', { mode: 0o600 })
-  return { name, directory, path: `${name}/config.json`, other: `${name}/other.json` }
+  return { name, directory, path: `${name}/config.json`, other: `${name}/other.json`, dataDir }
 }
 async function enter(page: Page) {
-  await page.context().clearCookies()
-  await page.goto('/login')
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await page.request.post('/api/v1/auth/login', { headers: { Origin: new URL(page.url()).origin }, data: { username: process.env.FLS_GO_E2E_USERNAME, password: process.env.FLS_GO_E2E_PASSWORD, remember: false, mode: 'cookie' } })
-    if (res.status() === 200) break
-    if (res.status() !== 429 || attempt === 1) throw new Error(`Login failed: ${res.status()}`)
-    const delay = Math.max(1, Math.min(60, Number(res.headers()['retry-after'] ?? 60)))
-    await page.waitForTimeout((delay + 1) * 1000)
-  }
   await page.goto('/tasks')
-  await page.locator('h1').filter({ hasText: /^(任务|通知推送)$/ }).first().waitFor({ timeout: 15000 })
-  if (new URL(page.url()).pathname === '/onboarding') {
-    await page.getByRole('button', { name: '跳过并继续' }).click()
-    await page.getByRole('button', { name: '跳过并完成' }).click()
-    await expect(page).toHaveURL(/\/tasks$/)
-  }
   await expect(page.getByRole('heading', { name: '任务', exact: true })).toBeVisible()
 }
 
@@ -58,7 +36,7 @@ async function edit(page: Page, content: string, config = false) {
   await expect(page.getByRole('alertdialog')).toBeVisible()
 }
 async function screenshots(page: Page, prefix: string) {
-  for (const width of [1440, 1280, 1024, 430, 390, 360]) {
+  for (const width of responsiveWidths) {
     await page.setViewportSize({ width, height: 900 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     const taskConfig = new URL(page.url()).pathname.endsWith('/config')
@@ -72,8 +50,8 @@ async function screenshots(page: Page, prefix: string) {
   }
 }
 
-test('pages a real directory, edits and downloads the exact version across six viewports', async ({ page }) => {
-  const data = fixture()
+test('pages a real directory, edits and downloads the exact version across six viewports', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   for (let i = 0; i < 21; i++) writeFileSync(join(data.directory, `sample-${String(i).padStart(2, '0')}.txt`), 'synthetic\n')
   await enter(page)
   await page.goto(`/scripts?path=${data.name}`)
@@ -107,8 +85,8 @@ test('pages a real directory, edits and downloads the exact version across six v
   expect((await runs.json()).data.total).toBe(runsBefore)
 })
 
-test('recovers a lost task config write after rebinding without rewriting the new path', async ({ page }) => {
-  const data = fixture()
+test('recovers a lost task config write after rebinding without rewriting the new path', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   await enter(page)
   const input = { name: `配置 ${data.name}`, remark: '', command: 'true', cron: '', config_path: data.path, collection_id: null, proxy_id: null,
     enabled: true, pinned: false, notify: { mode: 'none', ids: [] }, random_delay: { mode: 'none', seconds: 0 }, retry: { attempts: 0, interval_seconds: 60 } }
@@ -166,11 +144,11 @@ test('recovers a lost task config write after rebinding without rewriting the ne
   await screenshots(page, 'task-config')
 })
 
-test('renames a real directory, recovers its lost receipt, updates the selected config path, and deletes another directory', async ({ page }) => {
-  const data = fixture()
+test('renames a real directory, recovers its lost receipt, updates the selected config path, and deletes another directory', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   await enter(page)
   const deletedPath = `${data.name}-delete`
-  const deletedDirectory = join(process.env.FLS_GO_E2E_DATA_DIR!, 'runtime/scripts', deletedPath)
+  const deletedDirectory = join(e2eServer.dataDir, 'runtime/scripts', deletedPath)
   mkdirSync(deletedDirectory, { recursive: true, mode: 0o700 })
   writeFileSync(join(deletedDirectory, 'nested.txt'), 'delete fixture\n', { mode: 0o600 })
   const destination = `${data.name}-renamed`
@@ -259,8 +237,8 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
   }
 })
 
-test('copies a script from its menu and shows the localized operation in settings', async ({ page }) => {
-  const data = fixture()
+test('copies a script from its menu and shows the localized operation in settings', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   await enter(page)
   await page.goto(`/scripts?path=${data.name}`)
   await page.getByRole('button', { name: '更多脚本操作 config.json', exact: true }).click()
@@ -283,9 +261,9 @@ test('copies a script from its menu and shows the localized operation in setting
   await expect(record.locator('.operation-state')).toHaveText('已成功')
 })
 
-test('pulls a real local Git repository, shows progress, and recovers its lost receipt without storing the URL', async ({ page }) => {
-  const data = fixture()
-  const dataRoot = resolve(process.env.FLS_GO_E2E_DATA_DIR!)
+test('pulls a real local Git repository, shows progress, and recovers its lost receipt without storing the URL', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
+  const dataRoot = resolve(data.dataDir)
   const repositoryName = `repo-${randomBytes(5).toString('hex')}`
   const repositoryRoot = join(dataRoot, 'repositories', repositoryName)
   const workingTree = join(repositoryRoot, 'working')
@@ -378,8 +356,8 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
   }
 })
 
-test('preserves an in-memory draft after a stale file failure and rebinds only on explicit reread', async ({ page }) => {
-  const data = fixture()
+test('preserves an in-memory draft after a stale file failure and rebinds only on explicit reread', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   await enter(page)
   await page.goto(`/scripts?path=${data.name}&file=${encodeURIComponent(data.path)}`)
   await edit(page, '{"draft":true}\n')
@@ -394,8 +372,8 @@ test('preserves an in-memory draft after a stale file failure and rebinds only o
   expect(readFileSync(join(data.directory, 'config.json'), 'utf8')).toBe('{"external":true}\n')
 })
 
-test('reads a long UTF-8-safe path and refuses binary editing and invalid navigation', async ({ page }) => {
-  const data = fixture()
+test('reads a long UTF-8-safe path and refuses binary editing and invalid navigation', async ({ page, e2eServer }) => {
+  const data = fixture(e2eServer.dataDir)
   const segments = ['a'.repeat(200), 'b'.repeat(200)]
   const directory = join(data.directory, ...segments)
   mkdirSync(directory, { recursive: true })

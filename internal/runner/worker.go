@@ -396,7 +396,11 @@ func (s *Service) Wait() {
 				s.persistFault(active, err)
 			}
 		}
-		time.Sleep(time.Second)
+		interval := s.recheckInterval
+		if interval <= 0 {
+			interval = time.Second
+		}
+		time.Sleep(interval)
 	}
 }
 

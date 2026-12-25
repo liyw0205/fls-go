@@ -40,6 +40,7 @@ type Service struct {
 	releaseFaults    map[string]bool
 	pickDelay        func(int) (int, error)
 	retryWait        func(int) time.Duration
+	recheckInterval  time.Duration
 	wg               sync.WaitGroup
 	done             chan struct{}
 }
@@ -108,7 +109,7 @@ func NewService(database *store.Store, receipts *operations.Service, options Opt
 		logs.Close()
 		return nil, err
 	}
-	return &Service{database: database, ops: receipts, builder: builder, logs: logs, notifications: options.Notifications, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, retryWait: func(seconds int) time.Duration { return time.Duration(seconds) * time.Second }, done: make(chan struct{})}, nil
+	return &Service{database: database, ops: receipts, builder: builder, logs: logs, notifications: options.Notifications, session: session, maxActive: options.MaxActive, maxQueued: options.MaxQueued, active: make(map[string]*activeRun), releaseFaults: make(map[string]bool), pickDelay: randomDelay, retryWait: func(seconds int) time.Duration { return time.Duration(seconds) * time.Second }, recheckInterval: time.Second, done: make(chan struct{})}, nil
 }
 
 // SetCapacity changes admission limits without interrupting occupied Runs.
