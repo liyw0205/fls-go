@@ -316,13 +316,14 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
             <ul class="speed-list">
               <li v-for="row in speedRows" :key="row.id" class="speed-item">
                 <span class="speed-name">{{ row.name }}</span>
-                <span class="speed-state" :class="row.status">
+                <span class="speed-state" :class="row.status" :title="row.status === 'fail' ? row.error : undefined">
                   <template v-if="row.status === 'pending'">等待中</template>
                   <template v-else-if="row.status === 'running'">测速中…</template>
                   <template v-else-if="row.status === 'ok'">可用 · {{ row.latency_ms }} ms</template>
-                  <template v-else>失败：{{ row.error }}</template>
+                  <template v-else>失败 · {{ row.error }}</template>
                 </span>
-                <button v-if="row.status === 'ok'" type="button" class="button-sm" @click="chooseSpeedRow(row)">使用</button>
+                <button v-if="row.status === 'ok'" type="button" class="button-sm speed-use-btn" @click="chooseSpeedRow(row)">使用</button>
+                <span v-else class="speed-action-slot" aria-hidden="true"></span>
               </li>
             </ul>
             <div class="speed-footer">
@@ -354,17 +355,20 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 .proxy-settings-details { margin: 4px 0; }
 .proxy-settings-details summary { cursor: pointer; color: var(--primary, #2563eb); }
 .proxy-settings-details :deep(.service-proxy-box) { margin-top: 10px; margin-bottom: 0; }
-.speed-dialog { width: min(620px, 100%); }
-.speed-body { padding: 16px 20px 20px; }
-.speed-tip { margin: 0 0 12px; color: #4b5563; }
-.speed-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
-.speed-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 8px; }
-.speed-name { flex: 1; font-weight: 500; }
-.speed-state { font-size: 13px; }
+.speed-dialog { width: min(560px, 100%); max-width: calc(100vw - 32px); }
+.speed-body { padding: 12px 16px 16px; min-width: 0; }
+.speed-tip { margin: 0 0 10px; color: #4b5563; font-size: 12px; line-height: 18px; }
+.speed-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; max-height: 48vh; overflow-y: auto; overflow-x: hidden; }
+.speed-item { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) 46px; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fafbfe; min-width: 0; min-height: 42px; }
+.speed-name { min-width: 0; font-size: 12px; line-height: 17px; font-weight: 500; overflow-wrap: anywhere; }
+.speed-state { min-width: 0; font-size: 11px; line-height: 16px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .speed-state.ok { color: #047857; }
 .speed-state.fail { color: #b91c1c; }
 .speed-state.running { color: #2563eb; }
-.speed-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.speed-use-btn { min-height: 28px; height: 28px; padding: 2px 8px; font-size: 11px; min-width: 0; }
+.speed-action-slot { width: 0; }
+.speed-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.speed-footer .button-sm { min-height: 34px; height: 34px; padding: 5px 11px; font-size: 12px; }
 </style>
 
 <style>

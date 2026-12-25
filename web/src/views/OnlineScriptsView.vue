@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import OperationPanel from '../components/OperationPanel.vue'
@@ -12,6 +12,7 @@ import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ToastStack from '../components/ToastStack.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -58,6 +59,7 @@ const officialSources = [
 const allSourceOptions = computed(() => [...officialSources, ...customSources.value])
 const selectedSourceUrl = ref(officialSources[0]!.url)
 const showSourceAdd = ref(false)
+const sourceDialogOpen = ref(false)
 const newSourceName = ref('')
 const newSourceUrl = ref('')
 const switchingSource = ref(false)
@@ -72,7 +74,10 @@ async function loadCustomSources() {
   } catch { /* non-blocking */ }
 }
 watch(() => catalog.value?.source.url, url => { if (url) selectedSourceUrl.value = url })
-function onSourceSelectFocus() { if (!customSourcesLoaded) void loadCustomSources() }
+function openSourceDialog() {
+  sourceDialogOpen.value = true
+  if (!customSourcesLoaded) void loadCustomSources()
+}
 
 async function onSourceChange() {
   await applySource(selectedSourceUrl.value)
@@ -384,40 +389,53 @@ defineExpose({ refresh: load })
   <section class="online-scripts" aria-labelledby="online-scripts-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <h1 id="online-scripts-title" class="heading-6">在线脚本</h1>
-      <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      <div class="heading-actions">
+        <SearchDialog v-if="activeTab === 'catalog'" label="搜索脚本" :model-value="search" icon-aria-label="打开脚本搜索" @update:model-value="search = $event" @submit="searchCatalog" />
+        <button type="button" class="icon-button" :class="{ 'has-filter': sourceDialogOpen || customSources.length > 0 }" title="脚本源设置" aria-label="脚本源设置" aria-haspopup="dialog" :aria-expanded="sourceDialogOpen" @click="openSourceDialog"><Layers :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
     </div>
     <nav class="page-tabs" role="tablist" aria-label="在线脚本功能">
       <button type="button" role="tab" :aria-selected="activeTab === 'catalog'" @click="activeTab = 'catalog'">脚本目录</button>
       <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">处理历史</button>
       <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">本机记录</button>
     </nav>
-    <p v-if="catalog" class="catalog-meta body-6">{{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
-    <div class="source-bar">
-      <label for="online-source-select" class="source-label">脚本目录源</label>
-      <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @focus="onSourceSelectFocus" @click="onSourceSelectFocus" @change="onSourceChange">
-        <option v-for="(s, i) in officialSources" :key="'official-'+i" :value="s.url">{{ s.name }}</option>
-        <option v-for="(s, i) in customSources" :key="'custom-'+i" :value="s.url">自定义：{{ s.name }}</option>
-        <option v-if="selectedSourceUrl && !allSourceOptions.some(s => s.url === selectedSourceUrl)" :value="selectedSourceUrl">自定义源：{{ selectedSourceUrl }}</option>
-      </select>
-      <button v-if="customSources.some(c => c.url === selectedSourceUrl)" type="button" class="button-sm" title="删除当前自定义源" :disabled="switchingSource" @click="deleteSelectedCustom">删除</button>
-      <button type="button" class="button-sm" :aria-expanded="showSourceAdd" @click="showSourceAdd = !showSourceAdd">添加源</button>
-    </div>
-    <div v-if="showSourceAdd" class="source-add-box">
-      <div class="source-add-fields">
-        <input v-model="newSourceName" type="text" placeholder="源名称（如：某某的脚本仓库）" aria-label="自定义源名称" maxlength="40" />
-        <input v-model="newSourceUrl" type="url" placeholder="目录地址，如 https://example.com/index.json" aria-label="自定义源目录地址" />
-        <button type="button" class="button-sm primary-button" :disabled="switchingSource || !newSourceName.trim() || !newSourceUrl.trim()" @click="addAndUseSource">保存并使用</button>
+    <Teleport to="body">
+      <div v-if="sourceDialogOpen" class="dialog-overlay" @click.self="sourceDialogOpen = false">
+        <section class="dialog-card" role="dialog" aria-modal="true" aria-label="脚本源设置">
+          <header class="dialog-heading">
+            <div><p class="dialog-kicker">在线脚本</p><h2 class="title-2">脚本目录源</h2></div>
+            <button type="button" class="icon-button" aria-label="关闭脚本源设置" title="关闭脚本源设置" @click="sourceDialogOpen = false">×</button>
+          </header>
+          <div class="dialog-body">
+            <p v-if="catalog" class="catalog-meta body-6">当前源共 {{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
+            <div class="source-dialog-field">
+              <label for="online-source-select" class="body-6">选择脚本源</label>
+              <div class="source-select-row">
+                <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @change="onSourceChange">
+                  <option v-for="(s, i) in officialSources" :key="'official-'+i" :value="s.url">{{ s.name }}</option>
+                  <option v-for="(s, i) in customSources" :key="'custom-'+i" :value="s.url">自定义：{{ s.name }}</option>
+                  <option v-if="selectedSourceUrl && !allSourceOptions.some(s => s.url === selectedSourceUrl)" :value="selectedSourceUrl">自定义源：{{ selectedSourceUrl }}</option>
+                </select>
+                <button v-if="customSources.some(c => c.url === selectedSourceUrl)" type="button" class="button-sm" title="删除当前自定义源" :disabled="switchingSource" @click="deleteSelectedCustom">删除</button>
+                <button type="button" class="button-sm" :aria-expanded="showSourceAdd" @click="showSourceAdd = !showSourceAdd">{{ showSourceAdd ? '收起' : '添加源' }}</button>
+              </div>
+            </div>
+            <div v-if="showSourceAdd" class="source-add-box">
+              <div class="source-add-fields">
+                <input v-model="newSourceName" type="text" placeholder="源名称（如：某某的脚本仓库）" aria-label="自定义源名称" maxlength="40" />
+                <input v-model="newSourceUrl" type="url" placeholder="目录地址，如 https://example.com/index.json" aria-label="自定义源目录地址" />
+                <button type="button" class="button-sm primary-button" :disabled="switchingSource || !newSourceName.trim() || !newSourceUrl.trim()" @click="addAndUseSource">保存并使用</button>
+              </div>
+              <p class="caption-2">用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。</p>
+            </div>
+            <ProxyScopeSelect modal scope="online_scripts" label="脚本源/安装代理" hint="下载脚本目录、拉取脚本文件和克隆仓库时使用的代理" />
+          </div>
+          <div class="dialog-actions"><button type="button" class="button-sm" @click="sourceDialogOpen = false">完成</button></div>
+        </section>
       </div>
-      <p class="caption-2">用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。</p>
-    </div>
-    <div class="online-proxy-row">
-      <ProxyScopeSelect scope="online_scripts" label="脚本源/安装代理" hint="下载脚本目录、拉取脚本文件和克隆仓库时使用的代理（可选网络代理或 GitHub 加速代理）" />
-    </div>
+    </Teleport>
     <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ catalog.source.sync_message }}</p>
-    <form class="catalog-search" role="search" @submit.prevent="searchCatalog">
-      <div class="field"><label for="online-script-search">搜索脚本</label><input id="online-script-search" v-model="search" type="search" autocomplete="off" :disabled="loading" /></div>
-      <button class="button-sm" type="submit" :disabled="loading"><Search :size="18" aria-hidden="true" />搜索</button>
-    </form>
     <p v-if="loading" class="body-6" role="status">正在加载在线脚本目录</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p><p v-if="lastImport" class="success body-6" role="status">{{ lastImport }}</p></ToastStack>
 
@@ -513,8 +531,11 @@ defineExpose({ refresh: load })
 .tab-panel { display: grid; gap: 12px; min-width: 0; }
 .history-panel { padding-top: 4px; }
 .catalog-meta { overflow-wrap: anywhere; color: #60646c; }
-.catalog-search { display: flex; align-items: end; gap: 12px; margin: 18px 0; }
-.catalog-search .field { flex: 1; min-width: 0; margin: 0; }
+.catalog-meta { margin: 0; color: var(--muted); font-size: 13px; }
+.source-dialog-field { display: grid; gap: 8px; }
+.source-dialog-field label { font-weight: 600; }
+.source-select-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.source-select-row select { flex: 1 1 220px; min-width: 0; min-height: 40px; }
 .online-list, .task-list { margin: 0; padding: 0; list-style: none; }
 .online-list { display: grid; gap: 10px; }
 .online-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04); }
@@ -556,14 +577,11 @@ defineExpose({ refresh: load })
 .task-command code { font: inherit; }
 .catalog-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; border-top: 1px solid #dfe2e7; padding-top: 16px; }
 .empty-catalog { color: #60646c; }
-@media (max-width: 420px) { .catalog-search { align-items: stretch; flex-direction: column; } .catalog-search button { align-self: flex-end; } }
-.source-bar { display: flex; align-items: center; gap: 8px; max-width: 100%; margin: 6px 0 10px; flex-wrap: nowrap; }
-.source-label { font-size: 13px; font-weight: 500; color: #4b5563; flex-shrink: 0; }
-.source-bar select { flex: 0 1 320px; min-width: 120px; max-width: 55vw; height: 32px; padding: 0 8px; }
-.source-bar button { flex-shrink: 0; white-space: nowrap; }
-.source-add-box { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #dfe2e7; border-radius: 6px; background: #fafbfc; max-width: 640px; }
-.source-add-fields { display: flex; gap: 8px; flex-wrap: wrap; }
-.source-add-fields input { flex: 1 1 180px; min-width: 0; height: 32px; }
+
+
+.source-add-box { padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; }
+.source-add-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.source-add-fields input { width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 13px; }
 .source-add-box .caption-2 { margin: 6px 0 0; color: #6b7280; }
-.online-proxy-row { margin: 0 0 12px; padding: 8px 0; border-top: 1px dashed #e5e7eb; }
+
 </style>

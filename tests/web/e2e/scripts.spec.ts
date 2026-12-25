@@ -80,8 +80,9 @@ test('pages a real directory, edits and downloads the exact version across six v
   await expect(page.getByRole('list', { name: '脚本目录', exact: true }).locator('li')).toHaveCount(20)
   await page.getByRole('button', { name: '下一页', exact: true }).click()
   await expect(page.getByRole('list', { name: '脚本目录', exact: true }).locator('li')).toHaveCount(3)
-  await page.getByLabel('搜索文件', { exact: true }).fill('config')
-  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('button', { name: '打开文件搜索', exact: true }).click()
+  await page.getByRole('dialog', { name: '搜索文件' }).getByRole('searchbox').fill('config')
+  await page.getByRole('dialog', { name: '搜索文件' }).getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('link', { name: 'config.json', exact: true }).click()
   const before = await page.request.get(`/api/v1/scripts/file?path=${encodeURIComponent(data.path)}`)
   const version = (await before.json()).data.version

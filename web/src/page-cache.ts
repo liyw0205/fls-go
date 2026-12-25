@@ -44,7 +44,6 @@ export function prefetchIdle(): void {
       () => import('./views/AccountSecurityView.vue'),
       () => import('./views/OperationsView.vue'),
       () => import('./views/TaskFormView.vue'),
-      () => import('./views/ProxyOverviewView.vue'),
     ]
     chunks.forEach(load => { try { void (load() as Promise<unknown>).catch(() => {}) } catch { /* ignore */ } })
   })

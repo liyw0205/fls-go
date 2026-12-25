@@ -199,12 +199,13 @@ onBeforeUnmount(() => {
   <section class="panel-settings-page" aria-labelledby="settings-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <div><h1 id="settings-title" class="heading-6">{{ pageTab === 'update' ? '面板更新' : pageTab === 'about' ? '关于' : '面板设置' }}</h1></div>
-      <div class="settings-quick-nav">
-        <button type="button" class="button-sm" :aria-pressed="pageTab === 'update'" @click="switchSubView(pageTab === 'update' ? 'panel' : 'update')">{{ pageTab === 'update' ? '面板设置' : '面板更新' }}</button>
-        <button type="button" class="button-sm" :aria-pressed="pageTab === 'about'" @click="switchSubView(pageTab === 'about' ? 'panel' : 'about')">{{ pageTab === 'about' ? '面板设置' : '关于' }}</button>
-        <button v-if="pageTab === 'panel'" class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
-      </div>
+      <button v-if="pageTab === 'panel'" class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
     </div>
+    <nav class="page-tabs" role="tablist" aria-label="系统设置分类">
+      <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="switchSubView('panel')">面板设置</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'update'" @click="switchSubView('update')">面板更新</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'about'" @click="switchSubView('about')">关于</button>
+    </nav>
 
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>

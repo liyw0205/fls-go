@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Search, Trash2, X, Activity } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2, X, Activity } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
 import { listProxies, proxyTypes, writeProxy, type ProxyConfig, type ProxyInput, type ProxyPage } from '../proxies'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
@@ -9,10 +10,14 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ProxyChecks from '../components/ProxyChecks.vue'
+import ProxyOverviewView from './ProxyOverviewView.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 
+const route = useRoute()
+const router = useRouter()
 const session = useSessionStore()
 const page = ref(1)
 const q = ref('')
@@ -27,7 +32,16 @@ const editing = ref<ProxyConfig | null>(null)
 const deleting = ref<ProxyConfig | null>(null)
 const pending = ref<StoredReference | null>(null)
 const checks = ref<InstanceType<typeof ProxyChecks> | null>(null)
-const activeTab = ref<'proxies'|'diagnostics'>('proxies')
+type ProxyTab = 'overview'|'proxies'|'diagnostics'
+function tabFromQuery(value: unknown): ProxyTab {
+  return value === 'proxies' || value === 'diagnostics' ? value : 'overview'
+}
+const activeTab = ref<ProxyTab>(tabFromQuery(route.query.tab))
+watch(() => route.query.tab, value => { activeTab.value = tabFromQuery(value) })
+function switchTab(next: ProxyTab) {
+  activeTab.value = next
+  void router.replace({ path: route.path, query: next === 'overview' ? {} : { tab: next } })
+}
 const diagnosticsBlocked = ref(true)
 const emptyInput = (): ProxyInput => ({ name: '', type: 'http', host: '', port: 8080, username: '', url: '', enabled: true, password_mode: 'keep' })
 const form = reactive<ProxyInput>(emptyInput())
@@ -151,13 +165,21 @@ defineExpose({ refresh })
 
 <template>
   <section class="proxies-page" aria-labelledby="proxies-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h1 v-if="!embedded" id="proxies-title" class="heading-6">代理</h1><h2 v-else id="proxies-title" class="title-2">代理</h2><button class="button-sm" type="button" :disabled="blocked" @click="begin(null)"><Plus aria-hidden="true" />新建代理</button></div>
+    <div class="section-heading">
+      <h1 v-if="!embedded" id="proxies-title" class="heading-6">代理</h1><h2 v-else id="proxies-title" class="title-2">代理</h2>
+      <div v-if="activeTab === 'proxies'" class="heading-actions">
+        <SearchDialog label="搜索代理" :model-value="q" icon-aria-label="打开代理搜索" submit-label="搜索" @update:model-value="q = $event" @submit="load(1)" />
+        <button class="icon-button" type="button" title="新建代理" aria-label="新建代理" :disabled="blocked" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建代理</span></button>
+        <button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
+    </div>
     <nav class="page-tabs" role="tablist" aria-label="代理功能">
-      <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="activeTab = 'proxies'">代理列表</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'diagnostics'" @click="activeTab = 'diagnostics'">连接检测</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'overview'" @click="switchTab('overview')">代理总览</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="switchTab('proxies')">代理列表</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'diagnostics'" @click="switchTab('diagnostics')">连接检测</button>
     </nav>
+    <div v-show="activeTab === 'overview'"><ProxyOverviewView v-if="activeTab === 'overview'" embedded /></div>
     <div v-show="activeTab === 'proxies'">
-    <div class="proxy-toolbar"><div class="field"><label for="proxy-search">搜索代理</label><input id="proxy-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button class="icon-button" type="button" title="搜索代理" aria-label="搜索代理" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 

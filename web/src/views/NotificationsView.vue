@@ -35,6 +35,8 @@ import { listBots, type BotState } from '../bots'
 import { botCommandKinds, botCommandKindLabels, listBotCommandJobs } from '../bot-records'
 import type { Job } from '../models'
 import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
+import SearchDialog from '../components/SearchDialog.vue'
+import { invalidateCache, peekCache, putCache } from '../page-cache'
 
 const props = defineProps<{ onboarding?: boolean; disabled?: boolean; show?: 'channels' | 'deliveries' }>()
 const emit = defineEmits<{ configure: [evidence: NotificationConfiguration]; busyChange: [busy: boolean] }>()
@@ -127,16 +129,28 @@ async function load(next = page.value) {
   if (writing.value) return
   stopRead(); const s = scope(); if (!s || !session.authenticated) return
   const epoch = generation; controller = new AbortController(); const signal = controller.signal
-  loading.value = true; error.value = ''; channels.value = null; deliveries.value = null; defaults.value = null
+  const cacheKey = `notify:page:${s.instance}:${s.session.subject}:${next}:${q.value.trim()}`
+  const cached = peekCache<{ schema: NotifyDefinition[]; policy: NotifyDefaults; result: ChannelPage; historyResult: DeliveryPage }>(cacheKey)
+  if (cached) {
+    definitions.value = cached.schema; defaults.value = cached.policy
+    channels.value = cached.result; deliveries.value = cached.historyResult
+    loading.value = false
+  } else {
+    loading.value = true
+  }
+  error.value = ''; if (!cached) { channels.value = null; deliveries.value = null; defaults.value = null }
   try {
-    const schema = await getNotifySchema(signal)
-    const policy = await getDefaults(signal)
-    const result = await listChannels(next, q.value.trim(), signal)
-    const historyResult = await listDeliveries(1, signal, 100)
+    const [schema, policy, result, historyResult] = await Promise.all([
+      getNotifySchema(signal),
+      getDefaults(signal),
+      listChannels(next, q.value.trim(), signal),
+      listDeliveries(1, signal, 100),
+    ])
     if (!same(s) || epoch !== generation || signal.aborted) return
     const last = Math.max(1, Math.ceil(result.total / 20))
     if (next > last) { await load(last); return }
     definitions.value = schema; defaults.value = policy; channels.value = result; deliveries.value = historyResult; page.value = next
+    putCache(cacheKey, { schema, policy, result, historyResult })
     if (recordPage.value > recordPages.value) recordPage.value = recordPages.value
   } catch (cause) { if (same(s) && epoch === generation && !signal.aborted) error.value = message(cause) }
   finally { if (same(s) && epoch === generation) loading.value = false }
@@ -180,7 +194,7 @@ async function execute(action: string, send: (reference: StoredReference, s: Non
       try { updateReference(s.instance, s.session.subject, reference.request_id, { status: 'rejected' }); pending.value = { ...reference, status: 'rejected' } }
       catch (storageCause) { storageError.value = message(storageCause) }
     }
-  } finally { if (same(s) && epoch === writeGeneration) { writing.value = false; await load() } }
+  } finally { if (same(s) && epoch === writeGeneration) { writing.value = false; invalidateCache('notify:'); await load() } }
 }
 async function save(action: 'create' | 'update' | 'delete') {
   const channel = action === 'delete' ? deleting.value : editing.value
@@ -238,9 +252,17 @@ defineExpose({ refresh })
 
 <template>
   <section class="notifications-page" aria-labelledby="notifications-title" :aria-busy="loading || writing">
-    <div v-if="!show" class="section-heading"><component :is="onboarding ? 'h2' : 'h1'" id="notifications-title" class="heading-6">通知</component></div>
+    <div v-if="onboarding" class="section-heading"><h2 id="notifications-title" class="heading-6">通知</h2></div>
     <div v-show="(props.show ?? 'channels') === 'channels'">
-    <div class="toolbar"><div class="field"><label for="notify-search">搜索渠道</label><input id="notify-search" v-model="q" type="search" :disabled="writing" @keydown.enter.prevent="load(1)" /></div><button type="button" class="icon-button" title="搜索渠道" aria-label="搜索渠道" :disabled="loading || writing" @click="load(1)"><Search aria-hidden="true" /></button><div class="toolbar-side"><button type="button" class="button-sm" :disabled="blocked || !definitions.length" @click="openChooser"><Plus aria-hidden="true" />新建渠道</button><button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div></div>
+    <div class="notify-channel-heading">
+      <h2 v-if="!onboarding" class="title-3">渠道列表</h2>
+      <span v-else></span>
+      <div class="heading-actions">
+        <SearchDialog label="搜索渠道" :model-value="q" icon-aria-label="搜索渠道" @update:model-value="q = $event" @submit="load(1)" />
+        <button type="button" class="icon-button" title="新建渠道" aria-label="新建渠道" :disabled="blocked || !definitions.length" @click="openChooser"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建渠道</span></button>
+        <button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
+    </div>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
       <div v-if="pending && !writing && uncertain.has(pending.status ?? 'unknown')" class="original-request body-6"><p>上次通知操作结果尚未确认，请不要重复操作</p><OperationPanel compact :request-id="pending.request_id" @reference-change="sync" /></div>
@@ -304,7 +326,7 @@ defineExpose({ refresh })
                 </div>
               </template>
               <div class="fields"><label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用渠道</span></label><div class="field"><label for="notify-log-mode">日志模式</label><select id="notify-log-mode" v-model="form.log_mode"><option value="full">完整</option><option value="trimmed">精简</option></select></div></div>
-              <ProxyScopeSelect v-if="supportsProxy" v-model="proxyId" scope="notify" label="该渠道发送代理" hint="仅用于这个通知渠道；不设置时直连。选择 http/socks5 类型代理，保存渠道后生效。" />
+              <ProxyScopeSelect v-if="supportsProxy" modal v-model="proxyId" scope="notify" label="连接代理" hint="仅用于这个通知渠道；不设置时直连。选择 http/socks5 类型代理，保存渠道后生效。" />
             </fieldset>
           </div>
           <footer class="notify-dialog-footer">
@@ -314,7 +336,7 @@ defineExpose({ refresh })
         </form>
       </section>
     </div>
-    <p v-if="loading" class="body-6" role="status">正在加载通知</p>
+    <p v-if="loading && !channels" class="body-6" role="status">正在加载通知</p>
     <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ notificationChannelLabel(channel.channel) }} · {{ channel.enabled ? '启用' : '停用' }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 登录验证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">机器人：{{ botNames[channel.fields.BOT_KIND ?? ''] }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button" :title="`测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled" @click="test(channel)"><Send aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
     <p v-if="channels && !channels.total" class="body-6">暂无符合条件的渠道</p>
     <div v-if="channels" class="pagination body-6"><span>共 {{ channels.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页渠道" aria-label="上一页渠道" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页渠道" aria-label="下一页渠道" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
@@ -383,6 +405,8 @@ defineExpose({ refresh })
 
 <style scoped>
 .notifications-page, fieldset { min-width: 0; }
+.notify-channel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.notify-channel-heading h2 { margin: 0; }
 .toolbar, .actions, .pagination { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .toolbar { align-items: flex-end; margin-bottom: 24px; }
 .toolbar-side { display: grid; align-content: end; justify-items: center; gap: 6px; flex: 0 0 auto; }

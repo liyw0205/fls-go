@@ -103,7 +103,7 @@ async function choose(id: string) {
     <template v-if="modal">
       <button type="button" class="proxy-modal-trigger body-6" aria-haspopup="dialog" :aria-label="`${label || '使用代理'}：${summary}`" @click="openModal">{{ label || '使用代理' }}：{{ summary }}</button>
       <Teleport to="body">
-        <div v-if="opened" class="dialog-overlay" @click.self="closeModal">
+        <div v-if="opened" class="dialog-overlay" style="z-index: 200" @click.self="closeModal">
           <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="proxy-dialog-title">
             <header class="dialog-heading">
               <div><p class="dialog-kicker">{{ label || '使用代理' }}</p><h2 id="proxy-dialog-title" class="title-2">选择代理</h2></div>
@@ -183,7 +183,9 @@ async function choose(id: string) {
 
 <style scoped>
 .proxy-scope-wrap { min-width: 0; margin: 8px 0; max-width: 560px; }
-.proxy-modal-trigger { display: block; width: 100%; min-height: 40px; padding: 9px 12px; text-align: left; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; color: inherit; overflow-wrap: anywhere; }
+.proxy-modal-trigger { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 42px; padding: 9px 12px; text-align: left; cursor: pointer; border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; box-shadow: none; }
+.proxy-modal-trigger:hover:not(:disabled) { border-color: #aeb9d4; background: #fafbff; }
+.proxy-modal-trigger::after { content: '›'; color: var(--muted); font-size: 18px; line-height: 1; margin-left: 8px; }
 .modal-content { margin: 0; border: 0; padding: 0; }
 .proxy-picker summary { min-height: 40px; padding: 9px 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; overflow-wrap: anywhere; }
 .picker-content { min-width: 0; padding: 12px; margin: 6px 0 0; border: 1px solid #dfe2e7; border-radius: 8px; background: #fff; }

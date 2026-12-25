@@ -402,7 +402,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
 
 <template>
   <section class="backup-page" aria-labelledby="backup-title" :aria-busy="loading || writing || recovering || restarting || createBusy || deleteBusy || listLoading">
-    <div class="section-heading"><div><h1 v-if="!embedded" id="backup-title" class="heading-6">数据备份</h1><h2 v-else id="backup-title" class="title-2">数据备份</h2><p class="caption-2">无需停止服务即可创建在线备份（保留最近 {{ backupLimit }} 份，超出自动淘汰最旧备份），恢复会在重启后自动生效。</p></div></div>
+    <div class="section-heading"><div class="backup-title-wrap"><h1 v-if="!embedded" id="backup-title" class="heading-6">数据备份</h1><h2 v-else id="backup-title" class="title-2">数据备份</h2><p class="caption-2">无需停止服务即可创建在线备份（保留最近 {{ backupLimit }} 份，超出自动淘汰最旧备份），恢复会在重启后自动生效。</p></div></div>
     <div class="backup-warning body-6"><AlertTriangle aria-hidden="true" /><p>创建备份不需要停止服务，最多保留最近 {{ backupLimit }} 份（超出后自动删除最旧的备份）。恢复会在校验通过并自动重启服务后替换所选内容，请确认当前无正在运行的重要任务。</p></div>
     <ToastStack><p v-if="error || storageError || listError" class="error body-6" role="alert">{{ error || storageError || listError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p><p v-if="writing || restarting" role="status" class="body-6">{{ restarting ? '服务正在重启以应用恢复，请勿关闭或刷新页面。' : '正在检查备份文件并准备恢复，请不要重复操作。' }}</p></ToastStack>
     <section class="backup-list-section" aria-labelledby="backup-list-title">
@@ -505,9 +505,11 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
 
 <style scoped>
 .backup-page { min-width: 0; }
-.backup-warning { display: flex; gap: 10px; align-items: flex-start; padding: 14px; margin: 18px 0; border: 1px solid #e7c66a; border-radius: 8px; background: #fff9e8; }
+.backup-title-wrap { min-width: 0; }
+.backup-title-wrap p { margin: 6px 0 0; }
+.backup-warning { display: flex; gap: 10px; align-items: flex-start; padding: 14px; margin: 18px 0; border: 1px solid #e7c66a; border-radius: 8px; background: #fff9e8; min-width: 0; }
 .backup-warning svg { flex: 0 0 auto; margin-top: 2px; }
-.backup-warning p { margin: 0; }
+.backup-warning p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .backup-list-section { padding: 4px 0 18px; border-bottom: 1px solid #dfe2e7; }
 .backup-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .backup-list-heading h2 { margin: 0; }
@@ -517,15 +519,20 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
 .backup-info strong { overflow-wrap: anywhere; }
 .backup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .backup-actions .danger { color: #b92f4a; }
-.backup-upload { padding-top: 18px; }
+.backup-upload { margin-top: 18px; min-width: 0; max-width: 760px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 22px rgba(61, 70, 115, .045); overflow-wrap: anywhere; }
 .backup-upload h2 { margin: 0 0 8px; }
-.backup-form { display: grid; justify-items: start; gap: 12px; padding: 6px 0 18px; }
-.backup-form label { display: flex; align-items: center; gap: 8px; }
-.preview-card { max-width: 700px; padding: 18px; border: 1px solid #dfe2e7; border-radius: 10px; }
+.backup-upload .backup-form { margin: 0; max-width: 100%; min-width: 0; justify-items: stretch; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.backup-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.backup-form label { display: flex; align-items: flex-start; gap: 8px; max-width: 100%; overflow-wrap: anywhere; line-height: 22px; }
+.backup-form label svg { flex-shrink: 0; margin-top: 2px; }
+.backup-form input[type="file"] { display: block; width: 100%; max-width: 100%; min-width: 0; padding: 8px; border: 1px dashed var(--line-strong); border-radius: 10px; background: #fafbfe; font-size: 12px; color: var(--ink-soft); }
+.backup-form input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font-size: 12px; cursor: pointer; }
+.backup-form .button-sm { justify-self: start; max-width: 100%; }
+.backup-page > section > .preview-card, .backup-upload ~ .preview-card, .preview-card { max-width: 760px; min-width: 0; padding: 18px; border: 1px solid #dfe2e7; border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }
 .preview-card h2 { margin: 0 0 14px; }
-.preview-card dl { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr); gap: 8px 16px; }
+.preview-card dl { display: grid; grid-template-columns: minmax(96px, auto) minmax(0, 1fr); gap: 8px 16px; }
 .preview-card dt { color: #60646c; }
-.preview-card dd { margin: 0; overflow-wrap: anywhere; }
+.preview-card dd { margin: 0; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .restore-reference { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; overflow-wrap: anywhere; }
 .backup-choice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-top: 1px solid #f1f3f6; cursor: pointer; }
 .backup-choice:first-of-type { border-top: 0; }

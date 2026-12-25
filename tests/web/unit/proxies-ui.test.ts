@@ -57,7 +57,8 @@ it('detects an unsaved draft without caching its secret, binds retries, and lock
   const button = (text: string, container: ParentNode = root) => Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(value => value.textContent?.includes(text))!
   const input = (selector: string, value: string, event = 'input') => { const element = root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
   try {
-    await router.push('/proxies'); await vi.waitFor(() => expect(root.textContent).toContain('暂无检测记录'))
+    await router.push('/proxies'); await vi.waitFor(() => expect(root.querySelectorAll('[role="tab"]').length).toBe(3))
+    ;(Array.from(root.querySelectorAll<HTMLButtonElement>('.page-tabs [role="tab"]')).find(t => t.textContent === '代理列表'))!.click(); await vi.waitFor(() => expect(root.textContent).toContain('暂无检测记录'))
     button('新建代理').click(); await nextTick()
     input('#proxy-name', 'Draft'); input('#proxy-host', '127.0.0.1'); input('#proxy-user', 'user'); const noSecret = root.querySelector<HTMLInputElement>('#proxy-password-empty')!; noSecret.checked = false; noSecret.dispatchEvent(new Event('change', { bubbles: true })); await nextTick(); input('#proxy-password', 'draft-secret')
     button('检测当前填写内容').click(); button('检测当前填写内容').click()
@@ -69,8 +70,8 @@ it('detects an unsaved draft without caching its secret, binds retries, and lock
     button('确认开始检测', document.body).click(); await vi.waitFor(() => expect(writes).toBe(2)); await vi.waitFor(() => expect(button('重新检测').disabled).toBe(false))
     root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.click(); await vi.waitFor(() => expect(writes).toBe(3))
     await vi.waitFor(() => expect(root.textContent).toContain('上次检测操作结果待确认'))
-    await router.push('/service'); await router.push('/proxies')
-    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.disabled).toBe(true))
+    await router.push('/service'); await router.push('/proxies?tab=proxies')
+    await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')?.disabled).toBe(true))
     root.querySelector<HTMLButtonElement>('[aria-label="检测 Saved"]')!.click(); expect(writes).toBe(3)
   } finally { app.unmount(); root.remove(); session.clear() }
 })
@@ -113,7 +114,7 @@ it('keeps proxy passwords out of browser storage and preserves unknown writes ac
   app.mount(root)
   const input = (selector: string, value: string, event = 'input') => { const element = root.querySelector<HTMLInputElement>(selector)!; element.value = value; element.dispatchEvent(new Event(event, { bubbles: true })) }
   try {
-    await router.push('/proxies')
+    await router.push('/proxies?tab=proxies')
     await vi.waitFor(() => expect(root.textContent).toContain('暂无代理'))
     const newButton = () => Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.includes('新建代理'))!
     newButton().click()
@@ -141,7 +142,7 @@ it('keeps proxy passwords out of browser storage and preserves unknown writes ac
     await vi.waitFor(() => expect(listReferences(instance, 'admin').some(item => item.target === 'proxies.update' && item.status === 'unknown')).toBe(true))
     expect(Object.keys(localStorage).map(key => localStorage.getItem(key)).join()).not.toContain('unknown-secret')
     await router.push('/service')
-    await router.push('/proxies')
+    await router.push('/proxies?tab=proxies')
     await vi.waitFor(() => expect(root.textContent).toContain('上次代理操作结果尚未确认'))
     await vi.waitFor(() => expect(newButton().disabled).toBe(true))
     newButton().click()

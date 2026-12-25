@@ -126,6 +126,58 @@ button:disabled { opacity: .52; cursor: default; }
 .primary-button:hover:not(:disabled) { background: var(--primary-deep); border-color: var(--primary-deep); color: #fff; }
 .icon-button { width: 42px; min-width: 42px; height: 42px; padding: 8px; border-color: transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--muted); }
 .icon-button:hover:not(:disabled) { background: var(--primary-wash); color: var(--primary); border-color: transparent; }
+.icon-button.has-filter { color: var(--primary); background: var(--primary-wash); }
+.icon-button[aria-pressed="true"] { color: var(--primary); background: var(--primary-wash); }
+.heading-actions, .heading-tools, .collection-actions, .settings-actions-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Unified filter & select styling */
+select {
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 30px 6px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 20px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+}
+select:hover:not(:disabled) { border-color: #b5bfd9; background-color: #fcfdff; }
+select:focus-visible { border-color: var(--primary); outline: none; box-shadow: 0 0 0 3px rgba(47, 95, 208, .14); }
+select:disabled { background-color: #f3f5fa; color: var(--muted); cursor: default; }
+.filter-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 4px 14px rgba(61, 70, 115, .03); }
+.filter-bar > input[type="search"], .filter-bar .search-input { flex: 1 1 180px; min-width: 0; height: 38px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; color: var(--ink); font-size: 13px; }
+.filter-bar > select { flex: 0 1 170px; min-height: 38px; }
+.filter-bar .button-sm { min-height: 38px; height: 38px; padding: 6px 12px; font-size: 13px; white-space: nowrap; }
+.workspace-main .task-filters .field input,
+.workspace-main .run-history-filters .field input {
+  min-height: 38px;
+  height: 38px;
+  padding: 6px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: #fff;
+  font-size: 13px;
+  line-height: 20px;
+  box-shadow: none;
+}
+.workspace-main .task-filters .field label,
+.workspace-main .run-history-filters .field label { font-size: 12px; color: var(--muted); }
+.workspace-main .task-filters .button-sm,
+.workspace-main .run-history-filters .button-sm { min-height: 38px; height: 38px; padding: 6px 12px; font-size: 13px; }
+.compact-search-form { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.compact-search-form input[type="search"] { flex: 1; min-width: 0; height: 42px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: #fff; color: var(--ink); font-size: 14px; }
+.compact-search-form input[type="search"]:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 3px rgba(47, 95, 208, .12); }
+.search-dialog-card { width: min(100%, 480px); }
+.search-dialog-form { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, auto) auto; gap: 14px; min-width: 0; }
 
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
 .section-heading > div:first-child { min-width: 0; }

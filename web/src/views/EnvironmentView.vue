@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { KeyRound, Pencil, Plus, RefreshCw, Save, Search, Trash2, X } from '@lucide/vue'
+import { KeyRound, Pencil, Plus, RefreshCw, Save, Trash2, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { listEnvironment, validEnvironmentKey, validEnvironmentValue, writeEnvironment, type EnvironmentVariable } from '../environment'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -8,6 +8,7 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 const session = useSessionStore()
@@ -130,8 +131,15 @@ defineExpose({ refresh })
 
 <template>
   <section class="environment-page" aria-labelledby="environment-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h1 v-if="!props.embedded" id="environment-title" class="heading-6">全局环境变量</h1><h2 v-else id="environment-title" class="title-2">全局环境变量</h2><button type="button" class="button-sm" :disabled="blocked || (items?.length ?? 0) >= 200" @click="begin(null)"><Plus aria-hidden="true" />新建变量</button></div>
-    <div class="environment-toolbar"><div class="field"><label for="environment-search"><Search :size="16" aria-hidden="true" />搜索变量名</label><input id="environment-search" v-model="query" type="search" autocomplete="off" /></div><span class="body-6">{{ items?.length ?? 0 }} / 200</span><button type="button" class="icon-button" title="刷新环境变量" aria-label="刷新环境变量" :disabled="loading || writing" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
+    <div class="section-heading">
+      <h1 v-if="!props.embedded" id="environment-title" class="heading-6">全局环境变量</h1><h2 v-else id="environment-title" class="title-2">全局环境变量</h2>
+      <div class="heading-actions">
+        <SearchDialog label="搜索变量名" :model-value="query" placeholder="输入变量名关键字" icon-aria-label="打开变量搜索" @update:model-value="query = $event" @submit="() => {}" />
+        <button type="button" class="icon-button" title="新建变量" aria-label="新建变量" :disabled="blocked || (items?.length ?? 0) >= 200" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建变量</span></button>
+        <button type="button" class="icon-button" title="刷新环境变量" aria-label="刷新环境变量" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
+    </div>
+    <p class="env-count caption-2">{{ items?.length ?? 0 }} / 200 个变量</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 
@@ -151,10 +159,10 @@ defineExpose({ refresh })
       </fieldset>
     </form>
     <p v-if="loading" class="body-6" role="status">正在加载环境变量</p>
-    <ul v-if="items" class="environment-list">
+    <ul v-if="items && !mode" class="environment-list">
       <li v-for="item in filtered" :key="item.key"><div class="variable-info"><h2 class="title-3 mono">{{ item.key }}</h2><p class="body-6"><KeyRound :size="14" aria-hidden="true" />已设置 · <time :datetime="item.updated_at">{{ formatDate(item.updated_at) }}</time></p></div><div class="variable-actions"><button type="button" class="icon-button" :title="`替换 ${item.key} 的值`" :aria-label="`替换 ${item.key} 的值`" :disabled="blocked" @click="begin(item)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${item.key}`" :aria-label="`删除 ${item.key}`" :disabled="blocked" @click="deleting = { ...item }"><Trash2 aria-hidden="true" /></button></div></li>
     </ul>
-    <p v-if="items && !filtered.length" class="body-6">{{ query ? '没有符合条件的环境变量' : '暂无全局环境变量' }}</p>
+    <p v-if="items && !mode && !filtered.length" class="body-6">{{ query ? '没有符合条件的环境变量' : '暂无全局环境变量' }}</p>
     <ConfirmDialog v-if="deleting" title="删除环境变量" :target="deleting.key" target-label="变量" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
   </section>
 </template>

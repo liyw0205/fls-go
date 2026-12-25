@@ -6,6 +6,8 @@ import { listTasks, type Task } from '../models'
 import { getServiceProxies, type ProxyBindings } from '../service-proxies'
 import ServiceProxyBindings from '../components/ServiceProxyBindings.vue'
 
+defineProps<{ embedded?: boolean }>()
+
 const proxies = ref<ProxyConfig[]>([])
 const taskProxies = ref<Task[]>([])
 const bindings = ref<ProxyBindings>({})
@@ -70,7 +72,8 @@ onMounted(load)
 <template>
   <section aria-labelledby="proxy-overview-title">
     <div class="section-heading">
-      <h1 id="proxy-overview-title" class="heading-6">代理总览</h1>
+      <h1 v-if="!embedded" id="proxy-overview-title" class="heading-6">代理总览</h1>
+      <h2 v-else id="proxy-overview-title" class="title-2">代理总览</h2>
       <button type="button" class="button-sm" :disabled="loading" @click="load"><RefreshCw :size="16" />刷新</button>
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>

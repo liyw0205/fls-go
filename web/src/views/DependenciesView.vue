@@ -185,14 +185,15 @@ defineExpose({ refresh })
     <div v-show="activeTab === 'packages'" class="tab-panel">
     <section class="dependency-section" aria-labelledby="packages-title"><div class="section-heading"><h2 id="packages-title" class="title-2">Python 包</h2><span v-if="packages" class="caption-2">{{ packages.total }} 个包</span></div>
       <form class="package-install" @submit.prevent="preparePackage"><div class="field"><label for="dependency-name">包名与版本</label><input id="dependency-name" v-model="packageInput" autocomplete="off" maxlength="200" placeholder="requests[socks]>=2,<3" :disabled="blocked" /></div><button type="submit" class="primary-button button-sm" :disabled="blocked || !packageInput.trim()"><Download :size="18" aria-hidden="true" />安装包</button></form>
-      <form class="package-search" role="search" @submit.prevent="findPackages"><div class="field"><label for="dependency-search">搜索已安装包</label><input id="dependency-search" v-model="search" type="search" maxlength="200" :disabled="loading" /></div><button type="submit" class="button-sm" :disabled="loading"><Search :size="18" aria-hidden="true" />搜索</button></form>
+      <form class="filter-bar package-search" role="search" @submit.prevent="findPackages"><label class="sr-only" for="dependency-search">搜索已安装包</label><input id="dependency-search" type="search" v-model="search" placeholder="搜索已安装包名称" maxlength="200" :disabled="loading" /><button type="submit" class="button-sm" :disabled="loading"><Search :size="15" aria-hidden="true" />搜索</button></form>
       <p v-if="packageError" class="error body-6" role="status">{{ packageError }}</p>
       <template v-if="packages"><div class="package-list"><div v-for="item in packages.items" :key="item.name" class="package-row"><span class="body-5">{{ item.name }}</span><span class="mono body-6">{{ item.version }}</span><button class="icon-button" type="button" :title="`卸载 ${item.name}`" :aria-label="`卸载 ${item.name}`" :disabled="blocked" @click="confirmation = { kind: 'package', name: item.name, action: 'uninstall' }"><Trash2 :size="18" aria-hidden="true" /></button></div></div><p v-if="!packages.items.length" class="body-6">{{ query ? '没有匹配的包' : '当前环境没有已安装的包' }}</p><div class="pagination"><button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="loading || page <= 1" @click="changePage(page - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ page }} / {{ pages }}</span><button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="loading || page >= pages" @click="changePage(page + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div></template>
     </section>
     </div>
     <div v-show="activeTab === 'history'" class="tab-panel">
     <section class="dependency-section" aria-labelledby="install-history-title">
-      <div class="section-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2><select v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option></select></div>
+      <div class="history-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2></div>
+      <div class="filter-bar history-filter-bar"><label class="body-6" for="dependency-history-kind">记录类型</label><select id="dependency-history-kind" v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option></select></div>
       <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />查看未确认的安装</button>
       <p v-if="historyError" class="error body-6" role="status">{{ historyError }}</p><p v-else-if="historyLoading" class="body-6" role="status">正在加载记录</p><p v-else-if="!history.length" class="body-6">暂无记录</p>
       <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行环境' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
@@ -217,7 +218,10 @@ defineExpose({ refresh })
 [data-state='available'] { color: #056451; }
 [data-state='error'] { color: #a0263b; }
 .manual-link { display: inline-flex; align-items: center; gap: 8px; color: #2457aa; }
-.package-install, .package-search { display: flex; gap: 12px; align-items: end; margin-bottom: 16px; }
+.package-install { display: flex; gap: 12px; align-items: end; margin-bottom: 16px; }
+.history-heading h2 { margin-bottom: 10px !important; }
+.history-filter-bar { display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px; }
+.history-filter-bar label { margin: 0; font-size: 13px; color: var(--ink-soft); }
 .field { flex: 1; min-width: 0; }
 .field input { width: 100%; }
 .package-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 1fr) 44px; gap: 16px; align-items: center; min-height: 48px; border-bottom: 1px solid #ecedf0; }

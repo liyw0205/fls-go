@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
+import { ArrowLeft, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import { ApiError } from '../api'
 import { getCollection, isCollectionID, listCollections, type Collection, type CollectionAction, type CollectionPage } from '../collections'
 import { isObject, listTasks, type Operation, type Task, type TaskPage } from '../models'
@@ -9,6 +9,7 @@ import type { TaskBulkAction } from '../task-bulk'
 import { useSessionStore } from '../session'
 import CollectionEditor from '../components/CollectionEditor.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -133,8 +134,9 @@ defineExpose({ refresh })
     <div class="section-heading">
       <div class="collection-title"><RouterLink v-if="detailID" to="/collections" class="back-link body-6"><ArrowLeft aria-hidden="true" />合集</RouterLink><h1 id="collections-title" class="heading-6">{{ detailID ? collection?.name ?? '合集详情' : '合集' }}</h1></div>
       <div class="collection-actions">
-        <button type="button" class="icon-button" title="刷新合集" aria-label="刷新合集" :disabled="loading" @click="refresh"><RefreshCw aria-hidden="true" /></button>
-        <button v-if="!detailID" type="button" class="button-sm primary-button" @click="edit('create', null)"><Plus aria-hidden="true" />新建合集</button>
+        <SearchDialog :label="detailID ? '搜索任务' : '搜索合集'" :model-value="search" :show-reset="Boolean(q)" reset-label="清除搜索" @update:model-value="search = $event" @submit="searchItems" @reset="search = ''; changeQuery(queryFor(1, ''))" />
+        <button v-if="!detailID" type="button" class="icon-button" title="新建合集" aria-label="新建合集" @click="edit('create', null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建合集</span></button>
+        <button type="button" class="icon-button" title="刷新合集" aria-label="刷新合集" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
         <template v-if="collection && detailID"><button type="button" class="icon-button" title="编辑合集" aria-label="编辑合集" @click="edit('update', collection)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" title="删除合集" aria-label="删除合集" @click="edit('delete', collection)"><Trash2 aria-hidden="true" /></button></template>
       </div>
     </div>
@@ -146,7 +148,6 @@ defineExpose({ refresh })
       <button id="collection-add-tab" type="button" class="button-sm" role="tab" :aria-selected="adding" aria-controls="collection-task-panel" @click="changeQuery(queryFor(1, '', true))"><Plus aria-hidden="true" />添加任务</button>
       <RouterLink :to="{ name: 'tasks', query: { collection_id: detailID } }" class="body-6">任务列表</RouterLink>
     </div>
-    <form class="collection-search" role="search" @submit.prevent="searchItems"><div class="field"><label for="collection-page-search">{{ detailID ? '搜索任务' : '搜索合集' }}</label><input id="collection-page-search" v-model="search" type="search" autocomplete="off" /></div><button type="submit" class="button-sm" :disabled="loading"><Search aria-hidden="true" />搜索</button><button v-if="q" type="button" class="button-sm" @click="changeQuery(queryFor(1, ''))">清除搜索</button></form>
     <p v-if="loading" class="body-6" role="status">正在加载合集{{ detailID ? '任务' : '' }}</p>
     <div v-else-if="error" role="alert"><p class="error body-6">{{ error }}</p><button type="button" class="button-sm" @click="refresh"><RefreshCw aria-hidden="true" />重试</button></div>
     <template v-else>

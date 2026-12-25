@@ -379,7 +379,7 @@ it('keeps the dirty form when a background refresh finishes and does not overwri
   expect(view.root.querySelector<HTMLInputElement>('.notification-picker input[value="custom"]')!.checked).toBe(true)
   await vi.waitFor(() => expect(view.root.querySelector('.notification-picker')!.textContent).toContain('Task channel'))
   await vi.waitFor(() => expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('正在编辑'))
-  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新当前页面"]')!.click()
+  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新任务配置"]')!.click()
   await tick()
   expect(fetcher).toHaveBeenCalledOnce()
   expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('正在编辑')

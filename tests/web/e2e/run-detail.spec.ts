@@ -135,7 +135,7 @@ test('retry detail preserves null start evidence and never substitutes the previ
   expect(stopped.status()).toBe(202)
   expect((await stopped.json()).data.operation.id).not.toBe(original.id)
   await expect.poll(async () => (await read(page, next.id)).slot_released).toBe(true)
-  await page.getByRole('button', { name: '刷新当前页面', exact: true }).click()
+  await page.getByRole('button', { name: '刷新', exact: true }).first().click()
   await expect(page.locator('main')).toContainText('已停止')
   await expect(page.locator('main')).toContainText(original.id)
   expect((await read(page, run.id)).status).toBe('failed')
@@ -157,7 +157,7 @@ test('detail keeps local read errors and returns through a real login after sess
     await expect(page.locator('main')).toContainText(marker)
     await expect(page.locator('main a[href^="/operations/op_"]')).toHaveCount(0)
     await page.unroute(`**/api/v1/runs/${run.id}/operation`)
-    await page.getByRole('button', { name: '刷新当前页面', exact: true }).click()
+    await page.getByRole('button', { name: '刷新', exact: true }).first().click()
     await expect(page.locator('main a[href^="/operations/op_"]')).toBeVisible()
   }
   await page.route(`**/api/v1/runs/${run.id}`, route => route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ ok: false, error: { code: 'unauthenticated', message: 'Synthetic expiry' } }) }))

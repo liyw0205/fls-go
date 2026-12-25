@@ -149,7 +149,7 @@ it('corrects a now-empty final page explicitly and refreshes through the shared 
   await vi.waitFor(() => expect(view.router.currentRoute.value.query.page).toBe('3'))
   await vi.waitFor(() => expect(view.root.querySelector('.run-row')).not.toBeNull())
   const before = reads
-  button(view.root, '刷新当前页面').click()
+  view.root.querySelector<HTMLButtonElement>('[aria-label="刷新运行记录"]')!.click()
   await vi.waitFor(() => expect(reads).toBe(before + 1))
   await vi.waitFor(() => expect(view.root.querySelector('.run-row')).not.toBeNull())
   expect(view.router.currentRoute.value.query.page).toBe('3')

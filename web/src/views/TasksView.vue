@@ -741,7 +741,7 @@ defineExpose({ refresh })
       <h1 id="tasks-title" class="heading-6">任务</h1>
       <div class="heading-actions">
         <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
-        <RouterLink to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
+        <RouterLink to="/tasks/new" class="icon-button" title="新建任务" aria-label="新建任务"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建任务</span></RouterLink>
       </div>
     </div>
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />

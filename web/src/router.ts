@@ -143,7 +143,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/security', name: 'account-security', component: () => import('./views/AccountSecurityView.vue'), meta: { title: '账户安全', requiresAuth: true } },
       { path: '/environment', name: 'environment', component: () => import('./views/EnvironmentView.vue'), meta: { title: '环境变量', requiresAuth: true } },
       { path: '/proxies', name: 'proxies', component: () => import('./views/ProxiesView.vue'), meta: { title: '代理', requiresAuth: true } },
-      { path: '/proxy-overview', name: 'proxy-overview', component: () => import('./views/ProxyOverviewView.vue'), meta: { title: '代理总览', requiresAuth: true } },
+      { path: '/proxy-overview', redirect: '/proxies?tab=overview' },
       { path: '/notifications', name: 'notifications', component: CommunicationView, meta: { title: '通知渠道', requiresAuth: true } },
       { path: '/bots', name: 'bots', component: () => import('./views/BotsView.vue'), meta: { title: '机器人', requiresAuth: true } },
     ],

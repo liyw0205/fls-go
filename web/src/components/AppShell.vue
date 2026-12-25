@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bell, Bot, Boxes, DatabaseBackup, FileCode, FolderKanban, History, LayoutDashboard, ListTodo, LogOut, Menu, MonitorCheck, RefreshCw, ScrollText, Server, Settings2, ShieldCheck, Workflow, Globe, Cpu, X } from '@lucide/vue'
+import { Bell, Bot, Boxes, DatabaseBackup, FileCode, FolderKanban, History, LayoutDashboard, ListTodo, LogOut, Menu, MonitorCheck, ScrollText, Server, Settings2, ShieldCheck, Workflow, Globe, Cpu, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 import ToastStack from './ToastStack.vue'
 
-defineEmits<{ refresh: [] }>()
 const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
@@ -26,7 +25,7 @@ const exactActive = computed(() => {
     scripts: 'scripts', 'online-scripts': 'online-scripts', dependencies: 'dependencies',
     logs: 'logs', environment: 'environment', backups: 'backups',
     notifications: 'notifications', bots: 'bots',
-    proxies: 'proxies', 'proxy-overview': 'proxy-overview',
+    proxies: 'proxies',
     'panel-settings': 'settings', 'account-security': 'security',
   }
   return map[name] ?? ''
@@ -107,7 +106,6 @@ async function logout() {
           <RouterLink to="/notifications" :class="{ 'router-link-active': exactActive === 'notifications' }" :aria-current="exactActive === 'notifications' ? 'page' : undefined"><Bell :size="19" aria-hidden="true" /><span>通知渠道</span></RouterLink>
           <RouterLink to="/bots" :class="{ 'router-link-active': exactActive === 'bots' }" :aria-current="exactActive === 'bots' ? 'page' : undefined"><Bot :size="19" aria-hidden="true" /><span>机器人</span></RouterLink>
           <RouterLink to="/proxies" :class="{ 'router-link-active': exactActive === 'proxies' }" :aria-current="exactActive === 'proxies' ? 'page' : undefined"><Workflow :size="19" aria-hidden="true" /><span>代理管理</span></RouterLink>
-          <RouterLink to="/proxy-overview" :class="{ 'router-link-active': exactActive === 'proxy-overview' }" :aria-current="exactActive === 'proxy-overview' ? 'page' : undefined"><Globe :size="19" aria-hidden="true" /><span>代理总览</span></RouterLink>
         </section>
         <section class="nav-group" aria-labelledby="nav-system-title">
           <h2 id="nav-system-title" class="nav-group-title">系统</h2>
@@ -122,7 +120,6 @@ async function logout() {
         <button ref="menuButton" class="icon-button mobile-only" type="button" aria-label="打开导航" title="打开导航" :aria-expanded="mobileOpen" aria-controls="panel-navigation" @click="toggleDrawer"><Menu :size="20" aria-hidden="true" /></button>
         <span class="title-3 page-title"><span class="mobile-brand">FLS Go</span><span>{{ title }}</span></span>
         <span class="session-subject caption-2">{{ session.session?.subject }}</span>
-        <button class="icon-button" type="button" aria-label="刷新当前页面" title="刷新当前页面" @click="$emit('refresh')"><RefreshCw :size="20" aria-hidden="true" /></button>
         <button class="icon-button" type="button" aria-label="退出登录" title="退出登录" :disabled="loggingOut" @click="logout"><LogOut :size="20" aria-hidden="true" /></button>
       </header>
       <main class="workspace-main">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
+import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Sparkles, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { fetchLLMModels, readLLM, writeLLM, type LLMSettings } from '../bot-llm'
@@ -241,17 +241,31 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
 
 <template>
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
-    <div class="section-heading"><component :is="onboarding || embedded ? 'h2' : 'h1'" id="bots-title" :class="embedded ? 'title-2' : 'heading-6'">机器人</component><div class="heading-tools"><RouterLink v-if="!onboarding && !embedded" to="/notifications" class="button-sm"><Bell aria-hidden="true" />通知目标</RouterLink><button v-if="!onboarding" type="button" class="button-sm llm-toggle" :disabled="llmWriting" @click="llmOpen = true">AI 对话<span class="caption-2">{{ llm?.configured ? '已配置' : '未配置' }}</span></button><button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw aria-hidden="true" /></button></div></div>
-    <ul class="platforms" role="tablist" aria-label="机器人类型"><li v-for="bot in bots" :key="bot.kind" role="presentation"><button type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)"><Bot aria-hidden="true" />{{ names[bot.kind] }}</button><button type="button" class="runtime-toggle" :disabled="toggleBlocked(bot)" :title="toggleTitle(bot)" :aria-label="bot.enabled ? `停用 ${names[bot.kind]}` : `启用 ${names[bot.kind]}`" @click="toggleEnabled(bot)">{{ bot.available ? (bot.enabled ? '启用' : '停用') : runtime[bot.runtime_state] }}</button></li></ul>
+    <div class="section-heading">
+      <component :is="onboarding || embedded ? 'h2' : 'h1'" id="bots-title" :class="embedded ? 'title-2' : 'heading-6'">机器人</component>
+      <div class="heading-tools">
+        <RouterLink v-if="!onboarding && !embedded" to="/notifications" class="icon-button" title="通知目标" aria-label="通知目标"><Bell :size="18" aria-hidden="true" /></RouterLink>
+        <button v-if="!onboarding" type="button" class="icon-button llm-toggle" title="AI 对话" aria-label="AI 对话" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
+    </div>
+    <ul class="bot-platforms" role="tablist" aria-label="机器人类型">
+      <li v-for="bot in bots" :key="bot.kind" :data-selected="selected === bot.kind" role="presentation">
+        <button type="button" class="platform-tab" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)">
+          <Bot :size="17" aria-hidden="true" /><span class="platform-name">{{ names[bot.kind] }}</span>
+          <span class="platform-state">{{ bot.available ? runtime[bot.runtime_state] : '不可用' }}</span>
+        </button>
+        <button type="button" class="runtime-toggle" :class="{ on: bot.enabled }" :disabled="toggleBlocked(bot)" :title="toggleTitle(bot)" :aria-label="bot.enabled ? `停用 ${names[bot.kind]}` : `启用 ${names[bot.kind]}`" @click="toggleEnabled(bot)">
+          {{ bot.available ? (bot.enabled ? '启用' : '停用') : runtime[bot.runtime_state] }}
+        </button>
+      </li>
+    </ul>
     <p v-if="loading" class="body-6" role="status">正在加载机器人</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
       <div v-if="pending && uncertain.has(pending.status ?? 'unknown')" class="original body-6"><p>上次机器人操作结果尚未确认，请不要重复操作</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />刷新结果</button></div>
 
     <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">刷新操作记录</button>
-    <div v-if="current && selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
-      <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
-    </div>
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">
         <div class="config-heading">
@@ -260,6 +274,9 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
             <p class="body-6">{{ runtime[current.runtime_state] }}<span v-if="current.code"> · {{ codes[current.code] ?? '连接异常' }}</span></p>
           </div>
           <button type="button" class="button-sm" @click="bindingOpen = true"><KeyRound aria-hidden="true" />身份绑定</button>
+        </div>
+        <div v-if="selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
+          <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
         </div>
         <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>沙箱环境</span></label>
         <div class="fields"><SecretPatchField :key="`bot-token-${selected}-${current.revision}-${current.token_set}`" id="bot-token" v-model="form.token" v-model:mode="form.mode" :label="`${secretLabel}${current.token_set ? '（已设置）' : '（未设置）'}`" :existing="current.token_set" :disabled="blocked" required :allow-empty="false" /><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else-if="selected === 'qq'" class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div><div v-else class="field"><label for="bot-self-id">机器人 ID</label><input id="bot-self-id" v-model="form.self_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
@@ -351,14 +368,21 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
   background: #fafbfe;
 }
 fieldset { border: 0; padding: 0; margin: 0; }
-.platforms, .binding-list { list-style: none; margin: 0 0 24px; padding: 0; }
-.platforms li, .binding-list li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid #dfe2e7; }
-.platforms button { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; text-align: left; border: 0; border-radius: 4px; background: transparent; padding: 8px; color: inherit; font: inherit; cursor: pointer; }
-.platforms button[aria-selected="true"] { background: #e8f3ed; }
-.platforms .runtime-toggle { flex: 0 0 auto; justify-content: center; padding: 4px 10px; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 12px; }
-.platforms button:disabled { cursor: default; }
+.binding-list { list-style: none; margin: 0 0 24px; padding: 0; }
+.bot-platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.bot-platforms li { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.bot-platforms li[data-selected="true"] { border-color: #c5cafa; background: var(--primary-wash); }
+.bot-platforms .platform-tab { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 34px; padding: 4px 6px; text-align: left; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
+.bot-platforms .platform-tab svg { width: 16px; height: 16px; color: var(--primary); }
+.bot-platforms .platform-name { flex: 1; min-width: 0; }
+.bot-platforms .platform-state { flex-basis: 100%; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--muted); }
+.bot-platforms .runtime-toggle { width: 100%; min-height: 28px; padding: 3px 8px; font-size: 12px; }
+.bot-platforms .runtime-toggle.on { border-color: #bfe6da; background: var(--success-wash); color: #086b53; }
+.bot-platforms button:disabled { cursor: default; }
+.binding-list { display: block; margin: 12px 0 0; }
+.binding-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #eef0f5; }
 .binding-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.platforms svg { width: 20px; height: 20px; flex-shrink: 0; }
+.bot-platforms svg { width: 20px; height: 20px; flex-shrink: 0; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .checkbox-field { margin-bottom: 16px; }
@@ -368,7 +392,7 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .original { padding: 16px 0; }
 .original > a { margin-left: 12px; }
 .original details { margin-top: 12px; }
-@media (max-width: 760px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } }
+@media (max-width: 760px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } .bot-platforms { grid-template-columns: minmax(0, 1fr); gap: 6px; } .bot-platforms li { flex-direction: row; align-items: center; } .bot-platforms li .platform-tab { flex: 1; } .bot-platforms .platform-state { flex-basis: auto; } .bot-platforms .runtime-toggle { width: auto; min-width: 72px; } }
 
 .heading-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .config-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 4px; }

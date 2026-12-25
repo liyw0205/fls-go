@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import AppShell from './components/AppShell.vue'
 import { useSessionStore } from './session'
@@ -9,13 +9,6 @@ import { prefetchIdle, invalidateCache } from './page-cache'
 const session = useSessionStore()
 const route = useRoute()
 const router = useRouter()
-const revision = ref(0)
-const currentView = ref<{ refresh?: () => unknown } | null>(null)
-
-function refreshPage(): void {
-  if (route.path === '/' || route.path.startsWith('/tasks') || route.path.startsWith('/collections') || route.path === '/scripts' || route.path === '/runs' || route.name === 'run') { void currentView.value?.refresh?.(); return }
-  revision.value++
-}
 
 let prefetchedOnce = false
 watch(() => session.authenticated, (authenticated, previous) => {
@@ -31,9 +24,9 @@ watch(() => session.authenticated, (authenticated, previous) => {
 </script>
 
 <template>
-  <AppShell v-if="session.authenticated && route.meta.requiresAuth" @refresh="refreshPage">
+  <AppShell v-if="session.authenticated && route.meta.requiresAuth">
     <RouterView v-slot="{ Component }">
-      <component :is="Component" ref="currentView" :key="`${route.path}:${revision}`" />
+      <component :is="Component" :key="route.path" />
     </RouterView>
   </AppShell>
   <RouterView v-else />

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Eye, RefreshCw, Search, Trash2 } from '@lucide/vue'
+import { Eye, RefreshCw, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { deleteLog, getLogPolicy, listLogs, setLogPolicy, tailLog, type LogEntry, type LogPage, type LogPolicy, type LogTail } from '../logs'
@@ -8,6 +8,7 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 
 const props = defineProps<{ embedded?: boolean }>()
 const session = useSessionStore()
@@ -215,7 +216,10 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
     <div class="section-heading">
       <h1 v-if="!embedded" id="logs-title" class="heading-6">日志管理</h1>
       <h2 v-else id="logs-title" class="title-2">日志管理</h2>
-      <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
+      <div class="heading-actions">
+        <SearchDialog v-if="activeTab === 'logs'" label="搜索日志" :model-value="queryInput" placeholder="日志编号、来源或任务名称" :show-reset="Boolean(query)" reset-label="清除" icon-aria-label="打开日志搜索" @update:model-value="queryInput = $event" @submit="applySearch" @reset="queryInput = ''; applySearch()" />
+        <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
+      </div>
     </div>
 
     <nav class="page-tabs" role="tablist" aria-label="日志管理功能">
@@ -240,12 +244,6 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
     </div>
     <div v-show="activeTab === 'logs'" class="tab-panel">
 
-    <form class="log-search" role="search" @submit.prevent="applySearch">
-      <label class="sr-only" for="log-query">搜索日志</label>
-      <input id="log-query" v-model="queryInput" type="search" maxlength="200" placeholder="日志编号、来源或任务名称" :disabled="loading || writing">
-      <button class="button-sm" type="submit" :disabled="loading || writing"><Search :size="18" aria-hidden="true" />搜索</button>
-      <button v-if="query" class="button-sm" type="button" :disabled="loading || writing" @click="queryInput = ''; applySearch()">清除</button>
-    </form>
 
     <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 

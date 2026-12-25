@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, FileText, Folder, MoreHorizontal, Plus, RefreshCw, Search, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, FileText, Folder, MoreHorizontal, Plus, RefreshCw, X } from '@lucide/vue'
 import { ApiError } from '../api'
 import DirectoryCreator from '../components/DirectoryCreator.vue'
 import ChangeEditor from '../components/ChangeEditor.vue'
@@ -10,6 +10,7 @@ import ScriptImporter from '../components/ScriptImporter.vue'
 import ScriptRepoPull from '../components/ScriptRepoPull.vue'
 import ScriptDebug from '../components/ScriptDebug.vue'
 import ScriptCopyDialog from '../components/ScriptCopyDialog.vue'
+import SearchDialog from '../components/SearchDialog.vue'
 import { listScriptTree, parseScriptsSearch, readScriptFile, scriptDownloadURL, type ScriptEntry, type ScriptTree } from '../scripts'
 import { useSessionStore } from '../session'
 
@@ -127,17 +128,17 @@ defineExpose({ refresh: refreshPage })
 
 <template>
   <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading" @click="openMenu = null">
-    <div class="section-heading"><h1 id="scripts-title" class="heading-6">脚本文件</h1><button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+    <div class="section-heading">
+      <h1 id="scripts-title" class="heading-6">脚本文件</h1>
+      <div class="heading-actions">
+        <SearchDialog label="搜索文件" :model-value="search" placeholder="文件名关键字" icon-aria-label="打开文件搜索" @update:model-value="search = $event" @submit="searchFiles" />
+        <button type="button" class="icon-button script-create-trigger" title="新建" aria-label="新建" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建</span></button>
+        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+      </div>
+    </div>
     <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径">
       <template v-for="(crumb, index) in result.breadcrumbs" :key="crumb.path"><span v-if="index" aria-hidden="true">/</span><RouterLink :to="target(crumb.path)" :aria-current="crumb.path === result.path ? 'location' : undefined">{{ crumb.name }}</RouterLink></template>
     </nav>
-    <div class="script-toolbar">
-      <form class="script-search" role="search" @submit.prevent="searchFiles">
-        <div class="field"><label for="script-search">搜索文件</label><input id="script-search" v-model="search" type="search" autocomplete="off" /></div>
-        <button type="submit" class="button-sm script-search-button" :disabled="loading"><Search :size="16" aria-hidden="true" />搜索</button>
-      </form>
-      <button type="button" class="primary-action button-sm script-create" @click="openCreate"><Plus :size="16" aria-hidden="true" />新建</button>
-    </div>
     <p v-if="loading && !result" class="body-6" role="status">正在加载目录</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p>
