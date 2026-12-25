@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
@@ -53,6 +54,7 @@ const commandError = ref('')
 const defaults = ref<NotifyDefaults | null>(null)
 const page = ref(1), q = ref('')
 const loading = ref(false), writing = ref(false), error = ref(''), actionError = ref(''), storageError = ref('')
+const uiSpin = useOperationSpin(loading)
 const pending = ref<StoredReference | null>(null)
 const editing = ref<Channel | null>(null), editor = ref(false), chooser = ref(false), deleting = ref<Channel | null>(null)
 const selected = ref<Delivery | null>(null), retry = ref<{ delivery: Delivery; channel: Channel } | null>(null)
@@ -316,7 +318,7 @@ defineExpose({ refresh })
       <div class="heading-toolbar">
         <SearchDialog label="搜索渠道" :model-value="q" icon-aria-label="搜索渠道" @update:model-value="q = $event" @submit="load(1)" />
         <button type="button" class="icon-button" title="新建渠道" aria-label="新建渠道" :disabled="blocked || !definitions.length" @click="openChooser"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建渠道</span></button>
-        <button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <Teleport to="body">
@@ -489,7 +491,7 @@ defineExpose({ refresh })
 .test-send-btn.is-testing { color: var(--muted) !important; background: #f1f3f8 !important; cursor: wait; }
 .pulse-sending { animation: fls-test-pulse 1s ease-in-out infinite; }
 @keyframes fls-test-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
-.notify-test-toast { position: fixed; z-index: 300; top: 80px; right: 24px; max-width: min(360px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, .22); animation: fls-toast-in .2s ease; }
+.notify-test-toast { position: fixed; z-index: 30; top: 80px; right: 24px; max-width: min(360px, calc(100vw - 32px)); padding: 11px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, .22); animation: fls-toast-in .2s ease; }
 .notify-test-toast.success { background: #eefcf6; border: 1px solid #9fe4cd; color: #086b53; }
 .notify-test-toast.error { background: #fff2f4; border: 1px solid #f3b8c2; color: #a6263b; }
 @keyframes fls-toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }

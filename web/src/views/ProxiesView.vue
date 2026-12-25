@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2, Activity } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -25,6 +26,7 @@ const page = ref(1)
 const q = ref('')
 const result = ref<ProxyPage | null>(peekCache<ProxyPage>('proxies:1:') ?? null)
 const loading = ref(false)
+const uiSpin = useOperationSpin(loading)
 const writing = ref(false)
 const error = ref('')
 const storageError = ref('')
@@ -169,7 +171,7 @@ defineExpose({ refresh })
       <div v-if="activeTab === 'proxies'" class="heading-toolbar heading-actions">
         <SearchDialog label="搜索代理" :model-value="q" icon-aria-label="打开代理搜索" submit-label="搜索" @update:model-value="q = $event" @submit="load(1)" />
         <button class="icon-button" type="button" title="新建代理" aria-label="新建代理" :disabled="blocked" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建代理</span></button>
-        <button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <nav class="page-tabs" role="tablist" aria-label="代理功能">

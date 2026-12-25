@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
 import FormActions from '../components/FormActions.vue'
+import { focusSafe } from '../focus'
 import ProxyPicker from '../components/ProxyPicker.vue'
 import NotificationPicker from '../components/NotificationPicker.vue'
 import ToastStack from '../components/ToastStack.vue'
@@ -53,7 +54,6 @@ const operationUncertain = ref(false)
 const saved = ref(false)
 const confirm = ref<ConfirmState | null>(null)
 const form = ref<HTMLFormElement | null>(null)
-const nameInput = ref<HTMLInputElement | null>(null)
 const dialog = ref<HTMLElement | null>(null)
 const page = ref<HTMLElement | null>(null)
 let controller: AbortController | null = null
@@ -200,7 +200,7 @@ function validate(): boolean {
   if (config && !validTaskConfigPath(config)) fieldErrors.config_path = '请输入有效的相对配置路径。'
   const first = (Object.keys(fieldErrors)[0] as FieldName | undefined)
   if (first) {
-    void nextTick(() => form.value?.querySelector<HTMLElement>(`[data-field="${first}"] input, [data-field="${first}"] textarea`)?.focus())
+    void nextTick(() => form.value?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
     return false
   }
   return true
@@ -226,7 +226,7 @@ function ask(value: string): Promise<boolean> {
   return new Promise(resolve => {
     confirmResolve = resolve
     confirm.value = { message: value, returnFocus, resolve }
-    void nextTick(() => focusables()[0]?.focus())
+    void nextTick(() => focusSafe(focusables().find(el => !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) ?? focusables()[0]))
   })
 }
 
@@ -239,7 +239,7 @@ function answer(allow: boolean): void {
   confirmResolve = null
   page.value?.removeAttribute('inert')
   document.querySelector('.app-layout')?.removeAttribute('inert')
-  if (state?.returnFocus?.isConnected) state.returnFocus.focus()
+  if (state?.returnFocus?.isConnected) focusSafe(state.returnFocus)
   resolve?.(allow)
 }
 
@@ -332,7 +332,6 @@ async function refresh(): Promise<void> {
       setFields(newTaskPlaceholder())
       source.value = null
       loadDraft(null)
-      void nextTick(() => nameInput.value?.focus())
     }
     return
   }
@@ -596,7 +595,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
               </section>
       <form v-if="!readError" ref="form" novalidate @input="markDirty" @submit.prevent="save">
         <div class="field-group">
-          <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" ref="nameInput" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
+          <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
           <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
         </div>
         <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>

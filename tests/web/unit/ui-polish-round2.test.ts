@@ -14,26 +14,23 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); api.invalidateSession()
 })
 
-it('plays counter-clockwise icon rotation on long press and stops immediately on release', async () => {
+it('scales icon content down on long press without spinning and restores on release', async () => {
   vi.useFakeTimers()
   const btn = document.createElement('button')
   btn.type = 'button'
   btn.className = 'icon-button'
-  btn.title = '刷新面板设置'
-  btn.setAttribute('aria-label', '刷新面板设置')
-  btn.textContent = 'R'
-  btn.getBoundingClientRect = () => ({ left: 100, right: 136, top: 100, bottom: 136, width: 36, height: 36, x: 100, y: 100, toJSON: () => ({}) } as DOMRect)
+  btn.innerHTML = '<svg></svg>'
   document.body.append(btn)
   const uninstall = installButtonFeedback()
   try {
     btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 110, clientY: 110 }))
+    expect(btn.classList.contains('is-long-holding')).toBe(false)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(btn.classList.contains('is-long-holding')).toBe(true)
     expect(btn.classList.contains('is-long-rotating')).toBe(false)
-    await vi.advanceTimersByTimeAsync(340)
-    expect(btn.classList.contains('is-long-rotating')).toBe(true)
-    expect(btn.querySelector('svg')).toBeNull()
-    btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 110, clientY: 110 }))
+    document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 110, clientY: 110 }))
     await vi.runAllTimersAsync()
-    expect(btn.classList.contains('is-long-rotating')).toBe(false)
+    expect(btn.classList.contains('is-long-holding')).toBe(false)
   } finally { uninstall() }
 })
 

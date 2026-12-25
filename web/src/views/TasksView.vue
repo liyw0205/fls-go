@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Copy, Info, MoreHorizontal, Pencil, Pin, PinOff, Play, Plus, PowerOff, RefreshCw, ScrollText, Trash2 } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -23,6 +24,8 @@ const router = useRouter()
 const session = useSessionStore()
 const result = ref<TaskPage | null>(null)
 const loading = ref(false)
+const refreshing = ref(false)
+const uiSpin = useOperationSpin(refreshing)
 const error = ref('')
 const storageError = ref('')
 const runs = ref<Run[]>([])
@@ -452,6 +455,7 @@ function runPending(value: StoredReference) {
 }
 
 async function refresh() {
+  refreshing.value = true
   stop()
   const scope = captureScope()
   const epoch = generation
@@ -494,7 +498,7 @@ async function refresh() {
       }
     }
   } finally {
-    if (isScopeCurrent(scope, epoch, signal)) loading.value = false
+    if (isScopeCurrent(scope, epoch, signal)) { loading.value = false; refreshing.value = false }
   }
 }
 
@@ -748,7 +752,7 @@ defineExpose({ refresh })
     <div class="section-heading">
       <h1 id="tasks-title" class="heading-6">任务</h1>
       <div class="heading-toolbar heading-actions">
-        <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
         <RouterLink to="/tasks/new" class="icon-button" title="新建任务" aria-label="新建任务"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建任务</span></RouterLink>
       </div>
     </div>
@@ -806,15 +810,6 @@ defineExpose({ refresh })
             <RouterLink :to="`/tasks/${task.id}/edit`" class="icon-button row-icon-btn edit-icon-link" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="17" aria-hidden="true" /><span class="sr-only">编辑</span></RouterLink>
             <div class="task-menu" @click.stop @keydown.esc.stop.prevent="openTaskMenu = null">
               <button class="icon-button row-icon-btn" type="button" :data-task-menu-btn="task.id" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="19" aria-hidden="true" /></button>
-              <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items row-menu-popover" role="group" :style="taskMenuPos(task.id)" :aria-label="`${task.name}操作`">
-                <button type="button" @click="openTaskLog(task)"><ScrollText aria-hidden="true" />日志</button>
-                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)"><PowerOff aria-hidden="true" />停用</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)"><Play aria-hidden="true" />启用</button>
-                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)"><PinOff aria-hidden="true" />取消置顶</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)"><Pin aria-hidden="true" />置顶</button>
-                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)"><Copy aria-hidden="true" />复制</button>
-                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)"><Trash2 aria-hidden="true" />删除</button>
-              </div>
             </div>
           </div>
         </li>
@@ -827,6 +822,17 @@ defineExpose({ refresh })
     </template>
     <LogDialog v-if="logTask" :log-id="currentLog.id" :title="logTask.name" :live="currentLog.live" @close="logTaskId = ''" />
     <Teleport to="body">
+      <div v-if="openTaskMenu" class="menu-shield" aria-hidden="true" @click.stop="openTaskMenu = null"></div>
+      <div v-for="task in (openTaskMenu ? (result?.items ?? []).filter(item => item.id === openTaskMenu) : [])" :key="`tmenu-${task.id}`" :id="`task-menu-${task.id}`" class="task-menu-items row-menu-popover" role="group" :style="taskMenuPos(task.id)" :aria-label="`${task.name}操作`">
+<button type="button" @click="openTaskLog(task)"><ScrollText aria-hidden="true" />日志</button>
+                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)"><PowerOff aria-hidden="true" />停用</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)"><Play aria-hidden="true" />启用</button>
+                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)"><PinOff aria-hidden="true" />取消置顶</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)"><Pin aria-hidden="true" />置顶</button>
+                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)"><Copy aria-hidden="true" />复制</button>
+                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)"><Trash2 aria-hidden="true" />删除</button>
+              
+      </div>
       <div v-if="detailTask" class="task-overlay" @click.self="detailTask = null">
         <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title">
           <header class="task-dialog-heading">
@@ -970,7 +976,7 @@ defineExpose({ refresh })
 .task-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .danger-confirm { border-color: var(--danger); background: var(--danger); color: #fff; }
 .danger-confirm:hover:not(:disabled) { background: #a83b50; color: #fff; }
-.task-toast { position: fixed; z-index: 121; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.task-toast { position: fixed; z-index: 30; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .task-toast[data-kind="success"] { border-color: #bfe6da; background: #f2fbf8; color: #086b53; }
 .task-toast[data-kind="error"] { border-color: #f0c4cc; background: #fff5f6; color: var(--danger); }
 @media (max-width: 560px) { .task-toast { max-width: calc(100vw - 32px); } }

@@ -263,7 +263,7 @@ onBeforeUnmount(() => { mounted = false; if (toastTimer) clearTimeout(toastTimer
 .run-code { color: #51545b; white-space: nowrap; }
 .run-link { display: inline-flex; align-items: center; gap: 4px; color: #056451; text-decoration: underline; }
 .run-error { margin: 0; max-width: 100%; color: #9d2938; overflow-wrap: anywhere; }
-.run-toast { position: fixed; z-index: 121; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.run-toast { position: fixed; z-index: 30; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(420px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .3); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .run-toast[data-kind="success"] { border-color: #bfe6da; background: #f2fbf8; color: #086b53; }
 .run-toast[data-kind="error"] { border-color: #f0c4cc; background: #fff5f6; color: #9d2938; }
 @media (max-width: 760px) { .run-controls { justify-content: flex-start; } .run-state { right: auto; left: 0; } .run-toast { max-width: calc(100vw - 32px); } }

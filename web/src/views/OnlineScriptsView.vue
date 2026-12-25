@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw } from '@lucide/vue'
@@ -28,6 +29,8 @@ const historyKind = ref<OnlineScriptJobKind>('scripts.online_refresh')
 const error = ref('')
 const storageError = ref('')
 const loading = ref(false)
+const refreshing = ref(false)
+const uiSpin = useOperationSpin(refreshing)
 const writing = ref(false)
 const search = ref('')
 const reference = ref<StoredReference | null>(null)
@@ -163,7 +166,7 @@ async function load() {
   } catch { error.value = '在线脚本的筛选条件无效。'; return }
   selection.value = { page, q }
   search.value = q
-  if (!session.authenticated) return
+  if (!session.authenticated) { refreshing.value = false; return }
   const instance = session.instanceId
   const sessionSnapshot = session.session
   const subject = sessionSnapshot?.subject
@@ -391,7 +394,7 @@ defineExpose({ refresh: load })
       <div class="heading-toolbar heading-actions">
         <SearchDialog v-if="activeTab === 'catalog'" label="搜索脚本" :model-value="search" icon-aria-label="打开脚本搜索" @update:model-value="search = $event" @submit="searchCatalog" />
         <button type="button" class="icon-button" :class="{ 'has-filter': sourceDialogOpen || customSources.length > 0 }" title="脚本源设置" aria-label="脚本源设置" aria-haspopup="dialog" :aria-expanded="sourceDialogOpen" @click="openSourceDialog"><Layers :size="18" aria-hidden="true" /></button>
-        <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <nav class="page-tabs" role="tablist" aria-label="在线脚本功能">

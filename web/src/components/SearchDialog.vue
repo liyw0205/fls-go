@@ -12,6 +12,7 @@ const props = withDefaults(defineProps<{
   showReset?: boolean
   resetLabel?: string
   iconAriaLabel?: string
+  spinning?: boolean
 }>(), { submitLabel: '搜索', showReset: false, resetLabel: '清除搜索' })
 const emit = defineEmits<{
   'update:modelValue': [value: string]
@@ -21,17 +22,18 @@ const emit = defineEmits<{
 
 const uid = useId()
 const open = ref(false)
-const input = ref<HTMLInputElement | null>(null)
 
 async function openDialog() {
   open.value = true
   await nextTick()
-  input.value?.focus()
 }
 function closeDialog() { open.value = false }
+const localSpin = ref(false)
 function onSubmit() {
+  localSpin.value = true
   emit('submit')
   closeDialog()
+  setTimeout(() => { localSpin.value = false }, 480)
 }
 function onReset() {
   emit('reset')
@@ -57,7 +59,7 @@ function onKeydown(event: KeyboardEvent) {
     :disabled="disabled"
     @click="openDialog"
   >
-    <Search :size="18" aria-hidden="true" />
+    <Search :size="18" :class="{ 'long-rotate-icon': spinning || localSpin }" aria-hidden="true" />
   </button>
   <Teleport to="body">
     <div v-if="open" class="dialog-overlay" style="z-index: 200" @click.self="closeDialog" @keydown="onKeydown">
@@ -73,7 +75,7 @@ function onKeydown(event: KeyboardEvent) {
             <label class="sr-only" :for="`search-dialog-${uid}`">{{ props.label }}</label>
             <input
               :id="`search-dialog-${uid}`"
-              ref="input"
+
               class="search-dialog-input"
               type="search"
               :value="modelValue"
@@ -87,7 +89,7 @@ function onKeydown(event: KeyboardEvent) {
             <button v-if="showReset" type="button" class="button-sm" :disabled="disabled" @click="onReset">{{ resetLabel }}</button>
             <button type="button" class="button-sm" @click="closeDialog">取消</button>
             <button type="submit" class="button-sm primary-button" :disabled="disabled">
-              <Search :size="15" aria-hidden="true" />{{ submitLabel }}
+              <Search :size="15" :class="{ 'long-rotate-icon': spinning || localSpin }" aria-hidden="true" />{{ submitLabel }}
             </button>
           </div>
         </form>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/vue'
@@ -18,6 +19,8 @@ const collection = ref<Collection | null>(null)
 const result = ref<CollectionPage | null>(null)
 const members = ref<TaskPage | null>(null)
 const loading = ref(false)
+const refreshing = ref(false)
+const uiSpin = useOperationSpin(refreshing)
 const error = ref('')
 const search = ref('')
 const mode = ref<CollectionAction | null>(null)
@@ -43,7 +46,8 @@ function queryFor(next: number, term = q.value, add = adding.value) {
   return { ...(term ? { q: term } : {}), ...(next > 1 ? { page: String(next) } : {}), ...(detailID.value && add ? { tab: 'add' } : {}) }
 }
 async function refresh() {
-  if (!session.authenticated) return
+  if (!session.authenticated) { refreshing.value = false; return }
+  refreshing.value = true
   stop()
   const epoch = generation
   const request = new AbortController()
@@ -80,7 +84,7 @@ async function refresh() {
       members.value = null
       result.value = null
     }
-  } finally { if (current()) loading.value = false }
+  } finally { if (current()) { loading.value = false; refreshing.value = false } }
 }
 function searchItems() {
   if (new TextEncoder().encode(search.value.trim()).byteLength > 200 || search.value.includes('\u0000')) { error.value = '搜索内容太长或包含不支持的字符。'; return }
@@ -136,7 +140,7 @@ defineExpose({ refresh })
       <div class="heading-toolbar collection-actions">
         <SearchDialog :label="detailID ? '搜索任务' : '搜索合集'" :model-value="search" :show-reset="Boolean(q)" reset-label="清除搜索" @update:model-value="search = $event" @submit="searchItems" @reset="search = ''; changeQuery(queryFor(1, ''))" />
         <button v-if="!detailID" type="button" class="icon-button" title="新建合集" aria-label="新建合集" @click="edit('create', null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建合集</span></button>
-        <button type="button" class="icon-button" title="刷新合集" aria-label="刷新合集" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新合集" aria-label="刷新合集" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
         <template v-if="collection && detailID"><button type="button" class="icon-button" title="编辑合集" aria-label="编辑合集" @click="edit('update', collection)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" title="删除合集" aria-label="删除合集" @click="edit('delete', collection)"><Trash2 aria-hidden="true" /></button></template>
       </div>
     </div>

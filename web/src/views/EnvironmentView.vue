@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { KeyRound, Pencil, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -16,6 +17,7 @@ const session = useSessionStore()
 const items = ref<EnvironmentVariable[] | null>(null)
 const query = ref('')
 const loading = ref(false)
+const uiSpin = useOperationSpin(loading)
 const writing = ref(false)
 const error = ref('')
 const storageError = ref('')
@@ -137,7 +139,7 @@ defineExpose({ refresh })
       <div class="heading-toolbar heading-actions">
         <SearchDialog label="搜索变量名" :model-value="query" placeholder="输入变量名关键字" icon-aria-label="打开变量搜索" @update:model-value="query = $event" @submit="() => {}" />
         <button type="button" class="icon-button" title="新建变量" aria-label="新建变量" :disabled="blocked || (items?.length ?? 0) >= 200" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建变量</span></button>
-        <button type="button" class="icon-button" title="刷新环境变量" aria-label="刷新环境变量" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新环境变量" aria-label="刷新环境变量" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <div class="list-meta-bar"><span>全局环境变量</span><span>{{ items?.length ?? 0 }} / 200 个</span></div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ChevronLeft, ChevronRight, Copy, Download, FileArchive, FileCode2, FilePen, FileText, Folder, Image, MoreHorizontal, Move, Pencil, Play, Plus, RefreshCw, Terminal, Trash2, X } from '@lucide/vue'
@@ -20,6 +21,8 @@ const session = useSessionStore()
 const result = ref<ScriptTree | null>(null)
 const error = ref('')
 const loading = ref(false)
+const refreshing = ref(false)
+const uiSpin = useOperationSpin(refreshing)
 const search = ref('')
 const selection = ref({ path: '', file: '', q: '', page: 1 })
 const openMenu = ref<string | null>(null)
@@ -45,13 +48,14 @@ function target(path: string, page = 1, q = '', file = '') {
   return { path: '/scripts', query: { ...(path ? { path } : {}), ...(page > 1 ? { page: String(page) } : {}), ...(q ? { q } : {}), ...(file ? { file } : {}) } }
 }
 async function refresh() {
+  refreshing.value = true
   generation++
   controller?.abort()
   error.value = ''
   try { selection.value = parseScriptsSearch(route.fullPath.slice(route.path.length)) }
   catch (cause) { selection.value = { path: '', file: '', q: '', page: 1 }; error.value = cause instanceof ApiError ? cause.message : '目录路径有误，请重试。'; return }
   search.value = selection.value.q
-  if (!session.authenticated) return
+  if (!session.authenticated) { refreshing.value = false; return }
   const epoch = generation
   const scope = { instance: session.instanceId, session: session.session }
   controller = new AbortController()
@@ -64,7 +68,7 @@ async function refresh() {
     result.value = value
     if (selection.value.page > pages.value) void router.replace(target(selection.value.path, pages.value, selection.value.q, selection.value.file))
   } catch (cause) { if (current()) error.value = cause instanceof ApiError ? cause.message : '无法加载脚本目录。' }
-  finally { if (current()) loading.value = false }
+  finally { if (current()) { loading.value = false; refreshing.value = false } }
 }
 function searchFiles() {
   const next = target(selection.value.path, 1, search.value.trim(), selection.value.file)
@@ -165,7 +169,7 @@ defineExpose({ refresh: refreshPage })
       <div class="heading-toolbar heading-actions">
         <SearchDialog label="搜索文件" :model-value="search" placeholder="文件名关键字" icon-aria-label="打开文件搜索" @update:model-value="search = $event" @submit="searchFiles" />
         <button type="button" class="icon-button script-create-trigger" title="新建" aria-label="新建" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建</span></button>
-        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径">
@@ -191,15 +195,6 @@ defineExpose({ refresh: refreshPage })
           <div v-if="entry.kind === 'directory' || entry.kind === 'file'" class="script-row-actions" @click.stop>
             <div class="script-menu">
               <button class="icon-button script-menu-trigger row-icon-btn" type="button" :data-menu-btn="entry.path" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" title="更多操作" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="19" aria-hidden="true" /></button>
-              <div v-if="openMenu === entry.path" class="script-menu-popover row-menu-popover" role="group" :style="menuStyle(entry)" :aria-label="`${entry.name} 操作`">
-                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('edit', entry); openMenu = null"><FilePen aria-hidden="true" />编辑</button>
-                <button type="button" @click="openDialog('rename', entry); openMenu = null"><Pencil aria-hidden="true" />重命名</button>
-                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null"><Play aria-hidden="true" />调试</button>
-                <button type="button" @click="openMenu = null; copyEntry = entry"><Copy aria-hidden="true" />复制</button>
-                <button type="button" @click="openDialog('move', entry)"><Move aria-hidden="true" />移动</button>
-                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)"><Download aria-hidden="true" />下载</button>
-                <button type="button" class="danger" @click="openDialog('delete', entry)"><Trash2 aria-hidden="true" />删除</button>
-              </div>
             </div>
           </div>
         </li>
@@ -207,6 +202,17 @@ defineExpose({ refresh: refreshPage })
       <nav class="script-pagination" aria-label="脚本分页"><button type="button" class="icon-button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.path, selection.page - 1, selection.q, selection.file))"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="body-6">{{ selection.page }} / {{ pages }}</span><button type="button" class="icon-button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.path, selection.page + 1, selection.q, selection.file))"><ChevronRight :size="18" aria-hidden="true" /></button></nav>
     </template>
     <Teleport to="body">
+      <div v-if="openMenu" class="menu-shield" aria-hidden="true" @click.stop="openMenu = null"></div>
+      <div v-for="entry in (openMenu ? (result?.items ?? []).filter(item => item.path === openMenu) : [])" :key="`smenu-${entry.path}`" class="script-menu-popover row-menu-popover" role="group" :style="menuStyle(entry)" :aria-label="`${entry.name} 操作`">
+<button v-if="entry.kind === 'file'" type="button" @click="openDialog('edit', entry); openMenu = null"><FilePen aria-hidden="true" />编辑</button>
+                <button type="button" @click="openDialog('rename', entry); openMenu = null"><Pencil aria-hidden="true" />重命名</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null"><Play aria-hidden="true" />调试</button>
+                <button type="button" @click="openMenu = null; copyEntry = entry"><Copy aria-hidden="true" />复制</button>
+                <button type="button" @click="openDialog('move', entry)"><Move aria-hidden="true" />移动</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)"><Download aria-hidden="true" />下载</button>
+                <button type="button" class="danger" @click="openDialog('delete', entry)"><Trash2 aria-hidden="true" />删除</button>
+              
+      </div>
       <div v-if="dialog" class="dialog-overlay" @click.self="dialog.kind !== 'edit' && closeAction()">
         <section class="dialog-card wide script-dialog" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
           <header class="dialog-heading">

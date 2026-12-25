@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Eye, RefreshCw, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -26,6 +27,7 @@ const tailLoading = ref(false)
 const confirmation = ref<LogEntry | null>(null)
 const pendingReference = ref<StoredReference | null>(null)
 const loading = ref(false)
+const uiSpin = useOperationSpin(loading)
 const writing = ref(false)
 const error = ref('')
 const actionError = ref('')
@@ -225,7 +227,7 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
       <h2 v-else id="logs-title" class="title-2">日志管理</h2>
       <div class="heading-toolbar heading-actions">
         <SearchDialog v-if="activeTab === 'logs'" label="搜索日志" :model-value="queryInput" placeholder="日志编号、来源或任务名称" :show-reset="Boolean(query)" reset-label="清除" icon-aria-label="打开日志搜索" @update:model-value="queryInput = $event" @submit="applySearch" @reset="queryInput = ''; applySearch()" />
-        <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
       </div>
     </div>
 

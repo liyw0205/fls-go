@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Sparkles, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -21,6 +22,7 @@ const selected = ref<AvailableBot>('telegram'), switching = ref<AvailableBot | n
 const current = computed(() => bots.value.find(b => b.kind === selected.value))
 const names = { telegram: 'Telegram', qq: 'QQ 官方机器人', 'onebot-v11': 'OneBot v11' }
 const loading = ref(false), writing = ref(false), error = ref(''), storageError = ref(''), dirty = ref(false)
+const uiSpin = useOperationSpin(loading)
 const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, self_id: '', sources: '', users: '', chats: '', admins: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
 const llm = ref<LLMSettings | null>(null), llmModels = ref<string[]>([]), llmLoading = ref(false), llmWriting = ref(false), llmError = ref('')
 const llmOpen = ref(false)
@@ -247,7 +249,7 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
       <div class="heading-tools">
         <RouterLink v-if="!onboarding && !embedded" to="/notifications" class="icon-button" title="通知目标" aria-label="通知目标"><Bell :size="18" aria-hidden="true" /></RouterLink>
         <button v-if="!onboarding" type="button" class="icon-button llm-toggle" title="AI 对话" aria-label="AI 对话" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
-        <button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <ul class="bot-platforms" role="tablist" aria-label="机器人类型">
