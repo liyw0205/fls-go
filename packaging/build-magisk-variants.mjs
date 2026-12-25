@@ -28,13 +28,13 @@ export async function buildMagiskVariant(root, { tag, commit, runtimeProfile = '
   const aptDir = join(build, `apt-${runtimeProfile}`);
   const runtimeDir = join(build, `runtime-${runtimeProfile}`);
 
-  if (!lstatSync(join(termuxDir, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) {
+  if (!lstatSync(join(termuxDir, 'proot.deb'), { throwIfNoEntry: false })?.isFile()) {
     await fetchTermuxSources(termuxDir, 'aarch64');
   }
-  if (!lstatSync(join(rootfsDir, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) {
+  if (!lstatSync(join(rootfsDir, 'manifest-aarch64.json'), { throwIfNoEntry: false })?.isFile()) {
     await fetchDebianRootfs(rootfsDir, 'aarch64');
   }
-  if (!lstatSync(join(aptDir, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) {
+  if (!lstatSync(join(aptDir, 'Release'), { throwIfNoEntry: false })?.isFile()) {
     await fetchDebianAptSources(aptDir, 'aarch64', rootfsDir, runtimeProfile);
   }
   if (!lstatSync(join(runtimeDir, 'manifest.json'), { throwIfNoEntry: false })?.isFile()) {
