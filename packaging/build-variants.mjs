@@ -7,8 +7,9 @@ import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { ROOT, context, goTool, sha256, jsonFile } from './release-common.mjs';
 
-export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite' }) {
+export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite', targets }) {
   const identity = context(root, tag, commit);
+  if (targets) identity.selected = identity.targets.filter(target => targets.includes(target.id) && target.enabled);
   const outDir = resolve(root, out);
   mkdirSync(outDir, { recursive: true });
   const go = goTool(root, identity.toolchains.go);
@@ -31,8 +32,9 @@ export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite'
 
 if (process.argv[1] && resolve(process.argv[1]) === join(ROOT, 'packaging/build-variants.mjs')) {
   try {
-    const { values } = parseArgs({ options: { tag: { type: 'string' }, commit: { type: 'string' }, out: { type: 'string' } }, allowPositionals: false });
-    console.log(JSON.stringify(buildLiteVariants(ROOT, { tag: values.tag, commit: values.commit, out: values.out }), null, 2));
+    const { values } = parseArgs({ options: { tag: { type: 'string' }, commit: { type: 'string' }, out: { type: 'string' }, targets: { type: 'string' } }, allowPositionals: false });
+    const targets = values.targets ? values.targets.split(',').filter(Boolean) : undefined;
+    console.log(JSON.stringify(buildLiteVariants(ROOT, { tag: values.tag, commit: values.commit, out: values.out, targets }), null, 2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

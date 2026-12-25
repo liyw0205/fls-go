@@ -5,7 +5,7 @@ import { join, resolve, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { ROOT, command, goTool, githubOutputs, sha256 } from './release-common.mjs';
+import { ROOT, command, goTool, githubOutputs, parseTag, sha256 } from './release-common.mjs';
 import { buildReleasePackages } from './build-release.mjs';
 import { buildWeb } from './build-web.mjs';
 import { PROFILE_PACKAGES } from './proot/resolve-debian-packages.mjs';
@@ -42,18 +42,20 @@ export async function buildMagiskVariant(root, { tag, commit, runtimeProfile = '
   }
 
   const variantLabel = runtimeProfile === 'all' ? 'full' : 'lite';
+  const parsed = parseTag(tag);
   const identity = {
-    tag: `v${version}`, version, channel: 'dev', commit, epoch,
+    tag: `v${version}`, version, channel: parsed.channel, commit, epoch,
     build_time: new Date(epoch * 1000).toISOString(), toolchains,
     selected: [
       { id: 'termux_arm64', goos: 'android', goarch: 'arm64', format: 'tar.gz', cgo: 0 },
       { id: 'linux_arm64', goos: 'linux', goarch: 'arm64', format: 'tar.gz', cgo: 0 },
     ],
   };
-  buildWeb(root, { ci: true, commit, version });
+  if (parsed.channel === 'stable') buildWeb(root, { tag, commit });
+  else buildWeb(root, { ci: true, commit, version });
   const packagesOut = `dist/magisk-build/${runtimeProfile}/packages`;
   const rows = buildReleasePackages(root, { out: packagesOut, target: 'termux_arm64' }, identity);
-  buildReleasePackages(root, { out: packagesOut, target: 'linux_arm64' }, identity);
+  rows.push(...buildReleasePackages(root, { out: packagesOut, target: 'linux_arm64' }, identity));
 
   const runtimeArchive = join(build, `runtime-${variantLabel}.tar.gz`);
   const go = goTool(root, toolchains.go);

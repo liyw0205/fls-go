@@ -23,6 +23,7 @@ function notices(root,go,modules,lock) {
 
 export function buildRelease(root, options) {
   const identity=context(root,options.tag,options.commit);
+  if (options.targets) identity.selected = identity.targets.filter(target => options.targets.includes(target.id) && target.enabled);
   return buildReleasePackages(root,options,identity);
 }
 

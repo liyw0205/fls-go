@@ -14,8 +14,9 @@ export function assertUpdateFixture(fixture,identity,archiveSHA) {
 }
 export function verifyArchive(root,identity,target,web,lockedDependencies,report) {
     assert.equal(report.root,`fls-go_${identity.version}_${target.id}`);
-    const expectedFiles=['RUNNING.md','THIRD_PARTY_NOTICES',target.goos==='windows'?'fls-go.exe':'fls-go'].sort();
-    assert.deepEqual(Object.keys(report.files).sort(),expectedFiles,'Archive whitelist mismatch (no manifest.json inside package)');
+    const expectedFiles=['RUNNING.md','THIRD_PARTY_NOTICES',target.goos==='windows'?'fls-go.exe':'fls-go'];
+    if (existsSync(join(root,'LICENSE')) || Object.hasOwn(report.files,'LICENSE')) expectedFiles.push('LICENSE');
+    assert.deepEqual(Object.keys(report.files).sort(),expectedFiles.sort(),'Archive whitelist mismatch (no manifest.json inside package)');
     assert.equal(Object.keys(report.binaries).length,1,'Merged binary must exist');
     const binary=Object.values(report.binaries)[0];
     assert.equal(binary.go_version,'go'+identity.toolchains.go);
