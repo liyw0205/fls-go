@@ -133,7 +133,7 @@ defineExpose({ refresh })
   <section class="collections-page" aria-labelledby="collections-title" :aria-busy="loading">
     <div class="section-heading">
       <div class="collection-title"><RouterLink v-if="detailID" to="/collections" class="back-link body-6"><ArrowLeft aria-hidden="true" />合集</RouterLink><h1 id="collections-title" class="heading-6">{{ detailID ? collection?.name ?? '合集详情' : '合集' }}</h1></div>
-      <div class="collection-actions">
+      <div class="heading-toolbar collection-actions">
         <SearchDialog :label="detailID ? '搜索任务' : '搜索合集'" :model-value="search" :show-reset="Boolean(q)" reset-label="清除搜索" @update:model-value="search = $event" @submit="searchItems" @reset="search = ''; changeQuery(queryFor(1, ''))" />
         <button v-if="!detailID" type="button" class="icon-button" title="新建合集" aria-label="新建合集" @click="edit('create', null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建合集</span></button>
         <button type="button" class="icon-button" title="刷新合集" aria-label="刷新合集" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
@@ -141,8 +141,8 @@ defineExpose({ refresh })
       </div>
     </div>
     <CollectionEditor :mode="mode" :collection="editing" @cancel="mode = null" @reload="refresh" @saved="saved" />
-    <p v-if="detailID && collection?.remark" class="collection-remark body-6">{{ collection.remark }}</p>
-    <p v-if="detailID && collection" class="collection-metadata body-6">{{ collection.task_count }} 项成员 <span class="mono">{{ collection.id }}</span></p>
+    <div v-if="detailID && collection?.remark" class="list-meta-bar collection-remark">{{ collection.remark }}</div>
+    <div v-if="detailID && collection" class="list-meta-bar collection-metadata"><span>{{ collection.task_count }} 项成员</span><span class="mono caption-2">{{ collection.id }}</span></div>
     <div v-if="detailID && collection" class="member-tabs" role="tablist" aria-label="合集任务">
       <button id="collection-members-tab" type="button" class="button-sm" role="tab" :aria-selected="!adding" aria-controls="collection-task-panel" @click="changeQuery(queryFor(1, '', false))">成员</button>
       <button id="collection-add-tab" type="button" class="button-sm" role="tab" :aria-selected="adding" aria-controls="collection-task-panel" @click="changeQuery(queryFor(1, '', true))"><Plus aria-hidden="true" />添加任务</button>

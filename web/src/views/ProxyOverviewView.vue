@@ -74,7 +74,7 @@ onMounted(load)
     <div class="section-heading">
       <h1 v-if="!embedded" id="proxy-overview-title" class="heading-6">代理总览</h1>
       <h2 v-else id="proxy-overview-title" class="title-2">代理总览</h2>
-      <button type="button" class="button-sm" :disabled="loading" @click="load"><RefreshCw :size="16" />刷新</button>
+      <div class="heading-toolbar"><button type="button" class="icon-button" title="刷新代理总览" aria-label="刷新代理总览" :disabled="loading" @click="load"><RefreshCw :size="18" aria-hidden="true" /></button></div>
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
 

@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
   <section class="panel-settings-page" aria-labelledby="settings-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <div><h1 id="settings-title" class="heading-6">{{ pageTab === 'update' ? '面板更新' : pageTab === 'about' ? '关于' : '面板设置' }}</h1></div>
-      <button v-if="pageTab === 'panel'" class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button>
+      <div v-if="pageTab === 'panel'" class="heading-toolbar"><button class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     </div>
     <nav class="page-tabs" role="tablist" aria-label="系统设置分类">
       <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="switchSubView('panel')">面板设置</button>

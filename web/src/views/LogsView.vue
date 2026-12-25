@@ -216,7 +216,7 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
     <div class="section-heading">
       <h1 v-if="!embedded" id="logs-title" class="heading-6">日志管理</h1>
       <h2 v-else id="logs-title" class="title-2">日志管理</h2>
-      <div class="heading-actions">
+      <div class="heading-toolbar heading-actions">
         <SearchDialog v-if="activeTab === 'logs'" label="搜索日志" :model-value="queryInput" placeholder="日志编号、来源或任务名称" :show-reset="Boolean(query)" reset-label="清除" icon-aria-label="打开日志搜索" @update:model-value="queryInput = $event" @submit="applySearch" @reset="queryInput = ''; applySearch()" />
         <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
       </div>
@@ -253,7 +253,7 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="loading" class="loading-state body-6" role="status">正在加载日志</p>
     <template v-else-if="page">
-      <p class="list-summary body-6" role="status">共 {{ page.total }} 项，第 {{ page.page }} / {{ totalPages }} 页</p>
+      <div class="list-meta-bar" role="status"><span>共 {{ page.total }} 项</span><span>第 {{ page.page }} / {{ totalPages }} 页</span></div>
       <div v-if="page.items.length === 0" class="empty-state" role="status">{{ query ? '没有匹配的日志' : '暂无可管理的日志' }}</div>
       <div v-else class="log-list" aria-label="日志列表">
         <article v-for="item in page.items" :key="item.id" class="log-row">

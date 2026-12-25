@@ -41,6 +41,69 @@ const fileTargets = new Set(['scripts.create', 'scripts.create.verify', 'scripts
 const terminal = new Set(['succeeded', 'failed', 'rejected'])
 const dirty = computed(() => draft.value !== baseline.value)
 const draftBytes = computed(() => new TextEncoder().encode(draft.value).byteLength)
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let v = bytes / 1024, i = 0
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2).replace(/0$/, '')} ${units[i]}`
+}
+const pageSizeLines = 1500
+const currentLinePage = ref(1)
+const totalLines = computed(() => draft.value ? draft.value.split('\n').length : 1)
+const totalLinePages = computed(() => Math.max(1, Math.ceil(totalLines.value / pageSizeLines)))
+const pagedMode = computed(() => totalLines.value > pageSizeLines)
+const pageDraft = ref('')
+let applyingPageDraft = false
+let syncingExternalDraft = false
+
+function buildPageSlice(page: number, source: string): string {
+  const lines = source.split('\n')
+  const start = (page - 1) * pageSizeLines
+  return lines.slice(start, start + pageSizeLines).join('\n')
+}
+function setExternalDraft(value: string) {
+  syncingExternalDraft = true
+  draft.value = value
+  if (currentLinePage.value > totalLinePages.value) currentLinePage.value = totalLinePages.value
+  pageDraft.value = buildPageSlice(currentLinePage.value, value)
+  void Promise.resolve().then(() => { syncingExternalDraft = false })
+}
+watch(pageDraft, val => {
+  if (applyingPageDraft || syncingExternalDraft || !pagedMode.value) return
+  const lines = draft.value.split('\n')
+  const start = (currentLinePage.value - 1) * pageSizeLines
+  const replacement = val.split('\n')
+  lines.splice(start, pageSizeLines, ...replacement)
+  draft.value = lines.join('\n')
+})
+function changeLinePage(next: number) {
+  if (!pagedMode.value) return
+  // Flush current pageDraft into full draft synchronously before switching
+  const lines = draft.value.split('\n')
+  const start = (currentLinePage.value - 1) * pageSizeLines
+  lines.splice(start, pageSizeLines, ...pageDraft.value.split('\n'))
+  const merged = lines.join('\n')
+  const bounded = Math.max(1, Math.min(totalLinePagesOf(merged), next))
+  currentLinePage.value = bounded
+  applyingPageDraft = true
+  pageDraft.value = buildPageSlice(bounded, merged)
+  draft.value = merged
+  void Promise.resolve().then(() => { applyingPageDraft = false })
+}
+function totalLinePagesOf(text: string) { return Math.max(1, Math.ceil((text ? text.split('\n').length : 1) / pageSizeLines)) }
+watch(pagedMode, on => {
+  if (on) { currentLinePage.value = 1; applyingPageDraft = true; pageDraft.value = buildPageSlice(1, draft.value); void Promise.resolve().then(() => { applyingPageDraft = false }) }
+})
+watch(draft, val => {
+  // Keep pageDraft in sync when external code replaces full draft (reload etc.)
+  if (pagedMode.value && !applyingPageDraft && buildPageSlice(currentLinePage.value, val) !== pageDraft.value && Math.abs(val.length - pageDraft.value.length) > 20) {
+    applyingPageDraft = true
+    pageDraft.value = buildPageSlice(currentLinePage.value, val)
+    void Promise.resolve().then(() => { applyingPageDraft = false })
+  }
+}, { flush: 'post' })
 const unresolved = computed(() => references.value.filter(item => !terminal.has(item.status ?? 'unknown')))
 const canWrite = computed(() => !loading.value && !busy.value && !reading.value && !storageError.value && !unresolved.value.length)
 const canEdit = computed(() => file.value?.editable && !needsRead.value && canWrite.value)
@@ -89,7 +152,7 @@ async function refresh() {
     if (!current(context)) return
     file.value = value
     needsRead.value = false
-    if (!dirty.value) draft.value = value.content ?? ''
+    if (!dirty.value) setExternalDraft(value.content ?? '')
     baseline.value = value.content ?? ''
   } catch (cause) {
     if (current(context)) {
@@ -219,7 +282,7 @@ async function verify() {
 watch([draft, createName, creating], () => { preview.value = null; confirming.value = false })
 watch([() => props.path, () => props.taskId, () => props.createDirectory, () => session.instanceId, () => session.session], () => {
   stop()
-  file.value = null; draft.value = ''; baseline.value = ''; preview.value = null; confirming.value = false; replaceDraft.value = false
+  file.value = null; draft.value = ''; baseline.value = ''; pageDraft.value = ''; currentLinePage.value = 1; preview.value = null; confirming.value = false; replaceDraft.value = false
   creating.value = false; createName.value = ''
   selected.value = null; operation.value = null; cleanupPending.value = null; references.value = []
   error.value = ''; storageError.value = ''; busy.value = false; reading.value = false; loading.value = false; needsRead.value = false
@@ -243,23 +306,29 @@ defineExpose({ refresh })
       <div class="field"><label for="new-file-name">文件名</label><input id="new-file-name" v-model="createName" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!!createName && !validScriptPath(createPath)" /></div>
       <p class="body-6 mono file-path">{{ createPath || (createDirectory ? `${createDirectory}/` : 'scripts/') }}</p>
       <div class="field file-text"><label for="new-file-content">文件文本</label><textarea id="new-file-content" v-model="draft" rows="16" class="mono" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!validFileContent(draft)" /></div>
-      <p class="body-6" :class="{ error: !validFileContent(draft) }">{{ draftBytes }} / {{ maxFileContent }} 字节</p>
+      <p class="body-6 file-size-bar" :class="{ error: !validFileContent(draft) }"><span>{{ formatBytes(draftBytes) }} / {{ formatBytes(maxFileContent) }}</span></p>
       <button type="button" class="button-sm" :disabled="!canCreate || !validScriptPath(createPath) || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件创建</button>
     </template>
     <template v-if="file">
-      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ file.size }} 字节</dd></div><div><dt>修改时间</dt><dd>{{ file.modified_at }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
+      <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ formatBytes(file.size) }}</dd></div><div><dt>修改时间</dt><dd>{{ file.modified_at }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
       <a class="button-sm file-download" :href="scriptDownloadURL(file)" download><Download :size="18" aria-hidden="true" />下载文件</a>
       <template v-if="file.editable">
-        <div class="field file-text"><label for="file-content">{{ taskId ? '配置文本' : '脚本文本' }}</label><textarea id="file-content" v-model="draft" rows="16" class="mono" autocomplete="off" spellcheck="false" :disabled="!canEdit" :aria-invalid="!validFileContent(draft)" /></div>
-        <p class="body-6" :class="{ error: !validFileContent(draft) }">{{ draftBytes }} / {{ maxFileContent }} 字节{{ dirty ? ' · 有未保存修改' : '' }}</p>
+        <div v-if="pagedMode" class="pager-bar" aria-label="大文件分页">
+          <button type="button" class="button-sm" :disabled="currentLinePage <= 1" aria-label="上一页文件内容" @click="changeLinePage(currentLinePage - 1)">上一页</button>
+          <span class="pager-info">第 {{ currentLinePage }} / {{ totalLinePages }} 页 · 共 {{ totalLines }} 行</span>
+          <button type="button" class="button-sm" :disabled="currentLinePage >= totalLinePages" aria-label="下一页文件内容" @click="changeLinePage(currentLinePage + 1)">下一页</button>
+          <span class="pager-range">当前显示 {{ (currentLinePage - 1) * pageSizeLines + 1 }}–{{ Math.min(currentLinePage * pageSizeLines, totalLines) }} 行</span>
+        </div>
+        <div class="field file-text"><label for="file-content">{{ taskId ? '配置文本' : '脚本文本' }}<span v-if="pagedMode" class="pager-inline-note">（已分页，每页 {{ pageSizeLines }} 行）</span></label><textarea v-if="pagedMode" id="file-content" v-model="pageDraft" rows="22" class="mono editor-code-area" autocomplete="off" autocapitalize="off" spellcheck="false" :disabled="!canEdit" :aria-invalid="!validFileContent(draft)" /><textarea v-else id="file-content" v-model="draft" rows="16" class="mono editor-code-area" autocomplete="off" autocapitalize="off" spellcheck="false" :disabled="!canEdit" :aria-invalid="!validFileContent(draft)" /></div>
+        <div class="file-size-bar body-6" :class="{ error: !validFileContent(draft) }"><span>大小：{{ formatBytes(draftBytes) }} / {{ formatBytes(maxFileContent) }}</span><span>{{ totalLines }} 行{{ dirty ? ' · 有未保存修改' : '' }}</span></div>
         <div class="file-actions"><button type="button" class="button-sm" :disabled="!canEdit || !dirty || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件变更</button><button v-if="dirty" type="button" class="button-sm" :disabled="!canEdit" @click="replaceDraft = true"><RefreshCw :size="18" aria-hidden="true" />载入最新内容</button></div>
       </template>
       <p v-else class="body-6">只读文件</p>
     </template>
-    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'create'"><dt>大小</dt><dd>{{ preview.value.effects.size }} 字节</dd></div><div><dt>有效至</dt><dd>{{ preview.value.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
+    <section v-if="preview" class="file-preview" :aria-label="preview.mode === 'create' ? '文件创建预览' : '文件变更预览'"><h3 class="title-3">{{ preview.mode === 'create' ? '文件创建预览' : '文件变更预览' }}</h3><dl><div><dt>路径</dt><dd class="mono">{{ preview.value.effects.path }}</dd></div><div v-if="preview.mode === 'create'"><dt>大小</dt><dd>{{ formatBytes(preview.value.effects.size) }}</dd></div><div><dt>有效至</dt><dd>{{ preview.value.expires_at }}</dd></div></dl><p v-if="!previewReady" class="error body-6" role="status">预览已过期，请重新预览。</p><button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><Save :size="18" aria-hidden="true" />{{ preview.mode === 'create' ? '确认文件创建' : '确认文件变更' }}</button></section>
     <section v-if="references.length" class="file-references" aria-label="文件操作记录"><h3 class="title-3">文件操作记录</h3><p v-if="unresolved.length" class="error body-6" role="status">上次文件操作结果尚未确认，请不要重复操作</p><ol><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ stateLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看文件操作记录" :aria-label="`查看文件操作记录 ${reference.request_id}`" :disabled="busy || reading || loading" @click="inspect(reference)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
     <ConfirmDialog v-if="confirming && preview" :title="preview.mode === 'create' ? '确认文件创建' : '确认文件变更'" target-label="文件" :target="preview.value.effects.path" :version="previewVersion" :confirm-label="preview.mode === 'create' ? '确认创建文件' : '确认保存文件'" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit" />
-    <ConfirmDialog v-if="replaceDraft && file" title="放弃未保存的修改" target-label="文件" :target="file.path" :version="file.version" confirm-label="载入最新内容" @cancel="replaceDraft = false" @confirm="draft = file.content ?? ''; baseline = draft; replaceDraft = false" />
+    <ConfirmDialog v-if="replaceDraft && file" title="放弃未保存的修改" target-label="文件" :target="file.path" :version="file.version" confirm-label="载入最新内容" @cancel="replaceDraft = false" @confirm="setExternalDraft(file.content ?? ''); baseline = draft; replaceDraft = false" />
   </section>
 </template>
 
@@ -267,7 +336,14 @@ defineExpose({ refresh })
 .file-editor { min-width: 0; border-top: 1px solid #dfe2e7; padding-top: 24px; margin-top: 24px; }
 .file-text { margin-top: 20px; }
 .file-path { overflow-wrap: anywhere; }
-textarea { width: 100%; min-height: 320px; resize: vertical; font-size: 14px; line-height: 20px; tab-size: 4; }
+textarea.editor-code-area { width: 100%; min-height: 340px; resize: vertical; padding: 12px 14px; border: 1px solid #cfd6e6; border-radius: 10px; background: #fbfcfe; color: #263248; font-family: var(--ui-mono, ui-monospace, monospace); font-size: 13px; line-height: 21px; letter-spacing: 0; tab-size: 4; white-space: pre; overflow: auto; }
+textarea.editor-code-area:focus { background: #fff; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(47, 95, 208, .12); outline: none; }
+.pager-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 16px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #f7f9fd; }
+.pager-bar .button-sm { min-height: 32px; height: 32px; padding: 4px 10px; font-size: 12px; }
+.pager-info { font-size: 12px; font-weight: 600; color: var(--ink); }
+.pager-range { margin-left: auto; font-size: 12px; color: var(--muted); }
+.pager-inline-note { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 6px; }
+.file-size-bar { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 .file-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .file-download { display: inline-flex; align-items: center; gap: 8px; }
 a { color: #056451; overflow-wrap: anywhere; }

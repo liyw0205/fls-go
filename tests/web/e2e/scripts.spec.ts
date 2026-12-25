@@ -188,7 +188,8 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
     expect([200, 409]).toContain(del.status())
   }
   await page.goto(`/scripts?q=${encodeURIComponent(data.name)}`)
-  await page.getByRole('button', { name: `重命名 ${data.name}`, exact: true }).click()
+  await page.getByRole('button', { name: `更多脚本操作 ${data.name}`, exact: true }).click()
+  await page.getByRole('button', { name: '重命名', exact: true }).click()
   const editor = page.getByRole('region', { name: '脚本重命名与删除', exact: true })
   await expect(editor.getByLabel('原路径', { exact: true })).toHaveValue(data.name)
   await editor.getByLabel('新路径', { exact: true }).fill(destination)
@@ -218,7 +219,8 @@ test('renames a real directory, recovers its lost receipt, updates the selected 
 
   await page.reload()
   await page.goto(`/scripts?q=${encodeURIComponent(destination)}`)
-  await page.getByRole('button', { name: `重命名 ${destination}`, exact: true }).click()
+  await page.getByRole('button', { name: `更多脚本操作 ${destination}`, exact: true }).click()
+  await page.getByRole('button', { name: '重命名', exact: true }).click()
   await editor.getByRole('button', { name: `查看变更操作 ${renameRequestID}`, exact: true }).click()
   await expect(editor.getByRole('region', { name: '变更结果', exact: true })).toContainText('已成功')
   const taskAfterRename = await page.request.get(`/api/v1/tasks/${task.id}`)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ChevronLeft, ChevronRight, FileArchive, FileCode2, FileText, Folder, Image, MoreHorizontal, Plus, RefreshCw, Terminal, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Copy, Download, FileArchive, FileCode2, FilePen, FileText, Folder, Image, MoreHorizontal, Move, Pencil, Play, Plus, RefreshCw, Terminal, Trash2, X } from '@lucide/vue'
 import { ApiError } from '../api'
 import DirectoryCreator from '../components/DirectoryCreator.vue'
 import ChangeEditor from '../components/ChangeEditor.vue'
@@ -162,7 +162,7 @@ defineExpose({ refresh: refreshPage })
   <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading" @click="openMenu = null" @scroll="openMenu = null">
     <div class="section-heading">
       <h1 id="scripts-title" class="heading-6">脚本文件</h1>
-      <div class="heading-actions">
+      <div class="heading-toolbar heading-actions">
         <SearchDialog label="搜索文件" :model-value="search" placeholder="文件名关键字" icon-aria-label="打开文件搜索" @update:model-value="search = $event" @submit="searchFiles" />
         <button type="button" class="icon-button script-create-trigger" title="新建" aria-label="新建" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建</span></button>
         <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
@@ -175,7 +175,7 @@ defineExpose({ refresh: refreshPage })
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p>
     <template v-if="result && !error">
-      <p class="body-6">{{ result.total }} 项 · 第 {{ result.page }} / {{ pages }} 页</p>
+      <div class="list-meta-bar"><span>共 {{ result.total }} 项</span><span>第 {{ result.page }} / {{ pages }} 页</span></div>
       <p v-if="!result.items.length" class="body-6">{{ selection.q ? '没有符合条件的文件' : '目录为空' }}</p>
       <ul class="script-list" aria-label="脚本目录">
         <li v-for="entry in result.items" :key="entry.path">
@@ -189,10 +189,17 @@ defineExpose({ refresh: refreshPage })
             </div>
           </div>
           <div v-if="entry.kind === 'directory' || entry.kind === 'file'" class="script-row-actions" @click.stop>
-            <button v-if="entry.kind === 'file'" type="button" class="button-sm script-action" :aria-label="`编辑 ${entry.name}`" @click="openDialog('edit', entry)">编辑</button>
-            <button type="button" class="button-sm script-action" :aria-label="`重命名 ${entry.name}`" @click="openDialog('rename', entry)">重命名</button>
             <div class="script-menu">
-              <button class="icon-button script-menu-trigger" type="button" :data-menu-btn="entry.path" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" :title="`更多脚本操作 ${entry.name}`" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="18" aria-hidden="true" /></button>
+              <button class="icon-button script-menu-trigger row-icon-btn" type="button" :data-menu-btn="entry.path" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" title="更多操作" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="19" aria-hidden="true" /></button>
+              <div v-if="openMenu === entry.path" class="script-menu-popover row-menu-popover" role="group" :style="menuStyle(entry)" :aria-label="`${entry.name} 操作`">
+                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('edit', entry); openMenu = null"><FilePen aria-hidden="true" />编辑</button>
+                <button type="button" @click="openDialog('rename', entry); openMenu = null"><Pencil aria-hidden="true" />重命名</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null"><Play aria-hidden="true" />调试</button>
+                <button type="button" @click="openMenu = null; copyEntry = entry"><Copy aria-hidden="true" />复制</button>
+                <button type="button" @click="openDialog('move', entry)"><Move aria-hidden="true" />移动</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)"><Download aria-hidden="true" />下载</button>
+                <button type="button" class="danger" @click="openDialog('delete', entry)"><Trash2 aria-hidden="true" />删除</button>
+              </div>
             </div>
           </div>
         </li>
@@ -235,15 +242,6 @@ defineExpose({ refresh: refreshPage })
           <div class="dialog-actions"><button class="button-sm" type="button" @click="createOpen = false">关闭</button></div>
         </section>
       </div>
-      <div v-for="entry in (openMenu ? (result?.items ?? []).filter(item => item.path === openMenu) : [])" :key="`menu-${entry.path}`" class="script-menu-popover" role="group" :aria-label="`${entry.name} 操作`" :style="menuStyle(entry)" @click.stop>
-        <button type="button" @click="openDialog('edit', entry); openMenu = null">编辑</button>
-        <button type="button" @click="openDialog('rename', entry); openMenu = null">重命名</button>
-        <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null">调试</button>
-        <button type="button" @click="openMenu = null; copyEntry = entry">复制</button>
-        <button type="button" @click="openDialog('move', entry)">移动</button>
-        <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)">下载</button>
-        <button type="button" class="danger" @click="openDialog('delete', entry)">删除</button>
-      </div>
       <ScriptCopyDialog v-if="copyEntry" :path="copyEntry.path" :directory="selection.path" @done="refresh" @close="copyEntry = null" />
     </Teleport>
   </section>
@@ -262,7 +260,7 @@ a { color: #056451; }
 .script-create { padding: 6px 12px; font-size: 13px; line-height: 18px; min-height: 36px; height: 36px; white-space: nowrap; }
 .script-list { list-style: none; margin: 0; padding: 0; }
 .script-list { list-style: none; margin: 0; padding: 0; }
-.script-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; border-top: 1px solid #edf0f7; padding: 10px 12px; min-width: 0; overflow: visible; }
+.script-list li { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 8px 10px; border-top: 1px solid #edf0f7; padding: 10px 12px; min-width: 0; overflow: visible; }
 .script-list li:hover { background: #fafbfe; }
 .script-row-left { flex: 1 1 200px; min-width: 0; }
 .script-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
@@ -288,10 +286,9 @@ a { color: #056451; }
 .script-menu-trigger { width: 34px; min-width: 34px; height: 34px; }
 .script-name { display: inline-block; min-width: 0; text-decoration: none; overflow-wrap: anywhere; line-height: 20px; }
 .script-size, .script-time { color: #8a91a3; font-size: 12px; white-space: nowrap; }
-.script-menu-popover { display: grid; min-width: 128px; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 34px -10px rgba(24, 32, 45, .26); }
-.script-menu-popover button { justify-content: flex-start; min-height: 34px; min-width: 0; width: 100%; padding: 6px 10px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--ink); font-size: 13px; text-align: left; cursor: pointer; }
-.script-menu-popover button:hover { background: var(--primary-wash); }
-.script-menu-popover .danger { color: #b92f4a; }
+
+
+.row-menu-popover { position: fixed; }
 .script-pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
 .script-dialog .dialog-body { padding-bottom: 4px; }
 .script-dialog { grid-template-rows: auto minmax(0, 1fr); }

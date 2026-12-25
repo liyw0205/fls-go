@@ -570,7 +570,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
     <RouterLink to="/tasks" class="back-link button-sm" @click.prevent="cancel"><ArrowLeft :size="18" aria-hidden="true" />返回任务</RouterLink>
     <div class="section-heading form-title-row">
       <h1 id="task-form-title" class="heading-6">{{ editing ? '编辑任务' : '新建任务' }}</h1>
-      <div class="heading-actions">
+      <div class="heading-toolbar heading-actions">
         <button class="icon-button" type="button" aria-label="刷新任务配置" title="刷新任务配置" :disabled="loading || busy" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
         <RouterLink v-if="editing" to="/tasks/new" class="button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
       </div>

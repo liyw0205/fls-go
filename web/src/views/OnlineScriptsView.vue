@@ -388,7 +388,7 @@ defineExpose({ refresh: load })
   <section class="online-scripts" aria-labelledby="online-scripts-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <h1 id="online-scripts-title" class="heading-6">在线脚本</h1>
-      <div class="heading-actions">
+      <div class="heading-toolbar heading-actions">
         <SearchDialog v-if="activeTab === 'catalog'" label="搜索脚本" :model-value="search" icon-aria-label="打开脚本搜索" @update:model-value="search = $event" @submit="searchCatalog" />
         <button type="button" class="icon-button" :class="{ 'has-filter': sourceDialogOpen || customSources.length > 0 }" title="脚本源设置" aria-label="脚本源设置" aria-haspopup="dialog" :aria-expanded="sourceDialogOpen" @click="openSourceDialog"><Layers :size="18" aria-hidden="true" /></button>
         <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :size="18" aria-hidden="true" /></button>
@@ -443,7 +443,7 @@ defineExpose({ refresh: load })
       <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadReference" />
       <OperationPanel v-if="installReference" :request-id="installReference.request_id" job-log @reference-change="loadReference" />
 
-    <p v-if="reference" class="body-6">任务进度可在操作记录中查看；结果未确认时不会自动重新发送。</p>
+    <div v-if="reference" class="list-meta-bar"><span>任务进度可在操作记录中查看；结果未确认时不会自动重新发送。</span></div>
     <div class="tab-panel history-panel job-history" v-show="activeTab === 'history'" :aria-busy="historyLoading">
       <div class="history-tabs"><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_refresh'" @click="changeHistory('scripts.online_refresh')">目录刷新</button><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_install'" @click="changeHistory('scripts.online_install')">脚本安装</button></div>
       <p v-if="historyError" class="error body-6" role="alert">{{ historyError }}</p>
@@ -459,7 +459,7 @@ defineExpose({ refresh: load })
       </nav>
     </div>
     <div class="tab-panel history-panel job-history" v-show="activeTab === 'records'">
-      <p class="caption-2">这里只显示当前账户在本机保存过的记录；查看操作记录不会重新导入、刷新或安装。</p>
+      <div class="list-meta-bar"><span>只显示当前账户在本机保存的记录；查看记录不会重新导入、刷新或安装。</span></div>
       <ul v-if="requestHistory.length" class="history-list"><li v-for="item in requestHistory" :key="item.request_id">
         <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ targetLabels[item.target ?? ''] ?? item.target ?? '在线脚本操作' }} · {{ statusLabel(item.status) }} · {{ item.request_id }}</button>
       </li></ul>

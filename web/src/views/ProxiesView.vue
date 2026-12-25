@@ -165,7 +165,7 @@ defineExpose({ refresh })
   <section class="proxies-page" aria-labelledby="proxies-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <h1 v-if="!embedded" id="proxies-title" class="heading-6">代理</h1><h2 v-else id="proxies-title" class="title-2">代理</h2>
-      <div v-if="activeTab === 'proxies'" class="heading-actions">
+      <div v-if="activeTab === 'proxies'" class="heading-toolbar heading-actions">
         <SearchDialog label="搜索代理" :model-value="q" icon-aria-label="打开代理搜索" submit-label="搜索" @update:model-value="q = $event" @submit="load(1)" />
         <button class="icon-button" type="button" title="新建代理" aria-label="新建代理" :disabled="blocked" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建代理</span></button>
         <button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>

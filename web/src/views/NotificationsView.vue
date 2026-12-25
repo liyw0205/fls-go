@@ -256,9 +256,9 @@ defineExpose({ refresh })
     <div v-if="onboarding" class="section-heading"><h2 id="notifications-title" class="heading-6">通知</h2></div>
     <div v-show="(props.show ?? 'channels') === 'channels'">
     <div class="notify-channel-heading">
-      <h2 v-if="!onboarding" class="title-3">渠道列表</h2>
+      <div class="list-meta-bar notify-count-bar" v-if="channels"><span>共 {{ channels.total }} 个渠道</span><span>第 {{ page }} / {{ pages }} 页</span></div>
       <span v-else></span>
-      <div class="heading-actions">
+      <div class="heading-toolbar">
         <SearchDialog label="搜索渠道" :model-value="q" icon-aria-label="搜索渠道" @update:model-value="q = $event" @submit="load(1)" />
         <button type="button" class="icon-button" title="新建渠道" aria-label="新建渠道" :disabled="blocked || !definitions.length" @click="openChooser"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建渠道</span></button>
         <button type="button" class="icon-button" title="刷新通知" aria-label="刷新通知" :disabled="loading || writing" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>

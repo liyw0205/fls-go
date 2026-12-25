@@ -255,7 +255,9 @@ it('recovers a successful rename, then explicitly previews and updates only the 
   vi.stubGlobal('fetch', fetcher)
   const view = await mount({}, true)
   await vi.waitFor(() => expect(view.root.querySelector('.script-list')).not.toBeNull())
-  view.root.querySelector<HTMLButtonElement>('[aria-label^="重命名 "]')!.click()
+  view.root.querySelector<HTMLButtonElement>('[aria-label^="更多脚本操作 "]')!.click()
+    await nextTick()
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.row-menu-popover button')).find(b => b.textContent?.trim() === '重命名')!.click()
   await nextTick()
   await vi.waitFor(() => expect(document.querySelector('[aria-label="脚本重命名与删除"]')).not.toBeNull())
   const changeEditor = document.querySelector('[aria-label="脚本重命名与删除"]')!

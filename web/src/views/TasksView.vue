@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Info, MoreHorizontal, Pencil, Pin, Plus, RefreshCw, ScrollText } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Copy, Info, MoreHorizontal, Pencil, Pin, PinOff, Play, Plus, PowerOff, RefreshCw, ScrollText, Trash2 } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TaskFilters from '../components/TaskFilters.vue'
 import TaskBulkControls from '../components/TaskBulkControls.vue'
@@ -61,6 +61,14 @@ const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
 const selectedTaskIDs = ref(new Set<string>())
 const bulkAction = ref<TaskBulkAction>('disable')
 const openTaskMenu = ref<string | null>(null)
+function taskMenuPos(id: string): Record<string, string> {
+  const btn = document.querySelector<HTMLElement>(`[data-task-menu-btn="${id}"]`)
+  const r = btn?.getBoundingClientRect()
+  if (!r) return { top: '100px', right: '16px' }
+  const left = Math.max(12, Math.min(window.innerWidth - 168, r.right - 152))
+  const top = r.bottom + 178 > window.innerHeight ? Math.max(12, r.top - 184) : r.bottom + 6
+  return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
+}
 const actionLabels: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除', move: '移动到合集', remove: '移出合集' }
 const actionBusy = ref<Record<string, TaskBulkAction>>({})
 const actionToast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
@@ -736,10 +744,10 @@ defineExpose({ refresh })
 </script>
 
 <template>
-  <section class="tasks-page" aria-labelledby="tasks-title" :aria-busy="loading">
+  <section class="tasks-page" aria-labelledby="tasks-title" :aria-busy="loading" @click="openTaskMenu = null">
     <div class="section-heading">
       <h1 id="tasks-title" class="heading-6">任务</h1>
-      <div class="heading-actions">
+      <div class="heading-toolbar heading-actions">
         <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
         <RouterLink to="/tasks/new" class="icon-button" title="新建任务" aria-label="新建任务"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建任务</span></RouterLink>
       </div>
@@ -755,7 +763,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <template v-else-if="result">
-      <p v-if="result.total" class="list-summary body-6" role="status">共 {{ result.total }} 项，第 {{ result.page }} / {{ totalPages }} 页</p>
+      <div v-if="result.total" class="list-meta-bar" role="status"><span>共 {{ result.total }} 项</span><span>第 {{ result.page }} / {{ totalPages }} 页</span></div>
       <div v-if="runError || storageError || unresolved.length" class="run-notice" role="alert">
         <span v-if="runError" class="body-6">{{ runError }}</span>
         <span v-if="storageError" class="body-6">{{ storageError }}</span>
@@ -784,7 +792,7 @@ defineExpose({ refresh })
             </div>
           </div>
           <div class="task-actions">
-            <button type="button" class="task-detail-link" :aria-label="`查看任务 ${task.name} 的详情`" @click="detailTask = task"><Info :size="16" aria-hidden="true" />详情</button>
+            <button type="button" class="icon-button row-icon-btn" :aria-label="`查看任务 ${task.name} 的详情`" title="详情" @click="detailTask = task"><Info :size="18" aria-hidden="true" /><span class="sr-only">详情</span></button>
             <TaskRunControls
               :task="task"
               :run="taskRunViews.get(task.id)?.run ?? null"
@@ -795,17 +803,17 @@ defineExpose({ refresh })
               @changed="runChanged"
               @pending="runPending"
             />
-            <RouterLink :to="`/tasks/${task.id}/edit`" class="edit-link button-sm" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="18" aria-hidden="true" />编辑</RouterLink>
-            <div class="task-menu" @keydown.esc.stop.prevent="openTaskMenu = null">
-              <button class="icon-button" type="button" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多任务操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="20" aria-hidden="true" /></button>
-              <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items" role="group" :aria-label="`${task.name}操作`">
-                <button type="button" @click="openTaskLog(task)"><ScrollText :size="16" aria-hidden="true" />日志</button>
-                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)">停用</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)">启用</button>
-                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)">取消置顶</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)">置顶</button>
-                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)">复制</button>
-                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)">删除</button>
+            <RouterLink :to="`/tasks/${task.id}/edit`" class="icon-button row-icon-btn edit-icon-link" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="17" aria-hidden="true" /><span class="sr-only">编辑</span></RouterLink>
+            <div class="task-menu" @click.stop @keydown.esc.stop.prevent="openTaskMenu = null">
+              <button class="icon-button row-icon-btn" type="button" :data-task-menu-btn="task.id" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="19" aria-hidden="true" /></button>
+              <div v-if="openTaskMenu === task.id" :id="`task-menu-${task.id}`" class="task-menu-items row-menu-popover" role="group" :style="taskMenuPos(task.id)" :aria-label="`${task.name}操作`">
+                <button type="button" @click="openTaskLog(task)"><ScrollText aria-hidden="true" />日志</button>
+                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)"><PowerOff aria-hidden="true" />停用</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)"><Play aria-hidden="true" />启用</button>
+                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)"><PinOff aria-hidden="true" />取消置顶</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)"><Pin aria-hidden="true" />置顶</button>
+                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)"><Copy aria-hidden="true" />复制</button>
+                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)"><Trash2 aria-hidden="true" />删除</button>
               </div>
             </div>
           </div>
@@ -912,16 +920,19 @@ defineExpose({ refresh })
 .last-result strong { font-weight: 600; }
 .last-result [data-result="成功"] { color: #057a65; }
 .last-result [data-result$="失败"], .last-result [data-result="超时"] { color: #b92f4a; }
-.task-detail-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-soft); font-size: 12px; }
-.task-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
+.row-icon-btn, .task-actions :deep(.row-icon-btn) { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 7px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: #fff; color: var(--ink-soft); text-decoration: none; box-shadow: none; flex: 0 0 36px; }
+.row-icon-btn:hover:not(:disabled), .task-actions .edit-icon-link:hover { background: var(--primary-wash); color: var(--primary); border-color: #c5cafa; }
+.task-actions { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; max-width: 100%; flex-shrink: 0; }
 .task-actions > * { flex: 0 0 auto; }
-.task-actions :deep(.run-controls) { flex-shrink: 1; }
+.task-actions :deep(.run-controls) { flex-shrink: 0; }
+.task-actions :deep(.run-actions) { gap: 5px; }
+.task-actions :deep(.run-button) { width: 36px; min-width: 36px; height: 36px; min-height: 36px; border: 1px solid var(--line); background: #fff; color: var(--ink-soft); border-radius: 9px; }
+.task-actions :deep(.run-button:not(:disabled)):first-child { color: #12805c; border-color: #cdeee2; background: #f2fbf8; }
+.task-actions :deep(.stop-button:not(:disabled)) { color: #b92f4a; border-color: #f4ccd2; background: #fff6f7; }
 .task-menu { position: relative; }
-.task-menu > button { display: grid; place-items: center; width: 44px; min-height: 44px; cursor: pointer; }
-.task-menu-items { right: 0; top: 100%; display: grid; width: 148px; max-height: min(60vh, 320px); margin-top: 4px; padding: 5px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 10px; background: #fff; box-shadow: 0 12px 30px -12px rgba(24, 32, 45, .28); position: absolute; z-index: 20; }
-.task-menu-items button { display: flex; align-items: center; gap: 6px; min-height: 40px; border: 0; padding: 8px 10px; background: transparent; color: #202124; text-align: left; cursor: pointer; }
-.task-menu-items button:hover { background: #ecedf0; }
-.task-menu-items button.danger { color: #a0263b; }
+.task-menu > button { display: inline-flex; align-items: center; justify-content: center; width: 36px; min-height: 36px; cursor: pointer; }
+.task-menu-items { position: fixed !important; z-index: 190 !important; margin: 0 !important; width: 152px; }
+.task-menu-items svg { width: 16px; height: 16px; color: var(--muted); }
 .run-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid #e6c3c9; border-radius: 4px; background: #fff7f8; color: #9d2938; overflow-wrap: anywhere; }
 .run-notice a { color: #9d2938; }
 .task-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -938,13 +949,10 @@ defineExpose({ refresh })
 .task-meta dt { white-space: nowrap; }
 .task-meta dd { min-width: 0; overflow-wrap: anywhere; }
 .task-id { margin: 0; color: #60646c; overflow-wrap: anywhere; }
-.edit-link { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 12px; border: 1px solid #cfd2d8; border-radius: 4px; color: #202124; text-decoration: none; background: #fff; font-size: 14px; line-height: 20px; font-weight: 600; }
-.edit-link:hover { background: #ecedf0; }
-.edit-link:active { transform: translateY(1px); }
 .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 16px; margin-top: 24px; }
 @media (max-width: 560px) {
-  .task-row { grid-template-columns: minmax(0, 1fr); }
-  .task-actions { justify-items: start; width: 100%; }
+  .task-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .task-actions { justify-content: flex-start; width: 100%; flex-wrap: wrap; }
   .edit-link { justify-self: start; }
   .heading-actions { gap: 4px; }
   .section-heading { align-items: flex-start; }

@@ -137,7 +137,7 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
   <section class="settings-group" aria-label="面板在线更新">
     <div class="section-heading">
       <h2 class="heading-6">面板更新</h2>
-      <button type="button" class="icon-button" title="刷新版本列表" :disabled="loading || active" @click="loadAll"><RefreshCw :size="16" /></button>
+      <div class="heading-toolbar"><button type="button" class="icon-button" title="刷新版本列表" aria-label="刷新版本列表" :disabled="loading || active" @click="loadAll"><RefreshCw :size="18" aria-hidden="true" /></button></div>
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
