@@ -227,7 +227,7 @@ function copyLibrary(sourceRoot, destinationRoot, relative, label) {
   const destination = join(destinationRoot, relative);
   mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
   if (relative === 'libtalloc.so' || relative === 'libtalloc.so.2') {
-    copySymlink(source, destination, 'libtalloc.so.2.5.0', label);
+    copySymlink(source, destination, 'libtalloc.so.2.6.0', label);
     return;
   }
   const info = regularFile(source, label);
@@ -308,7 +308,7 @@ function metadata(arch, termuxLock, debianLock, packages, apt, installed) {
       rootfs: 'rootfs',
       proot: 'bin/proot',
       loader: 'libexec/proot/loader',
-      libraries: ['lib/libandroid-shmem.so', 'lib/libtalloc.so', 'lib/libtalloc.so.2', 'lib/libtalloc.so.2.5.0'],
+      libraries: ['lib/libandroid-shmem.so', 'lib/libtalloc.so', 'lib/libtalloc.so.2', 'lib/libtalloc.so.2.6.0'],
       ca_bundle: 'rootfs/etc/ssl/certs/ca-certificates.crt',
     },
   };
@@ -368,7 +368,7 @@ export async function assembleRuntime(outputPath, arch, {
       copyLibrary(termuxRoot, libraries, 'libandroid-shmem.so', 'Termux libandroid-shmem');
       copyLibrary(termuxRoot, libraries, 'libtalloc.so', 'Termux libtalloc.so');
       copyLibrary(termuxRoot, libraries, 'libtalloc.so.2', 'Termux libtalloc.so.2');
-      copyLibrary(termuxRoot, libraries, 'libtalloc.so.2.5.0', 'Termux libtalloc.so.2.5.0');
+      copyLibrary(termuxRoot, libraries, 'libtalloc.so.2.6.0', 'Termux libtalloc.so.2.6.0');
     } finally {
       rmSync(extractRoot, { recursive: true, force: true });
     }

@@ -47,13 +47,13 @@ func runtimeSourceFixtureWithEvidence(t *testing.T, evidence string) string {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"lib/libandroid-shmem.so", "lib/libtalloc.so.2.5.0"} {
+	for _, name := range []string{"lib/libandroid-shmem.so", "lib/libtalloc.so.2.6.0"} {
 		if err := os.WriteFile(filepath.Join(source, name), []byte("fixture library"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, name := range []string{"libtalloc.so", "libtalloc.so.2"} {
-		if err := os.Symlink("libtalloc.so.2.5.0", filepath.Join(source, "lib", name)); err != nil {
+		if err := os.Symlink("libtalloc.so.2.6.0", filepath.Join(source, "lib", name)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +73,7 @@ func runtimeSourceFixtureWithEvidence(t *testing.T, evidence string) string {
 	manifest.Layout.Rootfs = "rootfs"
 	manifest.Layout.Proot = "bin/proot"
 	manifest.Layout.Loader = "libexec/proot/loader"
-	manifest.Layout.Libraries = []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.5.0"}
+	manifest.Layout.Libraries = []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.6.0"}
 	manifest.Layout.CABundle = "rootfs/etc/ssl/certs/ca-certificates.crt"
 	data, err := json.Marshal(manifest)
 	if err != nil {

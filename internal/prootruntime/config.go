@@ -126,7 +126,7 @@ func validateRuntimeFilesForArchitecture(runtimeDir, architecture string) error 
 			return err
 		}
 	}
-	for _, name := range []string{"libandroid-shmem.so", "libtalloc.so.2.5.0"} {
+	for _, name := range []string{"libandroid-shmem.so", "libtalloc.so.2.6.0"} {
 		path := filepath.Join(runtimeDir, "lib", name)
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -146,7 +146,7 @@ func validateRuntimeFilesForArchitecture(runtimeDir, architecture string) error 
 			return errors.New("runtime libtalloc aliases must be symbolic links")
 		}
 		target, err := os.Readlink(path)
-		if err != nil || target != "libtalloc.so.2.5.0" {
+		if err != nil || target != "libtalloc.so.2.6.0" {
 			return errors.New("runtime libtalloc alias target changed")
 		}
 	}

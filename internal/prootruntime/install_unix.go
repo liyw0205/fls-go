@@ -66,7 +66,7 @@ func validateRuntimeManifest(directory, architecture string) error {
 	if string(manifest.Sources) == "null" || string(manifest.Sources) == "{}" || string(manifest.Sources) == "[]" {
 		return errors.New("runtime source evidence is missing")
 	}
-	wantLibraries := []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.5.0"}
+	wantLibraries := []string{"lib/libandroid-shmem.so", "lib/libtalloc.so", "lib/libtalloc.so.2", "lib/libtalloc.so.2.6.0"}
 	if manifest.Layout.Rootfs != "rootfs" || manifest.Layout.Proot != "bin/proot" || manifest.Layout.Loader != "libexec/proot/loader" || manifest.Layout.CABundle != "rootfs/etc/ssl/certs/ca-certificates.crt" || len(manifest.Layout.Libraries) != len(wantLibraries) {
 		return errors.New("runtime manifest layout mismatch")
 	}
@@ -83,7 +83,7 @@ func validateRuntimeLink(name, target string) error {
 		return errors.New("runtime contains an invalid symbolic link")
 	}
 	if name == "lib/libtalloc.so" || name == "lib/libtalloc.so.2" {
-		if target == "libtalloc.so.2.5.0" {
+		if target == "libtalloc.so.2.6.0" {
 			return nil
 		}
 		return errors.New("runtime libtalloc alias target changed")
