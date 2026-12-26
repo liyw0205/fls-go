@@ -23,6 +23,7 @@ type Info struct {
 	CurrentTag  string `json:"current_tag"`
 	Installable bool   `json:"installable"`
 	Reason      string `json:"reason,omitempty"`
+	Warning     string `json:"warning,omitempty"`
 }
 
 type State struct {
@@ -34,6 +35,7 @@ type State struct {
 	Bytes      int64     `json:"bytes"`
 	Total      int64     `json:"total"`
 	Error      string    `json:"error,omitempty"`
+	Warning    string    `json:"warning,omitempty"`
 	StartedAt  time.Time `json:"started_at"`
 	ChangedAt  time.Time `json:"changed_at"`
 	FinishedAt time.Time `json:"finished_at,omitempty"`
@@ -44,4 +46,5 @@ type SourceTestResult struct {
 	OK      bool   `json:"ok"`
 	Latency int64  `json:"latency_ms"`
 	Error   string `json:"error,omitempty"`
+	Warning string `json:"warning,omitempty"`
 }

@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	Version   = "0.1.0-dev.0"
+	Version   = "0.1.1-dev.0"
 	Commit    = "uncommitted"
 	BuildTime = "unknown"
 	// SchemaMinVar and SchemaMaxVar mirror schema.Current() so offline package

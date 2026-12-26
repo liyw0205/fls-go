@@ -246,23 +246,17 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
     <div class="section-heading">
       <component :is="onboarding || embedded ? 'h2' : 'h1'" id="bots-title" :class="embedded ? 'title-2' : 'heading-6'">机器人</component>
-      <div class="heading-tools">
+      <div class="heading-toolbar heading-actions">
         <RouterLink v-if="!onboarding && !embedded" to="/notifications" class="icon-button" title="通知目标" aria-label="通知目标"><Bell :size="18" aria-hidden="true" /></RouterLink>
-        <button v-if="!onboarding" type="button" class="icon-button llm-toggle" title="AI 对话" aria-label="AI 对话" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
+        <button v-if="!onboarding" type="button" class="icon-button" title="AI 对话" aria-label="AI 对话" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
         <button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <ul class="bot-platforms" role="tablist" aria-label="机器人类型">
-      <li v-for="bot in bots" :key="bot.kind" :data-selected="selected === bot.kind" role="presentation">
-        <button type="button" class="platform-tab" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)">
-          <Bot :size="17" aria-hidden="true" /><span class="platform-name">{{ names[bot.kind] }}</span>
-          <span class="platform-state">{{ bot.available ? runtime[bot.runtime_state] : '不可用' }}</span>
-        </button>
-        <button type="button" class="runtime-toggle" :class="{ on: bot.enabled }" :disabled="toggleBlocked(bot)" :title="toggleTitle(bot)" :aria-label="bot.enabled ? `停用 ${names[bot.kind]}` : `启用 ${names[bot.kind]}`" @click="toggleEnabled(bot)">
-          {{ bot.available ? (bot.enabled ? '启用' : '停用') : runtime[bot.runtime_state] }}
-        </button>
-      </li>
-    </ul>
+    <nav class="page-tabs bot-tabs" role="tablist" aria-label="机器人类型">
+      <button v-for="bot in bots" :key="bot.kind" type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)">
+        <Bot :size="16" aria-hidden="true" /><span>{{ names[bot.kind] }}</span>
+      </button>
+    </nav>
     <p v-if="loading" class="body-6" role="status">正在加载机器人</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
 
@@ -272,20 +266,26 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">
         <div class="config-heading">
-          <div>
+          <div class="config-title-block">
             <h2 class="title-3">{{ names[selected] }}</h2>
-            <p class="body-6">{{ runtime[current.runtime_state] }}<span v-if="current.code"> · {{ codes[current.code] ?? '连接异常' }}</span></p>
+            <div class="status-switch-row">
+              <span class="body-6">{{ current.enabled ? runtime[current.runtime_state] : '' }}<span v-if="current.code">{{ current.enabled ? ' · ' : '' }}{{ codes[current.code] ?? '连接异常' }}</span></span>
+              <button type="button" class="runtime-toggle" :class="{ on: current.enabled }" role="switch" :aria-checked="current.enabled" :disabled="toggleBlocked(current)" :title="toggleTitle(current)" :aria-label="current.enabled ? `停用 ${names[current.kind]}` : `启用 ${names[current.kind]}`" @click="toggleEnabled(current)">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
+                <span class="switch-label">{{ current.available ? (current.enabled ? '启用' : '停用') : runtime[current.runtime_state] }}</span>
+              </button>
+            </div>
           </div>
           <button type="button" class="button-sm" @click="bindingOpen = true"><KeyRound aria-hidden="true" />身份绑定</button>
-        </div>
-        <div v-if="selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
-          <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
         </div>
         <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>沙箱环境</span></label>
         <div class="fields"><SecretPatchField :key="`bot-token-${selected}-${current.revision}-${current.token_set}`" id="bot-token" v-model="form.token" v-model:mode="form.mode" :label="`${secretLabel}${current.token_set ? '（已设置）' : '（未设置）'}`" :existing="current.token_set" :disabled="blocked" required :allow-empty="false" /><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else-if="selected === 'qq'" class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div><div v-else class="field"><label for="bot-self-id">机器人 ID</label><input id="bot-self-id" v-model="form.self_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
         <div v-if="selected === 'onebot-v11'" class="fields"><div class="field"><label for="bot-sources">允许的来源 IP 或网段</label><textarea id="bot-sources" v-model="form.sources" rows="4" spellcheck="false" required /></div><div class="field"><label for="bot-ws-endpoint">反向 WebSocket 地址</label><input id="bot-ws-endpoint" :value="endpoint" type="text" readonly /><button type="button" class="icon-button" title="复制接入地址" aria-label="复制接入地址" @click="copyEndpoint"><Copy aria-hidden="true" /></button></div></div>
         <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的用户 ID（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的群/会话 ID（c2c:/group:）' : selected === 'onebot-v11' ? '允许的群/会话 ID（private:/group:）' : '允许的聊天 ID（群组 / 频道）' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
         <div class="field"><label for="bot-admins">管理员 ID</label><textarea id="bot-admins" v-model="form.admins" rows="3" spellcheck="false" placeholder="留空则允许所有已绑定用户" /><p class="caption-2">与允许的用户 ID 分开填写。Telegram / OneBot 使用数字用户 ID，QQ 使用 c2c:/group: 前缀；只有已绑定且是管理员的用户才能使用指令和 AI 对话，留空时所有已绑定用户可用。</p></div>
+        <div v-if="selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
+          <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
+        </div>
         <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
       </fieldset>
     </form>
@@ -377,16 +377,8 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
 }
 fieldset { border: 0; padding: 0; margin: 0; }
 .binding-list { list-style: none; margin: 0 0 24px; padding: 0; }
-.bot-platforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.bot-platforms li { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.bot-platforms li[data-selected="true"] { border-color: #c5cafa; background: var(--primary-wash); }
-.bot-platforms .platform-tab { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; min-height: 34px; padding: 4px 6px; text-align: left; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
-.bot-platforms .platform-tab svg { width: 16px; height: 16px; color: var(--primary); }
-.bot-platforms .platform-name { flex: 1; min-width: 0; }
-.bot-platforms .platform-state { flex-basis: 100%; font-size: 11px; line-height: 16px; font-weight: 400; color: var(--muted); }
-.bot-platforms .runtime-toggle { width: 100%; min-height: 28px; padding: 3px 8px; font-size: 12px; }
-.bot-platforms .runtime-toggle.on { border-color: #bfe6da; background: var(--success-wash); color: #086b53; }
-.bot-platforms button:disabled { cursor: default; }
+.bot-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+.bot-tabs button svg { width: 16px; height: 16px; flex-shrink: 0; }
 .binding-list { display: block; margin: 12px 0 0; }
 .binding-list li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #eef0f5; }
 .binding-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -400,16 +392,21 @@ fieldset { border: 0; padding: 0; margin: 0; }
 .original { padding: 16px 0; }
 .original > a { margin-left: 12px; }
 .original details { margin-top: 12px; }
-@media (max-width: 760px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } .bot-platforms { grid-template-columns: minmax(0, 1fr); gap: 6px; } .bot-platforms li { flex-direction: row; align-items: center; } .bot-platforms li .platform-tab { flex: 1; } .bot-platforms .platform-state { flex-basis: auto; } .bot-platforms .runtime-toggle { width: auto; min-width: 72px; } }
+@media (max-width: 760px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 
-.heading-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.config-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 4px; }
-.config-heading h2, .config-heading p { margin: 0; }
-.runtime-toggle { min-height: 32px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 12px; line-height: 18px; white-space: nowrap; box-shadow: none; }
-.runtime-toggle:hover:not(:disabled) { border-color: #c5cafa; background: var(--primary-wash); color: var(--primary-deep); }
+.config-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.config-title-block { display: grid; gap: 6px; min-width: 0; }
+.config-heading h2 { margin: 0; }
+.status-switch-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.status-switch-row > .body-6 { margin: 0; color: var(--muted); font-size: 13px; }
+.runtime-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 12px; line-height: 18px; white-space: nowrap; box-shadow: none; cursor: pointer; }
+.runtime-toggle .switch-track { position: relative; display: inline-block; width: 34px; height: 20px; border-radius: 999px; background: #d1d5db; transition: background .18s ease; }
+.runtime-toggle .switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .18s ease; }
+.runtime-toggle.on { border-color: #bfe6da; background: #f2fbf8; color: #086b53; }
+.runtime-toggle.on .switch-track { background: #10b981; }
+.runtime-toggle.on .switch-thumb { transform: translateX(14px); }
 .runtime-toggle:disabled { opacity: .6; cursor: default; }
-.llm-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 6px 10px; }
-.llm-toggle .caption-2 { color: var(--muted); }
+.bot-proxy-config { margin-bottom: 16px; }
 .bot-overlay { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(24, 32, 45, .35); }
 .bot-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr); width: min(100%, 720px); max-height: calc(100dvh - 32px); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 50px -12px rgba(24, 32, 45, .32); }
 .bot-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }

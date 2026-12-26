@@ -55,7 +55,7 @@ onBeforeUnmount(stop)
       <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
       <ul v-if="result" class="picker-list">
         <li v-for="proxy in result.items" :key="proxy.id" class="proxy-option-row">
-          <label class="body-6 proxy-option-label"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span class="p-name">{{ proxy.name }}</span><span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label>
+          <label class="body-6 proxy-option-label"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span class="p-name">{{ proxy.name }}</span><span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label>
           <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
           <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click.prevent.stop="testProxyLatency(proxy, session)"><Activity :size="16" aria-hidden="true" /></button>
         </li>

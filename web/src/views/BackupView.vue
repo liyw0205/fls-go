@@ -412,16 +412,16 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
       </div>
       <p v-if="listLoading" class="body-6">正在加载备份列表</p>
       <p v-else-if="!backups.length" class="body-6">还没有备份。</p>
-      <ul v-else class="backup-list" aria-label="备份列表">
-        <li v-for="item in backups" :key="item.name">
-          <div class="backup-info">
+       <ul v-else class="backup-list" aria-label="备份列表">
+         <li v-for="item in backups" :key="item.name" class="backup-card">
+           <button class="backup-delete icon-button" type="button" :disabled="blocked" :aria-label="`删除备份 ${new Date(item.created_at).toLocaleString()}`" title="删除备份" @click="deleteTarget = item"><Trash2 :size="16" aria-hidden="true" /></button>
+           <div class="backup-info">
             <strong class="body-5">{{ new Date(item.created_at).toLocaleString() }}</strong>
             <span class="caption-2">{{ (item.size / 1024 / 1024).toFixed(1) }} MB · {{ item.contents.map(category => backupContentLabels[category]).join('、') || '空备份' }}</span>
           </div>
           <div class="backup-actions">
-            <button class="button-sm" type="button" :disabled="blocked" @click="prepareStored(item)">恢复</button>
-            <a class="button-sm" :href="backupDownloadURL(item.name)" :aria-label="`下载备份 ${item.name}`"><Download :size="16" aria-hidden="true" />下载</a>
-            <button class="button-sm danger" type="button" :disabled="blocked" @click="deleteTarget = item"><Trash2 :size="16" aria-hidden="true" />删除</button>
+            <button class="backup-action button-sm" type="button" :disabled="blocked" @click="prepareStored(item)">恢复</button>
+            <a class="backup-action button-sm" :href="backupDownloadURL(item.name)" :aria-label="`下载备份 ${item.name}`"><Download :size="15" aria-hidden="true" />下载</a>
           </div>
         </li>
       </ul>
@@ -510,15 +510,20 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
 .backup-warning { display: flex; gap: 10px; align-items: flex-start; padding: 14px; margin: 18px 0; border: 1px solid #e7c66a; border-radius: 8px; background: #fff9e8; min-width: 0; }
 .backup-warning svg { flex: 0 0 auto; margin-top: 2px; }
 .backup-warning p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.backup-list-section { padding: 4px 0 18px; border-bottom: 1px solid #dfe2e7; }
+.backup-list-section { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 22px rgba(61, 70, 115, .045); }
 .backup-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .backup-list-heading h2 { margin: 0; }
-.backup-list { list-style: none; margin: 0; padding: 0; }
-.backup-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 0; border-top: 1px solid #dfe2e7; }
+.backup-list { display: grid; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.backup-list > li { display: flex; position: relative; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 14px 48px 14px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcff; }
 .backup-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 260px; }
 .backup-info strong { overflow-wrap: anywhere; }
 .backup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.backup-actions .danger { color: #b92f4a; }
+.backup-action { min-height: 34px; min-width: 72px; padding: 5px 10px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink); background: var(--surface); box-shadow: 0 1px 2px rgba(20, 23, 51, .04); font-size: 13px; line-height: 18px; text-decoration: none; cursor: pointer; }
+.backup-action:hover:not(:disabled) { background: var(--primary-wash); border-color: #c5cafa; color: var(--primary-deep); text-decoration: none; }
+.backup-action:focus-visible { outline: 3px solid rgba(79, 70, 229, .28); outline-offset: 2px; }
+.backup-action:disabled { opacity: .52; cursor: default; }
+.backup-delete { position: absolute; top: 8px; right: 8px; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 6px; color: #b92f4a; }
+.backup-delete:hover:not(:disabled) { color: #a1263e; background: var(--danger-wash); }
 .backup-upload { margin-top: 18px; min-width: 0; max-width: 760px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 22px rgba(61, 70, 115, .045); overflow-wrap: anywhere; }
 .backup-upload h2 { margin: 0 0 8px; }
 .backup-upload .backup-form { margin: 0; max-width: 100%; min-width: 0; justify-items: stretch; padding: 0; border: 0; background: transparent; box-shadow: none; }

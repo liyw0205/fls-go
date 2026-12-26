@@ -179,7 +179,9 @@ func (s *Service) List(ctx context.Context, page, size int, q string) (Page, err
 	}
 	defer tx.Rollback()
 	result := Page{Items: []Proxy{}, Page: page, PageSize: size}
-	where := `(?='' OR instr(lower(name),lower(?))>0 OR instr(lower(host),lower(?))>0)`
+	// Proxy Management lists HTTP/SOCKS proxies only; GitHub URL accelerators live
+	// in the dedicated accelerator picker for panel updates and online scripts.
+	where := `type != 'github' AND (?='' OR instr(lower(name),lower(?))>0 OR instr(lower(host),lower(?))>0)`
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM proxies WHERE "+where, q, q, q).Scan(&result.Total); err != nil {
 		return Page{}, err
 	}

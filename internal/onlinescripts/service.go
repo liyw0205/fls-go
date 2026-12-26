@@ -73,7 +73,9 @@ func New(database *store.Store, client *http.Client) (*Service, error) {
 		return nil, operations.ErrInvalid
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		client = &http.Client{Timeout: 15 * time.Second, Transport: transport}
 	}
 	if client.Timeout <= 0 || client.Timeout > 60*time.Second {
 		return nil, operations.ErrInvalid
@@ -223,23 +225,12 @@ func (s *Service) Handler(ctx context.Context, job jobs.Job, progress jobs.Progr
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "FLS-Go/online-scripts")
-	client := s.client
-	if s.proxyMgr != nil {
-		if pc, perr := s.refreshHTTPClient(ctx); perr == nil {
-			// For GitHub acceleration prefix proxies of type "github", rewrite the URL if applicable.
-			if prefix, gerr := s.proxyMgr.GitPrefix(ctx, "online_scripts"); gerr == nil && prefix != "" {
-				if strings.HasPrefix(sourceURL, "https://github.com/") || strings.HasPrefix(sourceURL, "https://raw.githubusercontent.com/") {
-					if req2, e2 := http.NewRequestWithContext(ctx, http.MethodGet, prefix+sourceURL, nil); e2 == nil {
-						req2.Header.Set("Accept", "application/json")
-						req2.Header.Set("User-Agent", "FLS-Go/online-scripts")
-						request = req2
-					}
-				}
-			}
-			client = pc
+	response, warning, err := s.doRequest(s.client, request)
+	if warning != "" {
+		if err := progressJSON(progress, map[string]any{"phase": "fetching", "warning": warning}); err != nil {
+			return operations.Change{}, err
 		}
 	}
-	response, err := client.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return s.recordRefreshState(ctx, input.SourceID, "cancelled", "Online script refresh cancelled", "cancelled")
@@ -264,11 +255,11 @@ func (s *Service) Handler(ctx context.Context, job jobs.Job, progress jobs.Progr
 	if err := progressJSON(progress, map[string]any{"phase": "publishing", "completed": len(items), "total": len(items)}); err != nil {
 		return operations.Change{}, err
 	}
-	if err := s.publish(ctx, input.SourceID, sourceURL, payload, items); err != nil {
+	if err := s.publish(ctx, input.SourceID, sourceURL, payload, items, warning); err != nil {
 		return operations.Change{}, err
 	}
 	version := digest(payload)
-	result, _ := json.Marshal(map[string]any{"source_id": input.SourceID, "version": version, "script_count": len(items)})
+	result, _ := json.Marshal(map[string]any{"source_id": input.SourceID, "version": version, "script_count": len(items), "warning": warning})
 	return operations.Change{State: "succeeded", Result: result}, nil
 }
 
@@ -291,14 +282,18 @@ func (s *Service) recordRefreshState(ctx context.Context, sourceID, status, mess
 	return operations.Change{State: jobState, Code: code, Message: message}, nil
 }
 
-func (s *Service) publish(ctx context.Context, sourceID, sourceURL string, payload []byte, items []sourceItem) error {
+func (s *Service) publish(ctx context.Context, sourceID, sourceURL string, payload []byte, items []sourceItem, warning string) error {
 	cache, err := json.Marshal(map[string]any{"items": items})
 	if err != nil {
 		return err
 	}
 	version := digest(payload)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	state, _ := json.Marshal(map[string]any{"status": "succeeded", "message": "Catalog refreshed", "script_count": len(items)})
+	message := "Catalog refreshed"
+	if warning != "" {
+		message += "；" + warning
+	}
+	state, _ := json.Marshal(map[string]any{"status": "succeeded", "message": message, "script_count": len(items)})
 	tx, err := s.db.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -786,13 +781,10 @@ func (s *Service) ShouldAutoRefresh(ctx context.Context) bool {
 	return err == nil && !synced.Valid
 }
 
-func (s *Service) refreshHTTPClient(ctx context.Context) (*http.Client, error) {
+func (s *Service) doRequest(client *http.Client, request *http.Request) (*http.Response, string, error) {
 	if s.proxyMgr != nil {
-		c, err := s.proxyMgr.HTTPClient(ctx, "online_scripts", 30*time.Second)
-		if err == nil {
-			return c, nil
-		}
-		return s.client, err
+		return s.proxyMgr.Do("online_scripts", client, request)
 	}
-	return s.client, nil
+	response, err := client.Do(request)
+	return response, "", err
 }

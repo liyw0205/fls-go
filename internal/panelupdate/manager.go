@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fls-go/internal/serviceproxy"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"fls-go/internal/serviceproxy"
 )
 
 type Manager struct {
@@ -33,6 +34,7 @@ type Manager struct {
 	cacheMu       sync.Mutex
 	cacheReleases []Release
 	cacheAt       time.Time
+	proxyWarning  string
 
 	downloadClient *http.Client
 }
@@ -51,14 +53,9 @@ func New(dataDir, currentBin string) *Manager {
 			},
 		},
 	}
-	m.downloadClient.Transport = roundTripperFuncUpdate(func(r *http.Request) (*http.Response, error) {
-		if m.proxyMgr != nil {
-			if c, err := m.proxyMgr.HTTPClient(r.Context(), "panel_update", 5*time.Minute); err == nil && c != nil && c.Transport != nil {
-				return c.Transport.RoundTrip(r)
-			}
-		}
-		return http.DefaultTransport.RoundTrip(r)
-	})
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	m.downloadClient.Transport = transport
 	// Load saved custom mirror list.
 	if raw, err := os.ReadFile(m.customSourcesFile()); err == nil {
 		_ = json.Unmarshal(raw, &m.customSources)
@@ -194,13 +191,6 @@ func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...
 		return SourceTestResult{}, errors.New("没有可用版本")
 	}
 	rawURL := fmt.Sprintf("https://github.com/liyw0205/fls-go/releases/download/%s/%s", releases[0].Tag, assetName(releases[0].Tag))
-	// When testing "direct" (the default bound-proxy test), also apply a bound
-	// GitHub acceleration prefix so the result reflects real panel update downloads.
-	if s.Base == "" {
-		if prefix := m.gitPrefix(ctx); prefix != "" {
-			rawURL = prefix + rawURL
-		}
-	}
 	testURL := s.Base + rawURL
 	if s.Base != "" && !strings.HasPrefix(s.Base, "https://") || !strings.HasPrefix(testURL, "https://") && !strings.HasPrefix(testURL, "http://") {
 		return SourceTestResult{}, errors.New("下载源必须使用 HTTPS")
@@ -211,7 +201,7 @@ func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...
 	req, _ := http.NewRequestWithContext(ctxTimeout, http.MethodGet, testURL, nil)
 	req.Header.Set("Range", "bytes=0-255")
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.doRequest(m.downloadClient, req)
 	if err != nil {
 		return SourceTestResult{Source: s.ID, Latency: time.Since(start).Milliseconds(), Error: err.Error()}, nil
 	}
@@ -226,26 +216,13 @@ func (m *Manager) TestSource(ctx context.Context, sourceID string, customURL ...
 	if buf[0] != 0x1f || buf[1] != 0x8b {
 		return SourceTestResult{Source: s.ID, Latency: latency, Error: "下载源未返回有效的程序包（可能返回了错误页）"}, nil
 	}
-	return SourceTestResult{Source: s.ID, OK: true, Latency: latency}, nil
+	return SourceTestResult{Source: s.ID, OK: true, Latency: latency, Warning: m.warning()}, nil
 }
 
-// gitPrefix returns the GitHub URL acceleration prefix configured in Proxy
-// Management for panel_update (empty when none or when a network proxy is bound).
-func (m *Manager) gitPrefix(ctx context.Context) string {
-	if m.proxyMgr == nil {
-		return ""
-	}
-	prefix, err := m.proxyMgr.GitPrefix(ctx, "panel_update")
-	if err != nil {
-		return ""
-	}
-	return prefix
-}
-
-// downloadURLs builds the download candidate list: the bound panel_update proxy
-// (GitHub prefix or HTTP/SOCKS via transport) first, then fallback mirrors/direct.
+// downloadURLs tries the requested source, then direct, before other mirrors.
+// The binding is applied per request by doRequest, with an immediate direct
+// retry if its network proxy or GitHub prefix is unavailable.
 func (m *Manager) downloadURLs(ctx context.Context, s Source, rawURL string) []string {
-	prefix := m.gitPrefix(ctx)
 	out := make([]string, 0, 8)
 	seen := map[string]bool{}
 	add := func(u string) {
@@ -255,18 +232,15 @@ func (m *Manager) downloadURLs(ctx context.Context, s Source, rawURL string) []s
 		seen[u] = true
 		out = append(out, u)
 	}
-	if prefix != "" {
-		add(prefix + rawURL)
-	}
 	if s.Base != "" {
 		add(s.Base + rawURL)
 	}
+	add(rawURL)
 	for _, cand := range sources {
 		if cand.Base != "" {
 			add(cand.Base + rawURL)
 		}
 	}
-	add(rawURL)
 	return out
 }
 
@@ -439,7 +413,7 @@ func (m *Manager) run(id, tag string, s Source) {
 
 func (m *Manager) downloadSmall(ctx context.Context, u string) ([]byte, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.doRequest(m.downloadClient, req)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +426,7 @@ func (m *Manager) downloadSmall(ctx context.Context, u string) ([]byte, error) {
 
 func (m *Manager) downloadFile(ctx context.Context, u, path, wantSHA string) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.doRequest(m.downloadClient, req)
 	if err != nil {
 		return err
 	}
@@ -563,6 +537,27 @@ func (m *Manager) CustomSources() []string {
 }
 
 func (m *Manager) SetProxyManager(pm *serviceproxy.Manager) { m.proxyMgr = pm }
+
+func (m *Manager) doRequest(client *http.Client, request *http.Request) (*http.Response, error) {
+	if m.proxyMgr == nil {
+		return client.Do(request)
+	}
+	response, warning, err := m.proxyMgr.Do("panel_update", client, request)
+	m.cacheMu.Lock()
+	m.proxyWarning = warning
+	m.cacheMu.Unlock()
+	m.mu.Lock()
+	m.state.Warning = warning
+	m.saveStateLocked()
+	m.mu.Unlock()
+	return response, err
+}
+
+func (m *Manager) warning() string {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	return m.proxyWarning
+}
 
 type roundTripperFuncUpdate func(*http.Request) (*http.Response, error)
 

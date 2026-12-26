@@ -6,7 +6,8 @@ import {
   type UpdateInfo, type UpdateRelease, type UpdateState,
 } from '../panel-update'
 import { renderMarkdown } from '../markdown'
-import ProxyScopeSelect from './ProxyScopeSelect.vue'
+import { getServiceProxies } from '../service-proxies'
+import GithubAccelSelect from './GithubAccelSelect.vue'
 
 const info = ref<UpdateInfo | null>(null)
 const releases = ref<UpdateRelease[]>([])
@@ -59,7 +60,10 @@ async function start() {
   error.value = ''
   notice.value = ''
   try {
-    const st = await startUpdate(selectedVersion.value, 'direct')
+    const selectedProxy = await getServiceProxies().catch(() => ({ panel_update: '' }))
+    const bound = selectedProxy.panel_update || ''
+    const source = bound.startsWith('builtin:') ? bound.slice('builtin:'.length) : 'direct'
+    const st = await startUpdate(selectedVersion.value, source)
     state.value = st
     failedStreak = 0
     startPolling()
@@ -156,8 +160,8 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
       </div>
 
       <div class="proxy-update-field">
-        <label class="proxy-update-label">面板更新代理</label>
-        <ProxyScopeSelect modal scope="panel_update" label="面板更新代理" allow-github hint="更新版本检测、包下载与测速均使用这里绑定的代理；在「代理管理」可添加或删除 GitHub 加速源（类型选 GitHub），不绑定时代理直连并自动尝试备用源。" />
+        <label class="proxy-update-label">面板更新下载源 / 代理</label>
+        <GithubAccelSelect scope="panel_update" label="面板更新源/代理" hint="可选直连、内置 GitHub 加速源或代理列表中的 HTTP/SOCKS 网络代理；选择后立即保存生效，失败时自动尝试备用源。" />
       </div>
 
       <div v-if="selectedRelease" class="field">

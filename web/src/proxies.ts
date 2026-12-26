@@ -29,12 +29,13 @@ export interface ProxyInput {
   password?: string
 }
 export interface ProxyPage { items: ProxyConfig[]; page: number; page_size: number; total: number }
-export const proxyTypes: ProxyType[] = ['http', 'https', 'socks4', 'socks5', 'socks5h', 'github']
+export const proxyTypes: ProxyType[] = ['http', 'https', 'socks4', 'socks5', 'socks5h']
 export const proxyID = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value)
 const positive = (value: unknown) => Number.isSafeInteger(value) && Number(value) > 0
 const date = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value))
 export function isProxy(value: unknown): value is ProxyConfig {
-  return isObject(value) && Object.keys(value).length === 13 && proxyID(value.id)
+  // Accept additive fields from newer servers; validate the fields this client needs.
+  return isObject(value) && proxyID(value.id)
     && typeof value.name === 'string' && typeof value.type === 'string' && proxyTypes.includes(value.type as ProxyType)
     && typeof value.host === 'string' && typeof value.username === 'string' && typeof value.url === 'string'
     && typeof value.password_set === 'boolean' && typeof value.enabled === 'boolean' && positive(value.revision)
@@ -42,7 +43,7 @@ export function isProxy(value: unknown): value is ProxyConfig {
     && (value.type === 'github' ? value.port === null : positive(value.port) && Number(value.port) <= 65535)
 }
 const isPage = (value: unknown, status: number): value is ProxyPage => status === 200 && isObject(value)
-  && Object.keys(value).length === 4 && Array.isArray(value.items) && value.items.length <= 100 && value.items.every(isProxy)
+  && Array.isArray(value.items) && value.items.length <= 100 && value.items.every(isProxy)
   && new Set(value.items.map(item => item.id)).size === value.items.length && positive(value.page) && positive(value.page_size)
   && Number(value.page_size) <= 100 && Number.isSafeInteger(value.total) && Number(value.total) >= value.items.length
 
@@ -66,7 +67,7 @@ export async function writeProxy(action: 'create' | 'update' | 'delete', proxy: 
       || value.state !== 'succeeded' || value.resource_type !== 'proxy' || value.request_id !== reference.request_id
       || !proxyID(value.resource_id) || action !== 'create' && value.resource_id !== id || !isObject(value.result)) return false
     return action === 'delete' ? value.result.deleted === true && value.result.id === id && Object.keys(value.result).length === 2
-      : Object.keys(value.result).length === 1 && isProxy(value.result.proxy) && value.result.proxy.id === value.resource_id
+      : isProxy(value.result.proxy) && value.result.proxy.id === value.resource_id
   }, { method: action === 'create' ? 'POST' : action === 'update' ? 'PUT' : 'DELETE', reference,
     body: action === 'delete' ? { revision: proxy!.revision } : { ...input, ...(action === 'update' ? { revision: proxy!.revision } : {}) } })
 }

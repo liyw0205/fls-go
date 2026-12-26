@@ -197,9 +197,10 @@ a { color: #056451; overflow-wrap: anywhere; }
 .collection-search { align-items: end; margin: 24px 0; }
 .collection-search .field { flex: 1 1 200px; margin: 0; }
 .collection-list, .collection-member-list { list-style: none; padding: 0; margin: 0; }
-.collection-list > li { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 12px; padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
+.collection-list { display: grid; gap: 12px; }
+.collection-list > li { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 4px 14px rgba(61, 70, 115, .045); }
 .collection-item-main { min-width: 0; flex: 1 1 180px; }
-.collection-list p, .collection-member-list p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.collection-list p, .collection-member-list p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .collection-member-list li { padding: 16px 0; border-bottom: 1px solid #dfe2e7; }
 .member-selection { display: flex; align-items: center; gap: 12px; min-height: 44px; }
 .member-selection span { overflow-wrap: anywhere; min-width: 0; }

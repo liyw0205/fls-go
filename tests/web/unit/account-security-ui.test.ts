@@ -96,7 +96,7 @@ it('rotates the password through the existing auth API and returns to login afte
     if (!form) throw new Error('password form is missing')
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(mounted.router.currentRoute.value.name).toBe('login'))
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher.mock.calls.filter(([input]) => input === '/api/v1/settings/auth' || input === '/api/v1/settings/password')).toHaveLength(2)
     expect(mounted.session.authenticated).toBe(false)
     expectSecretsNotPersisted()
   } finally { mounted.close() }

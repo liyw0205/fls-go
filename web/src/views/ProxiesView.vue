@@ -16,6 +16,7 @@ import SearchDialog from '../components/SearchDialog.vue'
 import ModalCard from '../components/ModalCard.vue'
 import { peekCache } from '../page-cache'
 import ToastStack from '../components/ToastStack.vue'
+import { invalidateProxyCache } from '../service-proxy-cache'
 
 const props = defineProps<{ embedded?: boolean }>()
 
@@ -96,8 +97,7 @@ function cancel() { if (writing.value) return; mode.value = null; editing.value 
 function checkDraft() {
   if (blocked.value || !mode.value) return
   const input: ProxyInput = { ...form }
-  if (input.type === 'github') { input.host = ''; input.port = null; input.username = ''; input.password_mode = 'clear' }
-  else if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
+  if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
   void nextTick(() => checks.value?.open(null, input, editing.value))
   password.value = ''
 }
@@ -118,9 +118,8 @@ async function submit(action: 'create' | 'update' | 'delete') {
   const target = action === 'delete' ? deleting.value : editing.value
   const input: ProxyInput = { ...form, name: form.name.trim(), host: form.host.trim(), url: form.url.trim() }
   if (action !== 'delete') {
-    if (!input.name || input.type !== 'github' && (!input.host || !Number.isInteger(input.port) || Number(input.port) < 1 || Number(input.port) > 65535)) { error.value = '请输入代理名称及有效地址和端口。'; return }
-    if (input.type === 'github') { input.host = ''; input.port = null; input.username = ''; input.password_mode = 'clear' }
-    else if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
+    if (!input.name || !input.host || !Number.isInteger(input.port) || Number(input.port) < 1 || Number(input.port) > 65535) { error.value = '请输入代理名称及有效地址和端口。'; return }
+    if (input.password_mode === 'replace') { if (!password.value) { error.value = '请输入新代理密码。'; return }; input.password = password.value }
   }
   const reference: StoredReference = { ...newRequestRef(), target: `proxies.${action}`, status: 'unknown' }
   try { saveReference(value.instance, value.session.subject, reference) }
@@ -139,6 +138,7 @@ async function submit(action: 'create' | 'update' | 'delete') {
     mode.value = null
     editing.value = null
     notice.value = action === 'delete' ? '代理已删除' : '代理已保存'
+    invalidateProxyCache()
     await load(action === 'create' ? 1 : page.value)
   } catch (cause) {
     if (epoch !== writeGeneration || !same(value)) return
@@ -151,7 +151,7 @@ async function submit(action: 'create' | 'update' | 'delete') {
   } finally { if (epoch === writeGeneration && same(value)) writing.value = false }
 }
 async function refresh() { if (writing.value) return; syncReference(); cancel(); await load() }
-watch(() => form.type, () => { password.value = ''; form.password_mode = 'keep'; if (form.type === 'github') { form.host = ''; form.port = null; form.username = '' } else { form.url = ''; form.port ??= 8080 } })
+watch(() => form.type, () => { password.value = ''; form.password_mode = 'keep'; form.url = ''; form.port ??= 8080 })
 watch([() => session.instanceId, () => session.session], () => {
   stopRead(); writeGeneration++; writing.value = false; mode.value = null; editing.value = null; deleting.value = null; pending.value = null; password.value = ''; Object.assign(form, emptyInput()); q.value = ''; page.value = 1; error.value = ''; notice.value = ''; storageError.value = ''
   syncReference()
@@ -194,12 +194,9 @@ defineExpose({ refresh })
       <form class="proxy-editor proxy-editor-modal" @submit.prevent="submit(mode!)">
       <fieldset :disabled="blocked">
         <div class="proxy-fields"><div class="field"><label for="proxy-name">名称</label><input id="proxy-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="proxy-type">类型</label><select id="proxy-type" v-model="form.type"><option v-for="type in proxyTypes" :key="type" :value="type">{{ type.toUpperCase() }}</option></select></div></div>
-        <template v-if="form.type !== 'github'">
-          <div class="proxy-fields"><div class="field"><label for="proxy-host">主机</label><input id="proxy-host" v-model="form.host" required autocomplete="off" /></div><div class="field"><label for="proxy-port">端口</label><input id="proxy-port" v-model.number="form.port" required type="number" min="1" max="65535" /></div></div>
-          <div class="field"><label for="proxy-user">用户名</label><input id="proxy-user" v-model="form.username" autocomplete="off" /></div>
-          <SecretPatchField :key="`proxy-password-${editing?.id ?? 'new'}-${form.type}-${editing?.password_set ?? false}`" id="proxy-password" v-model="password" v-model:mode="form.password_mode" :label="`密码${editing?.password_set ? '（已设置）' : '（未设置）'}`" :existing="Boolean(editing?.password_set)" :disabled="blocked" required autocomplete="new-password" />
-        </template>
-        <div v-else class="field"><label for="proxy-url">GitHub 地址前缀</label><input id="proxy-url" v-model="form.url" type="url" required autocomplete="off" /></div>
+        <div class="proxy-fields"><div class="field"><label for="proxy-host">主机</label><input id="proxy-host" v-model="form.host" required autocomplete="off" /></div><div class="field"><label for="proxy-port">端口</label><input id="proxy-port" v-model.number="form.port" required type="number" min="1" max="65535" /></div></div>
+        <div class="field"><label for="proxy-user">用户名</label><input id="proxy-user" v-model="form.username" autocomplete="off" /></div>
+        <SecretPatchField :key="`proxy-password-${editing?.id ?? 'new'}-${form.type}-${editing?.password_set ?? false}`" id="proxy-password" v-model="password" v-model:mode="form.password_mode" :label="`密码${editing?.password_set ? '（已设置）' : '（未设置）'}`" :existing="Boolean(editing?.password_set)" :disabled="blocked" required autocomplete="new-password" />
         <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
         <div class="proxy-editor-actions"><button type="submit" class="button-sm primary-button"><Save :size="16" aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button><button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity :size="16" aria-hidden="true" />检测当前填写内容</button></div>
       </fieldset>
@@ -207,7 +204,7 @@ defineExpose({ refresh })
     </ModalCard>
     <p v-if="loading" class="body-6" role="status">正在加载代理</p>
     <ul v-if="result" class="proxy-list">
-      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type === 'github' ? 'GitHub' : 'HTTP' }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.type === 'github' ? proxy.url : `${proxy.host}:${proxy.port}` }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
+      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.host }}:{{ proxy.port }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
     </ul>
     <p v-if="result && !result.total" class="body-6">{{ q ? '没有符合条件的代理' : '暂无代理' }}</p>
     <div v-if="result" class="proxy-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>

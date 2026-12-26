@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
-import { getServiceProxies, saveServiceProxies } from '../service-proxies'
-import { cachedProxyId, cachedProxyItems, ensureProxyCache, updateCachedBindings } from '../service-proxy-cache'
+import { cachedProxyBindings, cachedProxyId, cachedProxyItemsRef, ensureProxyCache, saveCachedBinding } from '../service-proxy-cache'
 import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
 import { useSessionStore } from '../session'
 
@@ -12,8 +11,8 @@ function runLatency(proxy: Parameters<typeof testProxyLatency>[0], event: Event)
   void testProxyLatency(proxy, session)
 }
 
-const props = defineProps<{ scope: string; label?: string; hint?: string; allowGithub?: boolean; modal?: boolean; modelValue?: string }>()
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
+const props = defineProps<{ scope: string; label?: string; hint?: string; modal?: boolean; modelValue?: string }>()
+const emit = defineEmits<{ 'update:modelValue': [value: string]; saved: [value: string] }>()
 const controlled = computed(() => props.modelValue !== undefined)
 const uid = useId()
 const opened = ref(false)
@@ -27,7 +26,7 @@ const saving = ref(false)
 const status = ref('')
 const error = ref('')
 
-const allItems = computed(() => cachedProxyItems().filter(x => props.allowGithub !== false || x.type !== 'github'))
+const allItems = computed(() => cachedProxyItemsRef.value.filter(x => x.type !== 'github'))
 const filtered = computed(() => {
   const kw = q.value.trim().toLowerCase()
   return kw ? allItems.value.filter(p => p.name.toLowerCase().includes(kw) || p.type.toLowerCase().includes(kw)) : allItems.value
@@ -37,14 +36,25 @@ const visibleItems = computed(() => filtered.value.slice((page.value - 1) * page
 const selectedProxy = computed(() => allItems.value.find(p => p.id === selected.value) || null)
 const summary = computed(() => saving.value ? '保存中…' : selectedProxy.value ? selectedProxy.value.name : selected.value ? '已选代理' : '未设置（直连）')
 watch(() => props.modelValue, value => { if (value !== undefined) selected.value = value })
+watch(() => cachedProxyBindings.value[props.scope], value => {
+  if (!controlled.value && !saving.value) selected.value = value || ''
+})
 
-onMounted(async () => {
-  // Warm silently from shared cache if already available (no request fired if cache cold).
-  if (cachedProxyItems().length) {
+onMounted(() => { if (!controlled.value) void refreshData() })
+
+async function refreshData() {
+  loading.value = true
+  error.value = ''
+  try {
+    await ensureProxyCache()
     if (!controlled.value) selected.value = cachedProxyId(props.scope)
     loaded.value = true
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '加载代理失败'
+  } finally {
+    loading.value = false
   }
-})
+}
 
 async function toggleOpen(e: Event) {
   const el = e.target as HTMLDetailsElement
@@ -80,6 +90,8 @@ async function openModal() {
 function closeModal() { opened.value = false }
 
 async function choose(id: string) {
+  const scope = props.scope
+  const previous = selected.value
   selected.value = id
   opened.value = false
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
@@ -93,12 +105,11 @@ async function choose(id: string) {
   error.value = ''
   status.value = ''
   try {
-    const fresh = await getServiceProxies()
-    fresh[props.scope] = selected.value
-    const saved = await saveServiceProxies(fresh)
-    updateCachedBindings(saved)
-    status.value = selected.value ? '已绑定代理，立即生效' : '已切换为直连'
+    await saveCachedBinding(scope, id)
+    status.value = id ? '已绑定代理，立即生效' : '已切换为直连'
+    emit('saved', id)
   } catch (err) {
+    selected.value = previous
     error.value = err instanceof Error ? err.message : '保存失败'
   } finally {
     saving.value = false
@@ -134,7 +145,7 @@ async function choose(id: string) {
                       <label class="body-6 proxy-option-label">
                         <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
                         <span class="p-name">{{ proxy.name }}</span>
-                        <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
+                        <span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
                       </label>
                       <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
                       <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
@@ -174,7 +185,7 @@ async function choose(id: string) {
               <label class="body-6 proxy-option-label">
                 <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
                 <span class="p-name">{{ proxy.name }}</span>
-                <span class="p-type">{{ proxy.type === 'github' ? 'GitHub 加速' : proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
+                <span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
               </label>
               <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
               <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">

@@ -12,6 +12,8 @@ const mobileOpen = ref(false)
 const mobile = ref(window.innerWidth <= 760)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const drawer = ref<HTMLElement | null>(null)
+const drawerProgress = ref(0)
+const drawerDragging = ref(false)
 const logoutError = ref('')
 const loggingOut = ref(false)
 const title = computed(() => String(route.meta.title ?? 'FLS Go'))
@@ -32,9 +34,10 @@ const exactActive = computed(() => {
 })
 let originalOverflow = ''
 
-function closeDrawer() { mobileOpen.value = false }
+function closeDrawer() { drawerProgress.value = 0; drawerDragging.value = false; mobileOpen.value = false }
 async function toggleDrawer() {
   mobileOpen.value = !mobileOpen.value
+  drawerProgress.value = mobileOpen.value ? 1 : 0
   if (mobileOpen.value) {
     await nextTick()
     drawer.value?.querySelector<HTMLElement>('a[aria-current="page"], a, button')?.focus()
@@ -51,16 +54,157 @@ function keydown(event: KeyboardEvent) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
 }
 function resize() { mobile.value = window.innerWidth <= 760; if (!mobile.value) closeDrawer() }
+let touchStartX = 0
+let touchStartY = 0
+let gestureStartedAtEdge = false
+let touchTracking = false
+let touchCancelled = false
+let touchStartTarget: EventTarget | null = null
+let touchSelectionLocked = false
+let touchMode: 'open' | 'close' | null = null
+let touchWidth = 304
+let touchStartTime = 0
+const EDGE_SWIPE = 48
+const PAGE_SWIPE = 96
+const VERTICAL_CANCEL = 12
+function touchStart(event: TouchEvent) {
+  if (!mobile.value || !event.touches || event.touches.length !== 1) { touchTracking = false; return }
+  const touch = event.touches[0]!
+  touchStartX = touch.clientX
+  touchStartY = touch.clientY
+  touchTracking = true
+  touchCancelled = false
+  touchMode = null
+  drawerDragging.value = false
+  gestureStartedAtEdge = touchStartX <= EDGE_SWIPE
+  touchStartTarget = event.target
+  const startElement = touchStartTarget instanceof Element ? touchStartTarget : null
+  const editable = Boolean(startElement?.closest('input, textarea, select, [contenteditable="true"]'))
+  if (!editable) {
+    document.documentElement.classList.add('drawer-gesture-selection-lock')
+    touchSelectionLocked = true
+  }
+  touchStartTime = performance.now()
+  touchWidth = drawer.value?.getBoundingClientRect().width || 304
+}
+function beginDrag(mode: 'open' | 'close') {
+  touchMode = mode
+  drawerDragging.value = true
+  if (mode === 'open') mobileOpen.value = true
+}
+function hasVisibleModal() {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"], .dialog-overlay')).some(el => {
+    const style = getComputedStyle(el)
+    return style.display !== 'none' && style.visibility !== 'hidden'
+  })
+}
+function touchMove(event: TouchEvent) {
+  if (!touchTracking || !mobile.value || !event.touches || event.touches.length !== 1) {
+    touchTracking = false
+    touchCancelled = true
+    return
+  }
+  const touch = event.touches[0]!
+  const dx = touch.clientX - touchStartX
+  const dy = touch.clientY - touchStartY
+  if (touchMode !== 'close' && Math.abs(dy) > VERTICAL_CANCEL && Math.abs(dy) >= Math.abs(dx)) { touchCancelled = true; return }
+  if (touchCancelled) return
+  const startElement = touchStartTarget instanceof Element ? touchStartTarget : null
+  if (!touchMode) {
+    if (!mobileOpen.value) {
+      const blocked = Boolean(startElement?.closest('input, textarea, select, button, a, summary, [contenteditable="true"], .page-tabs, [role="tablist"], [role="tab"], [role="dialog"], .dialog-overlay, [data-no-drawer-swipe], .sidebar, .drawer-backdrop'))
+      const modal = hasVisibleModal()
+      const intentDistance = gestureStartedAtEdge ? 8 : 16
+      if (blocked || modal || dx < intentDistance || dx <= Math.abs(dy) * 1.35) return
+      beginDrag('open')
+    } else if (startElement?.closest('.sidebar, .drawer-backdrop') && dx < -8 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      beginDrag('close')
+    } else return
+  }
+  drawerProgress.value = touchMode === 'open'
+    ? Math.max(0, Math.min(1, dx / touchWidth))
+    : Math.max(0, Math.min(1, 1 + dx / touchWidth))
+}
+function touchEnd(event: TouchEvent) {
+  if (!touchTracking || !mobile.value) { touchTracking = false; unlockTouchSelection(); return }
+  touchTracking = false
+  if (touchCancelled) {
+    const mode = touchMode
+    touchStartTarget = null
+    touchMode = null
+    drawerDragging.value = false
+    if (mode === 'open') closeDrawer()
+    else if (mode === 'close' && mobileOpen.value) drawerProgress.value = 1
+    unlockTouchSelection()
+    return
+  }
+  const touch = event.changedTouches[0]
+  if (!touch) { unlockTouchSelection(); return }
+  const dx = touch.clientX - touchStartX
+  const dy = touch.clientY - touchStartY
+  if (touchMode) {
+    const mode = touchMode
+    const velocity = (touch.clientX - touchStartX) / Math.max(1, performance.now() - touchStartTime)
+    const shouldOpen = mode === 'open' && (drawerProgress.value >= .30 || velocity > .30)
+    const shouldClose = mode === 'close' && (drawerProgress.value <= .75 || velocity < -.30)
+    drawerDragging.value = false
+    touchMode = null
+    if (shouldOpen) { drawerProgress.value = 1; mobileOpen.value = true }
+    else if (shouldClose) closeDrawer()
+    else if (mode === 'open') closeDrawer()
+    else if (mobileOpen.value) drawerProgress.value = 1
+    else drawerProgress.value = 0
+    touchStartTarget = null
+    unlockTouchSelection()
+    return
+  }
+  if (!mobileOpen.value) {
+    const startElement = (touchStartTarget instanceof Element ? touchStartTarget : event.target instanceof Element ? event.target : null)
+    const blockedStart = Boolean(startElement?.closest('input, textarea, select, button, a, summary, [contenteditable="true"], .page-tabs, [role="tablist"], [role="tab"], [role="dialog"], .dialog-overlay, [data-no-drawer-swipe], .sidebar, .drawer-backdrop'))
+    const inModal = hasVisibleModal()
+    if (blockedStart || inModal) { unlockTouchSelection(); return }
+    const horizontalScrollable = startElement?.closest('[data-no-drawer-swipe], [style*="overflow-x"], .online-modal-tabs, .markdown-body table')
+    if (horizontalScrollable) { unlockTouchSelection(); return }
+    const threshold = gestureStartedAtEdge ? EDGE_SWIPE : PAGE_SWIPE
+    if (dx >= threshold && dx > Math.abs(dy) * 1.25) {
+      mobileOpen.value = true
+      nextTick(() => drawer.value?.querySelector<HTMLElement>('a[aria-current="page"], a')?.focus())
+    }
+  } else {
+    const startElement = (touchStartTarget instanceof Element ? touchStartTarget : event.target instanceof Element ? event.target : null)
+    if ((startElement?.closest('.sidebar, .drawer-backdrop')) && dx <= -48 && Math.abs(dx) > Math.abs(dy) * 1.25) closeDrawer()
+  }
+  touchStartTarget = null
+  unlockTouchSelection()
+}
+function unlockTouchSelection() {
+  if (!touchSelectionLocked) return
+  document.documentElement.classList.remove('drawer-gesture-selection-lock')
+  touchSelectionLocked = false
+}
+function touchCancel() { touchTracking = false; touchStartTarget = null; touchMode = null; drawerDragging.value = false; drawerProgress.value = mobileOpen.value ? 1 : 0; unlockTouchSelection() }
 watch(mobileOpen, async open => {
-  if (open) { originalOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden' }
-  else { document.body.style.overflow = originalOverflow; await nextTick(); menuButton.value?.focus() }
+  if (open) { originalOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden'; if (!drawerDragging.value) drawerProgress.value = 1 }
+  else { document.body.style.overflow = originalOverflow; if (!drawerDragging.value) drawerProgress.value = 0; await nextTick(); menuButton.value?.focus() }
 })
 watch(() => route.path, closeDrawer)
-onMounted(() => { window.addEventListener('resize', resize); document.addEventListener('keydown', keydown) })
+onMounted(() => {
+  window.addEventListener('resize', resize)
+  document.addEventListener('keydown', keydown)
+  window.addEventListener('touchstart', touchStart, { passive: true })
+  window.addEventListener('touchmove', touchMove, { passive: true })
+  window.addEventListener('touchend', touchEnd, { passive: true })
+  window.addEventListener('touchcancel', touchCancel, { passive: true })
+})
 onBeforeUnmount(() => {
   window.removeEventListener('resize', resize)
   document.removeEventListener('keydown', keydown)
+  window.removeEventListener('touchstart', touchStart)
+  window.removeEventListener('touchmove', touchMove)
+  window.removeEventListener('touchend', touchEnd)
+  window.removeEventListener('touchcancel', touchCancel)
   if (mobileOpen.value) document.body.style.overflow = originalOverflow
+  unlockTouchSelection()
 })
 async function logout() {
   if (loggingOut.value) return
@@ -74,8 +218,8 @@ async function logout() {
 
 <template>
   <div class="app-layout">
-    <button v-if="mobileOpen" type="button" class="drawer-backdrop" aria-label="关闭导航" tabindex="-1" @click="closeDrawer"></button>
-    <aside id="panel-navigation" ref="drawer" class="sidebar" :class="{ open: mobileOpen }" :role="mobile && mobileOpen ? 'dialog' : undefined" :aria-modal="mobile && mobileOpen ? true : undefined" aria-label="主导航" :aria-hidden="mobile && !mobileOpen ? true : undefined" :inert="mobile && !mobileOpen ? true : undefined">
+    <button v-if="mobileOpen" type="button" class="drawer-backdrop" :style="{ opacity: drawerProgress }" aria-label="关闭导航" tabindex="-1" @click="closeDrawer"></button>
+    <aside id="panel-navigation" ref="drawer" class="sidebar" :class="{ open: mobileOpen, dragging: drawerDragging }" :style="mobile ? { transform: `translate3d(${(drawerProgress - 1) * 100}%, 0, 0)`, transition: drawerDragging ? 'none' : undefined } : undefined" :role="mobile && mobileOpen ? 'dialog' : undefined" :aria-modal="mobile && mobileOpen ? true : undefined" aria-label="主导航" :aria-hidden="mobile && !mobileOpen ? true : undefined" :inert="mobile && !mobileOpen ? true : undefined">
       <div class="sidebar-brand"><Server :size="22" aria-hidden="true" /><span class="title-2">FLS Go</span><button class="icon-button mobile-only" type="button" aria-label="关闭导航" title="关闭导航" @click="closeDrawer"><X :size="20" aria-hidden="true" /></button></div>
       <nav class="main-navigation">
         <section class="nav-group" aria-labelledby="nav-overview-title">

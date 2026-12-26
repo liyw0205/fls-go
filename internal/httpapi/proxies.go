@@ -19,7 +19,6 @@ func registerProxies(router chi.Router, service *proxies.Service, queue *jobs.Se
 		if !ok {
 			return
 		}
-		service.EnsureBuiltinSeeds(r.Context())
 		result, err := service.List(r.Context(), page, size, r.URL.Query().Get("q"))
 		if err != nil {
 			businessError(w, err)

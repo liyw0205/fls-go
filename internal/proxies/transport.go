@@ -184,7 +184,8 @@ func runProbe(parent context.Context, proxy Proxy, password, target string, atte
 	var args []string
 	var config string
 	if gitTarget {
-		values["GIT_CONFIG_SYSTEM"], values["GIT_CONFIG_GLOBAL"] = os.DevNull, os.DevNull
+		// Git ignores an empty global config path, even on hosts emulating /dev/null with a file.
+		values["GIT_CONFIG_GLOBAL"] = ""
 		values["GIT_CONFIG_NOSYSTEM"], values["GIT_TERMINAL_PROMPT"] = "1", "0"
 		if err := injectGitPrefix(proxy.URL, values, func(key string) string { return key }); err != nil {
 			return probe, err

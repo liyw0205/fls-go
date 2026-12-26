@@ -13,6 +13,9 @@ func registerServiceProxies(router chi.Router, mgr *serviceproxy.Manager) {
 	if mgr == nil {
 		return
 	}
+	router.Get("/api/v1/service-proxies/sources", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"ok": true, "data": serviceproxy.BuiltinSourceList()})
+	})
 	router.Get("/api/v1/service-proxies", func(w http.ResponseWriter, r *http.Request) {
 		b, err := mgr.Read(r.Context())
 		if err != nil {

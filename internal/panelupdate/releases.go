@@ -81,8 +81,11 @@ func findSource(id string) (Source, error) { return findSourceWithCustom(id, "")
 var githubAPIBase = "https://api.github.com"
 
 func githubAPIClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
 	return &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout:   20 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("redirect limit exceeded")
@@ -114,19 +117,13 @@ func (m *Manager) fetchReleases(ctx context.Context) ([]Release, error) {
 	m.cacheMu.Unlock()
 
 	client := githubAPIClient()
-	if m.proxyMgr != nil {
-		if c, err := m.proxyMgr.HTTPClient(ctx, "panel_update", 25*time.Second); err == nil && c != nil {
-			c.CheckRedirect = client.CheckRedirect
-			client = c
-		}
-	}
 	releases := make([]Release, 0, 100)
 	for page := 1; page <= 1 && len(releases) < 100; page++ {
 		u := fmt.Sprintf("%s/repos/liyw0205/fls-go/releases?per_page=20&page=%d", githubAPIBase, page)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("User-Agent", "fls-go-panel-updater")
-		resp, err := client.Do(req)
+		resp, err := m.doRequest(client, req)
 		if err != nil {
 			return nil, fmt.Errorf("无法连接 GitHub 获取版本列表：%w", err)
 		}
@@ -171,6 +168,7 @@ func (m *Manager) fetchReleases(ctx context.Context) ([]Release, error) {
 func (m *Manager) Info(ctx context.Context) (Info, error) {
 	info := Info{Current: buildinfo.Current().Version, CurrentTag: "v" + buildinfo.Current().Version}
 	releases, err := m.fetchReleases(ctx)
+	info.Warning = m.warning()
 	if err != nil {
 		info.Reason = err.Error()
 		return info, err

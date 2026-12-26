@@ -441,22 +441,10 @@ func (s *Service) downloadRaw(ctx context.Context, input installInput, parent *o
 	}
 	request.Header.Set("Accept", "application/octet-stream, text/plain;q=0.9, */*;q=0.1")
 	request.Header.Set("User-Agent", "FLS-Go/online-script-install")
-	dlClient := *s.installClient
-	if s.proxyMgr != nil {
-		if prefix, gerr := s.proxyMgr.GitPrefix(ctx, "online_scripts"); gerr == nil && prefix != "" {
-			if strings.HasPrefix(input.Link, "https://github.com/") {
-				if req2, e2 := http.NewRequestWithContext(ctx, http.MethodGet, prefix+input.Link, nil); e2 == nil {
-					req2.Header.Set("Accept", "application/octet-stream, text/plain;q=0.9, */*;q=0.1")
-					req2.Header.Set("User-Agent", "FLS-Go/online-script-install")
-					request = req2
-				}
-			}
-		}
-		if pc, perr := s.proxyMgr.HTTPClient(ctx, "online_scripts", 60*time.Second); perr == nil && pc != nil && pc.Transport != nil {
-			dlClient.Transport = pc.Transport
-		}
+	response, warning, err := s.doRequest(s.installClient, request)
+	if warning != "" {
+		_, _ = fmt.Fprintln(log, "[fls-go] "+warning)
 	}
-	response, err := dlClient.Do(request)
 	if err != nil {
 		return err
 	}

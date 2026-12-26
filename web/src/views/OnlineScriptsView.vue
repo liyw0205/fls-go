@@ -8,7 +8,7 @@ import { listReferences, saveReference, updateReference, type StoredReference } 
 import OperationPanel from '../components/OperationPanel.vue'
 import { importOnlineTasks, installOnlineScript, listOnlineScripts, listOnlineScriptJobs, refreshOnlineScripts, type OnlineCatalog, type OnlineScript, type OnlineJobPage, type OnlineScriptJobKind } from '../online-scripts'
 import { setOnlineScriptSource, listOnlineSources, addCustomScriptSource, removeCustomScriptSource, type CustomScriptSource } from '../service-proxies'
-import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
+import GithubAccelSelect from '../components/GithubAccelSelect.vue'
 import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -431,7 +431,10 @@ defineExpose({ refresh: load })
               </div>
               <p class="caption-2">用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。</p>
             </div>
-            <ProxyScopeSelect modal scope="online_scripts" label="脚本源/安装代理" hint="下载脚本目录、拉取脚本文件和克隆仓库时使用的代理" />
+            <div class="source-dialog-field">
+              <label class="body-6">下载源加速 / 网络代理</label>
+              <GithubAccelSelect scope="online_scripts" label="脚本加速源/代理" hint="下载 GitHub 脚本、目录与克隆仓库可使用内置加速源或网络代理，选择后立即生效" />
+            </div>
           </div>
           <div class="dialog-actions"><button type="button" class="button-sm" @click="sourceDialogOpen = false">完成</button></div>
         </section>
@@ -479,7 +482,7 @@ defineExpose({ refresh: load })
             <p class="body-6 online-card-meta">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p>
           </div>
           <button class="button-sm" type="button" @click="openScript(script)">查看详情与安装</button>
-          <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
+            <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
             <section class="online-modal" role="dialog" aria-modal="true" :aria-label="`${script.name}安装与导入`">
               <header class="online-modal-heading">
                 <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p></div>
