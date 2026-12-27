@@ -27,6 +27,7 @@ let failedStreak = 0
 
 const selectedRelease = computed(() => releases.value.find(r => r.tag_name === selectedVersion.value) ?? null)
 const active = computed(() => ['downloading', 'verifying', 'restarting'].includes(state.value.phase) || reconnecting.value)
+const showProgress = computed(() => active.value || ['failed', 'rolled_back'].includes(state.value.phase))
 const percent = computed(() => {
   if (!state.value.total || state.value.total <= 0) return 0
   return Math.min(100, Math.floor(state.value.bytes * 100 / state.value.total))
@@ -174,7 +175,7 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
         <p class="caption-2 changelog-hint">点击右侧图标可查看排版后的完整 Markdown 更新说明。</p>
       </div>
 
-      <div v-if="state.phase !== 'idle' || active || reconnecting" class="progress-card" role="status">
+      <div v-if="showProgress" class="progress-card" role="status">
         <p>{{ reconnecting ? '正在等待新版本启动并连接…' : updatePhaseLabels[state.phase] || state.phase }}<span v-if="state.version"> · {{ state.version }}</span></p>
         <progress v-if="state.total > 0" :value="Math.min(state.bytes, state.total)" :max="state.total"></progress>
         <progress v-else></progress>

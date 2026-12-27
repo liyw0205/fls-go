@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +20,6 @@ import (
 const probeTimeout = 10 * time.Second
 const sampleBytes = 65536
 
-var curlVersion = regexp.MustCompile(`^curl ([0-9]+)\.([0-9]+)\.`)
-
 func supportedCurl(ctx context.Context, path string) bool {
 	command := exec.CommandContext(ctx, path, "-q", "--version")
 	var output boundedOutput
@@ -30,19 +27,10 @@ func supportedCurl(ctx context.Context, path string) bool {
 	if command.Run() != nil || output.overflow {
 		return false
 	}
-	match := curlVersion.FindSubmatch(output.data)
-	if len(match) != 3 {
-		return false
-	}
-	major, err := strconv.Atoi(string(match[1]))
-	if err != nil {
-		return false
-	}
-	minor, err := strconv.Atoi(string(match[2]))
-	if err != nil {
-		return false
-	}
-	return major > 8 || major == 8 && minor >= 4
+	// The probe only needs a working curl client. Older distributions commonly
+	// ship curl 7.x, which supports every option used by the probe. Requiring
+	// curl 8.4 here incorrectly reported an installed client as “缺 curl”.
+	return len(strings.TrimSpace(string(output.data))) > 0
 }
 
 type boundedOutput struct {
