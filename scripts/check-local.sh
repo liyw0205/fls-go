@@ -48,7 +48,7 @@ printf '%s\n' 'Checking workflow contracts...'
 node --test tests/workflows.test.mjs tests/test-layout.test.mjs tests/native-file-updates.test.mjs
 
 if [ "$#" -eq 0 ]; then
-  set -- ./...
+  set -- ./cmd/... ./internal/...
 fi
 printf 'Running Go tests for: %s\n' "$*"
 GO="$GO" node scripts/go-tests.mjs test -p "${GO_TEST_PARALLEL:-2}" "$@"
