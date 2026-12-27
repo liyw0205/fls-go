@@ -179,8 +179,8 @@ localTest('Local check reuses dependencies, preserves spaced paths and runs cach
   assert.ok(calls.some(c=>c.tool==='pinned-go'&&c.args[0]==='version'),'Use the available project Go toolchain');
   assert.deepEqual(calls.find(c=>c.tool==='pinned-gofmt'&&c.args.at(-1)==='main file.go').args,['-l','main file.go']);
   assert.deepEqual(calls.at(-1),{tool:'pinned-go',args:['test','-p','2','./internal/store','./internal/schema']});
-  assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','2','./...']);
-  assert.equal(f.run([],{GO_TEST_PARALLEL:'4'}).status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','4','./...']);
+  assert.equal(f.run().status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','2','./cmd/...','./internal/...']);
+  assert.equal(f.run([],{GO_TEST_PARALLEL:'4'}).status,0);assert.deepEqual(f.recorded().at(-1).args,['test','-p','4','./cmd/...','./internal/...']);
 });
 
 localTest('Local check rejects staged whitespace and formatting errors before Web or Go checks',t=>{
