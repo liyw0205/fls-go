@@ -244,7 +244,7 @@ GitHub 类型只追加 Git 的 `url.<prefix>/https://github.com/.insteadOf=https
 
 `mode` 为 `test`（默认）或 `quality`，每目标分别1或3次。最多3个不同的 HTTP(S) URL，不接受凭据、查询串、片段、非法端口或控制字符；空 targets 使用内置目标。GitHub 前缀仅接受 GitHub/raw/objects 主机，`.git` 目标必须为无显式端口的 `https://github.com/...`，以保证 Git rewrite 不绕过前缀。Git 诊断关闭继承的配置、认证 helper 和交互，不克隆仓库；普通 HTTP 诊断不跟随重定向，返回3xx不算成功。
 
-HTTP/HTTPS/SOCKS4/5/5h 与 GitHub 资源检测需要 PATH 中的 curl 8.4+（包括无 Content-Length 时的采样限制），GitHub `.git` 检测另需 Git；客户端缺失或版本不足返回 `client_unavailable`，不回退直连。每次10秒超时，HTTP 最多64 KiB采样；质量模式是多次有界采样，不是完整测速或无限下载，`sample_limit` 不算完整成功。HTTP/HTTPS 使用仅发往代理的 Basic 认证头；SOCKS4 协议本身不校验密码，SOCKS5 使用用户名/密码，curl 不支持的含冒号 SOCKS 用户名返回 `credentials_unsupported`。HTTPS 代理验证证书，可用运行环境 `CURL_CA_BUNDLE` 或 `SSL_CERT_FILE` 指定可信 CA，不关闭校验。密码仅通过 stdin 配置传给客户端，不在 argv、响应或日志中出现。
+HTTP/HTTPS/SOCKS4/5/5h 与 GitHub 资源检测需要 PATH 中可执行的 curl，GitHub `.git` 检测另需 Git；客户端缺失返回 `client_unavailable`，不回退直连。每次10秒超时，HTTP 最多64 KiB采样；质量模式是多次有界采样，不是完整测速或无限下载，`sample_limit` 不算完整成功。HTTP/HTTPS 使用仅发往代理的 Basic 认证头；SOCKS4 协议本身不校验密码，SOCKS5 使用用户名/密码，curl 不支持的含冒号 SOCKS 用户名返回 `credentials_unsupported`。HTTPS 代理验证证书，可用运行环境 `CURL_CA_BUNDLE` 或 `SSL_CERT_FILE` 指定可信 CA，不关闭校验。密码仅通过 stdin 配置传给客户端，不在 argv、响应或日志中出现。
 
 保存代理在作业提交事务捕获非秘密快照，执行前核对原修订和快照后才读取密码；变化、删除或停用不检测其他版本。草稿 `base_proxy_id` 留空时 revision 必须为0；指定原代理时必须匹配正整数 revision，`keep` 才继承其密码。草稿密码以实例密钥绑定 `proxy_checks/Job ID/password` 加密，重试解密后重新绑定新 Job ID。唯一诊断状态来自 `jobs`，不另更新已有 `proxy_checks` 表。重启未完成诊断标记 unknown，不重跑、不接管旧 PID；显式重试绑定原作业版本，并在保存代理重试前明确确认当前修订。
 
