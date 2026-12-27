@@ -46,6 +46,19 @@ func awaitCheck(t *testing.T, s *Service, q *jobs.Service, id, state string) Che
 	return Check{}
 }
 
+func TestSupportedCurlAcceptsLegacyVersion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	path := filepath.Join(t.TempDir(), "curl")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf 'curl 7.88.1\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !supportedCurl(ctx, path) {
+		t.Fatal("an executable legacy curl client should be accepted")
+	}
+}
+
 func TestChecksAuthenticatedSamplingSecretsRevisionCancelAndRetry(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl unavailable")
