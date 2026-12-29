@@ -53,9 +53,10 @@ function isSubmission(value: unknown, status: number, reference: RequestRef, kin
   if (status !== 202 || !isObject(value) || !isOperation(value.operation) || !isJob(value.job)) return false
   const operation = value.operation
   const job = value.job
-  const expectedType = kind === 'dependencies.install' ? 'python_package' : 'script_runtime'
+  const expectedType: Record<string, string> = { 'dependencies.install': 'python_package', 'runners.install': 'script_runtime', 'chrootenv.prepare': 'chroot_env' }
+  const expected = expectedType[kind] ?? ''
   const stateMatches = job.status === 'queued' ? operation.state === 'accepted' : operation.state === job.status
-  return job.kind === kind && job.resource_type === expectedType && operation.kind === job.kind
+  return job.kind === kind && job.resource_type === expected && operation.kind === job.kind
     && operation.resource_type === job.resource_type && operation.resource_id === job.id && operation.request_id === reference.request_id
     && operation.id === job.operation_id && stateMatches
 }
@@ -75,7 +76,7 @@ export async function listPackages(page: number, pageSize: number, query: string
 }
 
 export async function listEnvironmentJobs(kind: string, page: number, signal?: AbortSignal): Promise<JobPage> {
-  if (!['dependencies.install', 'runners.install'].includes(kind) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new ApiError('invalid_request')
+  if (!['dependencies.install', 'runners.install', 'chrootenv.prepare'].includes(kind) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new ApiError('invalid_request')
   return api.request('jobs', (value, status): value is JobPage => status === 200 && isObject(value)
     && Array.isArray(value.items) && value.items.length <= 20 && value.items.every(isJob) && value.items.every(item => item.kind === kind)
     && Number.isSafeInteger(value.page) && Number(value.page) >= 1 && Number(value.page) <= page
@@ -105,5 +106,43 @@ export async function tailDependencyInstallLog(jobID: string, lines = 200, signa
     && ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown'].includes(String(value.status))
     && typeof value.text === 'string' && new TextEncoder().encode(value.text).byteLength <= 256 * 1024 && typeof value.truncated === 'boolean', {
     query: { lines }, signal,
+  })
+}
+
+export interface ChrootEnvStatus {
+  configured: boolean
+  ready: boolean
+  state: string
+  release?: string
+  sha256?: string
+  prepared_at?: string
+  module_available?: boolean
+  module_sha256?: string
+  module_release?: string
+  needs_rebuild?: boolean
+  error?: string
+}
+
+function isChrootStatus(value: unknown): value is ChrootEnvStatus {
+  return isObject(value) && typeof value.configured === 'boolean' && typeof value.ready === 'boolean'
+    && safeText(value.state, 40)
+    && (value.release === undefined || safeText(value.release, 80))
+    && (value.sha256 === undefined || safeText(value.sha256, 80))
+    && (value.prepared_at === undefined || safeText(value.prepared_at, 60))
+    && (value.module_available === undefined || typeof value.module_available === 'boolean')
+    && (value.module_sha256 === undefined || safeText(value.module_sha256, 80))
+    && (value.module_release === undefined || safeText(value.module_release, 80))
+    && (value.needs_rebuild === undefined || typeof value.needs_rebuild === 'boolean')
+    && (value.error === undefined || safeText(value.error, 1000))
+}
+
+export async function getChrootEnv(signal?: AbortSignal): Promise<ChrootEnvStatus> {
+  return api.request('chroot-env', (value, status): value is ChrootEnvStatus => status === 200 && isChrootStatus(value), { signal, timeout: 10000 })
+}
+
+export async function prepareChrootEnv(action: 'install' | 'rebuild', reference: RequestRef, signal?: AbortSignal): Promise<DependencySubmission> {
+  if (!['install', 'rebuild'].includes(action)) throw new ApiError('invalid_request')
+  return api.request('chroot-env/prepare', (value, status): value is DependencySubmission => isSubmission(value, status, reference, 'chrootenv.prepare'), {
+    method: 'POST', body: { action }, reference, signal, timeout: 15000,
   })
 }

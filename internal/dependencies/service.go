@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"fls-go/internal/chrootenv"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runtimecap"
@@ -36,7 +38,31 @@ type Service struct {
 	dataDir string
 	mu      sync.Mutex
 	pending map[string]*platform.ManagedProcess
+	// chroot optionally routes runtime detection and installation through
+	// the locked Linux environment shipped by the native Android module.
+	chroot ChrootRuntime
 }
+
+// ChrootRuntime is the narrow view of internal/chrootenv.Manager that the
+// dependency service needs; the concrete manager satisfies it.
+type ChrootRuntime interface {
+	Configured() bool
+	Active() bool
+	LookPathIn(name string) (string, error)
+	WrapCommand(cwd string, args ...string) ([]string, error)
+	Run(ctx context.Context, cwd string, args ...string) ([]byte, error)
+	RecordRuntime(name string) error
+}
+
+// SetChroot wires the chroot runtime environment; nil keeps host behavior.
+func (s *Service) SetChroot(manager *chrootenv.Manager) {
+	if manager != nil {
+		s.chroot = manager
+	}
+}
+
+// chrootActive reports whether runtime work should go into the rootfs.
+func (s *Service) chrootActive() bool { return s.chroot != nil && s.chroot.Active() }
 
 type Runtime struct {
 	Name             string `json:"name"`
@@ -156,7 +182,7 @@ func (s *Service) Runtimes(ctx context.Context) ([]Runtime, error) {
 				return
 			}
 			defer func() { <-limit }()
-			results[index] = detectRuntime(ctx, spec)
+			results[index] = s.detectRuntime(ctx, spec)
 		}(index, spec)
 	}
 	wait.Wait()
@@ -167,7 +193,7 @@ func (s *Service) Packages(ctx context.Context, page, pageSize int, query string
 	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 || len(query) > 200 || hasControl(query) {
 		return PackagePage{}, ErrInvalid
 	}
-	packages, err := installedPackages(ctx)
+	packages, err := s.installedPackages(ctx)
 	if err != nil {
 		return PackagePage{}, err
 	}
@@ -194,14 +220,20 @@ func (s *Service) Packages(ctx context.Context, page, pageSize int, query string
 	return PackagePage{Items: filtered[start:end], Query: query, Page: page, PageSize: pageSize, Total: total}, nil
 }
 
-func installedPackages(ctx context.Context) ([]Package, error) {
-	python, err := findPython()
+func (s *Service) installedPackages(ctx context.Context) ([]Package, error) {
+	python, viaChroot, err := s.findPython()
 	if err != nil {
 		return nil, err
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	output, err := commandOutput(probe, packageListLimit, false, python, "-m", "pip", "list", "--format=json", "--disable-pip-version-check")
+	args := []string{python, "-m", "pip", "list", "--format=json", "--disable-pip-version-check"}
+	var output []byte
+	if viaChroot {
+		output, err = s.chroot.Run(probe, "/", args...)
+	} else {
+		output, err = commandOutput(probe, packageListLimit, false, args...)
+	}
 	if err != nil {
 		return nil, errors.Join(ErrUnavailable, err)
 	}
@@ -231,6 +263,21 @@ func findPython() (string, error) {
 	return path, nil
 }
 
+// findPython prefers the chroot interpreter once the Linux runtime is ready,
+// so pip listing and package installs act on the same Python the tasks use.
+func (s *Service) findPython() (string, bool, error) {
+	if s.chrootActive() {
+		for _, candidate := range []string{"python3", "python"} {
+			if path, err := s.chroot.LookPathIn(candidate); err == nil && path != "" {
+				return path, true, nil
+			}
+		}
+		return "", false, ErrUnavailable
+	}
+	path, err := findPython()
+	return path, false, err
+}
+
 func runtimeSpecs() []runnerSpec {
 	specs := []runnerSpec{
 		{name: "python", label: "Python", versionArgs: []string{"--version"}, manualURL: "https://www.python.org/downloads/", installKey: "python"},
@@ -246,32 +293,63 @@ func runtimeSpecs() []runnerSpec {
 	return specs
 }
 
-func detectRuntime(ctx context.Context, spec runnerSpec) Runtime {
+// lookupRuntime resolves an interpreter candidate, preferring the chroot
+// Linux runtime when it is provisioned. The bool reports chroot resolution.
+func (s *Service) lookupRuntime(name string) (string, bool, error) {
+	if s.chrootActive() {
+		for _, candidate := range runtimecap.Candidates(name, runtime.GOOS) {
+			if path, err := s.chroot.LookPathIn(candidate); err == nil && path != "" {
+				return path, true, nil
+			}
+		}
+		return "", true, exec.ErrNotFound
+	}
+	path, err := runtimecap.LookPath(name)
+	return path, false, err
+}
+
+func (s *Service) detectRuntime(ctx context.Context, spec runnerSpec) Runtime {
 	result := Runtime{Name: spec.name, Label: spec.label, Status: "missing", ManualURL: spec.manualURL}
 	if err := runtimecap.CheckType(spec.name); err != nil {
 		result.Status, result.Reason = "unsupported", err.Error()
 		return result
 	}
-	command, err := runtimecap.LookPath(spec.name)
+	command, viaChroot, err := s.lookupRuntime(spec.name)
 	if err != nil {
-		_, _, installErr := runtimeInstallCommand(spec.installKey)
+		_, _, installErr := s.runtimeInstallCommand(spec.installKey)
 		result.InstallSupported = installErr == nil
 		if installErr != nil {
 			result.Reason = installErr.Error()
+			if viaChroot {
+				result.Reason = "Linux 运行环境内尚未安装，可直接安装"
+				result.InstallSupported = true
+			}
 		} else {
-			result.Reason = "尚未安装，可以在面板安装"
+			if viaChroot {
+				result.Reason = "Linux 运行环境内尚未安装，可直接安装"
+			} else {
+				result.Reason = "尚未安装，可以在面板安装"
+			}
 		}
 		return result
 	}
 	result.Command = command
+	if viaChroot {
+		result.Reason = "运行于 chroot Linux 运行环境"
+	}
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	versionArgs := spec.versionArgs
-	if command == "/system/bin/sh" {
+	if !viaChroot && command == "/system/bin/sh" {
 		versionArgs = []string{"-c", "exit 0"}
 		result.Reason = "使用 Android 系统 sh；仅支持 POSIX shell 脚本，不支持 Bash 专用语法"
 	}
-	output, err := commandOutput(probe, 4096, true, append([]string{command}, versionArgs...)...)
+	var output []byte
+	if viaChroot {
+		output, err = s.chroot.Run(probe, "/", append([]string{command}, versionArgs...)...)
+	} else {
+		output, err = commandOutput(probe, 4096, true, append([]string{command}, versionArgs...)...)
+	}
 	if err != nil {
 		result.Status = "error"
 		result.Error = "版本检测失败或超时"

@@ -1,6 +1,6 @@
 # 运行基础工程
 
-> 平台范围：本项目只发布 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP。Windows 与 Docker 版本已取消，`v0.1.2-dev.1` 已发布的资产保留可下载但不再更新，也不再为它们维护安装说明。proot 是 Termux 与旧版 APP 的运行环境路线，仍在开发；安卓模块后续计划改用 chroot rootfs 提供 Python 等脚本运行环境，尚未实现。部署与测试一律在本机进行。
+> 平台范围：本项目只发布 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP。Windows 与 Docker 版本已取消，`v0.1.2-dev.1` 已发布的资产保留可下载但不再更新，也不再为它们维护安装说明。proot 是 Termux 与旧版 APP 的运行环境路线，仍在开发；原生安卓模块已随包附带锁定摘要的 Debian rootfs，面板可将其解包为 chroot 运行环境安装/检测/调用 Python 等解释器（真机刷入验收仍待完成）。部署与测试一律在本机进行。
 
 
 当前源码提供服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑/运行/停止和基础离线管理。手动与 Cron 任务执行、停止、执行查询、原执行回执查询与认证日志下载 API 已接入；任务页面读取真实运行状态、退出码和日志，刷新后恢复原请求与占位。原生运行记录页面提供筛选、分页、实际执行证据、日志与完整 CSV 下载；合法 Run ID 的详情页展示当前 Run 快照和不可变的原执行回执。任务当前页批量管理支持真实预览、确认、逐项作业与原回执恢复。Cron 调度状态提供实际计划和有界触发诊断。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。公开预发布见 Releases，能力以对应版本为准；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
@@ -465,7 +465,7 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 支持 Linux/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；由 systemd 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
 
-proot 是 Termux 和旧版 APP 的运行环境路线：面板本体仍按对应平台归档安装，proot 负责提供 Debian rootfs 及 Python 等脚本运行环境。原生 Android 模块 ZIP 走另一条路，当前是原生 Go 面板；后续计划为该模块改用 chroot rootfs 提供同样的运行环境，属于计划、尚未实现。以下入口仍在开发，命令与参数可能随版本调整，`fls-go proot` 与 `fls-goctl proot` 接受相同参数。
+proot 是 Termux 和旧版 APP 的运行环境路线：面板本体仍按对应平台归档安装，proot 负责提供 Debian rootfs 及 Python 等脚本运行环境。原生 Android 模块 ZIP 走另一条路：面板本体仍是原生 Go 进程，但模块已随包附带锁定摘要的 Debian rootfs，可在面板「运行环境」页解包为 chroot，为任务脚本提供 Python 等解释器（见下文原生模块一节）。以下入口仍在开发，命令与参数可能随版本调整，`fls-go proot` 与 `fls-goctl proot` 接受相同参数。
 
 D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 按指定目标摘要选择当前或上一版本，重复请求不反向交换；`discard-runtime-previous` 要求明确确认上一版本摘要，并先持久化移出回滚槽再清理。保留有上一版本时拒绝其他版本的升级，避免隐式覆盖回滚点；同一版本的升级重试只返回现状。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 持有与维护操作相同的锁后才校验配置及 runtime；有未完成升级日志时拒绝启动，须先显式恢复。就绪检查确认 loopback healthz 返回同版本、有效实例身份及启动时间后才报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
@@ -545,7 +545,7 @@ fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 
 以上 PRoot 模块不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。
 
-**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，当前不需要 PRoot、Termux 或 Python，也不自带 Python 等脚本运行环境；后续版本计划为该模块加入 chroot rootfs 提供脚本运行环境，该能力尚未实现。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Windows 和 Docker 部署已取消，不再提供对应安装说明。
+**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，不需要 PRoot 或 Termux。模块 ZIP 随包附带固定 SHA-256 的 Debian arm64 rootfs 归档（`rootfs.tar.gz` + `rootfs.json`，摘要锁定在 `packaging/proot/debian-rootfs.lock.json`）：面板以 root 运行，可在「运行环境」页把归档校验后解包到 `/data/adb/fls-go-native/rootfs`，随后一键安装 Python、Bash、Node.js 等解释器（chroot 内 apt），任务脚本自动经 chroot 调用。重启后 service.sh 自动补挂载；模块升级保留数据，rootfs 版本变化时面板提示重建并按记录重装解释器。未安装运行环境时行为与旧版一致（仅 Android 原生 sh 与自备解释器）。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Windows 和 Docker 部署已取消，不再提供对应安装说明。
 
 `install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
 

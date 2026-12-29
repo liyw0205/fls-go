@@ -14,7 +14,7 @@ export const operationKindLabels: Record<string, string> = {
   'scripts.repo_pull': '下载脚本仓库', 'scripts.online_install': '安装在线脚本', 'scripts.online_refresh': '刷新在线脚本目录',
   'scripts.debug': '调试脚本', 'scripts.create': '新建脚本', 'scripts.update': '保存脚本', 'scripts.copy': '复制脚本', 'scripts.change': '重命名、移动或删除脚本',
   'scripts.change.verify': '确认脚本变更', 'scripts.directory.create': '新建目录', 'scripts.import': '导入脚本',
-  'dependencies.install': '安装 Python 包', 'runners.install': '安装运行环境',
+  'dependencies.install': '安装 Python 包', 'runners.install': '安装运行环境', 'chrootenv.prepare': '安装或重建 Linux 运行环境',
   'environment.create': '新建变量', 'environment.update': '修改变量', 'environment.delete': '删除变量',
   'logs.delete': '删除日志', 'logs.policy.update': '更新日志清理设置',
   'notifications.create': '新建通知渠道', 'notifications.update': '保存通知渠道', 'notifications.delete': '删除通知渠道',

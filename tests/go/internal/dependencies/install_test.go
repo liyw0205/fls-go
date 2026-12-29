@@ -37,7 +37,7 @@ func TestDefaultPythonInstallerAvailabilityUsesEnvironmentValue(t *testing.T) {
 	}
 	t.Setenv("PATH", bin)
 	t.Setenv("FLS_PYTHON", "")
-	got := detectRuntime(context.Background(), runtimeSpecs()[0])
+	got := (&Service{}).detectRuntime(context.Background(), runtimeSpecs()[0])
 	if got.Status != "missing" || !got.InstallSupported {
 		t.Fatalf("default Python installer capability was hidden: %#v", got)
 	}

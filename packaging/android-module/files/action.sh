@@ -50,6 +50,27 @@ address() {
   printf '%s\n' "$value"
 }
 
+# Report the chroot script runtime provisioned by the panel from the locked
+# rootfs that ships inside this module. The panel is the only component that
+# unpacks it, and it always verifies the pinned sha256 first.
+runtime_status() {
+  rootfs="$DATA/rootfs"
+  state="$rootfs/fls-chroot-state.json"
+  if [ ! -f "$state" ]; then
+    echo 'Linux runtime: not installed. Open the panel Dependencies page to install it from the bundled rootfs.'
+    return 0
+  fi
+  if grep -q '"state":"ready"' "$state" 2>/dev/null; then
+    python=not-installed
+    if chroot "$rootfs" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin command -v python3 >/dev/null 2>&1; then
+      python=installed
+    fi
+    echo "Linux runtime: ready (python $python). Task scripts run through chroot $rootfs."
+  else
+    echo 'Linux runtime: present but not ready. Use the panel Dependencies page to repair or rebuild it.'
+  fi
+}
+
 case "${1:-status}" in
   status)
     value=$(address) || exit 1
@@ -58,10 +79,12 @@ case "${1:-status}" in
     else
       echo 'FLS Go is stopped. See /data/adb/fls-go-native/service.log for diagnostics.'
     fi
-    case "$value" in 127.*:*|'[::1]:'*) echo 'Saved access: this device only.';; *) echo 'Saved access: other devices may connect. Use only a trusted network.';; esac ;;
+    case "$value" in 127.*:*|'[::1]:'*) echo 'Saved access: this device only.';; *) echo 'Saved access: other devices may connect. Use only a trusted network.';; esac
+    runtime_status ;;
   start) start ;;
   stop) stop ;;
   restart) stop && start ;;
+  runtime) runtime_status ;;
   local|lan)
     value=$(address) || exit 1
     port=${value##*:}
@@ -75,5 +98,5 @@ case "${1:-status}" in
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s:%s\n' "$host" "$port" >"$tmp" && mv -f -- "$tmp" "$CONFIG" || { [ -z "$running" ] || start; exit 1; }
     if [ -n "$running" ]; then start; else echo 'Access saved. It will take effect at the next start.'; fi ;;
-  *) echo 'Usage: action.sh [status|start|stop|restart|local|lan]' >&2; exit 2 ;;
+  *) echo 'Usage: action.sh [status|start|stop|restart|runtime|local|lan]' >&2; exit 2 ;;
 esac

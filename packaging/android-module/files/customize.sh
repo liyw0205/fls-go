@@ -6,7 +6,7 @@ SKIPUNZIP=1
 
 # The manager already extracted and is sourcing customize.sh; do not replace it.
 set_perm "$MODPATH" 0 0 0755 || abort "Cannot protect module directory"
-for file in module.prop service.sh action.sh uninstall.sh fls-go ANDROID.md RUNNING.md LICENSE THIRD_PARTY_NOTICES; do
+for file in module.prop service.sh action.sh uninstall.sh fls-go rootfs.tar.gz rootfs.json ANDROID.md RUNNING.md LICENSE THIRD_PARTY_NOTICES; do
   unzip -p "$ZIPFILE" "$file" >"$MODPATH/$file" || abort "Cannot extract $file"
   case "$file" in
     *.sh|fls-go) mode=0755 ;;
@@ -19,3 +19,5 @@ ui_print "FLS Go installed. Reboot to start the native service."
 ui_print "On this device: http://127.0.0.1:5700/ (unless you set a different port)."
 ui_print "New installs allow other devices to connect. Use only on a trusted network."
 ui_print "To restrict access, run action.sh local in an authorized root shell."
+ui_print "A locked Debian rootfs is bundled for the chroot script runtime."
+ui_print "Install it after boot from the panel Dependencies page (no download needed)."

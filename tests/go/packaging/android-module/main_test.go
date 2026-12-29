@@ -1,8 +1,13 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -10,6 +15,46 @@ import (
 	"strings"
 	"testing"
 )
+
+// fixtureRootfs builds a tiny gzip tarball plus a matching lock file so the
+// packer's locked-rootfs binding is exercised without the 30 MB real layer.
+func fixtureRootfs(t *testing.T, dir, name string) (archivePath, lockPath string) {
+	t.Helper()
+	var gz bytes.Buffer
+	zipWriter := gzip.NewWriter(&gz)
+	tarWriter := tar.NewWriter(zipWriter)
+	body := []byte("#!/bin/sh\necho " + name + "\n")
+	if err := tarWriter.WriteHeader(&tar.Header{Name: "./bin/sh", Mode: 0755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tarWriter.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archivePath = filepath.Join(dir, "rootfs-"+name+".tar.gz")
+	if err := os.WriteFile(archivePath, gz.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(gz.Bytes())
+	lock := map[string]any{"format_version": 1,
+		"repository":    map[string]any{"name": "registry.test/library/debian", "release": "trixie-slim"},
+		"architectures": map[string]any{"aarch64": map[string]any{"layers": []any{map[string]any{"digest": "sha256:" + hex.EncodeToString(sum[:]), "size": len(gz.Bytes())}}}},
+	}
+	data, err := json.Marshal(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath = filepath.Join(dir, "rootfs-"+name+".lock.json")
+	if err := os.WriteFile(lockPath, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	return archivePath, lockPath
+}
 
 func TestNativeAndroidModuleRelease(t *testing.T) {
 	root, err := filepath.Abs("../..")
@@ -39,11 +84,13 @@ func TestNativeAndroidModuleRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	_, secondLock := fixtureRootfs(t, dir, "other")
+	rootfs, rootfsLock := fixtureRootfs(t, dir, "pinned")
 	pack := func(path string) error {
-		return run([]string{"pack", "--version", version, "--epoch", epoch, "--from", dir, "--archive", path})
+		return run([]string{"pack", "--version", version, "--epoch", epoch, "--from", dir, "--archive", path, "--rootfs", rootfs, "--rootfs-lock", rootfsLock})
 	}
 	verify := func(path, out string) error {
-		return run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", path, "--out", out})
+		return run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", path, "--rootfs-lock", rootfsLock, "--out", out})
 	}
 	buildBinary("android")
 	archive := filepath.Join(dir, "native.zip")
@@ -99,6 +146,27 @@ func TestNativeAndroidModuleRelease(t *testing.T) {
 	if err := pack(filepath.Join(dir, "linux.zip")); err == nil || !strings.Contains(err.Error(), "Android") {
 		t.Fatalf("native Android packer accepted Linux ARM64: %v", err)
 	}
+
+	// The bundled rootfs must match the release lock: a foreign lock or a
+	// replaced/removed payload must fail verification, never be re-blessed.
+	if err := run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", archive, "--rootfs-lock", secondLock}); err == nil || !strings.Contains(err.Error(), "locked layer") {
+		t.Fatalf("verify accepted the module rootfs against a foreign lock: %v", err)
+	}
+	changedRootfs := filepath.Join(dir, "rootfs-changed.zip")
+	repackReplaced(t, archive, changedRootfs, "rootfs.tar.gz", []byte("attacker controlled bytes that are not the locked Debian layer at all!!!"))
+	if err := run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", changedRootfs, "--rootfs-lock", rootfsLock}); err == nil {
+		t.Fatal("verifier accepted a modified rootfs payload")
+	}
+	changedMeta := filepath.Join(dir, "rootfs-meta.zip")
+	repackReplaced(t, archive, changedMeta, "rootfs.json", []byte("{\"format_version\":1,\"kind\":\"fls-go-module-rootfs\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"size\":1}"))
+	if err := run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", changedMeta, "--rootfs-lock", rootfsLock}); err == nil {
+		t.Fatal("verifier accepted a rewritten rootfs manifest")
+	}
+	stripped := filepath.Join(dir, "rootfs-stripped.zip")
+	repackWithout(t, archive, stripped, "rootfs.tar.gz")
+	if err := run([]string{"verify", "--version", version, "--epoch", epoch, "--archive", stripped, "--rootfs-lock", rootfsLock}); err == nil {
+		t.Fatal("verifier accepted a module ZIP without the bundled rootfs")
+	}
 }
 
 func read(t *testing.T, path string) []byte {
@@ -112,21 +180,39 @@ func read(t *testing.T, path string) []byte {
 
 func repackChangedService(t *testing.T, source, out string) {
 	t.Helper()
+	repack(t, source, out, "service.sh", []byte("#!/system/bin/sh\nexit 1\n"), false)
+}
+
+func repackReplaced(t *testing.T, source, out, member string, data []byte) {
+	t.Helper()
+	repack(t, source, out, member, data, false)
+}
+
+func repackWithout(t *testing.T, source, out, member string) {
+	t.Helper()
+	repack(t, source, out, member, nil, true)
+}
+
+func repack(t *testing.T, source, out, target string, payload []byte, drop bool) {
+	t.Helper()
 	archive, err := zip.OpenReader(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer archive.Close()
-	var data bytes.Buffer
-	writer := zip.NewWriter(&data)
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
 	for _, member := range archive.File {
+		if drop && member.Name == target {
+			continue
+		}
 		header := member.FileHeader
 		entry, err := writer.CreateHeader(&header)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if member.Name == "service.sh" {
-			if _, err := io.WriteString(entry, "#!/system/bin/sh\nexit 1\n"); err != nil {
+		if target != "" && member.Name == target && !drop {
+			if _, err := entry.Write(payload); err != nil {
 				t.Fatal(err)
 			}
 			continue
@@ -144,7 +230,32 @@ func repackChangedService(t *testing.T, source, out string) {
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(out, data.Bytes(), 0644); err != nil {
+	if err := os.WriteFile(out, buffer.Bytes(), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLockSourceStaysRepoRelative(t *testing.T) {
+	dir := t.TempDir()
+	archivePath, lockPath := fixtureRootfs(t, dir, "rel")
+	lock, lockBytes, err := readRootfsLock(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []struct{ path, want string }{
+		{"/build/machine/rootfs.lock.json", "rootfs.lock.json"},
+		{"/anything/packaging/proot/debian-rootfs.lock.json", "packaging/proot/debian-rootfs.lock.json"},
+	} {
+		manifest, err := buildRootfsManifest(lock, lockBytes, data, input.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manifest.LockSource != input.want {
+			t.Fatalf("lock source leaked the build path: %s -> %s", input.path, manifest.LockSource)
+		}
 	}
 }

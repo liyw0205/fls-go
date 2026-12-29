@@ -3,7 +3,7 @@ import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
-import { installPackage, installRuntime, listEnvironmentJobs, listPackages, listRuntimes, validPackageRequirement, type PackagePage, type Runtime } from '../dependencies'
+import { getChrootEnv, installPackage, installRuntime, listEnvironmentJobs, listPackages, listRuntimes, prepareChrootEnv, validPackageRequirement, type ChrootEnvStatus, type PackagePage, type Runtime } from '../dependencies'
 import type { Job } from '../models'
 import { runtimeIssue, runtimePlatformLabel } from '../runtime-capabilities'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -15,6 +15,8 @@ const session = useSessionStore()
 const runtimes = ref<Runtime[]>([])
 const platform = ref<string>()
 const packages = ref<PackagePage | null>(null)
+const chroot = ref<ChrootEnvStatus | null>(null)
+const chrootConfirm = ref<'install' | 'rebuild' | null>(null)
 const activeTab = ref<'runtimes'|'packages'|'history'>('runtimes')
 const history = ref<Job[]>([])
 const historyKind = ref('dependencies.install')
@@ -43,6 +45,15 @@ function runtimeLabel(item: Runtime) {
   return item.install_supported ? '未安装，可安装' : '需要手动配置'
 }
 const python = computed(() => runtimes.value.find(item => item.name === 'python'))
+const chrootText = computed(() => {
+  const c = chroot.value
+  if (!c?.configured) return ''
+  if (c.ready && c.needs_rebuild) return `已就绪（${c.release ?? 'Debian'}），但模块升级带来了新的 rootfs 版本，重建后才能使用新版本。`
+  if (c.ready) return `已就绪：${c.release ?? 'Debian'} 解包于模块数据目录，任务脚本经 chroot 运行，重启后自动补挂载。`
+  if (c.state === 'absent') return c.module_available ? '尚未安装。可直接解包模块随包的 rootfs（校验通过后进行，不需要联网下载）。' : '当前刷入的模块没有随附 rootfs 归档，请升级到最新模块版本。'
+  if (c.state === 'unknown') return '暂时无法读取运行环境状态，请刷新后重试。'
+  return '运行环境需要修复或重建（校验标记缺失或与随包版本不一致）。'
+})
 const pythonBlocked = computed(() => python.value?.status === 'missing' || python.value?.status === 'unsupported')
 const pending = computed(() => references.value.find(item => ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown')))
 const pages = computed(() => Math.max(1, Math.ceil((packages.value?.total ?? 0) / 20)))
@@ -61,7 +72,7 @@ function current(instance: string, snapshot: unknown) { return !disposed && sess
 function loadReferences() {
   if (!session.instanceId || !session.session) return
   try {
-    references.value = listReferences(session.instanceId, session.session.subject).filter(item => ['dependencies.install', 'runners.install'].includes(item.target ?? ''))
+    references.value = listReferences(session.instanceId, session.session.subject).filter(item => ['dependencies.install', 'runners.install', 'chrootenv.prepare'].includes(item.target ?? ''))
     storageError.value = ''
   } catch (cause) { storageError.value = message(cause) }
 }
@@ -103,6 +114,7 @@ async function load(includeRuntimes = true) {
   const results = await Promise.allSettled([
     includeRuntimes ? listRuntimes(signal) : Promise.resolve({ items: runtimes.value, platform: platform.value }),
     listPackages(page.value, 20, query.value, signal),
+    getChrootEnv(signal),
   ])
   if (!valid()) return
   const [runtimeResult, packageResult] = results
@@ -110,6 +122,9 @@ async function load(includeRuntimes = true) {
   else { runtimes.value = []; platform.value = undefined; error.value = message(runtimeResult.reason) }
   if (packageResult.status === 'fulfilled') { packages.value = packageResult.value; page.value = packageResult.value.page }
   else { packages.value = null; packageError.value = message(packageResult.reason) }
+  const chrootResult = results[2]
+  if (chrootResult.status === 'fulfilled') chroot.value = chrootResult.value
+  else if (valid()) chroot.value = chroot.value?.configured ? { ...chroot.value, state: 'unknown' } : chroot.value
   loading.value = false
 }
 
@@ -148,6 +163,37 @@ async function submit() {
   }
 }
 
+async function submitChroot() {
+  const action = chrootConfirm.value
+  if (!action || blocked.value || !session.instanceId || !session.session) return
+  const instance = session.instanceId
+  const snapshot = session.session
+  const subject = snapshot.subject
+  const reference: StoredReference = { ...newRequestRef(), target: 'chrootenv.prepare', status: 'unknown' }
+  try { saveReference(instance, subject, reference) }
+  catch (cause) { storageError.value = message(cause); return }
+  loadReferences()
+  selected.value = { requestId: reference.request_id }
+  chrootConfirm.value = null
+  writing.value = true
+  error.value = ''
+  writeController = new AbortController()
+  try {
+    const result = await prepareChrootEnv(action, reference, writeController.signal)
+    if (!current(instance, snapshot)) return
+    updateReference(instance, subject, reference.request_id, { operation_id: result.operation.id, status: result.operation.state })
+  } catch (cause) {
+    if (!current(instance, snapshot)) return
+    error.value = message(cause)
+    if (cause instanceof ApiError && ['invalid_request', 'prepare_active', 'queue_full', 'service_stopping', 'module_rootfs_missing', 'chroot_not_configured'].includes(cause.code ?? '')) {
+      try { updateReference(instance, subject, reference.request_id, { status: 'rejected' }) }
+      catch (storageCause) { storageError.value = message(storageCause) }
+    }
+  } finally {
+    if (current(instance, snapshot)) { writing.value = false; loadReferences(); void loadHistory(); void load() }
+  }
+}
+
 function changed() {
   const wasPending = !!pending.value
   loadReferences()
@@ -170,7 +216,7 @@ watch([() => session.instanceId, () => session.session], () => {
   controller?.abort(); historyController?.abort(); writeController?.abort(); generation++; historyGeneration++
   writing.value = false; loading.value = false; historyLoading.value = false; confirmation.value = null
   historyPage.value = 1; historyTotal.value = 0; historyError.value = ''; packageInput.value = ''
-  references.value = []; selected.value = null; history.value = []; runtimes.value = []; packages.value = null; platform.value = undefined
+  references.value = []; selected.value = null; history.value = []; runtimes.value = []; packages.value = null; platform.value = undefined; chroot.value = null; chrootConfirm.value = null
   loadReferences()
   if (pending.value) selected.value = { requestId: pending.value.request_id }
   refresh()
@@ -190,6 +236,16 @@ defineExpose({ refresh })
       <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">安装记录</button>
     </nav>
     <div v-show="activeTab === 'runtimes'" class="tab-panel">
+    <section v-if="chroot?.configured" class="dependency-section" aria-labelledby="chroot-title">
+      <h2 id="chroot-title" class="title-2">Linux 运行环境（模块自带 rootfs，chroot）</h2>
+      <p class="body-6">{{ chrootText }}</p>
+      <p v-if="chroot.error" class="body-6">{{ chroot.error }}</p>
+      <div class="chroot-actions">
+        <button v-if="!chroot.ready && chroot.module_available" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'"><Download :size="18" aria-hidden="true" />安装 Linux 运行环境</button>
+        <button v-else-if="chroot.ready && chroot.needs_rebuild" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'rebuild'"><RefreshCw :size="18" aria-hidden="true" />重建为新版 rootfs</button>
+        <button v-else-if="chroot.ready" class="button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'">校验并补挂载</button>
+      </div>
+    </section>
     <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">脚本运行所需程序</h2>
       <p class="body-6">{{ platform ? `面板运行在 ${runtimePlatformLabel(platform)}。` : '这里显示运行面板的设备上的程序。' }} 浏览器所在的设备无需安装。</p>
       <p v-if="pending" class="body-6" role="status">安装或卸载还没结束，或结果尚未确认。<button type="button" class="button-sm" @click="activeTab = 'history'; selected = { requestId: pending.request_id }">查看安装记录</button></p>
@@ -220,15 +276,16 @@ defineExpose({ refresh })
     <div v-show="activeTab === 'history'" class="tab-panel">
     <section class="dependency-section" aria-labelledby="install-history-title">
       <div class="history-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2></div>
-      <div class="filter-bar history-filter-bar"><label class="body-6" for="dependency-history-kind">记录类型</label><select id="dependency-history-kind" v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option></select></div>
+      <div class="filter-bar history-filter-bar"><label class="body-6" for="dependency-history-kind">记录类型</label><select id="dependency-history-kind" v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option><option value="chrootenv.prepare">Linux 运行环境</option></select></div>
       <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />查看未确认的安装</button>
       <p v-if="historyError" class="error body-6" role="status">{{ historyError }}</p><p v-else-if="historyLoading" class="body-6" role="status">正在加载记录</p><p v-else-if="!history.length" class="body-6">暂无记录</p>
-      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行环境' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
+      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行环境' : job.kind === 'chrootenv.prepare' ? 'Linux 运行环境' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
       <div v-if="historyTotal" class="pagination"><button class="icon-button" type="button" title="历史上一页" aria-label="历史上一页" :disabled="historyLoading || historyPage <= 1" @click="changeHistoryPage(historyPage - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ historyPage }} / {{ historyPages }}</span><button class="icon-button" type="button" title="历史下一页" aria-label="历史下一页" :disabled="historyLoading || historyPage >= historyPages" @click="changeHistoryPage(historyPage + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div>
     </section>
     </div>
     <OperationPanel v-if="selected" :request-id="selected.requestId" :operation-id="selected.operationId" job-log @reference-change="changed" @inspect-request="id => selected = { requestId: id }" @inspect-operation="id => selected = { operationId: id }" />
     <ConfirmDialog v-if="confirmation" :title="confirmation.kind === 'runtime' ? '安装运行所需程序' : confirmation.action === 'uninstall' ? '卸载 Python 包' : '安装 Python 包'" target-label="名称" :target="confirmation.name" version="当前运行环境" :confirm-label="confirmation.action === 'uninstall' ? '开始卸载' : '开始安装'" :disabled="blocked || confirmation.kind === 'package' && pythonBlocked" @cancel="confirmation = null" @confirm="submit"><p class="body-6">{{ confirmation.kind === 'runtime' ? '程序会安装到运行面板的设备。安装结束后，面板会重新检测。' : confirmation.action === 'uninstall' ? '任务使用的 Python 将不再有这个包。' : '这个包会安装到任务使用的 Python 中。' }}</p></ConfirmDialog>
+    <ConfirmDialog v-if="chrootConfirm" :title="chrootConfirm === 'install' ? '安装 Linux 运行环境' : '重建 Linux 运行环境'" target-label="来源" :target="`模块自带 rootfs（${chroot?.module_release ?? chroot?.release ?? 'Debian'}）`" version="锁定校验" :confirm-label="chrootConfirm === 'install' ? '开始解包' : '开始重建'" :disabled="blocked" @cancel="chrootConfirm = null" @confirm="submitChroot"><p class="body-6">{{ chrootConfirm === 'install' ? '面板会先校验随包归档的 SHA-256，再解包到模块数据目录，全程不联网下载，约需 1-3 分钟；完成后即可在下方一键安装 Python 等解释器。' : '旧 rootfs 会先改名保留再重新解包，期间任务脚本回到 Android 原生模式；此前安装的解释器会尝试按记录自动重装（需要网络），失败可在运行环境页重新安装。' }}</p></ConfirmDialog>
   </section>
 </template>
 
@@ -254,6 +311,7 @@ defineExpose({ refresh })
 .field input { width: 100%; }
 .package-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 1fr) 44px; gap: 16px; align-items: center; min-height: 48px; border-bottom: 1px solid #ecedf0; }
 .package-row span { overflow-wrap: anywhere; }
+.chroot-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 16px; }
 .install-history { list-style: none; padding: 0; margin: 16px 0 0; }
 .history-link { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; border: 0; border-radius: 0; border-bottom: 1px solid #ecedf0; background: transparent; padding: 12px 0; text-align: left; }

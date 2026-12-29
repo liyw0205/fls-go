@@ -9,6 +9,8 @@ import (
 	"debug/buildinfo"
 	"debug/elf"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,7 +34,95 @@ const installerDir = "META-INF/com/google/android/"
 var (
 	packageFiles  = []string{"LICENSE", "RUNNING.md", "THIRD_PARTY_NOTICES", "fls-go"}
 	moduleVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?$`)
+	rootfsDigest  = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
+
+// rootfsManifest is the fixed verification record bundled with the module ZIP.
+// The panel re-checks the shipped archive against it before provisioning the
+// chroot runtime environment, so an unverified rootfs can never be executed.
+type rootfsManifest struct {
+	FormatVersion int    `json:"format_version"`
+	Kind          string `json:"kind"`
+	Archive       string `json:"archive"`
+	Architecture  string `json:"architecture"`
+	Repository    string `json:"repository"`
+	Release       string `json:"release"`
+	SHA256        string `json:"sha256"`
+	Size          int64  `json:"size"`
+	LockSource    string `json:"lock_source"`
+	LockSHA256    string `json:"lock_sha256"`
+}
+
+type rootfsLock struct {
+	FormatVersion int `json:"format_version"`
+	Repository    struct {
+		Name    string `json:"name"`
+		Release string `json:"release"`
+	} `json:"repository"`
+	Architectures map[string]struct {
+		Layers []struct {
+			Digest string `json:"digest"`
+			Size   int64  `json:"size"`
+		} `json:"layers"`
+	} `json:"architectures"`
+}
+
+const (
+	rootfsMember   = "rootfs.tar.gz"
+	rootfsMetaName = "rootfs.json"
+	maxRootfsSize  = 100 << 20
+)
+
+func readRootfsLock(lockPath string) (rootfsLock, []byte, error) {
+	lockBytes, err := readRegular(lockPath, 1<<20)
+	if err != nil {
+		return rootfsLock{}, nil, err
+	}
+	var lock rootfsLock
+	if err := json.Unmarshal(lockBytes, &lock); err != nil {
+		return rootfsLock{}, nil, fmt.Errorf("invalid rootfs lock JSON: %w", err)
+	}
+	if lock.FormatVersion != 1 || lock.Repository.Name == "" || lock.Repository.Release == "" {
+		return rootfsLock{}, nil, errors.New("unsupported rootfs lock format")
+	}
+	image, ok := lock.Architectures["aarch64"]
+	if !ok || len(image.Layers) != 1 {
+		return rootfsLock{}, nil, errors.New("rootfs lock must pin exactly one aarch64 layer")
+	}
+	pinned := image.Layers[0]
+	if !strings.HasPrefix(pinned.Digest, "sha256:") || !rootfsDigest.MatchString(strings.TrimPrefix(pinned.Digest, "sha256:")) {
+		return rootfsLock{}, nil, errors.New("rootfs lock layer digest is not a pinned sha256")
+	}
+	if pinned.Size <= 0 || pinned.Size > maxRootfsSize {
+		return rootfsLock{}, nil, errors.New("rootfs lock layer size is out of bounds")
+	}
+	return lock, lockBytes, nil
+}
+
+// buildRootfsManifest verifies the candidate archive bytes against the pinned
+// layer and returns the deterministic manifest embedded as rootfs.json.
+func buildRootfsManifest(lock rootfsLock, lockBytes, data []byte, lockPath string) (rootfsManifest, error) {
+	pinned := lock.Architectures["aarch64"].Layers[0]
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if actual != strings.TrimPrefix(pinned.Digest, "sha256:") || int64(len(data)) != pinned.Size {
+		return rootfsManifest{}, errors.New("module rootfs archive does not match the locked layer")
+	}
+	lockSum := sha256.Sum256(lockBytes)
+	return rootfsManifest{FormatVersion: 1, Kind: "fls-go-module-rootfs", Archive: rootfsMember, Architecture: "aarch64",
+		Repository: lock.Repository.Name, Release: lock.Repository.Release, SHA256: actual, Size: int64(len(data)),
+		LockSource: lockSource(lockPath), LockSHA256: hex.EncodeToString(lockSum[:])}, nil
+}
+
+// lockSource keeps the manifest free of build-machine directories so the ZIP
+// stays reproducible no matter how the caller spells the lock path.
+func lockSource(path string) string {
+	path = filepath.ToSlash(path)
+	if index := strings.Index(path, "packaging/proot/"); index >= 0 {
+		return path[index:]
+	}
+	return filepath.Base(path)
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -51,11 +141,16 @@ func run(args []string) error {
 	out := flags.String("out", "", "optional existing empty directory for extracted release files")
 	version := flags.String("version", "", "module release version")
 	epoch := flags.Int64("epoch", 0, "release source epoch")
+	rootfs := flags.String("rootfs", "", "locked Debian rootfs layer archive to bundle")
+	rootfsLock := flags.String("rootfs-lock", "", "lock JSON pinning the bundled rootfs layer")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if *archive == "" || flags.NArg() != 0 || len(*version) > 79 || !moduleVersion.MatchString(*version) || *epoch < 315532800 || *epoch > 2147483647 {
 		return errors.New("archive path, valid release version and Android-compatible source epoch required")
+	}
+	if *rootfsLock == "" || (*rootfs == "" && args[0] == "pack") {
+		return errors.New("the native module must bundle the locked rootfs: --rootfs-lock is required, and --rootfs is required for pack")
 	}
 	assets, err := moduleAssets(*version, *epoch)
 	if err != nil {
@@ -66,6 +161,24 @@ func run(args []string) error {
 		if *from == "" || *out != "" {
 			return errors.New("pack requires --from and does not accept --out")
 		}
+		lock, lockBytes, err := readRootfsLock(*rootfsLock)
+		if err != nil {
+			return err
+		}
+		rootfsData, err := readRegular(*rootfs, lock.Architectures["aarch64"].Layers[0].Size)
+		if err != nil {
+			return err
+		}
+		manifest, err := buildRootfsManifest(lock, lockBytes, rootfsData, *rootfsLock)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(manifest)
+		if err != nil {
+			return err
+		}
+		assets[rootfsMember] = rootfsData
+		assets[rootfsMetaName] = append(encoded, '\n')
 		for _, name := range packageFiles {
 			data, err := readRegular(filepath.Join(*from, name), int64(memberLimit(name)))
 			if err != nil {
@@ -81,7 +194,7 @@ func run(args []string) error {
 		if *from != "" {
 			return errors.New("verify does not accept --from")
 		}
-		return verify(*archive, assets, *version, *epoch, *out)
+		return verify(*archive, assets, *version, *epoch, *out, *rootfsLock)
 	default:
 		return errors.New("expected pack or verify")
 	}
@@ -171,6 +284,9 @@ func memberLimit(name string) uint64 {
 	if name == "fls-go" {
 		return releasearchive.MaxMember
 	}
+	if name == rootfsMember {
+		return maxRootfsSize
+	}
 	return 4 << 20 // scripts and release notices
 }
 
@@ -202,7 +318,12 @@ func writeZIP(output io.Writer, assets map[string][]byte, epoch int64) error {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		header := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Unix(epoch, 0).UTC()}
+		method := zip.Deflate
+		if name == rootfsMember {
+			// The layer is already gzip-compressed; storing avoids pointless recompression.
+			method = zip.Store
+		}
+		header := &zip.FileHeader{Name: name, Method: method, Modified: time.Unix(epoch, 0).UTC()}
 		header.SetMode(memberMode(name))
 		entry, err := writer.CreateHeader(header)
 		if err != nil {
@@ -215,7 +336,7 @@ func writeZIP(output io.Writer, assets map[string][]byte, epoch int64) error {
 	return writer.Close()
 }
 
-func verify(path string, assets map[string][]byte, version string, epoch int64, out string) error {
+func verify(path string, assets map[string][]byte, version string, epoch int64, out string, rootfsLock string) error {
 	data, err := readRegular(path, releasearchive.MaxArchive)
 	if err != nil {
 		return err
@@ -227,13 +348,14 @@ func verify(path string, assets map[string][]byte, version string, epoch int64, 
 	if err != nil {
 		return err
 	}
-	if archive.Comment != "" || len(archive.File) != len(assets)+len(packageFiles) {
+	if archive.Comment != "" || len(archive.File) != len(assets)+len(packageFiles)+2 {
 		return errors.New("unexpected module ZIP layout")
 	}
 	seen := make(map[string]bool)
 	for _, member := range archive.File {
 		expected, isAsset := assets[member.Name]
-		if (!isAsset && !slices.Contains(packageFiles, member.Name)) || seen[member.Name] {
+		isRootfs := member.Name == rootfsMember || member.Name == rootfsMetaName
+		if (!isAsset && !isRootfs && !slices.Contains(packageFiles, member.Name)) || seen[member.Name] {
 			return fmt.Errorf("unexpected or duplicate module member: %s", member.Name)
 		}
 		seen[member.Name] = true
@@ -261,6 +383,26 @@ func verify(path string, assets map[string][]byte, version string, epoch int64, 
 		} else {
 			assets[member.Name] = content
 		}
+	}
+	if !seen[rootfsMember] || !seen[rootfsMetaName] {
+		return errors.New("module ZIP is missing the bundled rootfs payload")
+	}
+	// The bundled rootfs must be exactly the layer pinned by the release lock,
+	// and rootfs.json must be the deterministic manifest derived from both.
+	lock, lockBytes, err := readRootfsLock(rootfsLock)
+	if err != nil {
+		return err
+	}
+	manifest, err := buildRootfsManifest(lock, lockBytes, assets[rootfsMember], rootfsLock)
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(assets[rootfsMetaName], append(encoded, '\n')) {
+		return errors.New("module rootfs manifest does not match the release lock")
 	}
 	// Go reads the central directory, but the root manager's unzip can read
 	// local ZIP headers. Require the deterministic encoding to bind both views.

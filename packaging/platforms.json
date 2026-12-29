@@ -4,6 +4,6 @@
     {"id":"linux_amd64","goos":"linux","goarch":"amd64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04","stage":"G01","enabled":true,"status":"build_only","native_smoke":true,"verification":null},
     {"id":"linux_arm64","goos":"linux","goarch":"arm64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04-arm","stage":"G01","enabled":true,"status":"build_only","native_smoke":true,"verification":null},
     {"id":"termux_arm64","goos":"android","goarch":"arm64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04","stage":"G35","enabled":true,"status":"build_only","native_smoke":false,"verification":null,"reason":"Experimental native Android binary for Termux; the Termux/APP runtime route is the PRoot deployment, and physical-device lifecycle is checked separately"},
-    {"id":"android_module_arm64","goos":"android","goarch":"arm64","cgo":0,"format":"zip","runner":"ubuntu-24.04","stage":"G35","enabled":true,"status":"build_only","native_smoke":false,"verification":null,"reason":"Magisk/KernelSU module ZIP; the planned follow-up bundles a chroot rootfs for script runtimes, and physical-device installation and boot are not claimed"}
+    {"id":"android_module_arm64","goos":"android","goarch":"arm64","cgo":0,"format":"zip","runner":"ubuntu-24.04","stage":"G35","enabled":true,"status":"build_only","native_smoke":false,"verification":null,"reason":"Magisk/KernelSU module ZIP bundling the locked Debian rootfs for the chroot script runtime; physical-device flashing, boot autostart and real chroot provisioning remain pending acceptance"}
   ]
 }

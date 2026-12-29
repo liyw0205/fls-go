@@ -87,7 +87,7 @@ func (s *Service) SubmitRuntime(ctx context.Context, queue *jobs.Service, reques
 	}
 	request.Intent = operations.Intent{Kind: RuntimeKind, ResourceType: "script_runtime", Options: options}
 	return queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, _ string) (json.RawMessage, *string, error) {
-		if _, _, err := runtimeInstallCommand(name); err != nil {
+		if _, _, err := s.runtimeInstallCommand(name); err != nil {
 			return nil, nil, err
 		}
 		if err := rejectActive(ctx, tx); err != nil {
@@ -158,7 +158,7 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 		_ = logFile.Close()
 		return operations.Change{State: "cancelled", Code: "install_cancelled_before_start", Message: "Installation was cancelled before it started"}, nil
 	}
-	args, display, err := installCommand(input, isRuntime)
+	args, display, err := s.installCommand(input, isRuntime)
 	if err != nil {
 		code := "install_command_unavailable"
 		if errors.Is(err, runtimecap.ErrUnsupported) {
@@ -204,8 +204,15 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 	}
 	if isRuntime {
 		for _, spec := range runtimeSpecs() {
-			if spec.name == input.Runtime && detectRuntime(ctx, spec).Status != "available" {
-				return operations.Change{State: "failed", Code: "runtime_probe_failed", Message: "安装命令已结束，但面板仍无法使用解释器。请检查面板的 PATH 或解释器设置。", Result: result}, nil
+			if spec.name == input.Runtime {
+				if s.chrootActive() {
+					// Remember the set so a rootfs rebuild after a module
+					// upgrade can reinstall exactly what the user installed.
+					_ = s.chroot.RecordRuntime(input.Runtime)
+				}
+				if detect := s.detectRuntime(ctx, spec); detect.Status != "available" {
+					return operations.Change{State: "failed", Code: "runtime_probe_failed", Message: "安装命令已结束，但面板仍无法使用解释器。请检查面板的 PATH 或解释器设置。", Result: result}, nil
+				}
 			}
 		}
 	}
@@ -407,9 +414,9 @@ func (s *Service) releasePending(ctx context.Context, jobID string) error {
 	return nil
 }
 
-func installCommand(input installInput, isRuntime bool) ([]string, string, error) {
+func (s *Service) installCommand(input installInput, isRuntime bool) ([]string, string, error) {
 	if !isRuntime {
-		python, err := findPython()
+		python, viaChroot, err := s.findPython()
 		if err != nil {
 			return nil, "", err
 		}
@@ -418,12 +425,24 @@ func installCommand(input installInput, isRuntime bool) ([]string, string, error
 			args = append(args, "-y")
 		}
 		args = append(args, input.Name)
+		if viaChroot {
+			if input.Action == "install" {
+				if unmanaged, ok := s.chroot.(interface{ UnmanagePython() }); ok {
+					unmanaged.UnmanagePython()
+				}
+			}
+			wrapped, err := s.chroot.WrapCommand("/", args...)
+			if err != nil {
+				return nil, "", err
+			}
+			return wrapped, "python -m pip " + input.Action + " " + input.Name + " (chroot)", nil
+		}
 		return args, "python -m pip " + input.Action + " " + input.Name, nil
 	}
-	return runtimeInstallCommand(input.Runtime)
+	return s.runtimeInstallCommand(input.Runtime)
 }
 
-func runtimeInstallCommand(name string) ([]string, string, error) {
+func (s *Service) runtimeInstallCommand(name string) ([]string, string, error) {
 	if err := runtimecap.CheckType(name); err != nil {
 		return nil, "", err
 	}
@@ -433,9 +452,16 @@ func runtimeInstallCommand(name string) ([]string, string, error) {
 	if runtimecap.Override(name) != "" {
 		return manual("检查面板指定的解释器路径，或安装解释器后更新该设置")
 	}
+	// A provisioned chroot runtime is authoritative: install inside it.
+	if s.chrootActive() {
+		return s.chrootRuntimeCommand(name, manual)
+	}
 	host := runtimecap.Platform()
 	switch host {
 	case "android":
+		if s.chroot != nil && s.chroot.Configured() {
+			return manual("原生 Android 不会调用系统包管理器；请先在运行环境页顶部点「安装 Linux 运行环境」，随后即可一键安装解释器")
+		}
 		return manual("原生 Android 不会调用 Termux 包管理器。请配置可在 Android 原生环境运行的解释器，或使用 Termux / 容器部署")
 	case "linux", "proot":
 		if os.Geteuid() != 0 {
@@ -483,6 +509,57 @@ func runtimeInstallCommand(name string) ([]string, string, error) {
 		return append([]string{path}, args...), display, nil
 	}
 	return manual("未找到支持此解释器的包管理器，请手动安装并加入面板的 PATH")
+}
+
+// chrootRuntimeCommand installs one runtime inside the provisioned rootfs.
+// Package lists reuse the shared manager mapping; every argument is a fixed
+// constant passed positionally, never interpolated shell text.
+func (s *Service) chrootRuntimeCommand(name string, manual func(string) ([]string, string, error)) ([]string, string, error) {
+	env := s.chroot
+	if name == "typescript" {
+		if _, err := env.LookPathIn("npm"); err != nil {
+			return manual("请先在 Linux 运行环境内安装 Node.js（含 npm），再安装 TypeScript")
+		}
+		wrapped, err := env.WrapCommand("/", "/usr/bin/env", "npm", "install", "-g", "tsx", "ts-node", "typescript")
+		if err != nil {
+			return manual(err.Error())
+		}
+		return wrapped, "npm install -g tsx ts-node typescript (chroot)", nil
+	}
+	for _, manager := range []string{"apt-get", "apt", "dnf", "yum", "apk", "pacman"} {
+		path, err := env.LookPathIn(manager)
+		if err != nil {
+			continue
+		}
+		packages := packageForRuntime(name, manager)
+		if packages == "" {
+			continue
+		}
+		args := []string{"install", "-y"}
+		switch manager {
+		case "apk":
+			args = []string{"add", "--no-cache"}
+		case "pacman":
+			args = []string{"-S", "--needed", "--noconfirm"}
+		}
+		args = append(args, strings.Fields(packages)...)
+		argv := append([]string{path}, args...)
+		display := manager + " " + strings.Join(args, " ") + " (chroot)"
+		if manager == "apt" || manager == "apt-get" {
+			inner := append([]string{"/bin/sh", "-c", `manager=$1; shift; "$manager" update && DEBIAN_FRONTEND=noninteractive exec "$manager" "$@"`, "fls-runtime-install", argv[0]}, argv[1:]...)
+			wrapped, err := env.WrapCommand("/", inner...)
+			if err != nil {
+				return manual(err.Error())
+			}
+			return wrapped, manager + " update && " + display, nil
+		}
+		wrapped, err := env.WrapCommand("/", argv...)
+		if err != nil {
+			return manual(err.Error())
+		}
+		return wrapped, display, nil
+	}
+	return manual("chroot 运行环境内未找到支持的包管理器，请重建运行环境或手动安装解释器")
 }
 
 func packageForRuntime(name, manager string) string {

@@ -13,6 +13,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
+	"fls-go/internal/chrootenv"
 	"fls-go/internal/dependencies"
 	"fls-go/internal/envmanage"
 	"fls-go/internal/files"
@@ -50,6 +51,7 @@ type Services struct {
 	BotLLM         *bots.LLMService
 	OnlineScripts  *onlinescripts.Service
 	Dependencies   *dependencies.Service
+	Chroot         *chrootenv.Manager
 	Logs           *logmanage.Service
 	Environment    *envmanage.Service
 	PanelSettings  *panelsettings.Service

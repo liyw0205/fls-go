@@ -1,0 +1,108 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "fls-go Chroot Linux Runtime Environment API",
+    "version": "1.0.0",
+    "description": "Status and provisioning for the locked Debian rootfs that the native Android module ships inside its ZIP. The panel is the only component that unpacks the archive, always after verifying the pinned SHA-256, into the module data directory outside the flashed files so reboots and module updates preserve it. Hosts without FLS_GO_CHROOT report configured=false and provisioning submissions are rejected.",
+    "x-source": "internal/chrootenv + internal/httpapi/chrootenv.go"
+  },
+  "security": [
+    { "CookieSession": [] },
+    { "BearerSession": [] }
+  ],
+  "paths": {
+    "/chroot-env": {
+      "get": {
+        "operationId": "getChrootEnv",
+        "description": "No-store status of the chroot runtime environment: provisioning marker state, the pinned digest it was built from, and whether the flashed module carries a newer locked rootfs that needs a rebuild.",
+        "responses": {
+          "200": {
+            "description": "Current environment status.",
+            "headers": { "Cache-Control": { "schema": { "const": "no-store" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChrootEnvResponse" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" }
+        }
+      }
+    },
+    "/chroot-env/prepare": {
+      "post": {
+        "operationId": "prepareChrootEnv",
+        "description": "Queues an idempotent provisioning job. install provisions when absent and repairs mounts when already current; rebuild swaps in the module's locked rootfs and reinstalls previously recorded runtimes (network needed). Admission rejects hosts without the configured environment or a module archive, and never queues a second unresolved prepare job.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ChrootPrepareRequest" } } }
+        },
+        "responses": {
+          "202": {
+            "description": "Operation and job receipt.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PrepareSubmission" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "409": { "$ref": "#/components/responses/PrepareActive" },
+          "422": { "$ref": "#/components/responses/PrepareUnavailable" },
+          "429": { "$ref": "#/components/responses/QueueFull" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "RequestID": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+      "JobID": { "type": "string", "pattern": "^job_[0-9a-f]{32}$" },
+      "ChrootState": { "type": "string", "enum": ["absent", "ready", "stale", "broken", "unknown"] },
+      "ChrootEnvStatus": {
+        "type": "object",
+        "required": ["configured", "ready", "state", "module_available", "needs_rebuild"],
+        "properties": {
+          "configured": { "type": "boolean" },
+          "ready": { "type": "boolean" },
+          "state": { "$ref": "#/components/schemas/ChrootState" },
+          "release": { "type": "string", "maxLength": 80 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "prepared_at": { "type": "string", "format": "date-time" },
+          "module_available": { "type": "boolean" },
+          "module_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "module_release": { "type": "string", "maxLength": 80 },
+          "needs_rebuild": { "type": "boolean" },
+          "error": { "type": "string", "maxLength": 1000 }
+        }
+      },
+      "ChrootEnvResponse": {
+        "type": "object",
+        "required": ["ok", "data"],
+        "properties": {
+          "ok": { "const": true },
+          "data": { "$ref": "#/components/schemas/ChrootEnvStatus" }
+        }
+      },
+      "ChrootPrepareRequest": {
+        "type": "object",
+        "required": ["action"],
+        "properties": { "action": { "type": "string", "enum": ["install", "rebuild"] } }
+      },
+      "PrepareSubmission": {
+        "type": "object",
+        "required": ["ok", "request_id", "data"],
+        "properties": {
+          "ok": { "const": true },
+          "request_id": { "$ref": "#/components/schemas/RequestID" },
+          "data": { "$ref": "#/components/schemas/JobSubmission" }
+        }
+      },
+      "JobSubmission": {
+        "type": "object",
+        "description": "Standard operation/job receipt identical in shape to dependencies installs; see dependencies-openapi.json.",
+        "additionalProperties": true
+      }
+    },
+    "responses": {
+      "InvalidRequest": { "description": "Malformed request, body or query.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "object", "required": ["code", "message"] } } } } } },
+      "Unauthenticated": { "description": "Missing or expired session.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "object", "required": ["code", "message"] } } } } } },
+      "PrepareActive": { "description": "A prepare job for this environment is still unresolved.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "object", "required": ["code", "message"] } } } } } },
+      "PrepareUnavailable": { "description": "The host has no configured chroot environment or the flashed module ships no rootfs archive.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "object", "required": ["code", "message"] } } } } } },
+      "QueueFull": { "description": "Job capacity is occupied; retry later.", "headers": { "Retry-After": { "schema": { "const": "5" } } }, "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "object", "required": ["code", "message"] } } } } } }
+    }
+  }
+}

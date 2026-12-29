@@ -16,6 +16,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
+	"fls-go/internal/chrootenv"
 	"fls-go/internal/dependencies"
 	"fls-go/internal/envmanage"
 	"fls-go/internal/files"
@@ -143,6 +144,21 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	defer func() { runErr = errors.Join(runErr, dependencyService.Close()) }()
+	// The native Android module exports FLS_GO_CHROOT/FLS_GO_MODULE_DIR; on
+	// every other host New() returns nil and behavior is unchanged.
+	chrootManager := chrootenv.New()
+	dependencyService.SetChroot(chrootManager)
+	if chrootManager != nil {
+		if err = jobService.Register(chrootenv.PrepareKind, chrootManager.PrepareHandler); err != nil {
+			return err
+		}
+		if err = jobService.RegisterReconciler(chrootenv.PrepareKind, chrootManager.Reconcile); err != nil {
+			return err
+		}
+		if status := chrootManager.Status(); status.State == chrootenv.StateBroken {
+			logger.Warn("chroot runtime environment needs rebuild", "error", status.Error)
+		}
+	}
 	if err := onlineScriptService.EnsureDefault(ctx); err != nil {
 		return err
 	}
@@ -248,7 +264,14 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		}
 		logger.Info("backup restore activation completed", "restore_id", appliedRestore.Pending.RestoreID, "failed", appliedRestore.ApplyErr != "")
 	}
-	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService})
+	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService, Builder: runner.Config{
+		Chroot: func() runner.ChrootEnvironment {
+			if chrootManager == nil || !chrootManager.Configured() {
+				return nil
+			}
+			return chrootManager
+		},
+	}})
 	if err != nil {
 		return err
 	}
@@ -387,7 +410,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
 	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr))
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

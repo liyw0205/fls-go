@@ -19,6 +19,18 @@ type Config struct {
 	FLSKillCompatibility bool
 	GOOS                 string
 	LookPath             func(string) (string, error)
+	// Chroot is an optional late-bound view of the locked Linux runtime
+	// environment (the native Android module's bundled rootfs). When active,
+	// interpreters resolve and execute inside it instead of the host.
+	Chroot func() ChrootEnvironment
+}
+
+// ChrootEnvironment resolves and wraps commands inside the provisioned
+// rootfs. internal/chrootenv.Manager satisfies it structurally.
+type ChrootEnvironment interface {
+	Active() bool
+	LookPathIn(name string) (string, error)
+	WrapCommand(cwd string, args ...string) ([]string, error)
 }
 
 type Diagnostic struct {
@@ -49,6 +61,19 @@ type Builder struct {
 	killCompat bool
 	goos       string
 	lookPath   func(string) (string, error)
+	chroot     func() ChrootEnvironment
+}
+
+// activeChroot returns the environment only while it is provisioned and ready.
+func (b *Builder) activeChroot() ChrootEnvironment {
+	if b.chroot == nil {
+		return nil
+	}
+	env := b.chroot()
+	if env == nil || !env.Active() {
+		return nil
+	}
+	return env
 }
 
 func New(config Config) (*Builder, error) {
@@ -79,6 +104,7 @@ func New(config Config) (*Builder, error) {
 		// FLSKillCompatibility 仅为兼容旧的显式配置保留。
 		killCompat: config.FLSKillCompatibility || config.GOOS == "linux" || config.GOOS == "android", goos: config.GOOS,
 		lookPath: config.LookPath,
+		chroot:   config.Chroot,
 	}, nil
 }
 
@@ -88,7 +114,7 @@ func (b *Builder) Build(raw string) (Command, error) {
 	}
 	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
 	if !strings.Contains(normalized, "\n") && taskcommand.IsTaskLine(normalized) {
-		return b.buildTask(normalized)
+		return b.buildTask(normalized, true)
 	}
 	return b.buildMixed(normalized)
 }
@@ -96,11 +122,14 @@ func (b *Builder) Build(raw string) (Command, error) {
 // BuildWithEnabledTypes applies an immutable policy snapshot without mutating
 // the shared Builder. The worker uses the policy captured at Run admission.
 func (b *Builder) BuildWithEnabledTypes(raw string, enabled map[string]bool) (Command, error) {
-	copyBuilder := &Builder{root: b.root, enabled: maps.Clone(enabled), runners: b.runners, killCompat: b.killCompat, goos: b.goos, lookPath: b.lookPath}
+	copyBuilder := &Builder{root: b.root, enabled: maps.Clone(enabled), runners: b.runners, killCompat: b.killCompat, goos: b.goos, lookPath: b.lookPath, chroot: b.chroot}
 	return copyBuilder.Build(raw)
 }
 
-func (b *Builder) buildTask(line string) (Command, error) {
+// buildTask resolves one task line. topLevel wraps the command for chroot
+// execution; nested calls from buildMixed stay unwrapped because the outer
+// shell already runs inside the environment.
+func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
 	parts, err := taskcommand.SplitWords(strings.TrimSpace(line))
 	if err != nil {
 		return Command{}, &BuildError{Code: "command_parse", Message: "Task command quoting is invalid"}
@@ -122,12 +151,25 @@ func (b *Builder) buildTask(line string) (Command, error) {
 	if enabled, configured := b.enabled[suffix]; configured && !enabled || b.enabled != nil && !configured {
 		return Command{}, &BuildError{Code: "script_type_disabled", Message: "Script type is disabled: ." + suffix}
 	}
-	args, err := b.taskArgs(suffix, path, parts[2:])
+	args, viaChroot, err := b.taskArgs(suffix, path, parts[2:])
 	if err != nil {
 		return Command{}, err
 	}
+	workingDir := filepath.Dir(path)
+	display := joinCommand(args)
+	if viaChroot && topLevel {
+		env := b.activeChroot()
+		if env == nil {
+			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "Linux 运行环境状态刚刚变化，请重试本次执行"}
+		}
+		wrapped, wrapErr := env.WrapCommand(workingDir, args...)
+		if wrapErr != nil {
+			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "无法在 Linux 运行环境内启动解释器：" + wrapErr.Error()}
+		}
+		args = wrapped
+	}
 	return Command{
-		Args: args, Display: joinCommand(args), WorkingDir: filepath.Dir(path),
+		Args: args, Display: display, WorkingDir: workingDir,
 		Mode: "task", Diagnostics: diagnostics,
 	}, nil
 }
@@ -139,7 +181,7 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 		if !taskcommand.IsTaskLine(line) {
 			continue
 		}
-		command, err := b.buildTask(line)
+		command, err := b.buildTask(line, false)
 		if err != nil {
 			return Command{}, err
 		}
@@ -157,32 +199,52 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 		expanded = flsKillFunction + "\n\n" + expanded
 	}
 	shellName := "sh"
-	if b.goos == "android" && runtimecap.Platform() == "android" {
+	env := b.activeChroot()
+	if env == nil && b.goos == "android" && runtimecap.Platform() == "android" {
 		shellName = "/system/bin/sh"
 	}
-	shell, err := b.findRunner("shell", []string{shellName})
+	shell, viaChroot, err := b.findRunner("shell", []string{shellName})
 	if err != nil {
 		return Command{}, err
 	}
 	args := []string{shell, "-c", expanded}
+	if viaChroot {
+		if env == nil {
+			env = b.activeChroot()
+		}
+		if env == nil {
+			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "Linux 运行环境状态刚刚变化，请重试本次执行"}
+		}
+		wrapped, wrapErr := env.WrapCommand(b.root, args...)
+		if wrapErr != nil {
+			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "无法在 Linux 运行环境内启动 shell：" + wrapErr.Error()}
+		}
+		args = wrapped
+	}
 	return Command{
 		Args: args, Display: strings.Join(lines, "\n"), WorkingDir: b.root,
 		Mode: "mixed", Shell: true, Diagnostics: diagnostics,
 	}, nil
 }
 
-func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error) {
+func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, bool, error) {
 	names := map[string]string{
 		"py": "python", "sh": "bash", "js": "node", "ts": "typescript",
 		"php": "php", "rb": "ruby", "pl": "perl", "lua": "lua", "jar": "java",
 	}
 	name, ok := names[suffix]
 	if !ok {
-		return nil, &BuildError{Code: "unsupported_script_type", Message: "Unsupported script type: ." + suffix}
+		return nil, false, &BuildError{Code: "unsupported_script_type", Message: "Unsupported script type: ." + suffix}
 	}
-	runner, err := b.findRunner(suffix, runtimecap.Candidates(name, b.goos))
+	candidates := runtimecap.Candidates(name, b.goos)
+	if b.activeChroot() != nil && name == "bash" {
+		// Every Linux rootfs ships /bin/sh; POSIX scripts should run even
+		// before the optional bash package is installed inside the chroot.
+		candidates = append([]string{"bash", "sh"}, candidates...)
+	}
+	runner, viaChroot, err := b.findRunner(suffix, candidates)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	args := []string{runner}
 	switch suffix {
@@ -191,24 +253,38 @@ func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error
 	default:
 		args = append(args, path)
 	}
-	return append(args, extra...), nil
+	return append(args, extra...), viaChroot, nil
 }
 
-func (b *Builder) findRunner(kind string, candidates []string) (string, error) {
+func (b *Builder) findRunner(kind string, candidates []string) (string, bool, error) {
 	if configured := b.runners[kind]; configured != "" {
 		candidates = []string{configured}
+	}
+	if env := b.activeChroot(); env != nil {
+		for _, candidate := range candidates {
+			if path, err := env.LookPathIn(candidate); err == nil && path != "" {
+				return path, true, nil
+			}
+		}
+		// The provisioned environment is authoritative: never silently fall
+		// back to host interpreters and mix two Linuxes in one task.
+		message := "Linux 运行环境中未找到 ." + kind + " 解释器；请到运行环境页安装"
+		if kind == "ts" {
+			message = "No TypeScript runner inside the Linux runtime; install it on the Dependencies page"
+		}
+		return "", false, &BuildError{Code: "missing_runner", Message: message}
 	}
 	for _, candidate := range candidates {
 		path, err := b.lookPath(candidate)
 		if err == nil && path != "" {
-			return path, nil
+			return path, false, nil
 		}
 	}
 	message := "此设备找不到 ." + kind + " 脚本的解释器；请到运行环境安装或手动配置"
 	if kind == "ts" {
 		message = "No TypeScript runner is available; install tsx or ts-node"
 	}
-	return "", &BuildError{Code: "missing_runner", Message: message}
+	return "", false, &BuildError{Code: "missing_runner", Message: message}
 }
 
 func (b *Builder) scriptPath(value string) (string, []Diagnostic, error) {

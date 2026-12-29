@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync
 import { join, resolve, relative } from 'node:path';
 import { ROOT, context, webSnapshot, goTool, goModules, releaseDirectory, command, assetName, ldflags, sha256, jsonFile, writeExclusive, githubOutputs } from './release-common.mjs';
 import { buildAndroidModule } from './android-module.mjs';
+import { ensureModuleRootfs } from './module-rootfs.mjs';
 
 function notices(root,go,modules,lock) {
   const license=(directory)=> {
@@ -51,7 +52,10 @@ export function buildReleasePackages(root, options, identity) {
       const temporary=`${staging}.${target.format}`;
       try {
         if(target.id==='android_module_arm64') {
-          buildAndroidModule({root,go,binaryPath,outputPath:temporary,version:identity.version,epoch:identity.epoch});
+          // The module ZIP must ship the locked rootfs; fetch verifies every
+          // OCI descriptor against debian-rootfs.lock.json before packing.
+          const rootfsPath=ensureModuleRootfs(root);
+          buildAndroidModule({root,go,binaryPath,outputPath:temporary,version:identity.version,epoch:identity.epoch,rootfsPath});
         } else {
           command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});
         }

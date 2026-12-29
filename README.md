@@ -6,7 +6,7 @@ FLS Go 是一个脚本任务管理面板。你可以从浏览器编辑脚本、�
 
 > 当前为开发阶段，部分能力仍待真实浏览器和原生平台验收，发行包能力以对应版本为准。它是独立实现，不会自动读取或接管旧版 FLS 实例；旧数据迁移和兼容边界见下文。
 
-> 平台范围已调整：不再支持 Windows 和 Docker。从下一个开发预发布起只发布 Linux amd64 / arm64、Termux arm64 和原生 Android 模块 ZIP 共 4 个目标，精简包 3 个。安卓模块后续计划用 chroot rootfs 提供 Python 等脚本运行环境，该能力尚未实现。
+> 平台范围已调整：不再支持 Windows 和 Docker。从下一个开发预发布起只发布 Linux amd64 / arm64、Termux arm64 和原生 Android 模块 ZIP 共 4 个目标，精简包 3 个。安卓模块已随包附带锁定摘要的 chroot rootfs，面板内可安装/检测/调用 Python 等运行环境（真机刷入验收仍待完成）。
 
 > `v0.1.2-dev.1` 是收缩前发布的试用版，不替代正式版；它的 Windows 和 Docker 资产保留可下载，但不再更新。各平台的实测范围以该版本的发布说明为准。用独立的数据目录测试，升级前先备份。
 
@@ -70,7 +70,7 @@ Linux 优先用可写的命令目录，Termux 用 `$PREFIX/bin`。数据默认�
 
 ### Android 模块（Magisk / KernelSU）
 
-Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。当前模块运行的是原生 Go 面板，不需要 Termux，也不会自带 Python 等脚本运行环境：任务只能调用这台设备上已有的解释器，缺什么请按面板「运行环境」里的提示自行准备兼容 Android 的版本。后续版本计划为该模块加入 chroot rootfs，用它提供 Python 等脚本运行环境；这项能力仍在规划中，尚未实现，请以对应版本的发布说明为准。
+Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。模块运行原生 Go 面板，不需要 Termux，并随包附带固定 SHA-256 的 Debian rootfs（校验值锁在发布锁文件）。在面板「运行环境」页点「安装 Linux 运行环境」即可离线解包到 /data/adb/fls-go-native/rootfs，之后 Python、Bash、Node.js 等解释器一键安装（chroot 内 apt），任务脚本自动经 chroot 调用；重启自动补挂载，模块升级保留数据（rootfs 换版时提示重建并可重装解释器）。未安装运行环境时仍可继续使用设备自备的 Android 兼容解释器。首次真机 Magisk/KernelSU 刷入验收见对应版本发布说明。
 
 模块以 root 运行，建议仅本机访问。授权 root shell 中运行 `sh /data/adb/modules/fls-go-native/action.sh local` 切到本机，运行 `sh /data/adb/modules/fls-go-native/action.sh lan` 恢复全网；切换保留端口。卸载保留数据。
 

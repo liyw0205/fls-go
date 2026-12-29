@@ -4,7 +4,7 @@
 
 FLS Go is a browser-based panel for editing scripts, scheduling tasks, checking logs, and managing notifications. The executable includes the web interface. Install Python, Node.js, or other runtimes only if your tasks need them.
 
-The supported platforms have changed: there are no more Windows or Docker builds. From the next development prerelease, fls-go ships four targets — Linux amd64 / arm64, Termux arm64, and the native Android module ZIP — with three Lite builds. The Android module is planned to gain a chroot rootfs that provides Python and other script runtimes; that is not implemented yet.
+The supported platforms have changed: there are no more Windows or Docker builds. From the next development prerelease, fls-go ships four targets — Linux amd64 / arm64, Termux arm64, and the native Android module ZIP — with three Lite builds. The Android module now bundles a SHA-256-pinned Debian rootfs that the panel provisions into a chroot script runtime (on-device flashing acceptance is still pending).
 
 `v0.1.2-dev.1` predates this change and is still downloadable, including its Windows and Docker assets, but those are no longer updated. Check the release notes for validation details, and back up your data before upgrading.
 
@@ -41,7 +41,7 @@ When run as root with systemd, a new installation starts automatically. Elsewher
 
 ### Android module (Magisk / KernelSU)
 
-Install the ARM64 ZIP in Magisk or KernelSU and reboot; remove it in the same manager, which keeps your data. The module currently runs the native Go panel: it needs no Termux and ships no Python or other script runtime, so tasks can only use interpreters already present on the device. Later versions are planned to add a chroot rootfs that provides Python and similar runtimes for the module; that work has not shipped, so check the release notes of the version you install.
+Install the ARM64 ZIP in Magisk or KernelSU and reboot; remove it in the same manager, which keeps your data. The module runs the native Go panel and now ships a Debian rootfs archive whose SHA-256 is pinned by the release lock. On the panel Dependencies page, "Install Linux runtime" verifies and unpacks it into /data/adb/fls-go-native/rootfs with no download, after which Python, Bash, Node.js and other interpreters install with one click (apt inside the chroot) and task scripts run through it automatically. Reboots re-attach the mounts; module updates keep your data and offer to rebuild plus reinstall recorded interpreters when the rootfs version changes. Without the runtime installed, the panel behaves as before and can use any Android-compatible interpreters you provide. Check the release notes for on-device flashing acceptance status.
 
 The module runs as root: prefer local access and run only trusted scripts. In an authorized root shell, `sh /data/adb/modules/fls-go-native/action.sh local` restricts access to this device; run `sh /data/adb/modules/fls-go-native/action.sh lan` to allow network access again. Both keep the port.
 
