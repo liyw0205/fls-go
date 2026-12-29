@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleStop, RefreshCw, Search, ShieldCheck } from '@lucide/vue'
-import { api, ApiError, newRequestRef } from '../api'
+import { actionMessage, api, ApiError, newRequestRef } from '../api'
 import { operationKindLabel, operationStateLabels } from '../operation-labels'
 import { formatDateTime } from '../datetime'
 import { isJob, isObject, isOperation, type Job, type Operation, type OperationState } from '../models'
@@ -49,6 +49,11 @@ const canConfirmInstall = computed(() => canReconcile.value && operation.value !
 const canCancel = computed(() => actionReady.value && job.value !== null && ['queued', 'running'].includes(job.value.status) && !job.value.cancel_requested)
 const installReturnCode = computed(() => job.value && ['dependencies.install', 'runners.install'].includes(job.value.kind)
   && isObject(job.value.result) && Number.isSafeInteger(job.value.result.return_code) ? Number(job.value.result.return_code) : null)
+const installResultMessage = computed(() => {
+  const value = job.value
+  if (!value || !['dependencies.install', 'runners.install'].includes(value.kind) || !value.code) return ''
+  return actionMessage(value.code) ?? (value.status === 'failed' ? '安装未完成。请查看安装日志。' : '')
+})
 const summary = computed(() => {
   const result = operation.value?.result
   if (!isObject(result)) return []
@@ -267,7 +272,11 @@ onBeforeUnmount(() => { disposed = true; writeGeneration++; stopReads(); operati
       <dl><div><dt>记录编号</dt><dd class="mono">{{ operation.id }}</dd></div><div><dt>操作编号</dt><dd class="mono">{{ operation.request_id }}</dd></div><div><dt>类型</dt><dd>{{ operationKindLabel(operation.kind) }}</dd></div><div><dt>技术类型</dt><dd class="mono type-tech">{{ operation.kind }}</dd></div><div><dt>更新时间</dt><dd>{{ formatDateTime(operation.updated_at) }}</dd></div><div v-if="operation.code"><dt>结果说明</dt><dd>{{ operation.code }}</dd></div><div v-for="item in summary" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
       <div v-if="operation.events.length" class="event-list"><h3 class="title-3">处理过程</h3><ol><li v-for="event in operation.events" :key="event.seq"><span>{{ labels[event.state] }}</span><time>{{ formatDateTime(event.created_at) }}</time></li></ol></div>
       <div v-if="job" class="job-details"><h3 class="title-3">关联后台任务</h3><dl><div><dt>后台任务编号</dt><dd class="mono">{{ job.id }}</dd></div><div><dt>关联操作</dt><dd class="mono">{{ job.operation_id }}</dd></div><div><dt>状态</dt><dd>{{ labels[job.status] }}{{ job.cancel_requested ? ' · 已请求取消' : '' }}</dd></div></dl><button v-if="job.operation_id !== operation.id" type="button" @click="emit('inspect-operation', job.operation_id)"><Search :size="18" aria-hidden="true" />查看操作记录</button>
-        <dl v-if="['dependencies.install', 'runners.install'].includes(job.kind)"><div v-if="installReturnCode !== null"><dt>程序退出码</dt><dd>{{ installReturnCode }}</dd></div><div v-if="job.code"><dt>执行结果</dt><dd>{{ job.code }}<span v-if="job.message"> · {{ job.message }}</span></dd></div></dl>
+        <p v-if="installResultMessage" class="body-6" role="status">{{ installResultMessage }}</p>
+        <details v-if="['dependencies.install', 'runners.install'].includes(job.kind) && (job.code || installReturnCode !== null)" class="body-6">
+          <summary>安装详情</summary>
+          <dl><div v-if="installReturnCode !== null"><dt>程序退出码</dt><dd>{{ installReturnCode }}</dd></div><div v-if="job.code"><dt>结果代码</dt><dd>{{ job.code }}<span v-if="job.message"> · {{ job.message }}</span></dd></div></dl>
+        </details>
         <div v-if="props.jobLog && ['scripts.online_install', 'dependencies.install', 'runners.install'].includes(job.kind)" class="install-log"><h4 class="title-3">安装日志</h4><p v-if="installLogError" class="error body-6" role="status">{{ installLogError }}</p><pre v-else-if="installLog" class="task-command"><code>{{ installLog.text || '日志暂无内容' }}</code></pre></div>
         <div v-if="repoProgress" class="repo-progress"><p class="body-6">{{ repoPhases[repoProgress.phase as ScriptRepoProgress['phase']] }} · {{ repoProgress.path }}</p><progress v-if="repoProgress.percent !== undefined" max="100" :value="repoProgress.percent" :aria-label="`下载进度 ${repoProgress.percent}%`"></progress><span v-if="repoProgress.percent !== undefined" class="body-6">{{ repoProgress.percent }}%</span></div>
         <dl v-if="repoResult" class="repo-result"><div><dt>目标目录</dt><dd>{{ repoResult.path }}</dd></div><div><dt>来源地址</dt><dd>{{ repoResult.source_host }}</dd></div><div v-if="repoResult.ref"><dt>分支或标签</dt><dd>{{ repoResult.ref }}</dd></div><div v-if="repoResult.head"><dt>当前提交</dt><dd class="mono">{{ repoResult.head }}</dd></div><div><dt>结果</dt><dd>{{ repoResult.outcome === 'applied' ? '已发布' : '未发布' }}</dd></div></dl>

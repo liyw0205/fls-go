@@ -7,12 +7,18 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { isObject } from '../models'
 import { clonePanelSettings, isPanelSettings, readPanelSettings, scriptTypes, writePanelSettings, type PanelSettings } from '../panel-settings'
 import { useSessionStore } from '../session'
+import { runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
+import { readPanelAccess, type PanelAccess } from '../panel-access'
 import PanelUpdateCard from '../components/PanelUpdateCard.vue'
 import AboutCard from '../components/AboutCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 
 const session = useSessionStore()
+const { catalog: runtimeCatalog, refresh: refreshRuntimes } = useRuntimeCatalog()
+const access = ref<PanelAccess | null>(null)
+const accessLabels = { local: '仅本机', network: '允许其他设备连接', custom: '指定网络地址', container: 'Docker 容器内部' }
+function typeRuntime(type: string) { return scriptRuntime(runtimeCatalog.value, `.${type}`) }
 const router = useRouter()
 const route = useRoute()
 type SettingsSubView = 'panel' | 'update' | 'about'
@@ -93,6 +99,9 @@ async function load() {
   controller = active
   loading.value = true
   error.value = ''
+  void readPanelAccess(active.signal).then(result => {
+    if (!active.signal.aborted && sameContext(value)) access.value = result
+  }).catch(() => { if (!active.signal.aborted && sameContext(value)) access.value = null })
   try {
     const found = await readPanelSettings(active.signal)
     if (epoch !== generation || active.signal.aborted || !sameContext(value)) return
@@ -157,6 +166,7 @@ async function refresh() {
   syncReference()
   actionError.value = ''
   notice.value = ''
+  void refreshRuntimes()
   await load()
 }
 
@@ -174,6 +184,7 @@ watch([() => session.instanceId, () => session.session, () => session.authentica
   writing.value = false
   settings.value = null
   initial.value = null
+  access.value = null
   originalReference.value = null
   error.value = ''
   actionError.value = ''
@@ -211,7 +222,7 @@ onBeforeUnmount(() => {
     <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 
-      <div v-if="originalReference && hasUnresolved" class="original-request body-6">上次配置操作结果尚未确认，请不要重复操作
+      <div v-if="originalReference && hasUnresolved" class="original-request body-6">正在确认设置是否已保存，请先不要重复提交。
         <OperationPanel compact :request-id="originalReference.request_id" @reference-change="onReferenceChange" />
       </div>
 
@@ -229,6 +240,17 @@ onBeforeUnmount(() => {
         </div>
         <RouterLink to="/operations" class="diagnostics-link"><ClipboardList :size="15" aria-hidden="true" />查看操作记录</RouterLink>
       </div>
+    </section>
+    <section v-if="access" class="settings-group" aria-labelledby="access-title">
+      <h2 id="access-title" class="title-3">面板访问范围</h2>
+      <p class="body-5">{{ accessLabels[access.scope] }} · 端口 {{ access.port }}</p>
+      <p v-if="access.local_url" class="body-6">在运行面板的设备上打开 <code>{{ access.local_url }}</code>。</p>
+      <p v-if="access.scope === 'network'" class="body-6">其他设备使用运行面板的设备的 IP 地址和端口。请只向可信网络开放；如需公网访问，请使用 HTTPS 并限制访问。</p>
+      <p v-if="access.scope === 'local'" class="body-6">面板不直接接受其他设备的连接。</p>
+      <p v-if="access.scope === 'custom'" class="body-6">能否从其他设备访问，取决于启动时指定的地址和网络设置。请只向可信网络开放。</p>
+      <p v-if="access.scope === 'container'" class="body-6">上面是容器内的端口。其他设备能否访问取决于 Docker 安装时设置的宿主机地址和端口。</p>
+      <p v-if="runtimeCatalog?.platform === 'android'" class="body-6">原生 Android 模块以 root 身份运行。不需要从其他设备访问时，建议切到仅本机。</p>
+      <p class="caption-2">如需更改，请按你的安装方式调整启动选项；重启服务后生效。</p>
     </section>
     <form v-if="settings" class="settings-form" @submit.prevent="save">
       <fieldset :disabled="blocked">
@@ -249,7 +271,7 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="settings-group" aria-labelledby="execution-title">
-          <h2 id="execution-title" class="title-3">执行策略</h2>
+          <h2 id="execution-title" class="title-3">任务运行</h2>
           <div class="settings-grid">
             <div class="field">
               <label for="task-timeout">全局执行超时（秒）</label>
@@ -282,9 +304,15 @@ onBeforeUnmount(() => {
         <section class="settings-group" aria-labelledby="script-types-title">
           <h2 id="script-types-title" class="title-3">允许执行的脚本类型</h2>
           <div class="type-options">
-            <label v-for="type in scriptTypes" :key="type" class="body-6"><input v-model="settings.enabled_types[type]" type="checkbox">.{{ type }}</label>
+            <div v-for="type in scriptTypes" :key="type" class="type-option">
+              <label class="body-6" :class="{ 'type-unavailable': typeRuntime(type)?.status === 'unsupported' }">
+                <input v-if="typeRuntime(type)?.status === 'unsupported'" type="checkbox" disabled :aria-describedby="`type-${type}-reason`">
+                <input v-else v-model="settings.enabled_types[type]" type="checkbox" :aria-describedby="runtimeIssue(typeRuntime(type)) ? `type-${type}-reason` : undefined">.{{ type }}
+              </label>
+              <p v-if="runtimeIssue(typeRuntime(type))" :id="`type-${type}-reason`" class="body-6">{{ runtimeIssue(typeRuntime(type)) }}</p>
+            </div>
           </div>
-          <p class="caption-2">只影响之后新开始的运行；禁用不会中断已经运行的任务。</p>
+          <p class="caption-2">只影响之后开始的运行，不会中断正在执行的任务。<RouterLink to="/dependencies">查看运行环境</RouterLink></p>
         </section>
 
         <div class="settings-actions">
@@ -312,8 +340,10 @@ onBeforeUnmount(() => {
 .settings-grid input { width: 100%; }
 .settings-grid .caption-2 { display: block; margin-top: 6px; }
 .settings-actions { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
-.type-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; max-width: none; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
+.type-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 14px; padding: 12px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .type-options label { display: flex; align-items: center; gap: 7px; }
+.type-option p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.type-unavailable { color: var(--ink-soft); }
 .original-request { margin: 16px 0; overflow-wrap: anywhere; }
 .original-request details { margin-top: 8px; }
 .original-request summary { cursor: pointer; }

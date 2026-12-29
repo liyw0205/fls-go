@@ -2,11 +2,11 @@
 
 简体中文 | [English](README.en.md)
 
-FLS 脚本任务管理面板的独立重构版本，采用 **Go 后端 + Vue 3 / TypeScript 前端**。Web 界面内嵌在程序中，运行时不需要 Node.js；用户脚本仍依赖对应的 Python、Shell、Node.js 等运行环境。
+FLS Go 是一个脚本任务管理面板。你可以从浏览器编辑脚本、安排定时任务、查看结果和配置通知。面板自身不需要 Node.js；运行脚本所需的 Python、Shell 或 Node.js 在面板的「运行环境」中查看。
 
 > 当前为开发阶段，部分能力仍待真实浏览器和原生平台验收，发行包能力以对应版本为准。它是独立实现，不会自动读取或接管旧版 FLS 实例；旧数据迁移和兼容边界见下文。
 
-> `v0.1.0-dev.22` 为本地交叉构建的 **build-only 实验性预发布**，没有运行 CI，也未完成对应版本的 Linux/Windows 原生生命周期验收。发布清单保留 `publishable:false` 与缺失验收项；不要用于生产工作负载。
+> `v0.1.2-dev.1` 是全平台试用版，不替代正式版。各平台的实测范围以该版本的发布说明为准。用独立的数据目录测试，升级前先备份。
 
 ## 主要功能
 
@@ -22,7 +22,7 @@ FLS 脚本任务管理面板的独立重构版本，采用 **Go 后端 + Vue 3 /
 | 日志与代理 | 按账户搜索、尾读和清理日志；配置代理并执行连接检测 |
 | 账户安全 | 用户名/密码登录、Cookie 会话、TOTP、Telegram 验证，支持密码轮换和会话撤销 |
 | 面板设置 | 配置时区、时间校准、全局超时、默认随机延迟、容量和脚本类型开关 |
-| 备份与安装 | 停服 CLI 创建备份；Web 校验及确认后恢复到新隔离目录；离线安装、更新、卸载和平台服务控制 |
+| 备份与安装 | 备份或恢复面板数据，安装、更新、卸载与管理服务 |
 | 旧版迁移 | 导入旧 fls 的任务、合集、运行历史、代理和通知配置；部分记录不迁移，详见运行说明 |
 
 ### 界面
@@ -35,82 +35,75 @@ FLS 脚本任务管理面板的独立重构版本，采用 **Go 后端 + Vue 3 /
 - 通知与机器人：`/notifications`、`/bots`
 - 环境与系统：`/collections`、`/environment`、`/settings`、`/security`、`/service`、`/backups`
 
-首次访问 `/setup` 创建管理员账户；已有账户通过 `/login` 登录。多因素验证启用后进入 `/verify`。任务、脚本生成和外部进程的输出不会被自动脱敏，请勿在日志中打印敏感值。
+启动后从本机读取初始密码，再打开面板登录。已有账户继续用原来的密码。请勿让任务脚本把密码或令牌打印到日志中。
 
 ## 下载与安装
 
 从 [GitHub Releases](https://github.com/liyw0205/fls-go/releases) 下载与平台匹配的归档及同一版本的 `SHA256SUMS`：
 
-| 平台 | 归档后缀 | 状态 |
-| --- | --- | --- |
-| Linux x86_64 | `linux_amd64.tar.gz` | 本版本仅构建验证，未完成原生验收 |
-| Linux ARM64 | `linux_arm64.tar.gz` | 本版本仅构建验证，未完成原生验收 |
-| Termux ARM64 | `termux_arm64.tar.gz` | 实验性原生包，不等同于 Linux ARM64 包 |
-| Windows x86_64 | `windows_amd64.zip` | 本版本仅构建验证，未完成原生验收 |
-| Windows ARM64 | `windows_arm64.zip` | 仅构建验证 |
+| 平台 | 归档后缀 |
+| --- | --- |
+| Linux x86_64 / ARM64 | `linux_amd64.tar.gz` / `linux_arm64.tar.gz` |
+| Windows x86_64 / ARM64 | `windows_amd64.zip` / `windows_arm64.zip` |
+| Termux ARM64 | `termux_arm64.tar.gz` |
+| Magisk / KernelSU ARM64 | `android_module_arm64.zip` |
+| Docker Linux x86_64 / ARM64 | `docker_linux_amd64.tar.gz` / `docker_linux_arm64.tar.gz` |
 
 Termux 中不要使用 Linux 归档；在 proot 容器内使用对应 Linux 归档。不同平台和归档不能混装。
 
-### 一键安装（Linux / Termux）
+### Linux / Termux：安装、更新或卸载
+
+每行是独立命令，选择需要的一行。依次是普通安装、仅本机安装、更新和卸载（保留数据）：
 
 ```sh
-curl -fsSL -o fls-go-install.sh \
-  https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh
-
-sh fls-go-install.sh install
-fls-go serve --listen 127.0.0.1:5700
+curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh install
+curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh install --local
+curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh update --yes
+curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh uninstall --yes
 ```
 
-脚本会检查并补齐必要的下载与解压工具，校验归档后安装，不自动启动服务。可在命令后追加：
+默认选最新正式版；试用 `v0.1.2-dev.1` 时，给安装、更新命令追加 `--version v0.1.2-dev.1`。用 `--variant lite` 安装单文件精简包。缺少工具时，脚本用系统包管理器补齐；Linux 可能需要 `sudo`。有 systemd 且以 root 安装时默认注册并启动服务；其他情况可加 `--start`，或按提示手动运行。用 `--no-start` 保持停止。
 
-```sh
-sh fls-go-install.sh install --version v0.1.0-dev.22
-sh fls-go-install.sh install --data-dir /absolute/path/to/data
-```
+Linux 优先用可写的命令目录，Termux 用 `$PREFIX/bin`。数据默认在 `$HOME/fls-data`，可用 `--data-dir` 指定绝对路径。更新会保留已记录的数据目录和监听设置；有自定义服务时先按原方式停服。下载校验失败时不替换现有程序。
 
-默认情况下，Linux 将程序安装到可用的用户 PATH 目录，找不到时使用 `$HOME/.local/bin`；Termux 使用 `$PREFIX/bin`。数据目录默认是 `$HOME/fls-data`，Windows 是 `%LOCALAPPDATA%\fls-go`。
+### Windows：在 PowerShell 中安装、更新或卸载
 
-### 手动安装
-
-Linux 示例：先校验归档，再使用新包中的管理器安装。替换版本号和目标平台后执行：
-
-```sh
-VERSION=0.1.0-dev.22
-TARGET=linux_amd64
-
-sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf "fls-go_${VERSION}_${TARGET}.tar.gz"
-cd "fls-go_${VERSION}_${TARGET}"
-./fls-goctl install --user --package-dir "$PWD" --no-start --json
-"$HOME/.local/bin/fls-go" serve --listen 127.0.0.1:5700
-```
-
-Windows 请在 PowerShell 中校验和安装：
+每行是独立命令，顺序同上。先下载脚本，下载成功后再启动它：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\fls-go_*.zip
-Expand-Archive .\fls-go_*.zip -DestinationPath .
-# 进入解压后的目录，按上一步得到的校验值与 SHA256SUMS 对照
-.\fls-goctl.exe install --user --package-dir . --no-start --json
-.\fls-go.exe serve --listen 127.0.0.1:5700
+$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install
+$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install -Local
+$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p update -Yes
+$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p uninstall -Yes
 ```
 
-`fls-go` 与 `fls-goctl` 的职责不同：前者运行面板，后者负责安装、更新、卸载、服务控制和备份恢复。上面多条命令路径请按实际安装位置调整。查看可用选项：
+用户数据默认在 `%LOCALAPPDATA%\fls-go`。安装或更新可追加 `-Version v0.1.2-dev.1`、`-Variant lite`、`-Start` 或 `-NoStart`。要注册 Windows 服务，在管理员 PowerShell 中用标准包，并在安装、更新和卸载时都加 `-System`。如系统策略不允许运行下载的脚本，请遵循本机策略，或下载并校验标准包后手动启动 `fls-go.exe serve`。
+
+### Docker 和 Android 模块
+
+Docker 的[安装、更新、卸载和离线命令](docs/DOCKER.md)根据 Docker 守护进程选择架构。使用 `--local` 限制宿主机端口；更新沿用发布地址、端口和数据卷。Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。模块以 root 运行，建议仅本机访问。授权 root shell 中运行 `sh /data/adb/modules/fls-go-native/action.sh local` 切到本机，运行 `sh /data/adb/modules/fls-go-native/action.sh lan` 恢复全网；切换保留端口。卸载保留数据。
+
+### 手动运行和访问范围
+
+按同一发布的 `SHA256SUMS` 校验后再解压。标准包和精简包都使用同一个 `fls-go`（Windows 为 `fls-go.exe`）来运行面板、管理安装和备份。手动运行时选择以下一条：
 
 ```sh
-fls-go --help
-fls-goctl --help
+./fls-go serve
+./fls-go serve --local
+./fls-go serve --listen 0.0.0.0:5700
 ```
+
+新装默认允许其他设备连接。在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板所在设备的 IP 和端口。只向可信网络开放，不要直接发布到公网；对公网提供访问前配置 HTTPS 和访问控制。`--local` 和 `--listen` 二选一。优先级是启动选项、`FLS_GO_LISTEN`、数据目录内的 `listen-address`、默认值。`--local` 保留选中的端口，改为本机访问；修改启动选项或配置文件后需要重启。
 
 ## 使用
 
 ### 创建账户与登录
 
-服务启动后打开 `http://127.0.0.1:5700/`，首次进入 `/setup` 设置管理员用户名和密码。
+首次启动会生成 `admin` 和随机密码。请在运行面板的设备上读取数据目录内的 `initial-credentials.json`，不要公开分享该文件。登录后修改密码，改密后面板会删除初始密码文件。已有账户不会被重置。
 
 - 用户名：3–32 个 ASCII 字母、数字、下划线、点或连字符，区分大小写。
 - 密码：8–32 个 Unicode 字符，不允许控制字符。
-- 首次创建账户只允许通过本机 loopback 地址访问，不要通过代理或公网地址初始化。
+- 若要手动创建账户，使用 `fls-go serve --local --manual-setup` 并在同一设备上打开 `/setup`；不要使用代理。
 
 登录后按提示进入 `/onboarding` 首次配置向导，可配置通知渠道和 Telegram / QQ / OneBot 机器人并完成身份测试，也可显式跳过。只有确认成功的测试或身份检测结果才用于完成对应步骤；创建配置本身不会自动完成向导或触发消息发送。
 
@@ -120,7 +113,7 @@ fls-goctl --help
 - 常见的脚本任务命令使用 `task 相对路径.py`、`task 相对路径.sh` 等形式；脚本相对于数据目录下的 `scripts/` 解析，也可在面板中编辑脚本。
 - 任务运行时会把任务 ID、任务名称和进程标识写入子进程环境变量，并保留全局环境变量、任务级环境变量和代理配置的优先顺序。
 - Cron 任务按调度计划执行，不补跑服务停机期间错过的执行。
-- “停止”是停止请求，不等于进程已经退出；页面会根据实际运行状态显示结果。写操作结果未知时先查询原请求或回执，确认前不要重复提交。
+- 点击「停止」后，请等页面确认任务已经退出。正在确认操作结果时，不要重复提交。
 - 任务删除后运行历史仍保留。默认情况下，运行日志不会被自动删除，需按账户设置保留策略。
 
 例如，可创建一个名为“每日检查”的任务：
@@ -143,7 +136,7 @@ cron: 0 8 * * *
 
 - 全局环境变量在 `/environment` 管理。值加密保存，接口只返回键名和修订信息；任务运行时才解密并传给脚本。
 - 任务可在表单中覆盖自己的环境变量；全局变量、任务变量和代理设置的真实生效顺序见运行说明。
-- `/dependencies` 检测 Python、Bash、Node.js 等可用运行器，并管理 Python 包安装任务。运行器缺失时，安装前会显示实际检测结果。
+- 「运行环境」检测面板所在设备的 Python、Bash、Node.js 等。支持自动安装时可在页面安装、再检测；需要手动配置时按页面提示操作。Windows 的 `.bat` 和 `.ps1` 在非 Windows 面板上不可运行，已有文件仍可查看和编辑。
 - `/proxies` 保存代理配置和检测结果。代理用于任务脚本时，具体环境变量和失效时行为见运行说明。
 
 ### 通知、机器人与账户安全
@@ -160,33 +153,33 @@ cron: 0 8 * * *
 
 ### 更新
 
-更新前停止服务，下载新版本的归档及对应的 `SHA256SUMS`，校验并解压。使用**新包中的** `fls-goctl`：
+优先使用上方的一键更新命令。手动更新时，先备份并停服，校验新归档后使用**新包中的** `fls-go`：
 
 ```sh
-./fls-goctl update --user \
+./fls-go update --user \
   --archive /path/to/fls-go_VERSION_TARGET.tar.gz \
   --checksums /path/to/SHA256SUMS \
   --no-start --yes --json
 ```
 
-更新会保留数据与密钥，不支持同版本替换或降级。Windows 使用 `fls-goctl.exe` 和 ZIP 归档；更新路径、平台与命令示例见[运行说明](docs/RUNNING.md)。不要手动删除数据库锁文件或实例密钥来绕过占用和身份校验。
+更新会保留数据与密钥。Windows 使用 `fls-go.exe` 和 ZIP 归档；详见[运行说明](docs/RUNNING.md)。若更新失败，先查看脚本给出的恢复结果；不要删除数据库的锁或密钥。
 
 ### 备份与恢复
 
-创建业务备份必须先停止服务，再通过 `fls-goctl backup create` 执行：
+以下是命令行备份和在新目录验证恢复的示例：
 
 ```sh
 # 创建备份
-./fls-goctl backup create \
+./fls-go backup create \
   --data-dir "$HOME/fls-data" \
   --output /path/to/private-backups/fls-go-backup.zip
 
 # 检出备份内容，不写入目标目录
-./fls-goctl backup preview \
+./fls-go backup preview \
   --archive /path/to/private-backups/fls-go-backup.zip
 
 # 恢复到新的运行目录，不会覆盖已有目录
-./fls-goctl backup restore \
+./fls-go backup restore \
   --archive /path/to/private-backups/fls-go-backup.zip \
   --target-dir /path/to/new-data \
   --yes --json
@@ -194,21 +187,15 @@ cron: 0 8 * * *
 
 备份包含数据库、实例密钥、脚本、日志及业务数据，**不会给归档加密**，请妥善保存，不要上传到公共位置。恢复完成后需用恢复后的程序和数据目录启动服务；确认可用前不要覆盖原目录或删除原备份。更完整的备份、旧数据导入及恢复边界见[运行说明](docs/RUNNING.md)。
 
-认证页面 `/backups` 可上传预览并明确确认恢复；在线 ZIP 与展开载荷各最多64 MiB，较大备份使用 CLI。恢复只发布到新同级目录，不替换或启动当前实例；响应丢失或结果未知时只查询原请求，不换键重试。页面不提供在线创建或下载备份。
+在线备份和恢复请打开面板的「备份管理」。恢复前先预览内容，确认要恢复的范围；如果页面正在确认结果，请不要重复提交。
 
 ### 卸载
 
-先停止服务，再运行：
-
-```sh
-sh fls-go-install.sh uninstall --yes
-```
-
-手动安装时使用 `./fls-goctl uninstall --user --yes --json`（Windows 使用 `fls-goctl.exe`）。卸载会移除程序和入口，但默认保留数据目录；未实现的 `--purge-data` 不会被接受。删除用户脚本和解释器前请自行确认数据。
+使用上方与安装方式匹配的卸载命令。手动用标准包管理器安装时，请停服后使用 `./fls-go uninstall --user --yes`（Windows 使用 `fls-go.exe`）。卸载保留数据目录，不删除已有脚本和解释器。
 
 ## 常见问题
 
-- **启动后无法初始化**：确认服务监听的是 `127.0.0.1`，并且你是从本机访问；不要把首次初始化开放到公网。
+- **不知道首次登录密码**：在面板所在设备读取数据目录里的 `initial-credentials.json`，而不是查服务日志。如果密码已改，请使用现有账户。
 - **任务显示“结果未知”或停止后仍显示运行**：停止请求和进程实际退出是两回事，请等待状态刷新或查看原请求。服务重启后，旧进程不会按旧 PID 被继续控制。
 - **找不到 Python/Node.js**：在 `/dependencies` 查看运行器状态；确保运行面板的用户环境包含对应可执行文件，必要时配置 `FLS_PYTHON`、`FLS_BASH`、`FLS_NODE`。
 - **备份恢复后日志无法读取**：先确认恢复程序和目录一致性，不要修改数据库绕过日志文件身份检查；请参考运行说明中的恢复边界。

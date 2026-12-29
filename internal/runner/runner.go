@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/taskcommand"
 )
 
@@ -107,11 +108,17 @@ func (b *Builder) buildTask(line string) (Command, error) {
 	if len(parts) < 2 || parts[0] != "task" {
 		return Command{}, &BuildError{Code: "task_path_required", Message: "task requires a script path"}
 	}
+	if err := runtimecap.CheckType(filepath.Ext(parts[1]), b.goos); err != nil {
+		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
+	}
 	path, diagnostics, err := b.scriptPath(parts[1])
 	if err != nil {
 		return Command{}, err
 	}
 	suffix := normalizeType(filepath.Ext(path))
+	if err := runtimecap.CheckType(suffix, b.goos); err != nil {
+		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
+	}
 	if enabled, configured := b.enabled[suffix]; configured && !enabled || b.enabled != nil && !configured {
 		return Command{}, &BuildError{Code: "script_type_disabled", Message: "Script type is disabled: ." + suffix}
 	}
@@ -152,6 +159,8 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 	shellName := "sh"
 	if b.goos == "windows" {
 		shellName = "cmd.exe"
+	} else if b.goos == "android" && runtimecap.Platform() == "android" {
+		shellName = "/system/bin/sh"
 	}
 	shell, err := b.findRunner("shell", []string{shellName})
 	if err != nil {
@@ -171,35 +180,21 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 
 func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error) {
 	if suffix == "bat" {
-		if b.goos != "windows" {
-			return nil, &BuildError{Code: "unsupported_platform", Message: "BAT/CMD scripts are supported on Windows only"}
-		}
-		cmd, err := b.findRunner(suffix, []string{"cmd.exe"})
+		cmd, err := b.findRunner(suffix, runtimecap.Candidates("cmd", b.goos))
 		if err != nil {
 			return nil, err
 		}
 		return append([]string{cmd, "/c", path}, extra...), nil
 	}
-	defaults := map[string][]string{
-		"py":  {pythonRunner(b.goos)},
-		"sh":  {envOr("FLS_BASH", "bash")},
-		"js":  {envOr("FLS_NODE", "node")},
-		"ts":  {"tsx", "ts-node"},
-		"ps1": {"pwsh", "powershell"},
-		"php": {"php"},
-		"rb":  {"ruby"},
-		"pl":  {"perl"},
-		"lua": {"lua"},
-		"jar": {"java"},
+	names := map[string]string{
+		"py": "python", "sh": "bash", "js": "node", "ts": "typescript", "ps1": "powershell",
+		"php": "php", "rb": "ruby", "pl": "perl", "lua": "lua", "jar": "java",
 	}
-	candidates, ok := defaults[suffix]
+	name, ok := names[suffix]
 	if !ok {
 		return nil, &BuildError{Code: "unsupported_script_type", Message: "Unsupported script type: ." + suffix}
 	}
-	if configured := b.runners[suffix]; configured != "" {
-		candidates = []string{configured}
-	}
-	runner, err := b.findRunner(suffix, candidates)
+	runner, err := b.findRunner(suffix, runtimecap.Candidates(name, b.goos))
 	if err != nil {
 		return nil, err
 	}
@@ -216,16 +211,16 @@ func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error
 }
 
 func (b *Builder) findRunner(kind string, candidates []string) (string, error) {
+	if configured := b.runners[kind]; configured != "" {
+		candidates = []string{configured}
+	}
 	for _, candidate := range candidates {
-		if configured := b.runners[kind]; configured != "" {
-			candidate = configured
-		}
 		path, err := b.lookPath(candidate)
 		if err == nil && path != "" {
 			return path, nil
 		}
 	}
-	message := "No supported runner is available for " + kind
+	message := "此设备找不到 ." + kind + " 脚本的解释器；请到运行环境安装或手动配置"
 	if kind == "ts" {
 		message = "No TypeScript runner is available; install tsx or ts-node"
 	}
@@ -356,23 +351,6 @@ func usesFLSKill(command string) bool {
 		}
 	}
 	return false
-}
-
-func pythonRunner(goos string) string {
-	if value := os.Getenv("FLS_PYTHON"); value != "" {
-		return value
-	}
-	if goos == "windows" {
-		return "python"
-	}
-	return "python3"
-}
-
-func envOr(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
 }
 
 const flsKillFunction = `fls_kill() {

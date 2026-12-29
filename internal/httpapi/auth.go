@@ -293,7 +293,7 @@ func registerAuth(router chi.Router, service *auth.Service, events *notify.Servi
 			return
 		}
 		if !localSetup(r) {
-			apiError(w, 403, "local_setup_required", "Create the account using a local loopback listener")
+			apiError(w, 403, "local_setup_required", "To create the account manually, start FLS Go with --local and open the panel on that device")
 			return
 		}
 		if !decodeAuth(w, r, &input) {

@@ -2,323 +2,386 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/install.sh', import.meta.url));
-const linux = (name, fn) => test(name, { skip: process.platform === 'win32' ? 'Linux shell installer' : false }, fn);
+const psScript = fileURLToPath(new URL('../scripts/install.ps1', import.meta.url));
+const linux = (name, fn) => test(name, { skip: process.platform === 'win32' && 'Linux shell installer' }, fn);
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+const commit = '0123456789abcdef0123456789abcdef01234567';
+const instance = '123456789abcdeff123456789abcdeff';
+const first = '1.2.3', second = '1.2.4';
+const read = path => readFileSync(path, 'utf8');
+const json = path => JSON.parse(read(path));
+const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-function fixture(t, { version = '0.1.0-dev.15', cpu = 'x86_64', linked = false, termux = false } = {}) {
+function fixture(t, { cpu = 'x86_64', termux = false, systemd = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fls-installer-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const home = join(root, 'home with spaces'), bin = join(root, 'tools'), downloads = join(root, 'downloads');
-  for (const dir of [home, bin, downloads]) mkdirSync(dir);
+  const home = join(root, 'home with spaces'), tools = join(root, 'tools'), downloads = join(root, 'downloads');
+  for (const dir of [home, tools, downloads]) mkdirSync(dir);
+  const prefix = join(root, 'termux'), data = join(home, 'fls-data'), rootDir = join(home, '.local/lib/fls-go');
+  const bin = termux ? join(prefix, 'bin') : join(home, '.local/bin');
+  if (termux) mkdirSync(bin, { recursive: true });
   const target = termux ? 'termux_arm64' : cpu === 'aarch64' ? 'linux_arm64' : 'linux_amd64';
-  const packageName = `fls-go_${version}_${target}`, archive = `${packageName}.tar.gz`;
-  const packageDir = join(root, packageName);
-  mkdirSync(packageDir);
-  const managerSource = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'manager.mjs'))} "$@"\n`;
-  writeFileSync(join(root, 'manager.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.CALLS, JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),bin:process.env.FLS_GO_BIN_DIR}));\nconsole.log(JSON.stringify({state:'succeeded',retained_data:true}));\nprocess.exit(Number(process.env.MANAGER_EXIT ?? 0));\n`);
-  const manager = join(packageDir, 'fls-go');
-  if (linked) symlinkSync(join(root, 'outside'), manager);
-  else writeFileSync(manager, managerSource, { mode: 0o700 });
-  execFileSync('tar', ['-czf', join(root, archive), '-C', root, `${packageName}/fls-go`]);
-  const digest = createHash('sha256').update(readFileSync(join(root, archive))).digest('hex');
-  writeFileSync(join(root, 'SHA256SUMS'), `${digest}  ${archive}\n`);
-  writeFileSync(join(root, 'release.json'), JSON.stringify([{ draft: false, prerelease: true, tag_name: `v${version}` }]));
-  writeFileSync(join(bin, 'uname'), '#!/bin/sh\ncase "$1" in -s) printf "%s\\n" "${FAKE_OS:-Linux}" ;; -m) printf "%s\\n" "$FAKE_CPU" ;; -o) printf "%s\\n" "${FAKE_ENV:-GNU/Linux}" ;; *) exit 1 ;; esac\n', { mode: 0o700 });
-  writeFileSync(join(bin, 'id'), '#!/bin/sh\nprintf "%s\\n" "${FAKE_UID:-1000}"\n', { mode: 0o700 });
-  writeFileSync(join(root, 'curl.mjs'), `import { appendFileSync, copyFileSync } from 'node:fs';\nimport { join } from 'node:path';\nconst args=process.argv.slice(2), url=args.at(-1);\nappendFileSync(process.env.DOWNLOADS,url+'\\n');\nif(!args.includes('--fail')||!args.includes('--proto')||!args.includes('=https'))process.exit(90);\nif(process.env.DOWNLOAD_EXIT)process.exit(Number(process.env.DOWNLOAD_EXIT));\nconst name=url.includes('/releases?')?'release.json':url.split('/').at(-1);\ncopyFileSync(join(process.env.FIXTURE,name),args[args.indexOf('--output')+1]);\n`);
-  writeFileSync(join(bin, 'curl'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'curl.mjs'))} "$@"\n`, { mode: 0o700 });
-  writeFileSync(join(root, 'jq.mjs'), "import { readFileSync } from 'node:fs';\nconst value=JSON.parse(readFileSync(process.argv.at(-1),'utf8'));\nif(process.argv.some(arg=>arg.includes('bin_dir'))) { if(typeof value.bin_dir==='string' && value.bin_dir.startsWith('/')) console.log(value.bin_dir); else process.exit(1); }\nelse { const release=Array.isArray(value)?value.find(item=>item.draft===false):null; if(typeof release?.tag_name==='string') console.log(release.tag_name); else process.exit(1); }\n");
-  writeFileSync(join(bin, 'jq'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(root, 'jq.mjs'))} "$@"\n`, { mode: 0o700 });
-  writeFileSync(join(bin, 'pkg'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-  const calls = join(root, 'calls.json'), requests = join(root, 'requests');
-  const prefix = join(root, 'prefix');
-  mkdirSync(join(prefix, 'bin'), { recursive: true });
-  const env = { ...process.env, TERMUX_VERSION: '', FLS_GO_BIN_DIR: '', HOME: home, TMPDIR: downloads, PREFIX: termux ? prefix : '', FAKE_ENV: termux ? 'Android' : 'GNU/Linux', PATH: `${bin}:${termux ? prefix + '/bin:' : ''}${process.env.PATH}`, FIXTURE: root, FAKE_CPU: cpu, CALLS: calls, DOWNLOADS: requests };
-  const shell = execFileSync('sh', ['-c', 'command -v sh'], { encoding: 'utf8' }).trim();
-  const run = (...args) => spawnSync(shell, [script, ...args], { env, encoding: 'utf8', timeout: 10000 });
-  const recorded = () => JSON.parse(readFileSync(calls, 'utf8'));
-  const clean = () => assert.deepEqual(readdirSync(downloads), [], 'Private download directory must be cleaned');
-  return { root, home, bin, prefix, shell, env, calls, requests, archive, digest, run, recorded, clean, managerSource };
+  const platform = termux ? 'android_arm64' : target;
+  function shim(name, text) { writeFileSync(join(tools, name), '#!/bin/sh\n'+text, { mode: 0o700 }); }
+  function nodeShim(name, text) {
+    const path = join(root, name+'.mjs'); writeFileSync(path, text);
+    shim(name, `exec ${quote(process.execPath)} ${quote(path)} "$@"\n`);
+  }
+  shim('uname', 'case "$1" in -s) printf "%s\\n" "$FAKE_OS" ;; -m) printf "%s\\n" "$FAKE_CPU" ;; -o) printf "%s\\n" "$FAKE_ENV" ;; *) exit 1 ;; esac\n');
+  shim('id', 'printf "%s\\n" "$FAKE_UID"\n');
+  shim('sleep', 'exit 0\n'); // Make readiness timeouts deterministic in the systemd fixture.
+  nodeShim('curl', `
+    import { appendFileSync, copyFileSync, readFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const args=process.argv.slice(2), url=args.at(-1), home=process.env.FIXTURE;
+    appendFileSync(join(home,'requests'),url+'\\n');
+    if (url.endsWith('/healthz')) {
+      if (process.env.HEALTH_URL && url !== process.env.HEALTH_URL) process.exit(22);
+      const state=JSON.parse(readFileSync(join(home,'active.json'),'utf8'));
+      const bad = state.version===process.env.UNHEALTHY;
+      console.log(JSON.stringify({ok:true,data:{status:'ok',version:bad?'0.0.0':state.version,commit:'${commit}',instance_id:'${instance}'}}));
+    } else {
+      if(!args.includes('--fail')||!args.includes('--proto')||!args.includes('=https'))process.exit(90);
+      if(process.env.DOWNLOAD_EXIT)process.exit(Number(process.env.DOWNLOAD_EXIT));
+      const name = url.endsWith('/releases/latest')?'release.json':url.split('/').slice(-2).join('/');
+      copyFileSync(join(home,name),args[args.indexOf('--output')+1]);
+    }
+  `);
+  const manager = join(root, 'manager.mjs');
+  writeFileSync(manager, `
+    import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+    import { dirname, join } from 'node:path';
+    const [version, variant, platform, source, command, ...args] = process.argv.slice(2);
+    const id={version,platform,commit:'${commit}'};
+    if(command==='version'){console.log(args.includes('--json')?JSON.stringify(id):version);process.exit()}
+    if(command==='help'){console.log('fls-go serve [--local]');process.exit()}
+    if(command==='serve'){process.exit(1)}
+    const root = join(process.env.HOME,'.local/lib/fls-go'), path = join(root,'installation.json'), current = join(root,'current');
+    const old = existsSync(path)?JSON.parse(readFileSync(path,'utf8')):null;
+    const data = args.includes('--data-dir')?args[args.indexOf('--data-dir')+1]:(old?.data_dir??join(process.env.HOME,'fls-data'));
+    const bin=process.env.FLS_GO_BIN_DIR, entry=join(bin,'fls-go'), image=join(current,'fls-go');
+    appendFileSync(join(process.env.FIXTURE,'calls'),JSON.stringify({command,args,version,data,bin})+'\\n');
+    if (process.env.MANAGER_EXIT && !args.includes('--dry-run')) process.exit(Number(process.env.MANAGER_EXIT));
+    if (command==='update' && (!old?.current || version===old.current.version)) process.exit(3);
+    if (!args.includes('--dry-run')) {
+      if (command==='uninstall') { rmSync(entry,{force:true}); rmSync(current,{recursive:true,force:true}); old.current=null; writeFileSync(path,JSON.stringify(old)); }
+      else {
+        mkdirSync(data,{recursive:true}); mkdirSync(current,{recursive:true}); mkdirSync(bin,{recursive:true});
+        writeFileSync(image,readFileSync(source),{mode:0o755});
+        if (!existsSync(entry)) symlinkSync(image,entry);
+        writeFileSync(path,JSON.stringify({bin_dir:bin,data_dir:data,current:{version}}));
+      }
+    }
+    console.log(JSON.stringify({state:'success',version,data_dir:data,retained_data:true}));
+  `);
+  if (systemd) nodeShim('systemctl', `
+    import { execFileSync } from 'node:child_process';
+    import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    const [cmd, arg]=process.argv.slice(2), root=process.env.FIXTURE;
+    const active=join(root,'active.json'), unit=join(process.env.FLS_GO_SYSTEMD_DIR,'fls-go.service');
+    appendFileSync(join(root,'systemctl.log'),[cmd,arg].join(' ')+'\\n');
+    if(cmd==='is-active')process.exit(existsSync(active)?0:3);
+    if(cmd==='show'){
+      if(arg==='--property=LoadState')console.log(existsSync(unit)?'loaded':'not-found');
+      if(arg==='--property=MainPID')console.log('0');
+      if(arg==='--property=FragmentPath' && existsSync(unit))console.log(process.env.OVERRIDE_FRAGMENT || unit);
+      if(arg==='--property=ExecStart' && existsSync(unit)) {
+        const cmd=readFileSync(unit,'utf8').split('\\n').find(l=>l.startsWith('ExecStart=')).slice(10);
+        const [image,rest]=cmd.split(' serve '), escape=s=>s.replaceAll('"','').replaceAll(' ','\\\\x20');
+        const argv=rest.replace(/"[^"\\n]+"/g,escape);
+        console.log(process.env.OVERRIDE_EXEC || '{ path='+escape(image)+' ; argv[]='+escape(image)+' serve '+argv+' ; ignore_errors=no ; }');
+      }
+      if(arg==='--property=Environment')console.log(process.env.OVERRIDE_ENV || '');
+    }
+    if(cmd==='stop')rmSync(active,{force:true});
+    if(cmd==='start'){
+      const match=readFileSync(unit,'utf8').match(/^ExecStart=(?:"([^"]+)"|(.+?)) serve /m);
+      const result=JSON.parse(execFileSync(match[1]||match[2],['version','--json'],{encoding:'utf8'}));
+      writeFileSync(active,JSON.stringify(result));
+      if (process.env.TEST_SECRET) writeFileSync(join(process.env.TEST_DATA,'initial-credentials.json'),JSON.stringify({username:'admin',['pass'+'word']:process.env.TEST_SECRET}));
+    }
+  `);
+  const unitDir = join(root, 'etc-systemd'), runtimeDir = join(root, 'run-systemd');
+  if (systemd) mkdirSync(runtimeDir);
+  const env = { ...process.env, HOME: home, TMPDIR: downloads, PREFIX: termux ? prefix : '', TERMUX_HOME: '', TERMUX_PREFIX: '',
+    TERMUX_VERSION: '', FLS_GO_LISTEN: '', FLS_GO_BIN_DIR: bin, FLS_GO_SYSTEMD_DIR: unitDir, FLS_GO_SYSTEMD_RUNTIME_DIR: runtimeDir,
+    FAKE_OS: 'Linux', FAKE_ENV: termux ? 'Android' : 'GNU/Linux', FAKE_CPU: cpu, FAKE_UID: systemd ? '0' : '1000',
+    PATH: `${tools}:${termux ? bin+':' : ''}${process.env.PATH}`, FIXTURE: root, TEST_DATA: data };
+  function release(version, { linked = false, lite = false, badPlatform = false } = {}) {
+    const packageName = `fls-go_${version}_${target}`;
+    const releasePath = join(root, `v${version}`), packageDir = join(releasePath, packageName);
+    mkdirSync(packageDir, { recursive: true });
+    const installedImage = join(packageDir, 'fls-go');
+    const identity = badPlatform ? 'other' : platform;
+    const shell = `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(manager)} ${version} ${lite?'lite':'full'} ${identity} ${quote(installedImage)} "$@"\n`;
+    const name = packageName + (lite ? '_lite' : '.tar.gz');
+    const path = join(releasePath,name), sums = join(releasePath, lite?'SHA256SUMS-lite':'SHA256SUMS');
+    if (lite) writeFileSync(path, shell, { mode: 0o755 });
+    else {
+      if (linked) symlinkSync(join(root, 'outside'), installedImage); else writeFileSync(installedImage, shell, { mode: 0o755 });
+      execFileSync('tar', ['-czf', path, '-C', releasePath, `${packageName}/fls-go`]);
+    }
+    writeFileSync(sums, `${sha(path)}  ${name}\n`);
+    return { path, name, sums };
+  }
+  function latest(version, { draft=false, prerelease=false } = {}) { writeFileSync(join(root,'release.json'), JSON.stringify({draft,prerelease,tag_name:`v${version}`})); }
+  const run = (...args) => spawnSync('sh', [script, ...args], { env, encoding:'utf8', timeout: 30000 });
+  const requests = () => existsSync(join(root,'requests')) ? read(join(root,'requests')).trim().split('\n') : [];
+  const calls = () => existsSync(join(root,'calls')) ? read(join(root,'calls')).trim().split('\n').map(JSON.parse) : [];
+  const services = () => existsSync(join(root,'systemctl.log')) ? read(join(root,'systemctl.log')).trim().split('\n') : [];
+  const clean = () => assert.deepEqual(readdirSync(downloads), [], 'Private downloads cleaned');
+  return { root, home, data, rootDir, bin, tools, prefix, env, release, latest, run, requests, calls, services, clean,
+    unit:join(unitDir,'fls-go.service'), image:join(rootDir,'current/fls-go'), listen:join(data,'listen-address') };
 }
 
-linux('fixed-version install verifies archive, uses user/no-start and preserves quoted paths', t => {
-  const f = fixture(t), data = join(f.home, 'custom data');
-  const result = f.run('install', '--version', 'v0.1.0-dev.15', '--data-dir', data);
-  assert.equal(result.status, 0, result.stderr);
-  const { args, cwd } = f.recorded();
-  assert.equal(args[0], 'install');
-  for (const flag of ['--user', '--archive', '--checksums', '--no-start', '--json']) assert.ok(args.includes(flag));
-  assert.equal(args[args.indexOf('--data-dir') + 1], data);
-  assert.ok(cwd.startsWith(join(f.root, 'downloads')));
-  assert.ok(!args.includes('--yes'));
-  assert.equal(readFileSync(f.requests, 'utf8').trim().split('\n').length, 2);
-  assert.match(result.stdout, /Service remains stopped/);
+linux('Default install uses the stable endpoint, verifies a native package, and persists all-interface mode', t => {
+  const f=fixture(t,{cpu:'aarch64'}); f.release(first); f.latest(first);
+  const result=f.run('install');
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(read(f.listen),'0.0.0.0:5700\n');
+  assert.match(result.stdout,/Service remains stopped/);
+  assert.match(result.stdout,/initial-credentials\.json/);
+  assert.deepEqual(f.calls().map(r=>[r.command,r.args.includes('--dry-run')]),[['install',true],['install',false]]);
+  assert.ok(f.calls()[1].args.includes('--no-start') && f.calls()[1].args.includes('--user'));
+  assert.match(f.requests().join('\n'),/releases\/latest.*\n.*\n.*linux_arm64\.tar\.gz/);
+  assert.equal(f.run('install').status,1,'Repeated install must not overwrite the program');
   f.clean();
 });
 
-linux('arm64 and latest include public prereleases without using releases/latest', t => {
-  const f = fixture(t, { cpu: 'aarch64' });
-  const result = f.run('install');
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(readFileSync(f.requests, 'utf8'), /releases\?per_page=100/);
-  assert.match(f.recorded().args.join(' '), /linux_arm64/);
+linux('Latest refuses prereleases; a versioned prerelease install supports a custom data path and loopback port', t => {
+  const f=fixture(t); f.release('1.2.4-rc.7'); f.latest('1.2.4-rc.7',{prerelease:true});
+  assert.notEqual(f.run('install').status,0);
+  assert.deepEqual(f.calls(),[]);
+  const custom=join(f.home,'custom data');
+  f.env.FLS_GO_LISTEN='0.0.0.0:5810';
+  const result=f.run('install','--version','v1.2.4-rc.7','--local','--data-dir',custom);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(read(join(custom,'listen-address')),'127.0.0.1:5810\n');
+  assert.equal(f.calls().at(-1).data,custom);
+  assert.doesNotMatch(result.stdout,/serve .*--listen/,'New program reads the persisted address');
   f.clean();
 });
 
-linux('update requires confirmation and propagates manager failure without a success message', t => {
-  const f = fixture(t);
-  assert.notEqual(f.run('update', '--version', '0.1.0-dev.15').status, 0);
-  f.env.MANAGER_EXIT = '6';
-  const result = f.run('update', '--yes', '--version', '0.1.0-dev.15');
-  assert.equal(result.status, 6);
-  assert.equal(f.recorded().args[0], 'update');
-  assert.ok(f.recorded().args.includes('--yes'));
-  assert.doesNotMatch(result.stdout, /Service remains stopped/);
+linux('Bound data, binary path and configured listener survive an update and retained-data uninstall', t => {
+  const f=fixture(t); f.release(first); f.release(second); f.latest(second);
+  const data=join(f.home,'data with spaces');
+  const install=f.run('install','--version',first,'--listen','127.0.0.1:5800','--data-dir',data);
+  assert.equal(install.status,0,install.stderr);
+  const durable=join(data,'user-data'); writeFileSync(durable,'preserve');
+  const denied=f.run('update'); assert.notEqual(denied.status,0);
+  const change=f.run('update','--yes','--data-dir',f.data); assert.notEqual(change.status,0);
+  const update=f.run('update','--yes'); assert.equal(update.status,0,update.stderr);
+  assert.equal(read(join(data,'listen-address')),'127.0.0.1:5800\n');
+  assert.equal(f.calls().at(-1).command,'update');
+  assert.equal(f.calls().at(-1).data,data);
+  const requests=f.requests().length;
+  const uninstall=f.run('uninstall','--yes'); assert.equal(uninstall.status,0,uninstall.stderr);
+  assert.equal(f.requests().length,requests,'Uninstall must not download any releases');
+  assert.equal(read(durable),'preserve');
+  assert.equal(existsSync(f.image),false);
+  assert.doesNotMatch(f.calls().at(-1).args.join(' '),/purge/);
   f.clean();
 });
 
-linux('uninstall is offline, confirmed, outside installation root and does not purge data', t => {
-  const f = fixture(t), installed = join(f.home, '.local/bin/fls-go');
-  mkdirSync(dirname(installed), { recursive: true });
-  writeFileSync(installed, f.managerSource, { mode: 0o700 });
-  assert.notEqual(f.run('uninstall').status, 0);
-  const result = f.run('uninstall', '--yes', '--data-dir', join(f.home, 'data'));
-  assert.equal(result.status, 0, result.stderr);
-  const args = f.recorded().args;
-  assert.equal(args[0], 'uninstall');
-  assert.ok(args.includes('--yes') && args.includes('--no-start'));
-  assert.ok(!args.includes('--purge-data') && !args.includes('--archive'));
-  assert.ok(!readdirSync(f.root).includes('requests'));
+linux('Lite installs, updates by default as Lite, retains local configuration, and uninstalls offline', t => {
+  const f=fixture(t,{termux:true,cpu:'aarch64'}); f.release(first,{lite:true}); f.release(second,{lite:true}); f.latest(second);
+  const install=f.run('install','--variant','lite','--local','--version',first);
+  assert.equal(install.status,0,install.stderr);
+  assert.equal(read(f.listen),'127.0.0.1:5700\n');
+  assert.ok(existsSync(join(f.bin,'fls-go')));
+  assert.equal(existsSync(join(f.home,'.profile')),false,'Termux PREFIX/bin is already on PATH');
+  const marker=join(f.data,'user-data'); writeFileSync(marker,'keep');
+  const update=f.run('update','--yes'); assert.equal(update.status,0,update.stderr);
+  assert.equal(execFileSync(join(f.bin,'fls-go'),['version'],{encoding:'utf8'}).trim(),second);
+  assert.equal(read(f.listen),'127.0.0.1:5700\n');
+  assert.match(f.requests().join('\n'),/termux_arm64_lite/);
+  assert.doesNotMatch(f.requests().join('\n'),/linux_arm64|\.tar\.gz/);
+  const requests=f.requests().length;
+  const remove=f.run('uninstall','--yes'); assert.equal(remove.status,0,remove.stderr);
+  assert.equal(f.requests().length,requests);
+  assert.equal(existsSync(join(f.bin,'fls-go')),false);
+  assert.equal(existsSync(f.rootDir),false,'Empty Lite program directories must not block a full install');
+  assert.equal(read(marker),'keep');
+  assert.equal(read(f.listen),'127.0.0.1:5700\n');
   f.clean();
 });
 
-linux('bad, missing, duplicate or path-traversal checksum entries never execute the manager', t => {
-  for (const sums of [f => `${'0'.repeat(64)}  ${f.archive}\n`, () => '', f => `${f.digest}  ${f.archive}\n${f.digest}  ${f.archive}\n`, f => `${f.digest}  ../${f.archive}\n`, f => `bad  ${f.archive}\n`]) {
-    const f = fixture(t);
-    writeFileSync(join(f.root, 'SHA256SUMS'), sums(f));
-    assert.notEqual(f.run('install', '--version', '0.1.0-dev.15').status, 0);
-    assert.ok(!readdirSync(f.root).includes('calls.json'));
+linux('Wrong, missing, duplicate, and path-traversal checksums cannot install a binary', t => {
+  for (const invalid of [p=>`${'0'.repeat(64)}  ${p.name}\n`, ()=>'', p=>`${sha(p.path)}  ${p.name}\n`.repeat(2), p=>`${sha(p.path)}  ../${p.name}\n`, p=>`bad  ${p.name}\n`]) {
+    const f=fixture(t); const pkg=f.release(first);
+    writeFileSync(pkg.sums,invalid(pkg));
+    assert.notEqual(f.run('install','--version',first).status,0);
+    assert.deepEqual(f.calls(),[]);
+    assert.equal(existsSync(f.image),false);
     f.clean();
   }
 });
 
-linux('download failure and linked manager are rejected and cleaned', t => {
-  const f = fixture(t);
-  f.env.DOWNLOAD_EXIT = '22';
-  assert.equal(f.run('install', '--version', '0.1.0-dev.15').status, 22);
-  assert.ok(!readdirSync(f.root).includes('calls.json'));
-  f.clean();
-  const linked = fixture(t, { linked: true });
-  assert.notEqual(linked.run('install', '--version', '0.1.0-dev.15').status, 0);
-  assert.ok(!readdirSync(linked.root).includes('calls.json'));
-  linked.clean();
-});
-
-linux('invalid versions, options and relative data directories are rejected before downloading', t => {
-  const f = fixture(t);
-  for (const args of [['--version', '../bad'], ['--version', '1.2.3\nv1.2.4'], ['--version'], ['--version', ''], ['--data-dir', 'relative'], ['--purge-data'], ['--system'], ['unknown']]) {
-    assert.notEqual(f.run(...args).status, 0, args.join(' '));
-    f.clean();
-  }
-  assert.ok(!readdirSync(f.root).includes('requests'));
-  assert.equal(f.run('--help').status, 0);
-});
-
-linux('Android without Termux PREFIX, unsupported OS and CPU never execute a Linux package', t => {
-  const f = fixture(t);
-  for (const variables of [{ FAKE_ENV: 'Android' }, { FAKE_OS: 'Darwin' }, { FAKE_CPU: 'armv7l' }]) {
-    const result = spawnSync('sh', [script, 'install', '--version', '0.1.0-dev.15'], { env: { ...f.env, ...variables }, encoding: 'utf8' });
-    assert.notEqual(result.status, 0);
-  }
-  assert.ok(!readdirSync(f.root).includes('requests') && !readdirSync(f.root).includes('calls.json'));
-  f.clean();
-});
-
-linux('Termux downloads only the native Android package and installs fls-go in PREFIX/bin', t => {
-  const f = fixture(t, { termux: true, cpu: 'aarch64' });
-  const result = f.run('install');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.recorded().bin, join(f.prefix, 'bin'));
-  assert.match(readFileSync(f.requests, 'utf8'), /termux_arm64\.tar\.gz/);
-  assert.doesNotMatch(readFileSync(f.requests, 'utf8'), /linux_arm64/);
-  assert.ok(!readdirSync(f.home).includes('.profile'));
-  f.clean();
-});
-
-linux('legacy root-shell Termux_HOME and TERMUX_PREFIX are accepted', t => {
-  const f = fixture(t, { termux: true, cpu: 'aarch64' });
-  const rootHome = join(f.root, 'root-shell-home');
-  const rootPrefix = join(f.root, 'root-shell-prefix');
-  mkdirSync(rootHome, { recursive: true });
-  mkdirSync(join(rootPrefix, 'bin'), { recursive: true });
-  const env = { ...f.env, HOME: '/data/adb', PREFIX: '', TERMUX_HOME: rootHome, TERMUX_PREFIX: rootPrefix };
-  const result = spawnSync(f.shell, [script, 'install', '--version', '0.1.0-dev.15'], { env, encoding: 'utf8', timeout: 10000 });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(readFileSync(f.calls, 'utf8')).bin, join(rootPrefix, 'bin'));
-  assert.match(readFileSync(f.requests, 'utf8'), /termux_arm64\.tar\.gz/);
-  f.clean();
-});
-
-linux('Linux user PATH fallback is safe, effective and idempotent in new shells', t => {
-  const f = fixture(t);
-  for (let i = 0; i < 2; i++) assert.equal(f.run('install', '--version', '0.1.0-dev.15').status, 0);
-  assert.equal(f.recorded().bin, join(f.home, '.local/bin'));
-  for (const name of ['.profile', '.bashrc', '.zshrc']) {
-    const profile = readFileSync(join(f.home, name), 'utf8');
-    assert.equal(profile.match(/# fls-go PATH/g)?.length, 1);
-    const result = spawnSync(f.shell, ['-c', '. "$HOME/' + name + '"; printf "%s" "$PATH"'], { env: f.env, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(result.stdout.startsWith(join(f.home, '.local/bin') + ':'));
-  }
-  const userBin = join(f.home, 'bin'); mkdirSync(userBin);
-  f.env.PATH = `${userBin}:${f.env.PATH}`;
-  assert.equal(f.run('install', '--version', '0.1.0-dev.15').status, 0);
-  assert.equal(f.recorded().bin, userBin);
-  f.clean();
-});
-
-linux('Linux root prefers a writable /usr/local/bin and configures it when absent from PATH', t => {
-  try { accessSync('/usr/local/bin', constants.W_OK); } catch (error) {
-    if (process.env.FLS_REQUIRE_ROOT_PATH_TEST === '1') throw error;
-    t.skip('No writable /usr/local/bin on this host'); return;
-  }
-  const f = fixture(t);f.env.FAKE_UID = '0';
-  f.env.PATH = f.env.PATH.split(':').filter(path => path !== '/usr/local/bin').join(':');
-  const result = f.run('install', '--version', '0.1.0-dev.15');
-  assert.equal(result.status, 0, result.stderr);assert.equal(f.recorded().bin, '/usr/local/bin');
-  const profile = spawnSync(f.shell, ['-c', '. "$HOME/.profile"; printf "%s" "$PATH"'], { env: f.env, encoding: 'utf8' });
-  assert.equal(profile.status, 0, profile.stderr);assert.ok(profile.stdout.startsWith('/usr/local/bin:'));
-  f.clean();
-});
-
-linux('latest skips drafts and rejects empty release metadata without executing a package', t => {
-  const f = fixture(t);
-  writeFileSync(join(f.root, 'release.json'), JSON.stringify([{draft:true,tag_name:'v9.0.0'}, {draft:false,tag_name:'v0.1.0-dev.15'}]));
-  assert.equal(f.run('install').status, 0);f.clean();
-  rmSync(f.calls);writeFileSync(join(f.root, 'release.json'), '[]');
-  assert.notEqual(f.run('update', '--yes').status, 0);assert.ok(!readdirSync(f.root).includes('calls.json'));f.clean();
-});
-
-linux('update without a version resolves latest and preserves the recorded bin/data binding', t => {
-  const f = fixture(t), installedBin = join(f.home, 'old bin'); mkdirSync(installedBin);
-  const stateDir = join(f.home, '.local/lib/fls-go'); mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, 'installation.json'), JSON.stringify({ bin_dir: installedBin, data_dir: join(f.home, 'old data') }));
-  f.env.PATH = `${installedBin}:${f.env.PATH}`;
-  const result = f.run('update', '--yes');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.recorded().bin, installedBin);
-  assert.ok(!f.recorded().args.includes('--data-dir'), 'Manager must retain its recorded data path');
-  assert.match(readFileSync(f.requests, 'utf8'), /releases\?per_page=100/);
-  f.env.FLS_GO_BIN_DIR = join(f.home, 'new bin');
-  assert.notEqual(f.run('update', '--yes').status, 0);
-  f.clean();
-});
-
-function missingTools(f, missing, packageManager) {
-  for (const name of ['sh', 'tar', 'gzip', 'sha256sum', 'awk', 'jq', 'mktemp', 'chmod', 'rm', 'env']) {
-    const actual = execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim();
-    if (!missing.includes(name)) symlinkSync(actual, join(f.bin, name));
-  }
-  if (missing.includes('curl')) rmSync(join(f.bin, 'curl'));
-  if (missing.includes('jq')) rmSync(join(f.bin, 'jq'));
-  writeFileSync(join(f.root, 'packages.mjs'), `import {appendFileSync,symlinkSync,writeFileSync} from 'node:fs';\nappendFileSync(process.env.PACKAGE_CALLS,JSON.stringify(process.argv.slice(2))+'\\n');\nif(process.env.PACKAGE_EXIT)process.exit(Number(process.env.PACKAGE_EXIT));\nif(process.argv.includes('install')||process.argv.includes('add')||process.argv.includes('-S'))for(const [name,actual] of Object.entries(JSON.parse(process.env.MISSING_TOOLS))) {if(name==='curl')writeFileSync(process.env.TOOLS+'/'+name,process.env.CURL_SHIM,{mode:448});else symlinkSync(actual,process.env.TOOLS+'/'+name);}\n`);
-  writeFileSync(join(f.bin, packageManager), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(f.root, 'packages.mjs'))} "$@"\n`, { mode: 0o700 });
-  Object.assign(f.env, { PATH: f.bin, FAKE_UID: '0', TOOLS: f.bin, PACKAGE_CALLS: join(f.root, 'packages.log'), MISSING_TOOLS: JSON.stringify(Object.fromEntries(missing.map(name => [name, name === 'curl' ? '' : execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim()]))), CURL_SHIM: `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(f.root, 'curl.mjs'))} "$@"\n` });
-  if (f.env.FAKE_ENV === 'Android') f.env.PATH += ':' + join(f.prefix, 'bin');
-  else f.env.FLS_GO_BIN_DIR = f.bin;
-}
-
-linux('missing dependencies are detected and installed for apt, dnf, yum, apk, pacman, zypper and Termux', t => {
-  for (const manager of ['apt-get', 'dnf', 'yum', 'apk', 'pacman', 'zypper', 'pkg']) {
-    const f = fixture(t, manager === 'pkg' ? { termux: true, cpu: 'aarch64' } : {});
-    missingTools(f, ['curl', 'tar', 'gzip', 'sha256sum', 'awk', 'jq'], manager);
-    const result = f.run('install');
-    assert.equal(result.status, 0, manager + ': ' + result.stderr);
-    const calls = readFileSync(f.env.PACKAGE_CALLS, 'utf8');
-    for (const name of ['curl', 'ca-certificates', 'tar', 'gzip', 'coreutils', 'gawk', 'jq']) assert.ok(calls.includes(name), name);
-    assert.ok(!calls.includes('upgrade'));
+linux('Reject a linked manager, download failure, and wrong binary platform', t => {
+  for (const options of [{linked:true},{badPlatform:true},{}]) {
+    const f=fixture(t); f.release(first,options);
+    if (!Object.keys(options).length) f.env.DOWNLOAD_EXIT='22';
+    const result=f.run('install','--version',first);
+    assert.notEqual(result.status,0);
+    assert.deepEqual(f.calls(),[]);
     f.clean();
   }
 });
 
-linux('a recorded path outside current PATH is restored without shell injection', t => {
-  const f = fixture(t), installedBin = join(f.home, "old ' bin $(false)"); mkdirSync(installedBin);
-  const stateDir = join(f.home, '.local/lib/fls-go'); mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, 'installation.json'), JSON.stringify({ bin_dir: installedBin }));
-  const result = f.run('update', '--yes');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.recorded().bin, installedBin);
-  const profile = spawnSync(f.shell, ['-c', '. "$HOME/.profile"; printf "%s" "$PATH"'], { env: f.env, encoding: 'utf8' });
-  assert.equal(profile.status, 0, profile.stderr);
-  assert.ok(profile.stdout.startsWith(installedBin + ':'), profile.stdout);
+linux('Argument and platform errors prevent release downloads', t => {
+  const f=fixture(t); f.release(first);
+  for (const args of [['--version','../bad'],['--version','1.2.3\nv1.2.4'],['--version',''],['--data-dir','relative'],['--listen',':0'],['--listen','0.0.0.0:5700','--local'],['--start','--no-start'],['--purge-data'],['--system'],['unknown']]) {
+    assert.notEqual(f.run(...args).status,0,args.join(' '));
+  }
+  f.env.FAKE_ENV='Android'; assert.notEqual(f.run('install','--version',first).status,0);
+  f.env.FAKE_ENV='GNU/Linux'; f.env.FAKE_CPU='armv7l'; assert.notEqual(f.run('install','--version',first).status,0);
+  assert.deepEqual(f.requests(),[]);
   f.clean();
 });
 
-linux('linked shell profiles are rejected before downloading or changing an installation', t => {
-  const f = fixture(t), outside = join(f.root, 'outside-profile');
-  writeFileSync(outside, 'original configuration\n');symlinkSync(outside, join(f.home, '.profile'));
-  assert.notEqual(f.run('install').status, 0);
-  assert.equal(readFileSync(outside, 'utf8'), 'original configuration\n');
-  assert.ok(!readdirSync(f.root).includes('requests') && !readdirSync(f.root).includes('calls.json'));
+linux('Linux PATH fallback quotes shell metacharacters, and installer refuses linked profile writes', t => {
+  const f=fixture(t); f.release(first); f.release(second);
+  f.env.FLS_GO_BIN_DIR=join(f.home,"path ' $(false)");
+  const outside=join(f.root,'other-profile'); writeFileSync(outside,'preserve');
+  const profile=join(f.home,'.profile'); symlinkSync(outside,profile);
+  assert.notEqual(f.run('install','--version',first).status,0);
+  assert.equal(read(outside),'preserve'); assert.deepEqual(f.requests(),[]); rmSync(profile);
+  const install=f.run('install','--version',first); assert.equal(install.status,0,install.stderr);
+  const update=f.run('update','--yes','--version',second); assert.equal(update.status,0,update.stderr);
+  const actual=execFileSync('sh',['-c','. "$HOME/.profile"; printf "%s" "$PATH"'],{env:f.env,encoding:'utf8'});
+  assert.ok(actual.startsWith(f.env.FLS_GO_BIN_DIR+':'));
+  assert.equal(read(profile).match(/# fls-go PATH/g).length,1);
+});
+
+linux('Root starts and verifies a systemd service without sharing credentials or a wildcard browser URL', t => {
+  const f=fixture(t,{systemd:true});f.release(first);
+  f.env.TEST_SECRET='fixture-secret-never-print';
+  f.env.HEALTH_URL='http://127.0.0.1:5700/healthz';
+  const result=f.run('install','--version',first);
+  assert.equal(result.status,0,result.stderr);
+  const unit=read(f.unit);
+  assert.ok(unit.includes(`ExecStart="${f.image}" serve --data-dir "${f.data}"`));
+  assert.ok(unit.includes(`Environment="HOME=${f.home}"`));
+  assert.ok(unit.includes(`WorkingDirectory=${f.rootDir}\n`));
+  if(spawnSync('systemd-analyze',['--version']).status===0) {
+    const verify=spawnSync('systemd-analyze',['verify',f.unit],{encoding:'utf8'});
+    assert.equal(verify.status,0,verify.stderr);
+  }
+  assert.match(result.stdout,/healthy.*http:\/\/127\.0\.0\.1:5700/);
+  assert.doesNotMatch(result.stdout+result.stderr,/fixture-secret-never-print|http:\/\/0\.0\.0\.0/);
+  assert.equal(json(join(f.data,'initial-credentials.json')).password,f.env.TEST_SECRET);
+  assert.ok(f.services().some(line=>line.startsWith('enable')));
+  assert.ok(f.requests().includes(f.env.HEALTH_URL));
   f.clean();
 });
 
-linux('dependency installation failure prevents downloads and non-root Linux uses sudo', t => {
-  const f = fixture(t); missingTools(f, ['jq'], 'apt-get');
-  f.env.PACKAGE_EXIT = '1';
-  assert.notEqual(f.run('install').status, 0);
-  assert.ok(!readdirSync(f.root).includes('requests'));
-  delete f.env.PACKAGE_EXIT;
-  f.env.FAKE_UID = '1000';
-  assert.notEqual(f.run('install').status, 0);
-  writeFileSync(join(f.bin, 'sudo'), '#!/bin/sh\nexec "$@"\n', { mode: 0o700 });
-  assert.equal(f.run('install').status, 0);
+linux('Update keeps the existing systemd unit and effective drop-in port untouched', t => {
+  const f=fixture(t,{systemd:true});f.release(first);f.release(second);
+  assert.equal(f.run('install','--version',first).status,0);
+  const original=read(f.unit);
+  const dropIn=join(dirname(f.unit),'fls-go.service.d','custom.conf'); mkdirSync(dirname(dropIn));
+  writeFileSync(dropIn,'[Service]\nEnvironment=FLS_GO_LISTEN=127.0.0.1:5911\n');
+  f.env.OVERRIDE_ENV='FLS_GO_LISTEN=127.0.0.1:5911'; f.env.HEALTH_URL='http://127.0.0.1:5911/healthz';
+  const result=f.run('update','--yes','--version',second);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/http:\/\/127\.0\.0\.1:5911/);
+  assert.equal(read(f.unit),original);
+  assert.equal(read(dropIn),'[Service]\nEnvironment=FLS_GO_LISTEN=127.0.0.1:5911\n');
+  assert.equal(f.services().filter(line=>line.startsWith('enable')).length,1,'Updating does not rewrite the service');
   f.clean();
 });
 
-linux('root install on systemd auto-starts service with random initial password and prints credentials', t => {
-  const f = fixture(t)
-  f.env.FAKE_UID = '0'
-  const runtimeDir = join(f.root, 'run-systemd')
-  const unitDir = join(f.root, 'etc-systemd')
-  const binReal = join(f.home, '.local/bin')
-  mkdirSync(runtimeDir, { recursive: true })
-  // Mock systemctl calls
-  writeFileSync(join(f.bin, 'systemctl'), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${quote(join(f.root, 'systemctl.log'))}\nif [ "$1" = restart ] || [ "$1" = start ]; then\n  mkdir -p ${quote(join(f.home, 'fls-data'))}\n  printf '{"username":"admin","password":"GeneratedPass12345"}\\n' > ${quote(join(f.home, 'fls-data/initial-credentials.json'))}\nfi\nexit 0\n`, { mode: 0o700 })
-  Object.assign(f.env, {
-    FLS_GO_SYSTEMD_DIR: unitDir,
-    FLS_GO_SYSTEMD_RUNTIME_DIR: runtimeDir,
-    FLS_GO_BIN_DIR: binReal,
-  })
-  const result = f.run('install', '--version', 'v0.1.0-dev.15', '--listen', '0.0.0.0:5700')
-  assert.equal(result.status, 0, result.stderr)
-  const unit = readFileSync(join(unitDir, 'fls-go.service'), 'utf8')
-  assert.match(unit, /--listen 0\.0\.0\.0:5700/)
-  assert.ok(unit.includes(`ExecStart=${f.home}/.local/lib/fls-go/current/fls-go serve`))
-  assert.match(result.stdout, /fls-go service is running/)
-  assert.match(result.stdout, /Username: admin/)
-  assert.match(result.stdout, /Password: GeneratedPass12345/)
-  const calls = readFileSync(join(f.root, 'systemctl.log'), 'utf8')
-  assert.ok(calls.includes('enable'))
-  assert.ok(calls.includes('restart'))
-  f.clean()
-})
+linux('A legacy systemd unit with only --data-dir keeps its former loopback default', t => {
+  const f=fixture(t,{systemd:true}); f.release(first); f.release(second);
+  assert.equal(f.run('install','--version',first).status,0);
+  rmSync(f.listen);
+  const result=f.run('update','--yes','--version',second);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(read(f.listen),'127.0.0.1:5700\n');
+});
 
-linux('install --no-start keeps service stopped even on root systemd', t => {
-  const f = fixture(t)
-  f.env.FAKE_UID = '0'
-  const runtimeDir = join(f.root, 'run-systemd')
-  const unitDir = join(f.root, 'etc-systemd')
-  mkdirSync(runtimeDir, { recursive: true })
-  writeFileSync(join(f.bin, 'systemctl'), '#!/bin/sh\nexit 99\n', { mode: 0o700 })
-  Object.assign(f.env, { FLS_GO_SYSTEMD_DIR: unitDir, FLS_GO_SYSTEMD_RUNTIME_DIR: runtimeDir })
-  const result = f.run('install', '--version', 'v0.1.0-dev.15', '--no-start')
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /Service remains stopped/)
-})
+linux('An old unit with --listen inside ExecStart is kept and its address persisted', t => {
+  const f=fixture(t,{systemd:true}); f.release(first); f.release(second);
+  assert.equal(f.run('install','--version',first).status,0);
+  rmSync(f.listen);
+  writeFileSync(f.unit,read(f.unit).replace(' serve --data-dir ',` serve --listen 127.0.0.1:5812 --data-dir `));
+  const original=read(f.unit);
+  f.env.HEALTH_URL='http://127.0.0.1:5812/healthz';
+  const result=f.run('update','--yes','--version',second);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(read(f.unit),original,'Update never rewrites the managed unit');
+  assert.equal(read(f.listen),'127.0.0.1:5812\n');
+  assert.match(result.stdout,/http:\/\/127\.0\.0\.1:5812/);
+  f.clean();
+});
+
+linux('Do not stop or remove a service whose loaded fragment, executable or data was replaced', t => {
+  const f=fixture(t,{systemd:true}); f.release(first); f.release(second);
+  assert.equal(f.run('install','--version',first).status,0);
+  const prior=f.services().length;
+  f.env.OVERRIDE_FRAGMENT=join(f.root,'other.service');
+  assert.notEqual(f.run('uninstall','--yes').status,0);
+  delete f.env.OVERRIDE_FRAGMENT;
+  f.env.OVERRIDE_EXEC=`{ path=/bin/false ; argv[]=${f.image} serve --data-dir ${f.data} ; }`;
+  assert.notEqual(f.run('update','--version',second,'--yes').status,0);
+  f.env.OVERRIDE_EXEC=`{ path=${f.image} ; argv[]=${f.image} serve --data-dir ${f.data}-other ; }`;
+  assert.notEqual(f.run('uninstall','--yes').status,0);
+  assert.equal(f.services().slice(prior).some(line=>line.startsWith('stop')),false);
+  assert.equal(existsSync(f.image),true);
+  assert.equal(existsSync(f.unit),true);
+});
+
+linux('Health failure rolls back both the program and explicit listen change, then starts the old unit', t => {
+  const f=fixture(t,{systemd:true});f.release(first);f.release(second);
+  assert.equal(f.run('install','--version',first,'--local').status,0);
+  const original=read(f.unit), data=join(f.data,'user-data');writeFileSync(data,'preserve');
+  f.env.UNHEALTHY=second;
+  const update=f.run('update','--yes','--version',second,'--listen','127.0.0.1:5909');
+  assert.equal(update.status,1,update.stderr);
+  assert.match(update.stderr,/did not pass its health check/);
+  assert.match(update.stderr,/Previous program\/configuration restored/);
+  assert.equal(read(f.unit),original);
+  assert.equal(read(f.listen),'127.0.0.1:5700\n');
+  assert.equal(read(data),'preserve');
+  assert.equal(json(join(f.root,'active.json')).version,first);
+  assert.equal(json(join(f.rootDir,'installation.json')).current.version,first);
+  assert.equal(execFileSync(f.image,['version'],{encoding:'utf8'}).trim(),first);
+  assert.doesNotMatch(update.stdout,/update complete/);
+  f.clean();
+});
+
+linux('No-start does not start on systemd, and bad downloads never interrupt an existing unit', t => {
+  const f=fixture(t,{systemd:true});f.release(first);const pkg=f.release(second);
+  assert.equal(f.run('install','--version',first,'--no-start').status,0);
+  assert.equal(existsSync(f.unit),false);
+  assert.equal(f.services().some(line=>line.startsWith('start')),false);
+  const g=fixture(t,{systemd:true});g.release(first); const invalid=g.release(second);
+  assert.equal(g.run('install','--version',first).status,0);
+  writeFileSync(invalid.sums,read(pkg.sums).replace(sha(pkg.path),'f'.repeat(64)));
+  const before=g.services().length;
+  assert.notEqual(g.run('update','--yes','--version',second).status,0);
+  assert.equal(g.services().slice(before).some(line=>line.startsWith('stop')),false);
+  assert.equal(json(join(g.root,'active.json')).version,first);
+});
+
+const ps = process.env.FLS_GO_TEST_POWERSHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
+const psAvailable = spawnSync(ps,['-NoLogo','-NoProfile','-Command','exit 0'],{encoding:'utf8',timeout:5000}).status === 0;
+test('Windows installer parses in PowerShell', {skip:!psAvailable && 'PowerShell unavailable'}, () => {
+  const command = `$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('${psScript.replaceAll("'","''")}',[ref]$t,[ref]$e); if($e){$e | Write-Error; exit 1}`;
+  const r = spawnSync(ps,['-NoLogo','-NoProfile','-Command',command],{encoding:'utf8',timeout:10000});
+  assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('Windows rejects unconfirmed changes and conflicting listener choices before download', {skip:(process.platform !== 'win32' || !psAvailable) && 'Native Windows PowerShell required'}, () => {
+  for (const [args, expected] of [[['update'],/Use -Yes/], [['install','-Local','-Listen','0.0.0.0:5700'],/Choose -Local or -Listen/], [['install','-Listen','0.0.0.0:0'],/port from 1 to 65535/]]) {
+    const r = spawnSync(ps,['-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',psScript,...args],{encoding:'utf8',timeout:10000});
+    assert.notEqual(r.status,0); assert.match(r.stderr,expected);
+  }
+});

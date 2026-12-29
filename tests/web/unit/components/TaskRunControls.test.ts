@@ -113,7 +113,7 @@ it('persists task attribution before a lost response and keeps the original requ
   const stored = listReferences(instance, 'admin')[0]!
   expect(stored.target).toBe(`tasks.run.${view.state.task.id}`)
   expect(stored.status).toBe('unknown')
-  expect(view.root.textContent).toContain('无法确认是否保存成功')
+  expect(view.root.textContent).toContain('请先查看操作记录，不要重复提交')
   expect(view.root.querySelector('a')).toBeNull()
   expect(JSON.stringify({ ...localStorage })).not.toContain(view.state.task.command)
   click(view.root, '运行任务')
@@ -162,7 +162,7 @@ it.each(['success', 'error'] as const)('ignores an old %s response after the sam
   expect(view.pending).toHaveLength(0)
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: requestId, status: 'unknown' })
   expect(listReferences(instance, 'admin')[0]).not.toHaveProperty('operation_id')
-  expect(view.root.textContent).not.toContain('无法确认是否保存成功')
+  expect(view.root.textContent).not.toContain('不要重复提交')
 })
 
 it('does not write an old receipt into a different instance', async () => {

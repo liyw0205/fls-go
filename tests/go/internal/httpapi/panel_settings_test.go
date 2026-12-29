@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +64,11 @@ func TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues(t *tes
 
 	body := `{"revision":1,"timezone_offset_hours":-5,"panel_time_offset_seconds":90,"task_timeout_seconds":0,"random_delay_seconds":15,"max_active_runs":2,"max_queued_runs":8,"enabled_types":{"py":true,"sh":true,"js":true,"ts":true,"ps1":true,"bat":true,"php":true,"rb":true,"pl":true,"lua":true,"jar":true}}`
 	headers := writeHeaders(token, 971)
+	if runtime.GOOS != "windows" {
+		response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/settings/panel", body, writeHeaders(token, 970))
+		assertAuthCode(t, response, 422, "runtime_unsupported")
+		body = strings.Replace(body, `"ps1":true,"bat":true`, `"ps1":false,"bat":false`, 1)
+	}
 	response = authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/settings/panel", body, headers)
 	assertAuthCode(t, response, http.StatusOK, "")
 	first := response.Body.String()
@@ -83,7 +90,7 @@ func TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues(t *tes
 
 	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/settings/panel", "", map[string]string{"Authorization": "Bearer " + token})
 	assertAuthCode(t, response, http.StatusOK, "")
-	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data.Revision != 2 || current.Data.TimezoneOffsetHours != -5 || current.Data.PanelTimeOffsetSeconds != 90 || current.Data.RandomDelaySeconds != 15 || current.Data.MaxActiveRuns != 2 || current.Data.MaxQueuedRuns != 8 || current.Data.EnabledTypes["ps1"] != true || current.Data.EnabledTypes["bat"] != true {
+	if err := json.Unmarshal(response.Body.Bytes(), &current); err != nil || current.Data.Revision != 2 || current.Data.TimezoneOffsetHours != -5 || current.Data.PanelTimeOffsetSeconds != 90 || current.Data.RandomDelaySeconds != 15 || current.Data.MaxActiveRuns != 2 || current.Data.MaxQueuedRuns != 8 || current.Data.EnabledTypes["ps1"] != (runtime.GOOS == "windows") || current.Data.EnabledTypes["bat"] != (runtime.GOOS == "windows") {
 		t.Fatalf("saved settings were not returned: %s (%v)", response.Body.String(), err)
 	}
 

@@ -7,9 +7,11 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"runtime"
 	"time"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
 )
 
@@ -124,7 +126,7 @@ func ReadEnabledTypesTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error
 		if err != nil {
 			return nil, operations.ErrCorrupt
 		}
-		return configured, nil
+		return effectiveTypes(configured), nil
 	}
 	return defaultEnabledTypes(), nil
 }
@@ -153,6 +155,7 @@ func Parse(raw string, revision int64) (Settings, error) {
 		if err != nil {
 			return Settings{}, operations.ErrCorrupt
 		}
+		settings.EnabledTypes = effectiveTypes(settings.EnabledTypes)
 	}
 	for key, target := range map[string]*int64{
 		"timezone_offset_hours":     &settings.TimezoneOffsetHours,
@@ -281,6 +284,17 @@ func defaultEnabledTypes() map[string]bool {
 	return types
 }
 
+// A restored Windows policy is still valid data, but cannot enable Windows
+// scripts on another OS. Never mutate the stored policy during a read.
+func effectiveTypes(types map[string]bool) map[string]bool {
+	for kind := range types {
+		if runtimecap.CheckType(kind, runtime.GOOS) != nil {
+			types[kind] = false
+		}
+	}
+	return types
+}
+
 // ParseEnabledTypes validates an explicitly supplied execution policy. Omission
 // is handled by callers; null, partial maps, and null members are not policies.
 func ParseEnabledTypes(raw []byte) (map[string]bool, error) {
@@ -337,7 +351,8 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		if revision != input.Revision {
 			return operations.Change{}, ErrStale
 		}
-		if _, err := Parse(raw, revision); err != nil {
+		current, err := Parse(raw, revision)
+		if err != nil {
 			return operations.Change{}, err
 		}
 		var values map[string]json.RawMessage
@@ -346,11 +361,13 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 		}
 		enabledTypes := input.EnabledTypes
 		if enabledTypes == nil {
-			current, err := Parse(raw, revision)
-			if err != nil {
-				return operations.Change{}, err
-			}
 			enabledTypes = current.EnabledTypes
+		} else {
+			for kind, enabled := range enabledTypes {
+				if enabled && runtimecap.CheckType(kind, runtime.GOOS) != nil {
+					return operations.Change{}, runtimecap.ErrUnsupported
+				}
+			}
 		}
 		for key, value := range map[string]any{
 			"timezone_offset_hours":     input.TimezoneOffsetHours,
@@ -359,13 +376,15 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 			"random_delay_seconds":      input.RandomDelaySeconds,
 			"max_active_runs":           input.MaxActiveRuns,
 			"max_queued_runs":           input.MaxQueuedRuns,
-			"enabled_types":             enabledTypes,
 		} {
 			encoded, err := json.Marshal(value)
 			if err != nil {
 				return operations.Change{}, err
 			}
 			values[key] = encoded
+		}
+		if input.EnabledTypes != nil {
+			values["enabled_types"], _ = json.Marshal(enabledTypes)
 		}
 		encoded, err := json.Marshal(values)
 		if err != nil {

@@ -25,7 +25,8 @@ func prootModuleCommand(args []string, out, stderr io.Writer) int {
 	flags.StringVar(&options.ModuleDir, "module-dir", "", "private module installation directory")
 	flags.StringVar(&options.Root, "root", "/data/adb/fls-go", "independent runtime and data root")
 	flags.StringVar(&options.ExpectedSHA256, "expected-deployment-sha256", "", "original deployment SHA-256, none or current")
-	flags.StringVar(&options.Listen, "listen", "", "loopback listen address; omitted preserves existing")
+	flags.StringVar(&options.Listen, "listen", "", "panel listen address; omitted preserves existing")
+	local := flags.Bool("local", false, "allow access only from this device")
 	jsonOutput := flags.Bool("json", false, "JSON result")
 	if flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		return 2
@@ -42,7 +43,7 @@ func prootModuleCommand(args []string, out, stderr io.Writer) int {
 		allowed["archive"] = true
 		valid = options.Archive != ""
 	case "install-module":
-		for _, name := range []string{"archive", "module-dir", "root", "expected-deployment-sha256", "listen"} {
+		for _, name := range []string{"archive", "module-dir", "root", "expected-deployment-sha256", "listen", "local"} {
 			allowed[name] = true
 		}
 		valid = options.Archive != "" && options.ModuleDir != "" && (options.ExpectedSHA256 == "current" || options.ExpectedSHA256 == "none" || validProotSHA256(options.ExpectedSHA256))
@@ -50,10 +51,13 @@ func prootModuleCommand(args []string, out, stderr io.Writer) int {
 		allowed["module-dir"] = true
 		valid = options.ModuleDir != ""
 	}
-	flags.Visit(func(f *flag.Flag) { valid = valid && allowed[f.Name] })
+	flags.Visit(func(f *flag.Flag) { valid = valid && allowed[f.Name] && !(*local && f.Name == "listen") })
 	if !valid {
 		fmt.Fprintln(stderr, "missing or mismatched proot module arguments")
 		return 2
+	}
+	if *local {
+		options.Listen = "local"
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

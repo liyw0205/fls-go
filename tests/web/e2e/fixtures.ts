@@ -38,7 +38,7 @@ export async function startServer(skipOnboarding = true): Promise<E2EServer> {
   const dataDir = mkdtempSync(join(e2eDataRoot(), 'case-'))
   const runtimeDir = join(dataDir, 'runtime')
   mkdirSync(runtimeDir, { recursive: true, mode: 0o700 })
-  const child: ChildProcess = spawn(binary, ['serve', '--listen', '127.0.0.1:0', '--data-dir', runtimeDir], {
+  const child: ChildProcess = spawn(binary, ['serve', '--listen', '127.0.0.1:0', '--manual-setup', '--data-dir', runtimeDir], {
     cwd: repoRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

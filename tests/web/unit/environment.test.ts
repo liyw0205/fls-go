@@ -68,7 +68,7 @@ it('stores only the original request, clears submitted secrets, and blocks an un
     panel.root.querySelector<HTMLButtonElement>(`[aria-label="替换 ${key} 的值"]`)!.click(); await nextTick()
     expect(document.querySelector<HTMLTextAreaElement>('#environment-value')?.value ?? '').toBe('')
     panel.input('#environment-value', 'replace-secret'); panel.submit()
-    await vi.waitFor(() => expect(panel.root.textContent).toContain('无法确认是否保存成功'))
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('请先查看操作记录，不要重复提交'))
     expect(document.querySelector<HTMLTextAreaElement>('#environment-value')?.value ?? '').toBe('')
     expect(JSON.stringify({ ...localStorage })).not.toContain('replace-secret')
     expect(panel.button('新建变量').disabled).toBe(true)

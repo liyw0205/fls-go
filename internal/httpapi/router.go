@@ -71,7 +71,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerPanelUpdate(router, services[0].PanelUpdate, listenAddrFromServices(services))
 		registerServiceProxies(router, services[0].ServiceProxies)
 		registerDashboard(router, services[0].Runner, services[0].Scheduler)
-		registerSystemInfo(router, started, services[0].DataDir)
+		registerSystemInfo(router, started, services[0].DataDir, services[0].PanelAccess)
 		registerJobs(router, services[0].Jobs)
 	}
 	registerOperations(router, operationService, jobService, fileWriter)

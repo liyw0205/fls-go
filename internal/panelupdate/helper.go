@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,7 +73,15 @@ func RunHelper(planPath string) int {
 	if json.Unmarshal(raw, &plan) != nil || plan.ExePath == "" || plan.Staged == "" {
 		return 2
 	}
+	if _, ok := updateProbeAddress(plan.Listen); !ok {
+		updateStateFile(plan.StateFile, "failed", "", "无法确认当前监听地址，请使用安装脚本更新")
+		return 2
+	}
 	unit := detectSystemdUnit()
+	if os.Getenv("FLS_GO_SERVICE_MODE") == "systemd" && unit == "" {
+		updateStateFile(plan.StateFile, "failed", "", "找不到当前系统服务，请使用安装脚本更新")
+		return 2
+	}
 
 	// 1. Stop systemd service if present (ensure it is fully stopped before swapping).
 	if unit != "" {
@@ -140,20 +149,20 @@ func startService(unit, exe string, plan helperPlan) {
 		_ = exec.Command("systemctl", "start", unit).Run()
 		return
 	}
-	// Non-systemd: relaunch detached with same data dir (parent of state dir or --data-dir in /proc).
-	dataDir := strings.TrimSuffix(plan.Dir, filepath.Join("panel-update", plan.ID))
-	args := []string{"serve", "--data-dir", dataDir}
-	if raw, err := os.ReadFile(filepath.Join(plan.ExePath, "..", "fls-go")); err == nil {
-		_ = raw
-	}
+	// An explicit start preserves the address actually in use, including --local.
+	dataDir := filepath.Dir(filepath.Dir(plan.Dir))
+	args := []string{"serve", "--data-dir", dataDir, "--listen", plan.Listen}
 	cmd := exec.Command(exe, args...)
 	detachProcess(cmd)
 	devNull, _ := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if devNull != nil {
+		defer devNull.Close()
 		cmd.Stdout = devNull
 		cmd.Stderr = devNull
 	}
-	_ = cmd.Start()
+	if cmd.Start() == nil {
+		_ = cmd.Process.Release()
+	}
 }
 
 func readExpectedVersion(stateFile string) string {
@@ -170,40 +179,44 @@ func readExpectedVersion(stateFile string) string {
 	return ""
 }
 
+func updateProbeAddress(listen string) (string, bool) {
+	host, port, err := net.SplitHostPort(listen)
+	n, portErr := strconv.Atoi(port)
+	if err != nil || portErr != nil || n < 1 || n > 65535 || net.ParseIP(strings.SplitN(host, "%", 2)[0]) == nil {
+		return "", false
+	}
+	switch host {
+	case "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return net.JoinHostPort(host, port), true
+}
+
 func healthCheckOK(expectedVersion string, listen string) bool {
-	ports := []string{}
-	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
-		ports = append(ports, port)
+	address, ok := updateProbeAddress(listen)
+	if !ok || expectedVersion == "" {
+		return false
 	}
-	ports = append(ports, "5700", "5701", "5702")
-	// Try default ports: prefer reading from listening process if configured; try 5700 first, then common.
-	for _, p := range ports {
-		for _, host := range []string{"127.0.0.1", "localhost"} {
-			u := "http://" + host + ":" + p + "/api/v1/health"
-			client := &http.Client{Timeout: 1500 * time.Millisecond}
-			resp, err := client.Get(u)
-			if err != nil {
-				continue
-			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			resp.Body.Close()
-			if err != nil || resp.StatusCode != http.StatusOK {
-				continue
-			}
-			var d struct {
-				Data struct {
-					Version string `json:"version"`
-					Status  string `json:"status"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(body, &d) == nil && d.Data.Status == "ok" {
-				if expectedVersion == "" || d.Data.Version == expectedVersion {
-					return true
-				}
-			}
-		}
+	client := &http.Client{Timeout: 1500 * time.Millisecond, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("http://" + strings.ReplaceAll(address, "%", "%25") + "/api/v1/health")
+	if err != nil {
+		return false
 	}
-	return false
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var result struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Version string `json:"version"`
+			Status  string `json:"status"`
+		} `json:"data"`
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&result) == nil && result.OK && result.Data.Status == "ok" && result.Data.Version == expectedVersion
 }
 
 func copyBinary(src, dst string) error {

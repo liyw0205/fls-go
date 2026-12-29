@@ -14,6 +14,8 @@ export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite'
   const go = goTool(root, identity.toolchains.go);
   const rows = [];
   for (const target of identity.selected) {
+    // These formats wrap the existing Linux and Termux executables, not new Lite binaries.
+    if (target.id === 'android_module_arm64' || target.id.startsWith('docker_linux_')) continue;
     const isWin = target.goos === 'windows';
     const binary = isWin ? 'fls-go.exe' : 'fls-go';
     const dest = join(outDir, `fls-go_${identity.version}_${target.id}_lite${isWin ? '.exe' : ''}`);

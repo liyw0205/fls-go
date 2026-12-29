@@ -14,10 +14,21 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import ToastStack from '../components/ToastStack.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import { commandRuntime, runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const { catalog: runtimeCatalog } = useRuntimeCatalog()
+const installRuntime = (script: OnlineScript) => script.type === 'raw' ? scriptRuntime(runtimeCatalog.value, script.link_name) : undefined
+const taskRuntime = (command: string) => commandRuntime(runtimeCatalog.value, command)
+const taskUnsupported = (command: string) => taskRuntime(command)?.status === 'unsupported'
+function importableIndexes(script: OnlineScript) {
+  return (selectedTasks.value[script.id] ?? []).filter(index => {
+    const task = script.tasks[index - 1]
+    return task && !taskUnsupported(task.command)
+  })
+}
 const activeTab = ref<'catalog'|'history'|'records'>('catalog')
 const expandedScript = ref<string | null>(null)
 const onlineModalTab = ref<'install'|'tasks'>('install')
@@ -250,7 +261,7 @@ function loadReference() {
 async function submitInstall() {
   const script = installConfirm.value
   const catalogVersion = catalog.value?.source.version
-  if (!script || !catalogVersion || writing.value || installActive.value || !session.instanceId || !session.session) return
+  if (!script || installRuntime(script)?.status === 'unsupported' || !catalogVersion || writing.value || installActive.value || !session.instanceId || !session.session) return
   const instance = session.instanceId
   const sessionSnapshot = session.session
   const subject = sessionSnapshot.subject
@@ -276,7 +287,7 @@ async function submitInstall() {
   } catch (cause) {
     if (!current(instance, subject, sessionSnapshot)) return
     error.value = cause instanceof ApiError && cause.code === 'stale_version' ? '在线脚本目录已变化，请刷新后重新安装。' : message(cause)
-    if (cause instanceof ApiError && ['invalid_request', 'stale_version', 'install_active', 'queue_full', 'service_stopping', 'not_found'].includes(cause.code ?? '')) {
+    if (cause instanceof ApiError && ['invalid_request', 'stale_version', 'install_active', 'queue_full', 'service_stopping', 'not_found', 'runtime_unsupported', 'unsupported_platform'].includes(cause.code ?? '')) {
       try {
         updateReference(instance, subject, next.request_id, { status: 'rejected' })
         installReference.value = { ...next, status: 'rejected' }
@@ -289,7 +300,7 @@ async function submitInstall() {
 }
 
 async function submitTaskImport(script: OnlineScript) {
-  const indexes = selectedTasks.value[script.id] ?? []
+  const indexes = importableIndexes(script)
   if (!indexes.length || writing.value || reference.value || !session.instanceId || !session.session) return
   const instance = session.instanceId
   const sessionSnapshot = session.session
@@ -317,7 +328,7 @@ async function submitTaskImport(script: OnlineScript) {
   } catch (cause) {
     if (!current(instance, subject, sessionSnapshot)) return
     error.value = cause instanceof ApiError && cause.code === 'stale_version' ? '在线脚本目录已变化，请刷新后重新选择任务。' : message(cause)
-    if (cause instanceof ApiError && ['invalid_request', 'stale_version', 'not_found'].includes(cause.code ?? '')) {
+    if (cause instanceof ApiError && ['invalid_request', 'stale_version', 'not_found', 'runtime_unsupported', 'unsupported_platform'].includes(cause.code ?? '')) {
       try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); loadReference() }
       catch (storageCause) { storageError.value = message(storageCause) }
     }
@@ -497,13 +508,15 @@ defineExpose({ refresh: load })
                   <a v-if="script.doc_link" class="doc-link body-6" :href="script.doc_link" target="_blank" rel="noreferrer">查看文档 <ExternalLink :size="14" aria-hidden="true" /></a>
                   <div v-if="script.install" class="install-command"><h3 class="title-3">安装命令</h3><pre class="task-command"><code>{{ script.install }}</code></pre></div>
                   <p v-else class="body-6">该脚本没有安装命令，可直接下载脚本文件。</p>
-                  <div class="install-actions"><button class="button-sm" type="button" :disabled="writing || installActive || !!reference" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? '下载并执行安装命令' : '下载脚本' }}</button></div>
+                  <p v-if="runtimeIssue(installRuntime(script))" :id="`install-compatibility-${script.id}`" class="body-6" role="status">{{ runtimeIssue(installRuntime(script)) }}</p>
+                  <div class="install-actions"><button class="button-sm" type="button" :aria-describedby="runtimeIssue(installRuntime(script)) ? `install-compatibility-${script.id}` : undefined" :disabled="writing || installActive || !!reference || installRuntime(script)?.status === 'unsupported'" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? '下载并执行安装命令' : '下载脚本' }}</button></div>
                 </div>
                 <div v-show="onlineModalTab === 'tasks'" class="online-modal-pane">
                   <p v-if="!script.tasks.length" class="body-6">该脚本没有可导入的任务模板。</p>
                   <ul v-if="script.tasks.length" class="task-list">
                     <li v-for="(task, index) in script.tasks" :key="`${script.id}-${index}`">
-                      <label class="task-choice body-5"><input v-model="selectedTasks[script.id]" type="checkbox" :value="index + 1" :disabled="writing || !!reference" /><span>{{ task.name }}</span></label>
+                      <label class="task-choice body-5"><input v-if="taskUnsupported(task.command)" type="checkbox" disabled :aria-describedby="`template-compatibility-${script.id}-${index}`" /><input v-else v-model="selectedTasks[script.id]" type="checkbox" :value="index + 1" :disabled="writing || !!reference" :aria-describedby="runtimeIssue(taskRuntime(task.command)) ? `template-compatibility-${script.id}-${index}` : undefined" /><span>{{ task.name }}</span></label>
+                      <p v-if="runtimeIssue(taskRuntime(task.command))" :id="`template-compatibility-${script.id}-${index}`" class="body-6">{{ runtimeIssue(taskRuntime(task.command)) }}</p>
                       <p class="body-6 task-cron">{{ task.cron || '手动执行' }}<span v-if="task.config_path"> · 配置 {{ task.config_path }}</span></p>
                       <pre class="task-command"><code>{{ task.command }}</code></pre>
                       <p v-if="task.variable_keys.length" class="body-6 variable-keys">变量：{{ task.variable_keys.join('、') }}</p>
@@ -512,7 +525,7 @@ defineExpose({ refresh: load })
                   </ul>
                   <div v-if="script.tasks.length" class="task-import-actions">
                     <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />导入后立即启用</label>
-                    <button class="button-sm" type="button" :disabled="!(selectedTasks[script.id]?.length) || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
+                    <button class="button-sm" type="button" :disabled="!importableIndexes(script).length || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
                   </div>
                 </div>
               </div>
@@ -527,7 +540,7 @@ defineExpose({ refresh: load })
       </nav>
     </template>
     </div>
-    <ConfirmDialog v-if="installConfirm && catalog" title="确认在线脚本安装" target-label="安装目标" :target="installConfirm.link_name" :version="catalog.source.version" confirm-label="开始安装" :disabled="writing || installActive" @cancel="installConfirm = null" @confirm="submitInstall"><p class="body-6">{{ installConfirm.name }}</p><pre v-if="installConfirm.install" class="task-command"><code>{{ installConfirm.install }}</code></pre></ConfirmDialog>
+    <ConfirmDialog v-if="installConfirm && catalog" title="安装在线脚本" target-label="安装目标" :target="installConfirm.link_name" :version="catalog.source.version" confirm-label="开始安装" :disabled="writing || installActive || installRuntime(installConfirm)?.status === 'unsupported'" @cancel="installConfirm = null" @confirm="submitInstall"><p class="body-6">{{ installConfirm.name }}</p><p v-if="runtimeIssue(installRuntime(installConfirm))" class="body-6" role="status">{{ runtimeIssue(installRuntime(installConfirm)) }}</p><p v-if="installConfirm.install" class="body-6">以下命令将在运行面板的设备上执行。请确认你信任此脚本来源。</p><pre v-if="installConfirm.install" class="task-command"><code>{{ installConfirm.install }}</code></pre></ConfirmDialog>
   </section>
 </template>
 

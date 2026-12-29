@@ -83,6 +83,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 			return err
 		}
 	}
+	if err := cfg.saveDefaultListen(); err != nil {
+		return err
+	}
 	appliedRestore, err := store.ApplyPendingBusinessRestore(ctx, cfg.DataDir)
 	if err != nil {
 		return err
@@ -106,12 +109,12 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	if !cfg.ManualSetup {
-		username, password, generated, err := authentication.EnsureInitialAccount(ctx, cfg.DataDir)
+		_, _, generated, err := authentication.EnsureInitialAccount(ctx, cfg.DataDir)
 		if err != nil {
 			return err
 		}
 		if generated {
-			logger.Info("initial admin account generated", "username", username, "password", password, "file", filepath.Join(cfg.DataDir, auth.InitialCredentialsFileName))
+			logger.Info("Initial administrator account created. Read the password on this device.", "file", filepath.Join(cfg.DataDir, auth.InitialCredentialsFileName))
 		}
 	}
 	receipts := operations.New(database)
@@ -310,7 +313,11 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	}); err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", cfg.Listen)
+	network := "tcp"
+	if host, _, _ := net.SplitHostPort(cfg.Listen); net.ParseIP(host).To4() != nil {
+		network = "tcp4"
+	}
+	listener, err := net.Listen(network, cfg.Listen)
 	if err != nil {
 		return err
 	}
@@ -379,7 +386,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	updateMgr := panelupdate.New(cfg.DataDir, currentExecutable)
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr), os.Getenv("FLS_GO_RUNTIME") == "docker")
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

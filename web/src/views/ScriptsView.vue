@@ -14,10 +14,13 @@ import ScriptCopyDialog from '../components/ScriptCopyDialog.vue'
 import SearchDialog from '../components/SearchDialog.vue'
 import { listScriptTree, parseScriptsSearch, readScriptFile, scriptDownloadURL, type ScriptEntry, type ScriptTree } from '../scripts'
 import { useSessionStore } from '../session'
+import { runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const { catalog: runtimeCatalog, refresh: refreshRuntimes } = useRuntimeCatalog()
+const fileRuntime = (path: string) => scriptRuntime(runtimeCatalog.value, path)
 const result = ref<ScriptTree | null>(null)
 const error = ref('')
 const loading = ref(false)
@@ -109,7 +112,7 @@ function menuStyle(entry: ScriptEntry): Record<string, string> {
 }
 function openMenuKey(event: KeyboardEvent) { if (event.key === 'Escape') openMenu.value = null }
 
-function refreshPage() { void refresh() }
+function refreshPage() { void refreshRuntimes(); void refresh() }
 function fileSaved(path?: string) {
   createOpen.value = false
   if (!path) { void refresh(); return }
@@ -169,7 +172,7 @@ defineExpose({ refresh: refreshPage })
       <div class="heading-toolbar heading-actions">
         <SearchDialog label="搜索文件" :model-value="search" placeholder="文件名关键字" icon-aria-label="打开文件搜索" @update:model-value="search = $event" @submit="searchFiles" />
         <button type="button" class="icon-button script-create-trigger" title="新建" aria-label="新建" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建</span></button>
-        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refreshPage"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径">
@@ -188,7 +191,8 @@ defineExpose({ refresh: refreshPage })
               <span class="kind-badge" :class="entryVisual(entry).cls"><component :is="entryVisual(entry).icon" :size="17" aria-hidden="true" /></span>
               <div class="script-text-wrap">
                 <RouterLink v-if="entry.kind === 'directory' || entry.kind === 'file'" class="body-5 script-name" :class="entryVisual(entry).cls + '-text'" :to="entry.kind === 'directory' ? target(entry.path) : target(selection.path, selection.page, selection.q, entry.path)" :aria-current="entry.path === selection.file ? 'true' : undefined">{{ entry.name }}</RouterLink><span v-else class="body-5 script-name">{{ entry.name }}</span>
-                <span class="script-meta-line caption-2"><span v-if="entry.kind === 'file'" class="script-size">{{ formatSize(entry.size) }}</span><span class="script-size-sep" v-if="entry.kind === 'file'"> · </span><time class="script-time">{{ new Date(entry.modified_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</time></span>
+                 <span class="script-meta-line caption-2"><span v-if="entry.kind === 'file'" class="script-size">{{ formatSize(entry.size) }}</span><span class="script-size-sep" v-if="entry.kind === 'file'"> · </span><time class="script-time">{{ new Date(entry.modified_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</time></span>
+                 <span v-if="entry.kind === 'file' && fileRuntime(entry.path)?.status === 'unsupported'" class="body-6">{{ runtimeIssue(fileRuntime(entry.path)) }}</span>
               </div>
             </div>
           </div>
@@ -220,8 +224,8 @@ defineExpose({ refresh: refreshPage })
             <button class="icon-button" type="button" aria-label="关闭脚本操作" title="关闭脚本操作" @click="closeAction"><X :size="18" aria-hidden="true" /></button>
           </header>
           <div class="dialog-body">
-            <FileEditor v-if="dialog.kind === 'edit'" :path="dialog.entry.path" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
-            <ScriptDebug v-else-if="dialog.kind === 'debug'" :path="dialog.entry.path" />
+            <FileEditor v-if="dialog.kind === 'edit'" :path="dialog.entry.path" :runtime-catalog="runtimeCatalog" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
+            <ScriptDebug v-else-if="dialog.kind === 'debug'" :path="dialog.entry.path" :runtime="fileRuntime(dialog.entry.path)" />
             <ChangeEditor v-else :initial-path="dialog.entry.path" :initial-action="dialog.kind === 'delete' ? 'delete' : 'rename'" :initial-destination="dialog.kind === 'move' ? moveBase : ''" :lock-action="true" :directory="selection.path" @changed="refresh" />
           </div>
         </section>
@@ -240,9 +244,9 @@ defineExpose({ refresh: refreshPage })
               <button type="button" role="tab" :aria-selected="createTab === 'import'" @click="createTab = 'import'">导入文件</button>
               <button type="button" role="tab" :aria-selected="createTab === 'repo'" @click="createTab = 'repo'">从仓库拉取</button>
             </nav>
-            <FileEditor v-if="createTab === 'file' && result && !error" :create-directory="selection.path" @saved="fileSaved" />
+            <FileEditor v-if="createTab === 'file' && result && !error" :create-directory="selection.path" :runtime-catalog="runtimeCatalog" @saved="fileSaved" />
             <DirectoryCreator v-if="createTab === 'folder' && result && !error" :directory="selection.path" @created="directoryCreated" />
-            <ScriptImporter v-else-if="createTab === 'import' && result && !error" :directory="selection.path" />
+            <ScriptImporter v-else-if="createTab === 'import' && result && !error" :directory="selection.path" :runtime-catalog="runtimeCatalog" />
             <ScriptRepoPull v-else-if="createTab === 'repo' && result && !error" :directory="selection.path" />
           </div>
           <div class="dialog-actions"><button class="button-sm" type="button" @click="createOpen = false">关闭</button></div>

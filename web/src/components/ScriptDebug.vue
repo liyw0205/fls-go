@@ -7,8 +7,10 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { isDebugOperation, readScriptDebugLog, startScriptDebug, stopScriptDebug } from '../debug'
 import { useSessionStore } from '../session'
 import ToastStack from './ToastStack.vue'
+import { runtimeIssue } from '../runtime-capabilities'
+import type { Runtime } from '../dependencies'
 
-const props = defineProps<{ path: string }>()
+const props = defineProps<{ path: string; runtime?: Runtime }>()
 const session = useSessionStore()
 const run = ref<Run | null>(null)
 const log = ref('')
@@ -28,7 +30,8 @@ const unresolved = computed(() => references.value.filter(item =>
     || item.target?.startsWith('scripts.debug.run_') === true
 ).filter(item => !['succeeded', 'failed', 'cancelled', 'rejected'].includes(item.status ?? 'unknown')))
 const running = computed(() => run.value !== null && !run.value.slot_released && ['starting', 'queued', 'delaying', 'running', 'retry_wait'].includes(run.value.status))
-const canStart = computed(() => !!scope() && !busy.value && !reading.value && !storageError.value && !unresolved.value.length && !running.value)
+const runtimeBlocked = computed(() => props.runtime?.status === 'unsupported' || props.runtime?.status === 'missing')
+const canStart = computed(() => !!scope() && !runtimeBlocked.value && !busy.value && !reading.value && !storageError.value && !unresolved.value.length && !running.value)
 const statusLabels: Record<string, string> = { queued: '排队中', delaying: '准备中', starting: '启动中', running: '运行中', success: '已成功', failed: '已失败', timeout: '已超时', stopped: '已停止', start_failed: '启动失败', unknown: '结果未知' }
 const referenceLabels: Record<string, string> = { pending: '待确认', accepted: '已受理', running: '运行中', succeeded: '已完成', failed: '失败', cancelled: '已取消', rejected: '已拒绝', unknown: '结果待确认' }
 
@@ -165,7 +168,7 @@ async function start() {
   } catch (cause) {
     if (!current(context)) return
     error.value = message(cause)
-    if (cause instanceof ApiError && cause.code === 'invalid_request') {
+    if (cause instanceof ApiError && ['invalid_request', 'runtime_unsupported', 'unsupported_platform', 'missing_runner', 'script_type_disabled', 'unsupported_script_type'].includes(cause.code ?? '')) {
       try { persist(context, reference, { status: 'rejected' }) } catch (storage) { storageError.value = message(storage) }
     }
   } finally { if (current(context)) busy.value = false }
@@ -204,12 +207,13 @@ onBeforeUnmount(stopReads)
   <section class="script-debug" aria-labelledby="script-debug-title" :aria-busy="busy || reading">
     <div class="section-heading"><h2 id="script-debug-title" class="title-2">脚本调试</h2>
       <div class="debug-actions">
-        <button type="button" class="button-sm" :disabled="!canStart" @click="start"><Play :size="16" aria-hidden="true" />启动</button>
+        <button type="button" class="button-sm" :disabled="!canStart" :aria-describedby="runtimeIssue(runtime) ? 'debug-compatibility' : undefined" @click="start"><Play :size="16" aria-hidden="true" />启动</button>
         <button v-if="running" type="button" class="button-sm danger-button" :disabled="busy || reading" @click="stop"><Square :size="16" aria-hidden="true" />停止</button>
         <button type="button" class="icon-button" title="刷新调试状态" aria-label="刷新调试状态" :disabled="busy || reading || !run" @click="refreshRun()"><RefreshCw :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <p class="body-6 mono debug-path">{{ path }}</p>
+    <p v-if="runtimeIssue(runtime)" id="debug-compatibility" class="body-6" role="status">{{ runtimeIssue(runtime) }}</p>
     <p v-if="unresolved.length" class="error body-6" role="status">上次调试结果还没确认，查看操作记录前不会重复启动。</p>
     <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
     <section v-if="run" class="debug-run" aria-label="调试运行状态">

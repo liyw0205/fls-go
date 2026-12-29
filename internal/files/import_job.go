@@ -21,6 +21,7 @@ import (
 
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
 )
 
@@ -606,6 +607,10 @@ func (s *ImportService) processItem(ctx context.Context, job jobs.Job, index int
 	}
 	if disposition != "new" {
 		item.Outcome, item.Code = UpdateNotApplied, dispositionCode(disposition)
+		return item, s.finishItem(ctx, job, index, item, ImportRecord{})
+	}
+	if err := runtimecap.CheckPath(entry.Path); err != nil {
+		item.Outcome, item.Code = UpdateNotApplied, "runtime_unsupported"
 		return item, s.finishItem(ctx, job, index, item, ImportRecord{})
 	}
 	record, err := s.files.ReserveImport(ImportFile{Path: entry.Path, Version: hash, ContentSHA256: hash, Size: entry.Size, Mode: entry.Mode})

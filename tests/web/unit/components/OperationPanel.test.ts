@@ -127,7 +127,7 @@ it('saves a fresh reference before reconcile, sends current version, and retains
   const view = mountPanel()
   await vi.waitFor(() => expect(button('确认批量操作结果', view.root)?.disabled).toBe(false))
   button('确认批量操作结果', view.root).click()
-  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('无法确认是否保存成功'))
+  await vi.waitFor(() => expect(view.root.querySelector('[role="alert"]')?.textContent).toContain('请先查看操作记录，不要重复提交'))
   expect(fetcher.mock.calls.filter(call => call[1].method === 'POST')).toHaveLength(1)
   expect(listReferences('test-instance', 'admin')[0]!.status).toBe('unknown')
   expect(button('确认批量操作结果', view.root).disabled).toBe(true)

@@ -56,7 +56,27 @@ export function localAssets(directory, identity, options={}) {
   for(const target of manifest.targets) {const asset=assets.find(asset=>asset.name===target.asset);assert.deepEqual([asset.size,asset.sha256],[target.size,target.sha256],'Publication checksum mismatch');}
   const sums=manifest.targets.map(target=>`${target.sha256}  ${target.asset}\n`).sort().join('');
   assert.equal(assets.find(asset=>asset.name==='SHA256SUMS').data.toString(),sums,'Checksum list mismatch');
+  if(options.lite!==undefined) assets.push(...liteAssets(manifest,options));
   return {manifest,assets};
+}
+// Lite variants ship beside the release as a separate program set; the
+// installer's --variant lite path downloads exactly these five binaries.
+function liteAssets(manifest, options) {
+  const directory=resolve(options.lite);
+  const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled && target.id!=='android_module_arm64' && !target.id.startsWith('docker_linux_'));
+  assert.equal(targets.length,5,'Lite publication expects exactly five bare-program targets');
+  const names=targets.map(target=>`fls-go_${manifest.version}_${target.id}_lite${target.goos==='windows'?'.exe':''}`);
+  const present=readdirSync(directory).sort();
+  assert.deepEqual(present,[...names,'SHA256SUMS-lite'].sort(),'Lite directory must hold the five programs and one checksum file');
+  const sums=readRegular(join(directory,'SHA256SUMS-lite'),16*1024).toString();
+  return names.map(name=>{
+    const rows=sums.split('\n').filter(line=>line.trim() && line.trim().split(/\s+/)[1]===name);
+    assert.equal(rows.length,1,'SHA256SUMS-lite must list each Lite program exactly once: '+name);
+    assert.match(rows[0].trim(),new RegExp('^[a-f0-9]{64}  '+name.replaceAll(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$'),'Invalid SHA256SUMS-lite row for '+name);
+    const data=readRegular(join(directory,name));
+    assert.equal(sha256(data),rows[0].trim().split(/\s+/)[0],'Lite checksum mismatch: '+name);
+    return {name,data,size:data.length,sha256:sha256(data)};
+  });
 }
 function checkRelease(release,manifest) {
   assert.ok(Number.isSafeInteger(release.id) && release.id>0,'Invalid remote release identity');
@@ -155,7 +175,7 @@ export function githubAPI(repository,token,{fetchImpl=fetch,sleep=ms=>new Promis
 }
 if(process.argv[1] && resolve(process.argv[1])===join(ROOT,'packaging/publish-release.mjs')) {
   try {
-    const {values}=parseArgs({options:{phase:{type:'string'},directory:{type:'string'},id:{type:'string'},'allow-build-only':{type:'boolean',default:false}},allowPositionals:false});
+    const {values}=parseArgs({options:{phase:{type:'string'},directory:{type:'string'},id:{type:'string'},lite:{type:'string'},'allow-build-only':{type:'boolean',default:false}},allowPositionals:false});
     assert.ok(['prepare','publish'].includes(values.phase),'Unknown publication phase');
     const identity=context(ROOT,process.env.TAG,process.env.COMMIT);
     const {manifest,assets}=localAssets(resolve(values.directory??'dist/release'),identity,values);

@@ -19,6 +19,44 @@ type Config struct {
 	Root, RuntimeDir, ProgramDir, Listen string
 }
 
+const DefaultListen = "0.0.0.0:5700"
+
+// healthAddress maps wildcard service listeners to a local readiness probe.
+// Lifecycle commands still use the private Unix socket, never the web listener.
+func healthAddress(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	number, portErr := strconv.Atoi(port)
+	ip := net.ParseIP(host)
+	if err != nil || portErr != nil || number < 1 || number > 65535 || ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
+		return "", errors.New("PRoot needs a loopback or all-interfaces address and a port from 1 to 65535")
+	}
+	if ip.IsUnspecified() {
+		if ip.To4() != nil {
+			host = "127.0.0.1"
+		} else {
+			host = "::1"
+		}
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func deploymentListen(value, inherited string) string {
+	if value == "" {
+		if inherited != "" {
+			return inherited
+		}
+		return DefaultListen
+	}
+	if value == "local" {
+		_, port, err := net.SplitHostPort(inherited)
+		if err != nil {
+			port = "5700"
+		}
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return value
+}
+
 func checkedPath(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, ":\x00\r\n") {
 		return errors.New("runtime paths must be clean absolute paths without bind separators")
@@ -197,10 +235,8 @@ func (c Config) Process(output *os.File) (platform.ProcessSpec, string, error) {
 	if err := verifyPrivateDirectory(programs); err != nil {
 		return platform.ProcessSpec{}, "", err
 	}
-	host, port, err := net.SplitHostPort(c.Listen)
-	number, portErr := strconv.Atoi(port)
-	if err != nil || portErr != nil || number < 1 || number > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-		return platform.ProcessSpec{}, "", errors.New("proot runtime must listen on a numeric loopback address")
+	if _, err := healthAddress(c.Listen); err != nil {
+		return platform.ProcessSpec{}, "", err
 	}
 	rootfs := filepath.Join(c.RuntimeDir, "rootfs")
 	proot := filepath.Join(c.RuntimeDir, "bin", "proot")
@@ -234,7 +270,7 @@ func (c Config) Process(output *os.File) (platform.ProcessSpec, string, error) {
 		"-b", "/dev", "-b", "/proc", "-b", "/sys", "-b", c.Root + ":" + c.Root,
 		"-b", c.ProgramDir + ":" + c.ProgramDir, "-w", data,
 		"/usr/bin/env", "-i", "HOME=" + filepath.Join(c.Root, "home"),
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "TMPDIR=" + filepath.Join(c.Root, "tmp"),
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "TMPDIR=" + filepath.Join(c.Root, "tmp"), "FLS_GO_RUNTIME=proot",
 		program, "serve", "--data-dir", data, "--listen", c.Listen}
 	return platform.ProcessSpec{Args: args, WorkingDir: c.Root, Output: output,
 		Env: []string{"PROOT_LOADER=" + loader, "PROOT_TMP_DIR=" + filepath.Join(c.Root, "tmp"),

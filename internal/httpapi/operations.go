@@ -8,12 +8,15 @@ import (
 	"fls-go/internal/files"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/runtimecap"
 	"github.com/go-chi/chi/v5"
 )
 
 func operationError(w http.ResponseWriter, err error) {
 	status, code, message := 503, "storage_busy", "Operation storage unavailable"
 	switch {
+	case errors.Is(err, runtimecap.ErrUnsupported):
+		status, code, message = 422, "runtime_unsupported", runtimecap.ErrUnsupported.Error()
 	case errors.Is(err, operations.ErrInvalid):
 		status, code, message = 400, "invalid_request", "Invalid operation identity"
 	case errors.Is(err, operations.ErrNotFound):

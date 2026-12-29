@@ -14,6 +14,7 @@ import (
 
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
+	"fls-go/internal/runtimecap"
 )
 
 var ErrTargetExists = errors.New("script target already exists")
@@ -111,6 +112,9 @@ func (w *Writer) CreateFile(ctx context.Context, request CreateFileRequest) (ope
 		return operations.Receipt{}, ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
+		return operations.Receipt{}, err
+	}
+	if err := runtimecap.CheckPath(request.Path); err != nil {
 		return operations.Receipt{}, err
 	}
 	claim, row, err := w.reserveCreate(ctx, request)
@@ -551,6 +555,9 @@ func (w *Writer) registerCreatePreview() error {
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&options) != nil || decoder.Decode(new(any)) != io.EOF || options.Path == nil || options.ContentSHA256 == nil || options.Size == nil || !ValidPath(*options.Path) || !validVersion(*options.ContentSHA256) || *options.Size < 0 || *options.Size > MaxContent {
 			return operations.PreviewDetails{}, operations.ErrInvalid
+		}
+		if err := runtimecap.CheckPath(*options.Path); err != nil {
+			return operations.PreviewDetails{}, err
 		}
 		return operations.PreviewDetails{Intent: createIntent(*options.Path, *options.ContentSHA256, *options.Size), Items: []operations.PreviewItem{}, Effects: map[string]any{"path": *options.Path, "content_sha256": *options.ContentSHA256, "size": *options.Size, "evidence_checked": false}}, nil
 	})

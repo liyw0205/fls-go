@@ -23,6 +23,7 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runner"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/serviceproxy"
 )
 
@@ -161,6 +162,11 @@ FROM online_scripts o JOIN online_sources src ON src.id=o.source_id WHERE o.id=?
 		if !validSourceItem(script) || digest(append([]byte(metadata), []byte(taskJSON)...)) != scriptVersion {
 			return nil, nil, ErrCorrupt
 		}
+		if script.Type == "raw" {
+			if err := runtimecap.CheckPath(script.LinkName); err != nil {
+				return nil, nil, err
+			}
+		}
 		input := installInput{CatalogVersion: catalogVersion, ScriptID: script.ID, Type: script.Type, Link: script.Link, LinkName: script.LinkName, Name: script.Name, Command: script.Install}
 		encoded, err := json.Marshal(input)
 		if err != nil {
@@ -186,6 +192,11 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 		!validDigest(input.CatalogVersion) || (input.Type != "raw" && input.Type != "repo") || validHTTPS(input.Link) != nil ||
 		!files.ValidPath(input.LinkName) || !text(input.Name, 200, true) || !text(input.Command, 65536, false) || strings.ContainsRune(input.Command, 0) {
 		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "Invalid online script install request"}, nil
+	}
+	if input.Type == "raw" {
+		if err := runtimecap.CheckPath(input.LinkName); err != nil {
+			return operations.Change{State: "failed", Code: "runtime_unsupported", Message: err.Error()}, nil
+		}
 	}
 	if s.scriptsRoot == nil || s.logRoot == nil || s.runtimeRoot == "" {
 		return operations.Change{State: "failed", Code: "install_root_unavailable", Message: "Script install directories are unavailable"}, nil

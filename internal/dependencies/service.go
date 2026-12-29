@@ -17,15 +17,17 @@ import (
 
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
 )
 
 const packageListLimit = 8 << 20
 
 var (
-	ErrInvalid       = errors.New("invalid dependency request")
-	ErrUnavailable   = errors.New("configured Python runtime is unavailable")
-	ErrInstallActive = errors.New("an operation for this dependency or runtime is unresolved")
+	ErrInvalid                   = errors.New("invalid dependency request")
+	ErrUnavailable               = errors.New("configured Python runtime is unavailable")
+	ErrInstallActive             = errors.New("an operation for this dependency or runtime is unresolved")
+	ErrRuntimeInstallUnavailable = errors.New("需要手动安装或配置")
 )
 
 type Service struct {
@@ -46,6 +48,7 @@ type Runtime struct {
 	Error            string `json:"error"`
 	InstallSupported bool   `json:"install_supported"`
 	ManualURL        string `json:"manual_url"`
+	Reason           string `json:"reason"`
 }
 
 type Package struct {
@@ -70,7 +73,6 @@ type InstallLog struct {
 
 type runnerSpec struct {
 	name, label string
-	candidates  []string
 	versionArgs []string
 	manualURL   string
 	installKey  string
@@ -223,18 +225,7 @@ func installedPackages(ctx context.Context) ([]Package, error) {
 }
 
 func findPython() (string, error) {
-	if configured := strings.TrimSpace(os.Getenv("FLS_PYTHON")); configured != "" {
-		path, err := exec.LookPath(configured)
-		if err != nil {
-			return "", ErrUnavailable
-		}
-		return path, nil
-	}
-	name := "python3"
-	if runtime.GOOS == "windows" {
-		name = "python"
-	}
-	path, err := exec.LookPath(name)
+	path, err := runtimecap.LookPath("python")
 	if err != nil {
 		return "", ErrUnavailable
 	}
@@ -242,58 +233,52 @@ func findPython() (string, error) {
 }
 
 func runtimeSpecs() []runnerSpec {
-	python := os.Getenv("FLS_PYTHON")
-	bash := os.Getenv("FLS_BASH")
-	node := os.Getenv("FLS_NODE")
 	specs := []runnerSpec{
-		{name: "python", label: "Python", candidates: []string{first(python, defaultPython())}, versionArgs: []string{"--version"}, manualURL: "https://www.python.org/downloads/", installKey: "python"},
-		{name: "bash", label: "Bash", candidates: []string{first(bash, "bash")}, versionArgs: []string{"--version"}, manualURL: "https://gitforwindows.org/", installKey: "bash"},
-		{name: "node", label: "Node.js", candidates: []string{first(node, "node")}, versionArgs: []string{"--version"}, manualURL: "https://nodejs.org/", installKey: "node"},
-		{name: "typescript", label: "TypeScript", candidates: []string{"tsx", "ts-node"}, versionArgs: []string{"--version"}, manualURL: "https://www.npmjs.com/package/tsx", installKey: "typescript"},
-		{name: "php", label: "PHP", candidates: []string{"php"}, versionArgs: []string{"--version"}, manualURL: "https://www.php.net/downloads.php", installKey: "php"},
-		{name: "ruby", label: "Ruby", candidates: []string{"ruby"}, versionArgs: []string{"--version"}, manualURL: "https://www.ruby-lang.org/en/downloads/", installKey: "ruby"},
-		{name: "perl", label: "Perl", candidates: []string{"perl"}, versionArgs: []string{"-v"}, manualURL: "https://www.perl.org/get.html", installKey: "perl"},
-		{name: "lua", label: "Lua", candidates: []string{"lua"}, versionArgs: []string{"-v"}, manualURL: "https://www.lua.org/download.html", installKey: "lua"},
-		{name: "java", label: "Java", candidates: []string{"java"}, versionArgs: []string{"-version"}, manualURL: "https://adoptium.net/temurin/releases/", installKey: "java"},
-		{name: "powershell", label: "PowerShell", candidates: []string{"pwsh", "powershell"}, versionArgs: []string{"-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"}, manualURL: "https://github.com/PowerShell/PowerShell/releases", installKey: "powershell"},
-	}
-	if runtime.GOOS == "windows" {
-		specs = append(specs, runnerSpec{name: "cmd", label: "Windows CMD", candidates: []string{"cmd.exe"}, versionArgs: []string{"/c", "ver"}})
+		{name: "python", label: "Python", versionArgs: []string{"--version"}, manualURL: "https://www.python.org/downloads/", installKey: "python"},
+		{name: "bash", label: "Bash", versionArgs: []string{"--version"}, manualURL: "https://gitforwindows.org/", installKey: "bash"},
+		{name: "node", label: "Node.js", versionArgs: []string{"--version"}, manualURL: "https://nodejs.org/", installKey: "node"},
+		{name: "typescript", label: "TypeScript", versionArgs: []string{"--version"}, manualURL: "https://www.npmjs.com/package/tsx", installKey: "typescript"},
+		{name: "php", label: "PHP", versionArgs: []string{"--version"}, manualURL: "https://www.php.net/downloads.php", installKey: "php"},
+		{name: "ruby", label: "Ruby", versionArgs: []string{"--version"}, manualURL: "https://www.ruby-lang.org/en/downloads/", installKey: "ruby"},
+		{name: "perl", label: "Perl", versionArgs: []string{"-v"}, manualURL: "https://www.perl.org/get.html", installKey: "perl"},
+		{name: "lua", label: "Lua", versionArgs: []string{"-v"}, manualURL: "https://www.lua.org/download.html", installKey: "lua"},
+		{name: "java", label: "Java", versionArgs: []string{"-version"}, manualURL: "https://adoptium.net/temurin/releases/", installKey: "java"},
+		{name: "powershell", label: "PowerShell", versionArgs: []string{"-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"}, manualURL: "https://github.com/PowerShell/PowerShell/releases", installKey: "powershell"},
+		{name: "cmd", label: "Windows CMD", versionArgs: []string{"/d", "/c", "ver"}, installKey: "cmd"},
 	}
 	return specs
 }
 
 func detectRuntime(ctx context.Context, spec runnerSpec) Runtime {
 	result := Runtime{Name: spec.name, Label: spec.label, Status: "missing", ManualURL: spec.manualURL}
-	if _, err := exec.LookPath(spec.candidates[0]); err != nil {
-		if spec.name == "typescript" {
-			for _, candidate := range spec.candidates[1:] {
-				if _, lookupErr := exec.LookPath(candidate); lookupErr == nil {
-					result.Command = candidate
-					break
-				}
-			}
-		}
-		if result.Command == "" {
-			result.InstallSupported = runtimeInstallerAvailable(spec.installKey)
-			return result
-		}
-	} else {
-		result.Command = spec.candidates[0]
+	if err := runtimecap.CheckType(spec.name, runtime.GOOS); err != nil {
+		result.Status, result.Reason = "unsupported", err.Error()
+		return result
 	}
-	command, err := exec.LookPath(result.Command)
+	command, err := runtimecap.LookPath(spec.name)
 	if err != nil {
-		result.Status = "error"
-		result.Error = "无法定位检测命令"
+		_, _, installErr := runtimeInstallCommand(spec.installKey)
+		result.InstallSupported = installErr == nil
+		if installErr != nil {
+			result.Reason = installErr.Error()
+		} else {
+			result.Reason = "尚未安装，可以在面板安装"
+		}
 		return result
 	}
 	result.Command = command
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	output, err := commandOutput(probe, 4096, true, append([]string{command}, spec.versionArgs...)...)
+	versionArgs := spec.versionArgs
+	if command == "/system/bin/sh" {
+		versionArgs = []string{"-c", "exit 0"}
+		result.Reason = "使用 Android 系统 sh；仅支持 POSIX shell 脚本，不支持 Bash 专用语法"
+	}
+	output, err := commandOutput(probe, 4096, true, append([]string{command}, versionArgs...)...)
 	if err != nil {
 		result.Status = "error"
 		result.Error = "版本检测失败或超时"
+		result.Reason = result.Error
 		return result
 	}
 	result.Status = "available"
@@ -345,22 +330,6 @@ func (b *boundedBuffer) Write(value []byte) (int, error) {
 	}
 	_, _ = b.Buffer.Write(value)
 	return written, nil
-}
-
-func defaultPython() string {
-	if runtime.GOOS == "windows" {
-		return "python"
-	}
-	return "python3"
-}
-
-func first(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 func firstLine(value string) string {

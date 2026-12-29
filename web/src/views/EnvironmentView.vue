@@ -143,6 +143,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <div class="list-meta-bar"><span>全局环境变量</span><span>{{ items?.length ?? 0 }} / 200 个</span></div>
+    <p class="body-6">任务启动时可以读取这里保存的变量。面板不会显示已保存的值；修改时请输入完整的新值。</p>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
 
 

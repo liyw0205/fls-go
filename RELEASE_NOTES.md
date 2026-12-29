@@ -1,23 +1,22 @@
-## fls-go v0.1.1 正式版发布说明
+## fls-go v0.1.2-dev.1 全平台试用版
 
-本次正式版在 `v0.1.0` 基础上汇总代理绑定、GitHub 加速源降级、移动端抽屉交互优化与测试基建改进。
+本版用于试用，不替代 `v0.1.1` 正式版。安装或更新时，请显式选择 `v0.1.2-dev.1`。不要直接升级生产实例。
 
-### 核心修复与功能改进
-- **真实备份恢复闭环与自动轮转**：备份恢复真正生效并支持老 schema 自动迁移；备份份数上限改为自动轮转淘汰最旧记录，不再硬报错；支持无需停服的在线备份与按需勾选恢复内容。
-- **逐渠道通知代理与降级直连**：通知渠道支持按渠道单独配置代理，代理失效时降级直连且不阻断其它字段保存；通知与代理测试反馈文案优化。
-- **任务与脚本体验**：
-  - 任务列表去掉冗余入口与状态噪音，新增最近结果展示、三点菜单日志弹窗、批量操作与合集成员管理；
-  - 运行记录新增「查看日志」与「详情」弹窗，列表信息精简；
-  - 脚本支持复制、路径面包屑、配置引用保护、路径穿越防护与删除二次确认；
-  - 三点菜单防误触、吐司层级修复、长按与操作动画分离、避免自动弹出手机输入法。
+### 安装和运行有什么变化
 
-### 测试与工程质量
-- 测试全面隔离：每条 e2e 在独立实例（动态端口 + 独立数据目录）与预置登录态下运行，彻底消除登录 429 限流导致的 61 秒固定等待，e2e 全量从 734s 降至约 94s；Go 测试默认 `-p 2` 并行（可用 `GO_TEST_PARALLEL` 覆盖），全量从 288s 降至约 171s。
-- 权限/CSRF、幂等防重与原回执恢复、备份恢复闭环、路径穿越防护、代理降级与密钥保护等核心安全测试全部保留。
+- 新安装默认监听所有 IPv4 网卡。只在同一台设备访问时，用 `--local`。更新保留原有访问范围和端口；不要把面板直接暴露给公网。
+- 在运行设备的数据目录读取 `initial-credentials.json` 中的首次登录密码。面板不再把密码写到普通日志中；已有账户不会重置。
+- Linux、Termux、Windows 和 Docker 有独立的安装、更新和卸载命令。卸载保留数据；更新前请先备份。
+- 「运行环境」按面板所在设备检测解释器。可自动安装时显示安装入口，否则说明如何手动配置。非 Windows 上的 `.bat` 和 `.ps1` 不可运行，已有文件仍可查看和编辑。
 
-### 发布产物
-- **全平台标准包**：Linux amd64 / arm64、Windows amd64 / arm64、Termux arm64（含 `THIRD_PARTY_NOTICES` 与 `LICENSE`）。
-- **Lite 单文件包**：对应 5 个平台的裸二进制 `_lite` 版本，适合直接替换或最小化部署。
-- **Magisk 模块包**：
-  - `android_module_arm64_full`：内置完整语言运行时（Python、Node、Ruby、Perl、PHP、Lua、Java 等），适合复杂任务脚本；
-  - `android_module_arm64_lite`：内置精简 Python 运行时，体积更小。
+### 下载哪些文件
+
+- 标准包和 Lite：Linux amd64 / arm64、Windows amd64 / arm64、Termux arm64。Lite 仍有完整的内嵌网页，但不带归档说明文件。分别使用 `SHA256SUMS` 和 `SHA256SUMS-lite` 校验。
+- Magisk / KernelSU：原生 Android ARM64 ZIP，不需要 Termux 或 PRoot。模块以 root 运行，建议仅本机访问。刷入、开机和卸载仍需在实际设备上验证。
+- Docker：amd64 / arm64 离线镜像，容器自带 shell、包管理器和证书，安装的运行环境保存在数据卷。详见 [Docker 使用说明](https://github.com/liyw0205/fls-go/blob/v0.1.2-dev.1/docs/DOCKER.md)。
+
+This experimental prerelease does not replace the stable release. Select `v0.1.2-dev.1` explicitly and use a separate data directory for testing. New installs allow network access; use `--local` to restrict the panel to the device. Upgrades keep your data and network settings. Read the initial password on the host instead of in logs. The runtime page lists what the current host can run or install.
+
+## v0.1.1 正式版
+
+这个版本改进了代理选择与直连降级、移动端操作、备份与恢复，以及任务和运行记录页面。参阅 [v0.1.1 发布记录](https://github.com/liyw0205/fls-go/releases/tag/v0.1.1)。

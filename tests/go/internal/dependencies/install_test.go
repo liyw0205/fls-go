@@ -14,14 +14,23 @@ import (
 
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/runner"
 	"fls-go/internal/store"
 )
 
 func TestDefaultPythonInstallerAvailabilityUsesEnvironmentValue(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("system runtime installation is unavailable on Windows")
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("system package-manager fixture requires Linux with installation privileges")
+	}
+	t.Setenv("FLS_GO_RUNTIME", "proot")
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
 	}
 	bin := t.TempDir()
+	if err := os.Symlink(shell, filepath.Join(bin, "sh")); err != nil {
+		t.Fatal(err)
+	}
 	apt := filepath.Join(bin, "apt")
 	if err := os.WriteFile(apt, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -92,11 +101,12 @@ func TestPackageInstallReplayRetainsExitCodeAndOwnerLog(t *testing.T) {
 	}
 	marker := filepath.Join(root, "invocations.log")
 	helper := filepath.Join(root, "python-helper")
-	script := "#!" + shell + "\nprintf '%s\\n' \"$*\" >> " + shellQuote(marker) + "\ncase \"$*\" in *cancel_me*) printf 'cancel fixture ready\\n' > " + shellQuote(filepath.Join(root, "cancel.ready")) + "; trap 'exit 0' TERM; while :; do sleep 1; done;; esac\nprintf 'stdout evidence\\n'\nprintf 'stderr evidence\\n' >&2\ncase \"$*\" in *failme*) exit 7;; esac\n"
+	script := "#!" + shell + "\nprintf '%s\\n' \"$*\" >> " + shellQuote(marker) + "\ncase \"$*\" in *cancel_me*) printf 'cancel fixture ready\\n' > " + shellQuote(filepath.Join(root, "cancel.ready")) + "; trap 'exit 0' TERM; while :; do sleep 1; done;; esac\nprintf 'stdout evidence\\n'\nprintf 'stderr evidence\\n' >&2\nprintf 'index https://demo:fake-pass@example.invalid/?token=query-fixture; env=%s\\n' \"$FLS_TEST_TOKEN\"\ncase \"$*\" in *failme*) exit 7;; esac\n"
 	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FLS_PYTHON", helper)
+	t.Setenv("FLS_TEST_TOKEN", "token-fixture-value")
 
 	request := operations.Request{Principal: "admin", RequestID: strings.Repeat("1", 32), Key: strings.Repeat("2", 32)}
 	first, err := service.SubmitPackage(ctx, queue, request, "install", "requests[socks]>=2,<3")
@@ -136,6 +146,11 @@ func TestPackageInstallReplayRetainsExitCodeAndOwnerLog(t *testing.T) {
 	if err != nil || !strings.Contains(log.Text, "stdout evidence") || !strings.Contains(log.Text, "stderr evidence") || !strings.Contains(log.Text, "Installer exited: 7") {
 		t.Fatalf("owner log missed process evidence: %#v / %v", log, err)
 	}
+	for _, secret := range []string{"fake-pass", "query-fixture", "token-fixture-value"} {
+		if strings.Contains(log.Text, secret) {
+			t.Fatal("installer log exposed a synthetic credential")
+		}
+	}
 
 	cancelRequest := operations.Request{Principal: "admin", RequestID: strings.Repeat("5", 32), Key: strings.Repeat("6", 32)}
 	cancelled, err := service.SubmitPackage(ctx, queue, cancelRequest, "install", "cancel_me")
@@ -170,6 +185,111 @@ func TestPackageInstallReplayRetainsExitCodeAndOwnerLog(t *testing.T) {
 	ownerLog, err := service.TailInstallLog(ctx, "other", failedJob.ID, 20)
 	if !errors.Is(err, operations.ErrNotFound) || ownerLog.JobID != "" {
 		t.Fatalf("another principal read the install log: %#v / %v", ownerLog, err)
+	}
+}
+
+func TestRuntimeInstallMustProduceUsableTaskInterpreter(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("Linux system installer capability requires installation privileges")
+	}
+	ctx, root, bin := t.Context(), t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ops := operations.New(db)
+	svc, err := New(db, ops, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	queue, err := jobs.New(db, ops, jobs.Options{Workers: 2, Queue: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Register(RuntimeKind, svc.RuntimeHandler); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = queue.Stop(context.Background()); queue.Wait() }()
+	// This isolated PATH contains no system package managers. The stand-in apk
+	// publishes a real interpreter only for Bash; the Node job exits 0 without
+	// installing anything. Both outcomes must be verified, not guessed by exit.
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash fixture unavailable")
+	}
+	link, err := exec.LookPath("ln")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("FLS_GO_RUNTIME", "docker")
+	t.Setenv("FLS_BASH", "")
+	t.Setenv("FLS_NODE", "")
+	fixture := "#!/bin/sh\ncase \"$*\" in\n'add --no-cache bash') exec " + shellQuote(link) + " -s " + shellQuote(shell) + " " + shellQuote(filepath.Join(bin, "bash")) + ";;\n'add --no-cache nodejs npm') exit 0;;\n*) exit 9;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "apk"), []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	get := func(name string) Runtime {
+		items, err := svc.Runtimes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if item.Name == name {
+				return item
+			}
+		}
+		t.Fatal("missing runtime", name)
+		return Runtime{}
+	}
+	if item := get("bash"); !item.InstallSupported || item.Status != "missing" {
+		t.Fatal(item)
+	}
+	r := operations.Request{Principal: "admin", RequestID: strings.Repeat("1", 32), Key: strings.Repeat("2", 32)}
+	sub, err := svc.SubmitRuntime(ctx, queue, r, "bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job := awaitInstallJob(t, queue, sub.Job.ID); job.Status != "succeeded" {
+		t.Fatal(job)
+	}
+	item := get("bash")
+	if item.Status != "available" || item.InstallSupported {
+		t.Fatal(item)
+	}
+	if err := os.WriteFile(filepath.Join(root, "hello.sh"), []byte("printf 'task-ok'"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	builder, err := runner.New(runner.Config{ScriptRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := builder.Build("task hello.sh")
+	if err != nil || cmd.Args[0] != item.Command {
+		t.Fatal(cmd, err)
+	}
+	output, err := exec.CommandContext(ctx, cmd.Args[0], cmd.Args[1:]...).Output()
+	if err != nil || string(output) != "task-ok" {
+		t.Fatalf("runtime execution: %q %v", output, err)
+	}
+	r.RequestID, r.Key = strings.Repeat("3", 32), strings.Repeat("4", 32)
+	sub, err = svc.SubmitRuntime(ctx, queue, r, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job := awaitInstallJob(t, queue, sub.Job.ID); job.Status != "failed" || job.Code != "runtime_probe_failed" {
+		t.Fatal(job)
 	}
 }
 

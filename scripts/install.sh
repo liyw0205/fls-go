@@ -8,9 +8,13 @@ version=latest
 data_dir=
 confirmed=false
 start_mode=auto
-variant=full
-listen_addr=${FLS_GO_LISTEN:-127.0.0.1:5700}
+variant=
+listen_override=
+listen_given=false
+local_only=false
 work=
+rollback_dir=
+rollback_pending=false
 termux=false
 path_profile=false
 termux_prefix=${TERMUX_PREFIX:-${PREFIX:-}}
@@ -20,15 +24,22 @@ termux_home=${TERMUX_HOME:-${HOME:-}}
 
 fail() { printf '%s\n' "fls-go: $*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Usage: sh install.sh [install|update|uninstall] [--version vVERSION|latest] [--data-dir ABSOLUTE_PATH] [--listen HOST:PORT] [--start|--no-start] [--yes]' \
-    'Linux amd64/arm64 and native Termux arm64. Binary: fls-go; default data: $HOME/fls-data.' \
-    'Missing curl, tar, gzip, sha256sum, awk and jq are installed with the system package manager.' \
-    'On root with systemd, install automatically registers and starts fls-go.service; use --no-start to leave it stopped.' \
-    'New installations generate a random initial admin password and print it after start.' \
-    'Update/uninstall stop the managed systemd service automatically and require --yes.' \
-    'latest includes prereleases. Use --version to select a specific release.'
+  printf '%s\n' 'Usage: sh install.sh [install|update|uninstall] [--version vVERSION|latest] [--variant full|lite]' \
+    '       [--data-dir ABSOLUTE_PATH] [--local | --listen HOST:PORT] [--start | --no-start] [--yes]' \
+    'Linux amd64/arm64 and native Termux arm64. Default data: $HOME/fls-data.' \
+    'New installs listen on all IPv4 interfaces. Use --local to limit access to this device.' \
+    'Root with systemd starts new installs automatically. Elsewhere, use --start or run the printed command.' \
+    'Update keeps the installed variant and prior service settings. Update/uninstall require --yes and keep data.' \
+    'latest selects a stable release. Select a prerelease by its exact version.'
 }
-cleanup() { if [ -n "$work" ]; then rm -rf -- "$work"; fi; }
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [ "$rollback_pending" = true ]; then rollback || printf '%s\n' "Automatic recovery could not finish. Recovery files, if any: $rollback_dir" >&2; fi
+  if [ "$rollback_pending" = false ] && [ -n "$rollback_dir" ]; then rm -rf -- "$rollback_dir"; fi
+  if [ -n "$work" ]; then rm -rf -- "$work"; fi
+  exit "$status"
+}
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -41,22 +52,36 @@ while [ "$#" -gt 0 ]; do
     --version) [ "$#" -ge 2 ] || fail 'Missing --version value'; version=$2; shift 2 ;;
     --data-dir) [ "$#" -ge 2 ] || fail 'Missing --data-dir value'; data_dir=$2; shift 2 ;;
     --yes) confirmed=true; shift ;;
-    --listen) [ "$#" -ge 2 ] || fail 'Missing --listen value'; listen_addr=$2; shift 2 ;;
-    --start) start_mode=yes; shift ;;
-    --no-start) start_mode=no; shift ;;
+    --listen) [ "$#" -ge 2 ] || fail 'Missing --listen value'; listen_override=$2; listen_given=true; shift 2 ;;
+    --local) local_only=true; shift ;;
+    --start) [ "$start_mode" != no ] || fail 'Choose --start or --no-start'; start_mode=yes; shift ;;
+    --no-start) [ "$start_mode" != yes ] || fail 'Choose --start or --no-start'; start_mode=no; shift ;;
     --variant) [ "$#" -ge 2 ] || fail 'Missing --variant value'; variant=$2; shift 2 ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; fail "Unknown argument: $1" ;;
   esac
 done
-[ "$variant" = full ] || [ "$variant" = lite ] || fail 'Invalid variant; expected full or lite'
-[ "$action" = install ] || [ "$confirmed" = true ] || fail 'Use --yes to confirm update/uninstall; stop the service first'
+case "$variant" in ''|full|lite) ;; *) fail 'Invalid variant; expected full or lite' ;; esac
+[ "$action" = install ] || [ "$confirmed" = true ] || fail 'Use --yes to confirm update or uninstall'
+[ "$local_only" = false ] || [ "$listen_given" = false ] || fail 'Choose --local or --listen'
+if [ "$action" = uninstall ]; then
+  [ "$local_only" = false ] && [ "$listen_given" = false ] && [ "$start_mode" != yes ] || fail 'Uninstall does not accept listen or start options'
+fi
 case "$data_dir" in ''|/*) ;; *) fail '--data-dir must be an absolute path' ;; esac
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
 case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path' ;; esac
-case "$listen_addr" in *[!A-Za-z0-9.:_-]*|*:*) ;; esac
-case "$listen_addr" in *:*) ;; *) fail '--listen must be in HOST:PORT form' ;; esac
-case "$listen_addr" in *' '*|*';'*|*'$'*|*'\'*|*'\n'*) fail 'Invalid --listen value' ;; esac
+valid_address() {
+  case "$1" in *:*) ;; *) return 1 ;; esac
+  host=${1%:*}; port=${1##*:}
+  case "$host" in
+    \[*\]) ipv6=${host#\[}; ipv6=${ipv6%\]}; case "$ipv6" in *:*) ;; *) return 1 ;; esac
+          case "$ipv6" in *[!A-Za-z0-9.:_%~-]*) return 1 ;; esac ;;
+    *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  case "$port" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#port}" -le 5 ] && [ "$port" -gt 0 ] && [ "$port" -le 65535 ]
+}
+if [ "$listen_given" = true ]; then valid_address "$listen_override" || fail '--listen must be HOST:PORT with port 1–65535'; fi
 [ -n "$termux_home" ] || termux_home=$HOME
 case "$termux_home" in /*) ;; *) fail 'TERMUX_HOME must be an absolute path' ;; esac
 [ "$(uname -s)" = Linux ] || fail 'This script supports Linux and Termux; use the release manager on Windows'
@@ -79,12 +104,16 @@ as_root() {
 }
 ensure_dependencies() {
   packages=
-  for program in curl tar gzip sha256sum awk jq; do
+  programs='awk jq flock'
+  if [ "$action" != uninstall ]; then programs="$programs curl sha256sum"; fi
+  if [ "$action" != uninstall ] && [ "$variant" = full ]; then programs="$programs tar gzip"; fi
+  for program in $programs; do
     if ! command -v "$program" >/dev/null 2>&1; then
       case "$program" in
         curl) package='curl ca-certificates' ;;
         sha256sum) package=coreutils ;;
         awk) package=gawk ;;
+        flock) package=util-linux ;;
         *) package=$program ;;
       esac
       packages="$packages $package"
@@ -114,15 +143,15 @@ ensure_dependencies() {
       as_root zypper --non-interactive install "$@" || fail 'zypper dependency installation failed'
     else fail "No supported package manager; install these packages manually:$packages"; fi
   fi
-  for program in curl tar gzip sha256sum awk jq; do
+  for program in $programs; do
     command -v "$program" >/dev/null 2>&1 || fail "Dependency installation did not provide $program"
   done
 }
 
 installation_root=$HOME/.local/lib/fls-go
 select_bin() {
-  if [ -e "$installation_root" ]; then
-    bin_dir=$(jq -er '.bin_dir | select(type == "string" and startswith("/"))' "$installation_root/installation.json") || fail 'Invalid existing installation state'
+  if [ -n "$state_file" ]; then
+    bin_dir=$(jq -er '.bin_dir | select(type == "string" and startswith("/"))' "$state_file") || fail 'Invalid existing installation state'
     [ -z "${FLS_GO_BIN_DIR:-}" ] || [ "$FLS_GO_BIN_DIR" = "$bin_dir" ] || fail 'FLS_GO_BIN_DIR differs from the installed bin_dir'
   elif [ -n "${FLS_GO_BIN_DIR:-}" ]; then
     bin_dir=$FLS_GO_BIN_DIR
@@ -210,23 +239,15 @@ unit_dir=${FLS_GO_SYSTEMD_DIR:-/etc/systemd/system}
 unit_file=$unit_dir/fls-go.service
 systemd_runtime_dir=${FLS_GO_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}
 
-should_start_systemd() {
-  [ "$start_mode" != no ] || return 1
-  [ "$action" = install ] || [ "$action" = update ] || return 1
-  systemd_system_available || return 1
-  [ "$start_mode" = yes ] && return 0
-  [ "$start_mode" = auto ] || return 1
+unit_quote() {
+  printf '%s\n' "$1" | awk '{ gsub(/"/,"\\&"); gsub(/%/,"%%"); printf "\"%s\"",$0 }'
 }
-
-start_systemd_service() {
-  resolved_data=${data_dir:-$HOME/fls-data}
-  if [ -f "$installation_root/installation.json" ]; then
-    recorded=$(jq -r '.data_dir // empty' "$installation_root/installation.json" 2>/dev/null || true)
-    [ -z "$recorded" ] || resolved_data=$recorded
-  fi
-  mkdir -p "$resolved_data"
+write_unit() {
   mkdir -p "$unit_dir"
-  cat > "$unit_file.tmp" <<UNITEOF
+  unit_tmp=$(mktemp "$unit_dir/.fls-go-service.XXXXXXXX")
+  launch_args=
+  [ "$reads_config" = true ] || launch_args=" --listen $listen_addr"
+  cat > "$unit_tmp" <<UNIT
 [Unit]
 Description=FLS Go Panel
 After=network-online.target
@@ -234,154 +255,434 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
-Group=root
 UMask=0077
-WorkingDirectory=$installation_root
-Environment=HOME=$HOME
-ExecStart=$installation_root/current/fls-go serve --listen $listen_addr --data-dir $resolved_data
+WorkingDirectory=$(printf '%s' "$installation_root" | awk '{ gsub(/%/,"%%"); printf "%s",$0 }')
+Environment=$(unit_quote "HOME=$HOME")
+Environment=FLS_GO_SERVICE_MODE=systemd
+ExecStart=$(unit_quote "$installed") serve --data-dir $(unit_quote "$resolved_data")$launch_args
 Restart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-UNITEOF
-  mv "$unit_file.tmp" "$unit_file"
-  systemctl daemon-reload || fail 'systemd daemon-reload failed'
-  systemctl enable fls-go.service || fail 'Failed to enable fls-go.service'
-  systemctl restart fls-go.service || fail 'Failed to start fls-go.service'
-  sleep 2
-  printf '\n%s\n' '========================================' 'fls-go service is running' "URL: http://$listen_addr/" '========================================'
-  if [ -f "$resolved_data/initial-credentials.json" ]; then
-    printf '%s\n' 'Initial administrator credentials:' "  Username: $(sed -n 's/.*"username":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "  Password: $(sed -n 's/.*"password":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "Saved in: $resolved_data/initial-credentials.json (readable by root only)" 'Please log in and change your password in Account Security.'
-  else
-    printf '%s\n' "Data directory: $resolved_data" "If this is a new install, check: $resolved_data/initial-credentials.json"
-  fi
+UNIT
+  chmod 644 "$unit_tmp"
+  mv -f -- "$unit_tmp" "$unit_file"
+  unit_created=true
+  systemctl daemon-reload && systemctl enable fls-go.service
 }
 
-if [ "$action" != uninstall ]; then ensure_dependencies; select_bin; fi
+property() { systemctl show --property="$1" --value fls-go.service 2>/dev/null || :; }
+systemd_show_escape() {
+  printf '%s' "$1" | LC_ALL=C awk '{
+    for (i=1; i<=length($0); i++) {
+      c=substr($0,i,1)
+      if (c==" ") printf "\\x20"
+      else if (c=="\\") printf "\\x5c"
+      else if (c=="\t") printf "\\x09"
+      else if (c==";") printf "\\x3b"
+      else if (c=="{") printf "\\x7b"
+      else if (c=="}") printf "\\x7d"
+      else if (c=="\"") printf "\\x22"
+      else printf "%s", c
+    }
+  }'
+}
+verified_unit_command() {
+  expected_path=$(systemd_show_escape "$installed")
+  expected_data=$(systemd_show_escape "$resolved_data")
+  printf '%s\n' "$unit_exec" | RAW_PATH="$installed" RAW_DATA="$resolved_data" EXPECTED_PATH="$expected_path" EXPECTED_DATA="$expected_data" awk '
+    function matches(path,data, rest) {
+      if (got_path != path || index(got_argv,path " serve ") != 1) return 0
+      rest=substr(got_argv,length(path)+8)
+      # Accept both orders used by historical installers and listen drop-ins.
+      sub(/^--?listen[= ]+[][A-Za-z0-9.:_%~-]+ /,"",rest)
+      sub(/ --?listen[= ]+[][A-Za-z0-9.:_%~-]+$/,"",rest)
+      sub(/^--local /,"",rest); sub(/ --local$/,"",rest)
+      return rest=="--data-dir " data || rest=="--data-dir=" data
+    }
+    { line=$0; sub(/^\{ /,"",line); sub(/ \}$/,"",line); n=split(line, fields, / ; /)
+      for(i=1;i<=n;i++) {
+        if (fields[i] ~ /^path=/) { sub(/^path=/,"",fields[i]); got_path=fields[i] }
+        if (fields[i] ~ /^argv\[\]=/) { sub(/^argv\[\]=/,"",fields[i]); got_argv=fields[i] }
+      }
+    }
+    END { exit !(NR==1 && (matches(ENVIRON["EXPECTED_PATH"], ENVIRON["EXPECTED_DATA"]) || matches(ENVIRON["RAW_PATH"], ENVIRON["RAW_DATA"]))) }'
+}
+arg_listen() {
+  awk 'match($0, /[[:space:]]--?listen[=[:space:]]+"?[][A-Za-z0-9.:_%~-]+/) {
+    a=substr($0,RSTART,RLENGTH); sub(/^[[:space:]]--?listen[=[:space:]]+"?/, "", a); print a; exit }'
+}
+systemd_address() {
+  # The running process includes effective drop-ins and EnvironmentFile.
+  pid=$(property MainPID)
+  case "$pid" in ''|*[!0-9]*|0) ;; *)
+    if [ -r "/proc/$pid/cmdline" ]; then
+      address=$(tr '\000' '\n' < "/proc/$pid/cmdline" | awk '
+        want { value=$0; want=0; next } $0=="--listen" || $0=="-listen" { want=1; next }
+        /^--?listen=/ { sub(/^--?listen=/,"",$0); value=$0 } END { print value }')
+      if [ -n "$address" ]; then printf '%s\n' "$address"; return; fi
+    fi
+    if [ -r "/proc/$pid/environ" ]; then
+      address=$(tr '\000' '\n' < "/proc/$pid/environ" | awk '/^FLS_GO_LISTEN=/{ sub(/^FLS_GO_LISTEN=/, ""); print; exit }')
+      if [ -n "$address" ]; then printf '%s\n' "$address"; return; fi
+    fi ;;
+  esac
+  address=$(property ExecStart | arg_listen)
+  if [ -z "$address" ]; then
+    address=$(property Environment | awk 'match($0, /(^|[[:space:]])"?FLS_GO_LISTEN=[][A-Za-z0-9.:_%~-]+/) {
+      a=substr($0,RSTART,RLENGTH); sub(/^[[:space:]]*"?FLS_GO_LISTEN=/,"",a); print a; exit }')
+  fi
+  printf '%s\n' "$address"
+}
+health_url() {
+  valid_address "$1" || return 1
+  case "$host" in ''|0.0.0.0) host=127.0.0.1 ;; '[::]') host='[::1]' ;; esac
+  printf 'http://%s:%s/' "$host" "$port"
+}
+wait_for_health() {
+  for delay in 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1; do
+    effective=$listen_addr
+    if [ "$managed_systemd" = true ]; then address=$(systemd_address); effective=${address:-$effective}; fi
+    url=$(health_url "$effective") || return 1
+    if { [ "$managed_systemd" = false ] || systemctl is-active --quiet fls-go.service; } &&
+       { [ "$managed_systemd" = true ] || kill -0 "$started_pid" 2>/dev/null; } &&
+       curl -q --fail --silent --noproxy '*' --connect-timeout 1 --max-time 1 --max-filesize 8192 "${url}healthz" > "$work/health.json" &&
+       jq -e --arg version "$version" --arg commit "$candidate_commit" '
+         .ok == true and .data.status == "ok" and .data.version == $version and
+         (.data.instance_id|type == "string" and length == 32) and .data.commit == $commit' "$work/health.json" >/dev/null 2>&1; then
+      printf '%s\n' "fls-go is healthy. Open $url" 'Only allow access from trusted networks.'
+      return
+    fi
+    if [ "$managed_systemd" = false ]; then kill -0 "$started_pid" 2>/dev/null || return 1; fi
+    sleep "$delay"
+  done
+  return 1
+}
+
+user_pid() {
+  [ -f "$pid_file" ] && [ ! -L "$pid_file" ] || return 1
+  IFS= read -r running_pid < "$pid_file" || return 1
+  case "$running_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
+  [ "$(readlink "/proc/$running_pid/exe" 2>/dev/null)" = "$installed" ] || return 1
+  tr '\000' '\n' < "/proc/$running_pid/cmdline" | awk -v dir="$resolved_data" '
+    want && $0==dir { found=1 } { want=($0=="--data-dir") } END { exit !found }'
+}
+stop_user() {
+  if user_pid; then
+    kill "$running_pid" 2>/dev/null || return 1
+    for delay in 1 1 1 1 1 1 1 1 1 1; do user_pid || break; sleep "$delay"; done
+    ! user_pid || return 1
+  fi
+  rm -f -- "$pid_file"
+}
+start_user() {
+  set -- serve --data-dir "$resolved_data"
+  [ "$reads_config" = true ] || set -- "$@" --listen "$listen_addr"
+  (unset FLS_GO_LISTEN; exec nohup "$installed" "$@") </dev/null >/dev/null 2>&1 9>&- &
+  started_pid=$!
+  temp=$(mktemp "$resolved_data/.installer-server.XXXXXXXX")
+  printf '%s\n' "$started_pid" > "$temp"
+  mv -f -- "$temp" "$pid_file"
+}
+stop_existing() {
+  if [ "$managed_systemd" = true ]; then systemctl stop fls-go.service
+  elif [ "$was_active" = true ]; then stop_user; fi
+}
+
+rollback() {
+  # The Go manager owns incomplete transactions. Never overwrite its journal.
+  if [ "$applied" = true ]; then
+    if [ "$managed_systemd" = true ]; then
+      if [ "$existing_unit" = true ] || [ "$unit_created" = true ]; then systemctl stop fls-go.service || return 1; fi
+    elif [ -n "$started_pid" ]; then
+      kill "$started_pid" 2>/dev/null || :
+      wait "$started_pid" 2>/dev/null || :
+      stop_user || return 1
+    fi
+    if [ "$unit_created" = true ]; then
+      systemctl disable fls-go.service && rm -f -- "$unit_file" && systemctl daemon-reload || return 1
+    fi
+    if [ "$variant" = full ] && [ "$action" = install ]; then
+      "$manager" uninstall --user --no-start --yes --json > "$work/undo.json" || return 1
+    else
+      if [ "$variant" = full ]; then
+        mv -- "$installation_root/current" "$rollback_dir/failed-current" &&
+          mv -- "$rollback_dir/current" "$installation_root/current" || return 1
+      elif [ -f "$rollback_dir/fls-go" ]; then
+        mv -f -- "$rollback_dir/fls-go" "$installed" || return 1
+      else
+        rm -f -- "$installed" "$bin_dir/fls-go" || return 1
+      fi
+      if [ -f "$rollback_dir/state" ]; then
+        mv -f -- "$rollback_dir/state" "$state_path" || return 1
+      else rm -f -- "$state_path" || return 1; fi
+    fi
+    if [ "$listen_written" = true ]; then
+      if [ -f "$rollback_dir/listen-address" ]; then
+        temp=$(mktemp "$resolved_data/.listen-address.XXXXXXXX") || return 1
+        cp -p -- "$rollback_dir/listen-address" "$temp" && mv -f -- "$temp" "$config" || return 1
+      else rm -f -- "$config" || return 1; fi
+    fi
+    printf '%s\n' 'Previous program/configuration restored. Data was not deleted.' >&2
+  fi
+  if [ "$was_active" = true ]; then
+    [ ! -e "$installation_root/journal.json" ] || return 1
+    if [ "$managed_systemd" = true ]; then systemctl start fls-go.service || return 1
+    else listen_addr=$old_listen; reads_config=$old_reads_config; start_user || return 1; fi
+    printf '%s\n' 'Previous service startup requested.' >&2
+  fi
+  rollback_pending=false
+}
+
+full_exe=$installation_root/current/fls-go
+lite_exe=$installation_root/lite/fls-go
+full_state=$installation_root/installation.json
+lite_state=$installation_root/lite-installation.json
+installed_variant=
+if [ -x "$lite_exe" ] || [ -f "$lite_state" ]; then installed_variant=lite; fi
+if [ -x "$full_exe" ]; then
+  [ -z "$installed_variant" ] || fail 'Both variants exist; inspect the installations before updating'
+  installed_variant=full
+fi
+if [ -n "$variant" ] && [ -n "$installed_variant" ] && [ "$variant" != "$installed_variant" ]; then
+  fail 'Another variant is installed; update that variant or uninstall it first'
+fi
+variant=${variant:-${installed_variant:-full}}
+if [ "$variant" = full ]; then installed=$full_exe; state_path=$full_state; else installed=$lite_exe; state_path=$lite_state; fi
+state_file=
+if [ -e "$state_path" ] || [ -L "$state_path" ]; then
+  [ -f "$state_path" ] && [ ! -L "$state_path" ] || fail 'Unsafe installation state file'
+  state_file=$state_path
+fi
+if [ "$action" != install ]; then
+  [ -x "$installed" ] || fail 'No fls-go installation was found; install it first'
+else [ ! -x "$installed" ] || fail 'fls-go is already installed; use update --yes'; fi
+
+ensure_dependencies
+select_bin
 work=$(mktemp -d "${TMPDIR:-/tmp}/fls-go-install.XXXXXXXX") || fail 'Cannot create a private temporary directory'
-chmod 700 "$work"
 work=$(cd "$work" && pwd -P)
 cd "$work"
+mkdir -p "$HOME/.local/lib"
+installer_lock=$HOME/.local/lib/.fls-go-script.lock
+[ ! -L "$installer_lock" ] || fail 'Unsafe installer lock'
+exec 9>>"$installer_lock"
+flock -n 9 || fail 'Another installer is running; wait and try again'
+
+recorded_data=
+if [ -n "$state_file" ]; then
+  recorded_data=$(jq -er '.data_dir | select(type == "string" and startswith("/"))' "$state_file") || fail 'Existing installation has an invalid data directory'
+fi
+resolved_data=${recorded_data:-${data_dir:-$HOME/fls-data}}
+[ -z "$data_dir" ] || [ "$data_dir" = "$resolved_data" ] || fail 'Use the existing data directory for this action'
+case "$resolved_data$installation_root" in *'
+'*|*'\'*|*'$'*) fail 'Install/data paths cannot contain newlines, backslashes or $' ;; esac
+case "$resolved_data/" in /|//|*'/../'*|*'/./'*) fail 'Specify a normal absolute data directory' ;; esac
+case "$resolved_data/" in "$HOME/"|"$installation_root/"*|"$bin_dir/"*) fail 'The data directory must be separate from the program and home' ;; esac
+case "$installation_root/$bin_dir/" in *'/../'*|*'/./'*) fail 'Use normal absolute installation paths' ;; esac
+[ ! -L "$resolved_data" ] && [ ! -L "$resolved_data/instance.lock" ] && [ ! -L "$installation_root" ] && [ ! -L "$installation_root/lite" ] && [ ! -L "$bin_dir" ] || fail 'Unsafe linked installation, binary or data directory'
+
+pid_file=$resolved_data/.installer-server.pid
+managed_systemd=false
+existing_unit=false
+unit_created=false
+was_active=false
+applied=false
+listen_written=false
+started_pid=
+if systemd_system_available; then
+  if [ -e "$unit_file" ] || [ -L "$unit_file" ]; then
+    [ -f "$unit_file" ] && [ ! -L "$unit_file" ] || fail 'The existing systemd service file is not a regular file'
+    unit_loaded=$(property FragmentPath)
+    unit_exec=$(property ExecStart)
+    [ "$unit_loaded" = "$unit_file" ] || fail 'The active fls-go.service fragment is elsewhere or could not be verified; it was not changed'
+    [ -n "$unit_exec" ] || fail 'Could not verify the effective fls-go.service command'
+    verified_unit_command || fail 'The effective fls-go.service command or data directory does not match this installation'
+    grep -F -e "ExecStart=$installed serve " -e "ExecStart=$(unit_quote "$installed") serve " "$unit_file" >/dev/null ||
+      fail 'The existing fls-go.service belongs to another installation'
+    existing_unit=true
+    managed_systemd=true
+    if systemctl is-active --quiet fls-go.service; then was_active=true; fi
+  elif [ "$start_mode" = yes ] || { [ "$start_mode" = auto ] && [ "$action" = install ]; }; then
+    case "$(property LoadState)" in ''|not-found) ;; *) fail 'A separate fls-go.service already exists; it was not changed' ;; esac
+    managed_systemd=true
+  fi
+fi
+if [ "$managed_systemd" = false ] && user_pid; then was_active=true; fi
+lite_entry_owned() { [ -L "$bin_dir/fls-go" ] && [ "$(readlink "$bin_dir/fls-go")" = "$lite_exe" ]; }
+if [ "$variant" = lite ] && { [ -e "$bin_dir/fls-go" ] || [ -L "$bin_dir/fls-go" ]; }; then
+  lite_entry_owned || fail 'The fls-go command is not owned by this Lite installation'
+fi
 
 if [ "$action" = uninstall ]; then
-  if systemd_system_available && [ -f "$unit_file" ]; then
-    systemctl stop fls-go.service || true
-    systemctl disable fls-go.service || true
-    rm -f "$unit_file"
-    systemctl daemon-reload || true
+  stop_existing || fail 'Could not stop the installed service; no program removed'
+  if [ "$variant" = full ]; then
+    "$installed" uninstall --user --no-start --yes --json || fail 'Could not remove the program; data was not deleted'
+  else
+    mkdir -p "$resolved_data"
+    exec 8>>"$resolved_data/instance.lock"
+    flock -n 8 || fail 'fls-go is still running; stop it and retry uninstall'
+    if lite_entry_owned; then rm -f -- "$bin_dir/fls-go"; fi
+    rm -f -- "$lite_exe" "$lite_state"
+    # Remove only empty directories created/owned by the Lite install. Full
+    # installs and unrelated files keep their parent directories intact.
+    rmdir -- "$installation_root/lite" 2>/dev/null || :
+    rmdir -- "$installation_root" 2>/dev/null || :
   fi
-  manager=$installation_root/current/fls-go
-  if [ ! -x "$manager" ]; then
-    if [ "$termux" = true ]; then manager=$PREFIX/bin/fls-go; else manager=$HOME/.local/bin/fls-go; fi
+  if [ "$existing_unit" = true ]; then
+    systemctl disable fls-go.service && rm -f -- "$unit_file" && systemctl daemon-reload || fail 'Program removed, but systemd cleanup failed'
   fi
-  [ -x "$manager" ] || fail 'Installed fls-go was not found'
-  set -- uninstall --user --no-start --yes --json
-  if [ -n "$data_dir" ]; then set -- "$@" --data-dir "$data_dir"; fi
-  "$manager" "$@"
+  printf '%s\n' "fls-go removed. Data kept in: $resolved_data"
   exit 0
 fi
 
 download() {
-  curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+  curl -q --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
     --connect-timeout 15 --max-time 180 --retry 2 --output "$2" "$1"
 }
 if [ "$version" = latest ]; then
-  download "https://api.github.com/repos/$REPOSITORY/releases?per_page=100" "$work/release.json"
-  version=$(jq -er '[.[] | select(.draft == false)][0].tag_name | select(type == "string")' "$work/release.json") || fail 'No public release was found'
+  download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$work/release.json"
+  version=$(jq -er 'select(.draft == false and .prerelease == false).tag_name | select(type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$work/release.json") ||
+    fail 'No stable release was found; choose a specific published tag with --version'
 fi
-case "$version" in v*) version=${version#v} ;; esac
+version=${version#v}
 printf '%s\n' "$version" | LC_ALL=C awk '
   /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?$/ { valid=1 }
-  END { exit !(NR == 1 && valid) }
-' || fail 'Invalid version; expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-dev.NUMBER'
-if [ "$variant" = lite ]; then
-  lite_name=fls-go_${version}_${target}_lite
-  [ "$target" = termux_arm64 ] || true
-  lite_base=https://github.com/$REPOSITORY/releases/download/v$version
-  download "$lite_base/SHA256SUMS-lite" "$work/SHA256SUMS-lite"
-  expected=$(LC_ALL=C awk -v name="$lite_name" '
-    { sub(/\r$/, ""); if ($2 == name) { count++; if (NF == 2 && length($1) == 64 && $1 !~ /[^0-9a-f]/) hash=$1 } }
-    END { if (count != 1 || hash == "") exit 1; print hash }
-  ' "$work/SHA256SUMS-lite") || fail 'SHA256SUMS-lite is missing or invalid'
-  download "$lite_base/$lite_name" "$work/fls-go"
-  actual=$(sha256sum "$work/fls-go")
-  [ "${actual%% *}" = "$expected" ] || fail 'Lite binary SHA256 mismatch'
-  chmod 700 "$work/fls-go"
-  mkdir -p "$HOME/.local/lib/fls-go" "$bin_dir"
-  # Direct user installation with a wrapper into data dir.
-  resolved_data=${data_dir:-$HOME/fls-data}
-  mkdir -p "$resolved_data" "$HOME/.local/lib/fls-go/lite"
-  cp "$work/fls-go" "$HOME/.local/lib/fls-go/lite/fls-go"
-  chmod 755 "$HOME/.local/lib/fls-go/lite/fls-go"
-  ln -sf "$HOME/.local/lib/fls-go/lite/fls-go" "$bin_dir/fls-go" 2>/dev/null || cp "$HOME/.local/lib/fls-go/lite/fls-go" "$bin_dir/fls-go"
-  if systemd_system_available && [ "$start_mode" != no ]; then
-    mkdir -p "$unit_dir"
-    cat > "$unit_file" <<UNITEOF
-[Unit]
-Description=FLS Go Panel (Lite)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=root
-Group=root
-UMask=0077
-WorkingDirectory=$HOME
-Environment=HOME=$HOME
-ExecStart=$HOME/.local/lib/fls-go/lite/fls-go serve --listen $listen_addr --data-dir $resolved_data
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-UNITEOF
-    systemctl daemon-reload
-    systemctl enable fls-go.service
-    systemctl restart fls-go.service
-    sleep 2
-    printf '%s\n' 'Lite fls-go service is running' "URL: http://$listen_addr/"
-    if [ -f "$resolved_data/initial-credentials.json" ]; then
-      printf '%s\n' 'Initial administrator credentials:' "  Username: $(sed -n 's/.*"username":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")" "  Password: $(sed -n 's/.*"password":[[:space:]]*"\([^"]*\)".*/\1/p' "$resolved_data/initial-credentials.json")"
-    fi
-  else
-    printf '%s\n' 'Lite binary installed. Start with:' "$bin_dir/fls-go serve --listen $listen_addr --data-dir $resolved_data"
-  fi
-  exit 0
-fi
-
-archive=fls-go_${version}_${target}.tar.gz
+  END { exit !(NR==1 && valid) }' || fail 'Invalid version; expected vMAJOR.MINOR.PATCH or an exact -dev.N/-rc.N tag'
+package=fls-go_${version}_${target}
+if [ "$variant" = lite ]; then asset=${package}_lite; sums=SHA256SUMS-lite
+else asset=$package.tar.gz; sums=SHA256SUMS; fi
 base=https://github.com/$REPOSITORY/releases/download/v$version
-download "$base/$archive" "$work/$archive"
-download "$base/SHA256SUMS" "$work/SHA256SUMS"
-expected=$(LC_ALL=C awk -v name="$archive" '
-  { sub(/\r$/, ""); if ($2 == name) { count++; if (NF == 2 && length($1) == 64 && $1 !~ /[^0-9a-f]/) hash=$1 } }
-  END { if (count != 1 || hash == "") exit 1; print hash }
-' "$work/SHA256SUMS") || fail 'SHA256SUMS must contain exactly one valid checksum for this archive'
-actual=$(sha256sum "$work/$archive")
-[ "${actual%% *}" = "$expected" ] || fail 'Archive SHA256 mismatch; nothing was installed'
+download "$base/$sums" "$work/$sums"
+expected=$(LC_ALL=C awk -v name="$asset" '
+  { sub(/\r$/, ""); if ($2==name) { count++; if (NF==2 && length($1)==64 && $1!~/[^0-9a-f]/) hash=$1 } }
+  END { if (count!=1 || hash=="") exit 1; print hash }' "$work/$sums") || fail 'The release must list exactly one valid checksum for this package'
+download "$base/$asset" "$work/$asset"
+actual=$(sha256sum "$work/$asset")
+[ "${actual%% *}" = "$expected" ] || fail 'Download checksum mismatch; nothing installed'
 
-# Extract only the manager into the private directory; it validates the full archive.
-member=fls-go_${version}_${target}/fls-go
-tar -xzf "$work/$archive" --no-same-owner -C "$work" -- "$member"
-manager=$work/$member
-[ -f "$manager" ] && [ ! -L "$manager" ] || fail 'The release manager must be a regular file'
+manager=$work/candidate
+if [ "$variant" = full ]; then
+  member=$package/fls-go
+  listing=$(tar -tzvf "$work/$asset" -- "$member") || fail 'Archive is missing its installer binary'
+  case "$listing" in -*) ;; *) fail 'The archive installer must be a regular file' ;; esac
+  case "$listing" in *'
+'*) fail 'The archive lists its installer more than once' ;; esac
+  tar -xzOf "$work/$asset" -- "$member" > "$manager"
+else cp -- "$work/$asset" "$manager"; fi
 chmod 700 "$manager"
-set -- "$action" --user --archive "$work/$archive" --checksums "$work/SHA256SUMS" --no-start --json
-if [ "$confirmed" = true ]; then set -- "$@" --yes; fi
-if [ -n "$data_dir" ]; then set -- "$@" --data-dir "$data_dir"; fi
-had_systemd_service=false
-if [ "$action" = update ] && systemd_system_available && [ -f "$unit_file" ]; then
-  had_systemd_service=true
-  systemctl stop fls-go.service || true
+binary_platform=$target
+if [ "$termux" = true ]; then binary_platform=android_arm64; fi
+candidate_commit=$("$manager" version --json | jq -er --arg version "$version" --arg target "$binary_platform" '
+  select(.version==$version and .platform==$target).commit | select(type=="string" and test("^[0-9a-f]{40}$"))') ||
+  fail 'The download does not match the requested version and platform'
+reads_config=false
+if "$manager" help | awk '/--local/{found=1} END{exit !found}'; then reads_config=true; fi
+old_reads_config=false
+if [ "$was_active" = true ] && [ "$managed_systemd" = false ] && "$installed" help | awk '/--local/{found=1} END{exit !found}'; then old_reads_config=true; fi
+
+should_start=false
+if [ "$start_mode" = yes ] || { [ "$start_mode" = auto ] && { [ "$was_active" = true ] || { [ "$managed_systemd" = true ] && [ "$action" = install ]; }; }; }; then
+  should_start=true
 fi
-"$manager" "$@"
-rm -f "$installation_root/current/manifest.json"
-configure_path
-if should_start_systemd || [ "$had_systemd_service" = true ] && [ "$start_mode" != no ]; then
-  start_systemd_service
+config=$resolved_data/listen-address
+[ ! -L "$config" ] || fail 'The listen-address file must not be a symbolic link'
+old_listen=0.0.0.0:5700
+if [ -f "$config" ]; then old_listen=$(awk 'NF{if(++n>1 || NF!=1)exit 1; print $1}' "$config") || fail 'Invalid listen-address file'; fi
+if [ "$existing_unit" = true ]; then
+  overridden=$(systemd_address)
+  if [ -z "$overridden" ]; then overridden=$(arg_listen < "$unit_file"); fi
+  if [ -n "$overridden" ]; then
+    old_listen=$overridden
+    if [ "$listen_given" = true ] || [ "$local_only" = true ]; then
+      fail 'This service sets its listener in systemd. Change its unit or drop-in and update without --local/--listen.'
+    fi
+  elif [ ! -e "$config" ]; then
+    # Historical service units passed only --data-dir; those binaries listened
+    # on loopback. Persist that binding before updating them.
+    old_listen=127.0.0.1:5700
+  fi
+elif [ "$action" = update ] && [ ! -e "$config" ]; then
+  # Historical unmanaged installations defaulted to loopback.
+  old_listen=${FLS_GO_LISTEN:-127.0.0.1:5700}
+fi
+if [ "$action" = install ] && [ "$reads_config" = false ] && [ ! -e "$config" ] &&
+   [ "$listen_given" = false ] && [ "$local_only" = false ] && [ -z "${FLS_GO_LISTEN:-}" ]; then
+  # Do not advertise all-interface access for releases predating the option.
+  old_listen=127.0.0.1:5700
+fi
+if [ "$action" = install ] && [ ! -e "$config" ] && [ -n "${FLS_GO_LISTEN:-}" ]; then old_listen=$FLS_GO_LISTEN; fi
+if [ "$listen_given" = true ]; then listen_addr=$listen_override
+elif [ "$local_only" = true ]; then base_addr=${FLS_GO_LISTEN:-$old_listen}; listen_addr=127.0.0.1:${base_addr##*:}
+else listen_addr=$old_listen; fi
+valid_address "$listen_addr" || fail 'Selected listen address must be HOST:PORT with port 1–65535'
+
+if [ "$variant" = full ]; then
+  set -- "$action" --user --archive "$work/$asset" --checksums "$work/$sums" --no-start --json
+  if [ "$confirmed" = true ]; then set -- "$@" --yes; fi
+  if [ -n "$data_dir" ]; then set -- "$@" --data-dir "$resolved_data"; fi
+  "$manager" "$@" --dry-run > "$work/preflight.json"
+elif [ "$action" = update ]; then
+  previous=$("$installed" version)
+  LC_ALL=C awk -v next_v="$version" -v previous_v="$previous" 'BEGIN {
+    split(next_v,n,/[.-]/); split(previous_v,p,/[.-]/)
+    for(i=1;i<=3;i++) if(n[i]+0!=p[i]+0) exit !(n[i]+0>p[i]+0)
+    rank["dev"]=1; rank["rc"]=2; rank[""]=3
+    if(rank[n[4]]!=rank[p[4]]) exit !(rank[n[4]]>rank[p[4]])
+    exit !(n[5]+0>p[5]+0)
+  }' || fail 'Update needs a newer version of Lite'
+fi
+
+# Keep the previous program and config until the new service passes health.
+rollback_dir=$(mktemp -d "$HOME/.local/lib/.fls-go-recovery.XXXXXXXX")
+if [ -f "$config" ]; then cp -p -- "$config" "$rollback_dir/listen-address"; fi
+if [ -n "$state_file" ]; then cp -p -- "$state_file" "$rollback_dir/state"; fi
+if [ "$action" = update ]; then
+  if [ "$variant" = full ]; then cp -pR -- "$installation_root/current" "$rollback_dir/current"
+  else cp -p -- "$installed" "$rollback_dir/fls-go"; fi
+fi
+rollback_pending=true
+if [ "$existing_unit" = true ] || [ "$was_active" = true ]; then stop_existing || fail 'Could not stop the existing service'; fi
+
+if [ "$variant" = full ]; then
+  "$manager" "$@" > "$work/result.json"
+  applied=true
 else
-  printf '%s\n' 'Service remains stopped. Start with: fls-go serve --listen '"$listen_addr" "Binary: $bin_dir/fls-go" 'New installations use $HOME/fls-data; updates retain the recorded data directory.'
+  mkdir -p "$resolved_data" "$installation_root/lite" "$bin_dir"
+  exec 8>>"$resolved_data/instance.lock"
+  flock -n 8 || fail 'fls-go is still running; stop it and retry update'
+  image=$(mktemp "$installation_root/lite/.fls-go.XXXXXXXX")
+  cp -- "$manager" "$image"
+  chmod 755 "$image"
+  mv -f -- "$image" "$installed"
+  applied=true
+  if ! lite_entry_owned; then ln -s -- "$lite_exe" "$bin_dir/fls-go"; fi
+  temp=$(mktemp "$installation_root/.lite-installation.XXXXXXXX")
+  jq -n --arg dir "$resolved_data" --arg bin "$bin_dir" --arg version "$version" \
+    '{data_dir:$dir,bin_dir:$bin,version:$version}' > "$temp"
+  mv -f -- "$temp" "$lite_state"
+  exec 8>&-
 fi
+
+if [ ! -e "$config" ] || [ "$listen_given" = true ] || [ "$local_only" = true ]; then
+  temp=$(mktemp "$resolved_data/.listen-address.XXXXXXXX")
+  printf '%s\n' "$listen_addr" > "$temp"
+  mv -f -- "$temp" "$config"
+  listen_written=true
+fi
+if [ "$should_start" = true ]; then
+  if [ "$managed_systemd" = true ]; then
+    if [ "$existing_unit" = false ]; then write_unit || fail 'Could not register the systemd service'; fi
+    systemctl start fls-go.service || fail 'Could not start the systemd service; restoring the previous program'
+  else start_user; fi
+  wait_for_health || fail 'The new service did not pass its health check; restoring the previous program'
+else
+  extra=
+  if [ "$reads_config" = false ]; then extra=" --listen $listen_addr"; fi
+  printf '%s\n' 'Service remains stopped. Start with:' "$(shell_quote "$bin_dir/fls-go") serve --data-dir $(shell_quote "$resolved_data")$extra"
+fi
+rollback_pending=false
+configure_path
+printf '%s\n' "fls-go $version ($variant) $action complete." "Data directory: $resolved_data" \
+  "For a new account, read the initial password on this device from: $resolved_data/initial-credentials.json"

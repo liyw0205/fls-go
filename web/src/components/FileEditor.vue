@@ -10,8 +10,10 @@ import { useSessionStore } from '../session'
 import ConfirmDialog from './ConfirmDialog.vue'
 import { formatDateTime } from '../datetime'
 import ToastStack from './ToastStack.vue'
+import { runtimeIssue, scriptRuntime } from '../runtime-capabilities'
+import type { RuntimeCatalog } from '../dependencies'
 
-const props = defineProps<{ path?: string; taskId?: string; createDirectory?: string }>()
+const props = defineProps<{ path?: string; taskId?: string; createDirectory?: string; runtimeCatalog?: RuntimeCatalog | null }>()
 const emit = defineEmits<{ saved: [path?: string] }>()
 const session = useSessionStore()
 const file = ref<ScriptFile | null>(null)
@@ -111,8 +113,11 @@ const canEdit = computed(() => file.value?.editable && !needsRead.value && canWr
 const createAvailable = computed(() => !props.path && !props.taskId && validScriptPath(props.createDirectory, true))
 const createPath = computed(() => props.createDirectory ? `${props.createDirectory}/${createName.value}` : createName.value)
 const canCreate = computed(() => createAvailable.value && creating.value && canWrite.value)
+const createRuntime = computed(() => scriptRuntime(props.runtimeCatalog ?? null, createPath.value))
+const createBlocked = computed(() => createRuntime.value?.status === 'unsupported')
+const editRuntime = computed(() => scriptRuntime(props.runtimeCatalog ?? null, file.value?.path ?? ''))
 const previewReady = computed(() => preview.value && preview.value.change.content === draft.value && Date.parse(preview.value.value.expires_at) > clock.value
-  && (preview.value.mode === 'create' ? canCreate.value && preview.value.change.path === createPath.value : canEdit.value && preview.value.change.file === file.value))
+  && (preview.value.mode === 'create' ? canCreate.value && !createBlocked.value && preview.value.change.path === createPath.value : canEdit.value && preview.value.change.file === file.value))
 const previewVersion = computed(() => preview.value?.mode === 'update' ? preview.value.value.effects.expected_version : preview.value?.value.effects.content_sha256 ?? '')
 const original = computed(() => isFileAudit(operation.value) ? operation.value.result.operation : isFileOperation(operation.value) ? operation.value : null)
 const canVerify = computed(() => original.value && !busy.value && !reading.value && !loading.value && !storageError.value
@@ -167,7 +172,7 @@ async function prepare() {
   const context = scope()
   if (!context || !validFileContent(draft.value)) return
   const change: FileCreate | FileChange | null = creating.value ? { path: createPath.value, content: draft.value } : file.value ? { file: file.value, content: draft.value } : null
-  if (!change || ('path' in change ? !canCreate.value || !validScriptPath(change.path) : !canEdit.value || !dirty.value)) return
+  if (!change || ('path' in change ? !canCreate.value || createBlocked.value || !validScriptPath(change.path) : !canEdit.value || !dirty.value)) return
   busy.value = true
   error.value = ''
   preview.value = null
@@ -304,13 +309,15 @@ defineExpose({ refresh })
 
     <p v-if="needsRead" class="body-6" role="status">请重新加载文件后继续编辑</p>
     <template v-if="createAvailable && creating">
-      <div class="field"><label for="new-file-name">文件名</label><input id="new-file-name" v-model="createName" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!!createName && !validScriptPath(createPath)" /></div>
+       <div class="field"><label for="new-file-name">文件名</label><input id="new-file-name" v-model="createName" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!!createName && (!validScriptPath(createPath) || createBlocked)" :aria-describedby="createBlocked ? 'new-file-compatibility' : undefined" /></div>
+       <p v-if="createBlocked" id="new-file-compatibility" class="error body-6" role="status">{{ runtimeIssue(createRuntime) }} 请使用兼容的文件类型。</p>
       <p class="body-6 mono file-path">{{ createPath || (createDirectory ? `${createDirectory}/` : 'scripts/') }}</p>
       <div class="field file-text"><label for="new-file-content">文件文本</label><textarea id="new-file-content" v-model="draft" rows="16" class="mono" autocomplete="off" spellcheck="false" :disabled="!canCreate" :aria-invalid="!validFileContent(draft)" /></div>
       <p class="body-6 file-size-bar" :class="{ error: !validFileContent(draft) }"><span>{{ formatBytes(draftBytes) }} / {{ formatBytes(maxFileContent) }}</span></p>
-      <button type="button" class="button-sm" :disabled="!canCreate || !validScriptPath(createPath) || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件创建</button>
+       <button type="button" class="button-sm" :disabled="!canCreate || createBlocked || !validScriptPath(createPath) || !validFileContent(draft)" @click="prepare"><Eye :size="18" aria-hidden="true" />预览文件创建</button>
     </template>
     <template v-if="file">
+      <p v-if="runtimeIssue(editRuntime)" class="body-6" role="status">{{ runtimeIssue(editRuntime) }} 你仍可以查看和编辑这个文件。</p>
       <dl><div><dt>路径</dt><dd class="mono">{{ file.path }}</dd></div><div><dt>大小</dt><dd>{{ formatBytes(file.size) }}</dd></div><div><dt>修改时间</dt><dd>{{ formatDateTime(file.modified_at) }}</dd></div><div><dt>关联任务</dt><dd>{{ file.references.config_tasks }} 项任务</dd></div></dl>
       <a class="button-sm file-download" :href="scriptDownloadURL(file)" download><Download :size="18" aria-hidden="true" />下载文件</a>
       <template v-if="file.editable">

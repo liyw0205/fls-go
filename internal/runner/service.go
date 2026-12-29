@@ -18,6 +18,7 @@ import (
 	"fls-go/internal/notify"
 	"fls-go/internal/operations"
 	"fls-go/internal/panelsettings"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
 )
 
@@ -277,6 +278,11 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 			return Submission{}, err
 		}
 		return Submission{Operation: claim.Receipt, Run: run}, tx.Commit()
+	}
+	if debug {
+		if err := runtimecap.CheckType(filepath.Ext(debugPath), s.builder.goos); err != nil {
+			return Submission{}, err
+		}
 	}
 	if s.fault != nil {
 		return Submission{}, operations.ErrCorrupt

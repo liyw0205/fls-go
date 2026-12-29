@@ -1,7 +1,9 @@
 import { parseArgs } from 'node:util';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
-import { ROOT, context, webSnapshot, goTool, goModules, dependencies, releaseDirectory, command, assetName, ldflags, sha256, jsonFile, writeExclusive, githubOutputs, schemaCompatibility } from './release-common.mjs';
+import { ROOT, context, webSnapshot, goTool, goModules, releaseDirectory, command, assetName, ldflags, sha256, jsonFile, writeExclusive, githubOutputs } from './release-common.mjs';
+import { buildAndroidModule } from './android-module.mjs';
+import { buildDockerArchive } from './docker-archive.mjs';
 
 function notices(root,go,modules,lock) {
   const license=(directory)=> {
@@ -28,7 +30,7 @@ export function buildRelease(root, options) {
 
 export function buildReleasePackages(root, options, identity) {
   const webDist=resolve(root,options['web-dist'] ?? 'web/dist');
-  const web=webSnapshot(root,webDist,identity);
+  webSnapshot(root,webDist,identity);
   const go=goTool(root,identity.toolchains.go);
   const selected=options.target ? identity.selected.filter(target=>target.id===options.target) : identity.selected;
   if(selected.length===0)throw new Error('Target is not enabled for this channel');
@@ -37,22 +39,29 @@ export function buildReleasePackages(root, options, identity) {
   const modules=goModules(root,go);
   const lock=jsonFile(join(root,'web/package-lock.json'));
   const thirdParty=notices(root,go,modules,lock);
-  const lockfiles=Object.fromEntries(['go.mod','go.sum','web/package-lock.json'].map(path=>[path,sha256(readFileSync(join(root,path)))]));
   const results=[];
   for(const target of selected) {
     const staging=mkdtempSync(join(out,'.stage-'));
     try {
-      const names=target.goos==='windows'?['fls-go.exe']:['fls-go'];
-      for(const [index,name] of names.entries()) command(go,['build','-trimpath','-ldflags',ldflags(identity),'-o',join(staging,name),'./cmd/fls-go'],{cwd:root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:String(target.cgo),SOURCE_DATE_EPOCH:String(identity.epoch)}});
+      const binaryPath=join(staging,target.goos==='windows'?'fls-go.exe':'fls-go');
+      command(go,['build','-trimpath','-ldflags',ldflags(identity),'-o',binaryPath,'./cmd/fls-go'],{cwd:root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:String(target.cgo),SOURCE_DATE_EPOCH:String(identity.epoch)}});
       writeFileSync(join(staging,'THIRD_PARTY_NOTICES'),thirdParty);
       writeFileSync(join(staging,'RUNNING.md'),readFileSync(join(root,'docs/RUNNING.md')));
-      const files=[...names,'THIRD_PARTY_NOTICES','RUNNING.md'];
-      if(existsSync(join(root,'LICENSE'))) {writeFileSync(join(staging,'LICENSE'),readFileSync(join(root,'LICENSE')));files.push('LICENSE');}
-      const manifest={format_version:1,tag:identity.tag,version:identity.version,commit:identity.commit,channel:identity.channel,build_time:identity.build_time,platform:{id:target.id,goos:target.goos,goarch:target.goarch,cgo:target.cgo},schema:schemaCompatibility(root),web_sha256:web.sha256,web_files:web.files,toolchains:identity.toolchains,lockfiles,dependencies:dependencies(root,modules),files:Object.fromEntries(files.sort().map(name=>[name,{size:readFileSync(join(staging,name)).length,sha256:sha256(readFileSync(join(staging,name))),mode:names.includes(name)?0o755:0o644}]))};
+      if(existsSync(join(root,'LICENSE'))) writeFileSync(join(staging,'LICENSE'),readFileSync(join(root,'LICENSE')));
       const archive=join(out,assetName(identity,target));
-      const temporary=join(out,`.archive-${target.id}-${process.pid}.${target.format}`);
-      try {command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});writeExclusive(archive,readFileSync(temporary));}
-      finally {rmSync(temporary,{force:true});}
+      if(target.id.startsWith('docker_linux_')) {
+        writeExclusive(archive,buildDockerArchive({staging,identity,target}));
+      } else {
+        const temporary=`${staging}.${target.format}`;
+        try {
+          if(target.id==='android_module_arm64') {
+            buildAndroidModule({root,go,binaryPath,outputPath:temporary,version:identity.version,epoch:identity.epoch});
+          } else {
+            command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});
+          }
+          writeExclusive(archive,readFileSync(temporary));
+        } finally {rmSync(temporary,{force:true});}
+      }
       results.push({target:target.id,asset:assetName(identity,target),status:'build_only',sha256:sha256(readFileSync(archive))});
     } finally {rmSync(staging,{recursive:true,force:true});}
   }

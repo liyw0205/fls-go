@@ -7,6 +7,7 @@ import (
 
 	"fls-go/internal/files"
 	"fls-go/internal/operations"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/tasks"
 	"github.com/go-chi/chi/v5"
 )
@@ -15,6 +16,8 @@ const maxFileWriteJSON = 6*files.MaxContent + 8192
 
 func fileWriteError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, runtimecap.ErrUnsupported):
+		businessError(w, err)
 	case errors.Is(err, files.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid script file or directory path, text or version")
 	case errors.Is(err, files.ErrTooLarge):

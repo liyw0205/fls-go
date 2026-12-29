@@ -68,6 +68,25 @@ func TestBuildDirectTaskPreservesQuotedArgumentsAndWorkingDirectory(t *testing.T
 	}
 }
 
+func TestWindowsTaskPolicyEvenWithExplicitRunnerAndRestoredSettings(t *testing.T) {
+	for _, goos := range []string{"linux", "android", "windows"} {
+		builder, root := testBuilder(t, Config{GOOS: goos, EnabledTypes: map[string]bool{"ps1": true, "bat": true}, Runners: map[string]string{"ps1": "pwsh", "bat": "cmd.exe"}})
+		for _, name := range []string{"demo.PS1", "demo.bat", "demo.cmd"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := builder.Build("task " + name)
+			if goos == "windows" {
+				if err != nil {
+					t.Fatalf("Windows task rejected: %v", err)
+				}
+			} else if err == nil || errorCode(t, err) != "unsupported_platform" {
+				t.Fatalf("%s on %s: %v", name, goos, err)
+			}
+		}
+	}
+}
+
 func TestBuildMixedCommandExpandsTaskAndKeepsShellLines(t *testing.T) {
 	builder, root := testBuilder(t, Config{})
 	command, err := builder.Build("echo start\r\ntask jobs/hello world.mjs 'two words'\r\necho done")

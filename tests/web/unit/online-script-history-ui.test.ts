@@ -165,19 +165,21 @@ it('drops selected receipts and old pages across a same-account session replacem
   expect(root.querySelectorAll('.operation-panel')).toHaveLength(0)
 })
 
-it('aborts catalog/history reads on unmount and cannot start follow-up reads from a late response', async () => {
-  const pending: Array<{ resolve: (response: Response) => void; signal: AbortSignal }> = []
-  const fetcher = vi.fn((_input: string, options: RequestInit) => new Promise<Response>(resolve => pending.push({ resolve, signal: options.signal as AbortSignal })))
+it('aborts catalog, history and runtime reads on unmount without follow-up requests', async () => {
+  const pending: Array<{ input: string; resolve: (response: Response) => void; signal: AbortSignal }> = []
+  const fetcher = vi.fn((input: string, options: RequestInit) => new Promise<Response>(resolve => pending.push({ input, resolve, signal: options.signal as AbortSignal })))
   vi.stubGlobal('fetch', fetcher)
   const { close } = await mount()
-  expect(pending).toHaveLength(2)
+  expect(pending).toHaveLength(3)
   close()
   expect(pending.every(item => item.signal.aborted)).toBe(true)
-  pending[0]!.resolve(ok(page([installJob])))
-  pending[1]!.resolve(ok(catalog))
+  for (const item of pending) {
+    const result = item.input === '/api/v1/runners' ? { items: [] } : item.input.startsWith('/api/v1/jobs?') ? page([installJob]) : catalog
+    item.resolve(ok(result))
+  }
   await nextTick()
   await Promise.resolve()
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
 it('records a task import immediately and updates local request history from the actual receipt', async () => {

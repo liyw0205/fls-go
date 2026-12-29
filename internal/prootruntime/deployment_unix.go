@@ -11,11 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -32,10 +30,8 @@ func deploymentSHA(value Deployment) string {
 }
 
 func validateDeployment(value Deployment) error {
-	host, port, err := net.SplitHostPort(value.Listen)
-	number, portErr := strconv.Atoi(port)
-	if err != nil || portErr != nil || number < 1 || number > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("deployment must use a numeric loopback address")
+	if _, err := healthAddress(value.Listen); err != nil {
+		return err
 	}
 	if !strings.HasPrefix(value.Program, "fls-go_") || filepath.Base(value.Program) != value.Program || strings.ContainsAny(value.Program, "\\:\x00\r\n") ||
 		!validSHA256(value.ProgramSHA256) || !validSHA256(value.RuntimeSHA256) || value.SHA256 != deploymentSHA(value) {
@@ -226,7 +222,7 @@ func SelectDeployment(path, program, runtimeSHA, expectedSHA, listen string) (De
 	if err != nil {
 		return DeploymentResult{}, err
 	}
-	wanted := Deployment{Program: filepath.Base(program), ProgramSHA256: digest, RuntimeSHA256: runtimeSHA, Listen: listen}
+	wanted := Deployment{Program: filepath.Base(program), ProgramSHA256: digest, RuntimeSHA256: runtimeSHA, Listen: deploymentListen(listen, selection.Current.Listen)}
 	wanted.SHA256 = deploymentSHA(wanted)
 	if err := validateDeployment(wanted); err != nil {
 		return DeploymentResult{}, err

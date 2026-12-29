@@ -14,6 +14,8 @@ const props = defineProps<{
   reference: StoredReference | null
   blocked: boolean
   readError: boolean
+  runtimeBlocked?: boolean
+  runtimeDescription?: string
 }>()
 const emit = defineEmits<{
   changed: [value: { runs: Run[]; run: Run; operation: Operation; reference: StoredReference }]
@@ -42,7 +44,7 @@ const statusLabel = computed(() => {
   return labels[props.run.status]
 })
 const active = computed(() => Boolean(props.run && !props.run.slot_released))
-const canRun = computed(() => !active.value && !props.blocked && !props.readError && !submitting.value && !needsRefresh.value && !receiptStorageError.value && session.authenticated)
+const canRun = computed(() => !active.value && !props.blocked && !props.runtimeBlocked && !props.readError && !submitting.value && !needsRefresh.value && !receiptStorageError.value && session.authenticated)
 const canStop = computed(() => active.value && !props.run?.stop_requested && !stopSubmitted.value && !props.blocked && !props.readError && !submitting.value && !needsRefresh.value && !receiptStorageError.value && session.authenticated)
 
 function currentScope() {
@@ -87,7 +89,7 @@ function persistReceipt(scope: NonNullable<ReturnType<typeof currentScope>>, ref
 }
 
 function definitiveRejection(cause: unknown): boolean {
-  return cause instanceof ApiError && cause.status !== undefined && [400, 403, 409, 429].includes(cause.status)
+  return cause instanceof ApiError && cause.status !== undefined && [400, 403, 409, 422, 429].includes(cause.status)
     && cause.kind !== 'unknown'
 }
 
@@ -107,8 +109,9 @@ function failure(cause: unknown, reference: StoredReference, scope: NonNullable<
   if (definitiveRejection(cause)) {
     const rejected: StoredReference = { ...reference, status: 'rejected' }
     localReference.value = rejected
-    needsRefresh.value = true
-    actionError.value = `${actionError.value} 请刷新当前任务后再试一次。`
+    const runtimeFailure = cause instanceof ApiError && ['runtime_unsupported', 'unsupported_platform', 'missing_runner', 'script_type_disabled', 'unsupported_script_type'].includes(cause.code ?? '')
+    needsRefresh.value = !runtimeFailure
+    if (!runtimeFailure) actionError.value = `${actionError.value} 请刷新当前任务后再试一次。`
     persistReceipt(scope, rejected)
     emit('pending', rejected)
     return
@@ -151,7 +154,6 @@ async function runTask() {
     localReference.value = stored
     persistReceipt(scope, stored)
     emit('changed', { runs: [value.run], ...value, reference: stored })
-    showToast('info', '已发送停止指令')
     showToast('info', '开始运行')
   } catch (cause) {
     failure(cause, reference, scope)
@@ -183,6 +185,7 @@ async function stop() {
     localReference.value = stored
     persistReceipt(scope, stored)
     emit('changed', { runs: [value.run], ...value, reference: stored })
+    showToast('info', '已请求停止，正在等待任务退出')
   } catch (cause) {
     failure(cause, reference, scope)
   } finally {
@@ -217,7 +220,7 @@ onBeforeUnmount(() => { mounted = false; if (toastTimer) clearTimeout(toastTimer
 <template>
   <div class="run-controls" :aria-busy="submitting">
     <div class="run-actions">
-      <button class="icon-button run-button" type="button" title="运行任务" aria-label="运行任务" :disabled="!canRun" @click="runTask"><Play :size="18" aria-hidden="true" /></button>
+      <button class="icon-button run-button" type="button" title="运行任务" aria-label="运行任务" :disabled="!canRun" :aria-describedby="runtimeDescription" @click="runTask"><Play :size="18" aria-hidden="true" /></button>
       <button class="icon-button run-button stop-button" type="button" title="停止运行" aria-label="停止运行" :disabled="!canStop" @click="stop"><CircleStop :size="18" aria-hidden="true" /></button>
     </div>
     <Teleport to="body">

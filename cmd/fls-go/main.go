@@ -103,7 +103,10 @@ func hasFlag(args []string, name string) bool {
 }
 
 func printHelp(out io.Writer) {
-	fmt.Fprintln(out, "fls-go serve [--listen HOST:PORT] [--data-dir PATH] [--manual-setup]")
+	fmt.Fprintln(out, "fls-go serve [--local | --listen HOST:PORT] [--data-dir PATH] [--manual-setup]")
+	fmt.Fprintln(out, "  New installations listen on all IPv4 interfaces at port 5700. Use --local for this device only.")
+	fmt.Fprintln(out, "  Open http://127.0.0.1:5700 on this device. Allow only trusted networks to connect.")
+	fmt.Fprintln(out, "  Read your first password from initial-credentials.json in the data directory, not the service logs.")
 	fmt.Fprintln(out, "fls-go version [--json]")
 	fmt.Fprintln(out, "fls-go auth migrate [--data-dir PATH] [--input-stdin]")
 	fmt.Fprintln(out, "fls-go import-legacy --source-dir PATH --data-dir PATH [--include-scripts] [--include-logs] [--include-settings] [--apply]")

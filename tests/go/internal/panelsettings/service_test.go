@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -140,7 +141,7 @@ func TestWritePolicyPersistsAndOmissionPreservesCurrentPolicy(t *testing.T) {
 	}
 	input := current.Input()
 	input.EnabledTypes["js"] = false
-	input.EnabledTypes["ps1"] = true
+	input.EnabledTypes["ps1"] = runtime.GOOS == "windows"
 	request := operations.Request{Principal: "admin", RequestID: strings.Repeat("3", 32), Key: strings.Repeat("4", 32)}
 	first, err := service.Write(ctx, request, input)
 	if err != nil {

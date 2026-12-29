@@ -103,6 +103,29 @@ test('experimental publication requires opt-in, honest missing smoke and all row
   writeFileSync(path,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/checksum/);
 });
 
+test('lite programs ship with the release only as a verified complete set',t=>{
+  const p=buildOnlyPublication(t);const options={'allow-build-only':true,lite:''};
+  const names=['fls-go_0.1.0-dev.5_linux_amd64_lite','fls-go_0.1.0-dev.5_linux_arm64_lite','fls-go_0.1.0-dev.5_windows_amd64_lite.exe','fls-go_0.1.0-dev.5_windows_arm64_lite.exe','fls-go_0.1.0-dev.5_termux_arm64_lite'];
+  const lite=mkdtempSync(join(tmpdir(),'fls-lite-test-'));t.after(()=>rmSync(lite,{recursive:true,force:true}));
+  const rows=names.map(name=>{const data=Buffer.from('Lite program '+name);writeFileSync(join(lite,name),data);return `${sha256(data)}  ${name}`;});
+  writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n')+'\n');
+  options.lite=lite;
+  const withLite=localAssets(p.directory,undefined,options);
+  assert.deepEqual(withLite.assets.filter(a=>a.name.includes('_lite')).map(a=>a.name).sort(),names.slice().sort());
+  assert.equal(new Set(withLite.assets.map(a=>a.name)).size,withLite.assets.length,'No duplicate published asset names');
+  const firstFile=join(lite,names[0]);const original=readFileSync(firstFile);
+  writeFileSync(firstFile,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/Lite checksum mismatch/);
+  writeFileSync(firstFile,original);
+  rmSync(join(lite,names[4]));assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
+  writeFileSync(join(lite,names[4]),Buffer.from('Lite program '+names[4]));
+  writeFileSync(join(lite,'SHA256SUMS-lite'),rows.concat([rows[0]]).join('\n')+'\n');
+  assert.throws(()=>localAssets(p.directory,undefined,options),/must list each/);
+  writeFileSync(join(lite,'extra.txt'),'x');assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
+  rmSync(join(lite,'extra.txt'));
+  writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n').replace(rows[1],rows[1].replace(/^[a-f0-9]{64}/,'0'.repeat(64)))+'\n');
+  assert.throws(()=>localAssets(p.directory,undefined,options),/Lite checksum mismatch/);
+});
+
 test('build-only option never relaxes rc/stable gates or standard native evidence',t=>{
   const p=buildOnlyPublication(t);const options={'allow-build-only':true};
   for(const tag of ['v0.1.0-rc.1','v0.1.0']) {

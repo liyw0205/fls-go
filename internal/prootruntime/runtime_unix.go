@@ -261,10 +261,9 @@ func supervise(ctx context.Context, path, listen string, prepare func() (platfor
 	if err != nil {
 		return Result{}, err
 	}
-	host, port, listenErr := net.SplitHostPort(listen)
-	number, portErr := strconv.Atoi(port)
-	if listenErr != nil || portErr != nil || number < 1 || number > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-		return Result{}, errors.New("runtime readiness requires a numeric loopback address")
+	probe, err := healthAddress(listen)
+	if err != nil {
+		return Result{}, err
 	}
 	if expectedVersion == "" {
 		return Result{}, errors.New("runtime readiness requires the verified program version")
@@ -390,7 +389,7 @@ func supervise(ctx context.Context, path, listen string, prepare func() (platfor
 		case <-done:
 		}
 	}()
-	startupExit, err := waitReady(ctx, listen, expectedVersion, processDone)
+	startupExit, err := waitReady(ctx, probe, expectedVersion, processDone)
 	if err != nil {
 		startupErr = err
 		if startupExit == nil {

@@ -1,0 +1,6 @@
+{
+  "version": "3.22.8",
+  "repository": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases",
+  "amd64": { "architecture": "x86_64", "sha256": "2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5", "diff_id": "16507784be2fb32e3395d8c6b03437f13c33f0b9b649e14afc996dd38231b0ca" },
+  "arm64": { "architecture": "aarch64", "sha256": "36091efacd083c1cf5a8c837272530bff4fc72db1fbfdef559f52de0d890bca4", "diff_id": "2ba6e0c6091bbf5f0d106ec673cfd4cd0fa5911f75f632ea149b3a81e4dad65d" }
+}

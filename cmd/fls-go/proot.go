@@ -51,7 +51,8 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	root := flags.String("root", "/data/adb/fls-go", "independent runtime and data root")
 	runtimeDir := flags.String("runtime-dir", "", "prepared native proot and Linux rootfs directory")
 	program := flags.String("program-dir", "", "verified Linux fls-go program directory")
-	listen := flags.String("listen", "127.0.0.1:5700", "loopback listen address")
+	listen := flags.String("listen", "", "panel listen address, defaults to 0.0.0.0:5700 for a new deployment")
+	local := flags.Bool("local", false, "allow access only from this device")
 	id := flags.String("instance", "", "original runtime instance for stop")
 	packageDir := flags.String("package-dir", "", "verified unpacked Linux release directory")
 	sourceDir := flags.String("source-dir", "", "assembled and verified native proot runtime directory")
@@ -97,12 +98,12 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		maintenance = true
 	case "install-deployment":
 		deployment = true
-		for _, name := range []string{"package-dir", "archive", "checksums", "source-dir", "expected-deployment-sha256", "listen"} {
+		for _, name := range []string{"package-dir", "archive", "checksums", "source-dir", "expected-deployment-sha256", "listen", "local"} {
 			allowed[name] = true
 		}
 	case "select-deployment":
 		deployment = true
-		for _, name := range []string{"program-dir", "runtime-sha256", "expected-deployment-sha256", "listen"} {
+		for _, name := range []string{"program-dir", "runtime-sha256", "expected-deployment-sha256", "listen", "local"} {
 			allowed[name] = true
 		}
 	case "deployment-status":
@@ -112,7 +113,7 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		allowed["deployment-sha256"] = true
 	case "supervise-deployment":
 	case "supervise":
-		for _, name := range []string{"runtime-dir", "program-dir", "listen"} {
+		for _, name := range []string{"runtime-dir", "program-dir", "listen", "local"} {
 			allowed[name] = true
 		}
 	case "stop":
@@ -124,6 +125,13 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 	}
 	invalid := false
 	flags.Visit(func(f *flag.Flag) { invalid = invalid || !allowed[f.Name] })
+	if *local && seen["listen"] {
+		fmt.Fprintln(stderr, "choose either --local or --listen HOST:PORT")
+		return 2
+	}
+	if *local {
+		*listen = "local"
+	}
 	if invalid {
 		fmt.Fprintln(stderr, "unexpected flag for this proot action")
 		return 2
@@ -196,13 +204,9 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 		case "install-deployment":
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			selectedListen := *listen
-			if !seen["listen"] {
-				selectedListen = ""
-			}
 			result, err = prootruntime.InstallDeployment(ctx, prootruntime.DeploymentOptions{
 				Root: *root, SourceDir: *sourceDir, PackageDir: *packageDir, Archive: *archive, Checksums: *checksums,
-				Listen: selectedListen, ExpectedSHA256: *expectedDeploymentSHA,
+				Listen: *listen, ExpectedSHA256: *expectedDeploymentSHA,
 			})
 		case "select-deployment":
 			result, err = prootruntime.SelectDeployment(*root, *program, *targetSHA, *expectedDeploymentSHA, *listen)
@@ -318,6 +322,11 @@ func prootCommand(args []string, out, stderr io.Writer) int {
 			return 2
 		}
 		// Process output stays in the caller's log, not in the JSON status stream.
+		if *local {
+			*listen = "127.0.0.1:5700"
+		} else if !seen["listen"] {
+			*listen = prootruntime.DefaultListen
+		}
 		config := prootruntime.Config{Root: *root, RuntimeDir: *runtimeDir, ProgramDir: *program, Listen: *listen}
 		result, err = prootruntime.SuperviseConfig(ctx, config, os.Stderr)
 	case "status", "stop":

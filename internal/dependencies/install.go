@@ -1,6 +1,7 @@
 package dependencies
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
 	"fls-go/internal/runner"
+	"fls-go/internal/runtimecap"
 )
 
 const (
@@ -65,7 +68,7 @@ func (s *Service) SubmitPackage(ctx context.Context, queue *jobs.Service, reques
 	key := packageKey(name)
 	request.Intent = operations.Intent{Kind: PackageKind, ResourceType: "python_package", Options: options}
 	return queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, _ string) (json.RawMessage, *string, error) {
-		if err := rejectActive(ctx, tx, "python_package", key); err != nil {
+		if err := rejectActive(ctx, tx); err != nil {
 			return nil, nil, err
 		}
 		resourceID := key
@@ -85,10 +88,10 @@ func (s *Service) SubmitRuntime(ctx context.Context, queue *jobs.Service, reques
 	}
 	request.Intent = operations.Intent{Kind: RuntimeKind, ResourceType: "script_runtime", Options: options}
 	return queue.SubmitWithAdmission(ctx, request, func(ctx context.Context, tx *sql.Tx, _ string) (json.RawMessage, *string, error) {
-		if !runtimeInstallerAvailable(name) {
-			return nil, nil, ErrInvalid
+		if _, _, err := runtimeInstallCommand(name); err != nil {
+			return nil, nil, err
 		}
-		if err := rejectActive(ctx, tx, "script_runtime", name); err != nil {
+		if err := rejectActive(ctx, tx); err != nil {
 			return nil, nil, err
 		}
 		resourceID := name
@@ -96,11 +99,10 @@ func (s *Service) SubmitRuntime(ctx context.Context, queue *jobs.Service, reques
 	})
 }
 
-func rejectActive(ctx context.Context, tx *sql.Tx, resourceType, resourceID string) error {
+func rejectActive(ctx context.Context, tx *sql.Tx) error {
 	var active bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
-WHERE kind IN (?,?) AND resource_type=? AND resource_id=? AND status IN ('queued','running','unknown'))`,
-		PackageKind, RuntimeKind, resourceType, resourceID).Scan(&active); err != nil {
+ WHERE kind IN (?,?) AND status IN ('queued','running','unknown'))`, PackageKind, RuntimeKind).Scan(&active); err != nil {
 		return err
 	}
 	if active {
@@ -159,7 +161,13 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 	}
 	args, display, err := installCommand(input, isRuntime)
 	if err != nil {
-		return fail("install_command_unavailable", err.Error())
+		code := "install_command_unavailable"
+		if errors.Is(err, runtimecap.ErrUnsupported) {
+			code = "runtime_unsupported"
+		} else if errors.Is(err, ErrRuntimeInstallUnavailable) {
+			code = "runtime_install_unavailable"
+		}
+		return fail(code, err.Error())
 	}
 	if _, err = fmt.Fprintf(logFile, "Command: %s\n", display); err != nil {
 		return fail("install_log_write_failed", "Could not write the installation command to its log")
@@ -193,7 +201,14 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 		return operations.Change{State: "unknown", Code: "install_progress_unknown", Message: "Installer exited but completion progress could not be saved", Result: result}, nil
 	}
 	if *outcome.returnCode != 0 {
-		return operations.Change{State: "failed", Code: "install_nonzero_exit", Message: "Installer exited with a nonzero status; inspect its log", Result: result}, nil
+		return operations.Change{State: "failed", Code: "install_nonzero_exit", Message: "安装未完成。请查看日志，检查网络、软件源和安装权限后再试。", Result: result}, nil
+	}
+	if isRuntime {
+		for _, spec := range runtimeSpecs() {
+			if spec.name == input.Runtime && detectRuntime(ctx, spec).Status != "available" {
+				return operations.Change{State: "failed", Code: "runtime_probe_failed", Message: "安装命令已结束，但面板仍无法使用解释器。请检查面板的 PATH 或解释器设置。", Result: result}, nil
+			}
+		}
 	}
 	return operations.Change{State: "succeeded", Result: result}, nil
 }
@@ -266,14 +281,14 @@ VALUES(?,?,?,'job',?,?,?,?)`, logID, filename, source, job.ID, identity, now, no
 func (s *Service) runInstallCommand(ctx context.Context, jobID string, args []string, logFile *os.File) commandOutcome {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		_, writeErr := fmt.Fprintf(logFile, "\n[fls-go] Could not create installer output pipe: %v\n", err)
+		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] Could not create installer output pipe")
 		return commandOutcome{startErr: err, treeReleased: true, logErr: errors.Join(writeErr, logFile.Sync(), logFile.Close())}
 	}
 	process, err := platform.StartManagedProcess(platform.ProcessSpec{Args: args, WorkingDir: s.dataDir, Env: os.Environ(), Output: writer})
 	_ = writer.Close()
 	if err != nil {
 		_ = reader.Close()
-		_, writeErr := fmt.Fprintf(logFile, "\n[fls-go] Could not start installer: %v\n", err)
+		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] Could not start installer")
 		logErr := errors.Join(writeErr, logFile.Sync(), logFile.Close())
 		return commandOutcome{startErr: err, treeReleased: true, logErr: logErr}
 	}
@@ -310,28 +325,68 @@ func (s *Service) runInstallCommand(ctx context.Context, jobID string, args []st
 
 func copyInstallOutput(reader *os.File, destination *os.File) error {
 	defer reader.Close()
-	limited := io.LimitReader(reader, maxInstallLog)
-	written, copyErr := io.Copy(destination, limited)
-	var drainErr error
-	if written >= maxInstallLog {
-		var extra [1]byte
-		if count, err := reader.Read(extra[:]); count > 0 {
-			_, drainErr = destination.Write([]byte("\n[fls-go] installer output truncated at the log limit\n"))
-			_, discardErr := io.Copy(io.Discard, reader)
-			if err != nil && !errors.Is(err, io.EOF) {
-				drainErr = errors.Join(drainErr, err)
+	secrets := installLogSecrets()
+	stream := bufio.NewReaderSize(reader, 16<<10)
+	var remaining = maxInstallLog
+	var copyErr error
+	for {
+		line, prefix, err := stream.ReadLine()
+		if prefix {
+			// Do not log fragments of an oversized line: credentials could straddle them.
+			for prefix && err == nil {
+				_, prefix, err = stream.ReadLine()
 			}
-			drainErr = errors.Join(drainErr, discardErr)
-		} else if err != nil && !errors.Is(err, io.EOF) {
-			drainErr = err
+			line = []byte("[fls-go] oversized installer output omitted")
+		}
+		if len(line) > 0 && remaining > 0 && copyErr == nil {
+			text := redactInstallOutput(string(line), secrets)
+			if len(text)+1 > remaining {
+				remaining = 0
+				_, copyErr = fmt.Fprintln(destination, "[fls-go] installer output truncated at the log limit")
+			} else {
+				remaining -= len(text) + 1
+				_, copyErr = fmt.Fprintln(destination, text)
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return errors.Join(copyErr, err)
+			}
+			return copyErr
 		}
 	}
-	if copyErr != nil {
-		// A broken log must not leave the installer blocked on a full pipe.
-		_, discardErr := io.Copy(io.Discard, reader)
-		drainErr = errors.Join(drainErr, discardErr)
+}
+
+var (
+	urlCredentials = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^\s/?#<>"']+@`)
+	secretQuery    = regexp.MustCompile(`(?i)([?&](?:access_token|token|password|secret|api_key|apikey|key|signature)=)[^&#\s<>"']+`)
+	authorization  = regexp.MustCompile(`(?i)((?:proxy-)?authorization[=:]\s*(?:basic|bearer)\s+)\S+`)
+)
+
+func installLogSecrets() []string {
+	var secrets []string
+	for _, item := range os.Environ() {
+		name, value, _ := strings.Cut(item, "=")
+		name = strings.ToUpper(name)
+		for _, hint := range []string{"PASSWORD", "PASSWD", "TOKEN", "SECRET", "CREDENTIAL", "API_KEY", "PRIVATE_KEY"} {
+			if len(value) >= 4 && strings.Contains(name, hint) {
+				secrets = append(secrets, value)
+				break
+			}
+		}
 	}
-	return errors.Join(copyErr, drainErr)
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
+}
+
+func redactInstallOutput(text string, secrets []string) string {
+	text = urlCredentials.ReplaceAllString(text, `${1}[redacted]@`)
+	text = secretQuery.ReplaceAllString(text, `${1}[redacted]`)
+	text = authorization.ReplaceAllString(text, `${1}[redacted]`)
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "[redacted]")
+	}
+	return text
 }
 
 func (s *Service) releasePending(ctx context.Context, jobID string) error {
@@ -364,82 +419,73 @@ func installCommand(input installInput, isRuntime bool) ([]string, string, error
 			args = append(args, "-y")
 		}
 		args = append(args, input.Name)
-		return args, strings.Join(args, " "), nil
+		return args, "python -m pip " + input.Action + " " + input.Name, nil
 	}
-	command, err := runtimeInstallScript(input.Runtime)
-	if err != nil {
+	return runtimeInstallCommand(input.Runtime)
+}
+
+func runtimeInstallCommand(name string) ([]string, string, error) {
+	if err := runtimecap.CheckType(name, runtime.GOOS); err != nil {
 		return nil, "", err
 	}
-	shell, err := exec.LookPath("sh")
-	if err != nil {
-		return nil, "", errors.New("POSIX shell is unavailable")
+	manual := func(reason string) ([]string, string, error) {
+		return nil, "", fmt.Errorf("%s: %w", reason, ErrRuntimeInstallUnavailable)
 	}
-	return []string{shell, "-lc", command}, "sh -lc " + command, nil
-}
-
-func runtimeInstallerAvailable(name string) bool {
-	if runtime.GOOS == "windows" {
-		return false
+	if runtimecap.Override(name) != "" {
+		return manual("检查面板指定的解释器路径，或安装解释器后更新该设置")
 	}
-	if name == "powershell" {
-		return false
-	}
-	if name == "python" && strings.TrimSpace(os.Getenv("FLS_PYTHON")) != "" ||
-		name == "bash" && strings.TrimSpace(os.Getenv("FLS_BASH")) != "" ||
-		name == "node" && strings.TrimSpace(os.Getenv("FLS_NODE")) != "" {
-		return false
-	}
-	if name == "typescript" {
-		_, err := exec.LookPath("npm")
-		return err == nil
-	}
-	manager, err := detectPackageManager()
-	return err == nil && packageForRuntime(name, manager) != ""
-}
-
-func runtimeInstallScript(name string) (string, error) {
-	if !runtimeInstallerAvailable(name) {
-		return "", errors.New("automatic installation is unavailable on this platform")
-	}
-	if name == "typescript" {
-		if _, err := exec.LookPath("npm"); err != nil {
-			return "", errors.New("npm is unavailable; install Node.js first")
+	host := runtimecap.Platform()
+	switch host {
+	case "android":
+		return manual("原生 Android 不会调用 Termux 包管理器。请配置可在 Android 原生环境运行的解释器，或使用 Termux / 容器部署")
+	case "windows":
+		return manual("请手动安装解释器并加入面板进程的 PATH，然后重启面板")
+	case "linux", "proot", "docker":
+		if os.Geteuid() != 0 {
+			return manual("面板没有安装系统软件的权限。请由管理员安装后重新检测")
 		}
-		return "npm install -g tsx ts-node typescript", nil
-	}
-	manager, err := detectPackageManager()
-	if err != nil {
-		return "", err
-	}
-	packages := packageForRuntime(name, manager)
-	if packages == "" {
-		return "", ErrInvalid
-	}
-	switch manager {
-	case "pkg":
-		return "pkg update -y || true; pkg install -y " + packages, nil
-	case "apt":
-		return "apt update || true; apt install -y " + packages, nil
-	case "apt-get":
-		return "apt-get update || true; apt-get install -y " + packages, nil
-	case "dnf", "yum":
-		return manager + " install -y " + packages, nil
-	case "apk":
-		return "apk add --no-cache " + packages, nil
-	case "pacman":
-		return "pacman -Sy --noconfirm " + packages, nil
+	case "termux":
 	default:
-		return "", ErrInvalid
+		return manual("此环境没有面板支持的安装方式，请手动配置解释器")
 	}
-}
-
-func detectPackageManager() (string, error) {
-	for _, manager := range []string{"pkg", "apt", "apt-get", "dnf", "yum", "apk", "pacman"} {
-		if _, err := exec.LookPath(manager); err == nil {
-			return manager, nil
+	if name == "typescript" {
+		npm, err := exec.LookPath("npm")
+		if err != nil {
+			return manual("请先安装 Node.js 和 npm，再安装 TypeScript 解释器")
 		}
+		args := []string{"install", "-g", "tsx", "ts-node", "typescript"}
+		return append([]string{npm}, args...), "npm " + strings.Join(args, " "), nil
 	}
-	return "", errors.New("no supported package manager was found")
+	managers := []string{"apt-get", "apt", "dnf", "yum", "apk", "pacman"}
+	if host == "termux" {
+		managers = []string{"pkg"}
+	}
+	for _, manager := range managers {
+		packages := packageForRuntime(name, manager)
+		path, err := exec.LookPath(manager)
+		if err != nil || packages == "" {
+			continue
+		}
+		args := []string{"install", "-y"}
+		switch manager {
+		case "apk":
+			args = []string{"add", "--no-cache"}
+		case "pacman":
+			args = []string{"-S", "--needed", "--noconfirm"}
+		}
+		args = append(args, strings.Fields(packages)...)
+		display := manager + " " + strings.Join(args, " ")
+		if manager == "apt" || manager == "apt-get" {
+			shell, err := exec.LookPath("sh")
+			if err != nil {
+				return manual("找不到安装所需的系统 sh")
+			}
+			// Pass only fixed package arguments by position; never interpolate request text.
+			return append([]string{shell, "-c", `manager=$1; shift; "$manager" update && DEBIAN_FRONTEND=noninteractive exec "$manager" "$@"`, "fls-runtime-install", path}, args...), manager + " update && " + display, nil
+		}
+		return append([]string{path}, args...), display, nil
+	}
+	return manual("未找到支持此解释器的包管理器，请手动安装并加入面板的 PATH")
 }
 
 func packageForRuntime(name, manager string) string {
@@ -447,7 +493,7 @@ func packageForRuntime(name, manager string) string {
 		"python": {"pkg": "python", "apt": "python3 python3-pip python3-venv", "apt-get": "python3 python3-pip python3-venv", "dnf": "python3 python3-pip", "yum": "python3 python3-pip", "apk": "python3 py3-pip py3-virtualenv", "pacman": "python python-pip"},
 		"bash":   {"pkg": "bash", "apt": "bash", "apt-get": "bash", "dnf": "bash", "yum": "bash", "apk": "bash", "pacman": "bash"},
 		"node":   {"pkg": "nodejs", "apt": "nodejs npm", "apt-get": "nodejs npm", "dnf": "nodejs npm", "yum": "nodejs npm", "apk": "nodejs npm", "pacman": "nodejs npm"},
-		"php":    {"pkg": "php", "apt": "php-cli", "apt-get": "php-cli", "dnf": "php-cli", "yum": "php-cli", "apk": "php-cli", "pacman": "php"},
+		"php":    {"pkg": "php", "apt": "php-cli", "apt-get": "php-cli", "dnf": "php-cli", "yum": "php-cli", "apk": "php84", "pacman": "php"},
 		"ruby":   {"pkg": "ruby", "apt": "ruby", "apt-get": "ruby", "dnf": "ruby", "yum": "ruby", "apk": "ruby", "pacman": "ruby"},
 		"perl":   {"pkg": "perl", "apt": "perl", "apt-get": "perl", "dnf": "perl", "yum": "perl", "apk": "perl", "pacman": "perl"},
 		"lua":    {"pkg": "lua", "apt": "lua5.4", "apt-get": "lua5.4", "dnf": "lua", "yum": "lua", "apk": "lua5.4", "pacman": "lua"},
@@ -458,7 +504,7 @@ func packageForRuntime(name, manager string) string {
 
 func validRuntime(name string) bool {
 	switch name {
-	case "python", "bash", "node", "typescript", "php", "ruby", "perl", "lua", "java", "powershell":
+	case "python", "bash", "node", "typescript", "php", "ruby", "perl", "lua", "java", "powershell", "cmd":
 		return true
 	default:
 		return false

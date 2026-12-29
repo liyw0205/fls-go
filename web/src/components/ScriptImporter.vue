@@ -7,8 +7,10 @@ import OperationPanel from './OperationPanel.vue'
 import ToastStack from './ToastStack.vue'
 import { importScript, validScriptPath, type ScriptImportSubmission } from '../scripts'
 import { useSessionStore } from '../session'
+import { runtimeIssue, scriptRuntime } from '../runtime-capabilities'
+import type { RuntimeCatalog } from '../dependencies'
 
-const props = defineProps<{ directory: string }>()
+const props = defineProps<{ directory: string; runtimeCatalog?: RuntimeCatalog | null }>()
 const session = useSessionStore()
 const file = ref<File | null>(null)
 const busy = ref(false)
@@ -24,7 +26,9 @@ const target = computed(() => {
   if (archive) return props.directory
   return props.directory ? `${props.directory}/${file.value.name}` : file.value.name
 })
-const canSubmit = computed(() => !!file.value && validScriptPath(target.value, true) && !busy.value && !!session.instanceId && !!session.session)
+const runtime = computed(() => scriptRuntime(props.runtimeCatalog ?? null, file.value?.name ?? ''))
+const unsupported = computed(() => runtime.value?.status === 'unsupported')
+const canSubmit = computed(() => !!file.value && !unsupported.value && validScriptPath(target.value, true) && !busy.value && !!session.instanceId && !!session.session)
 
 function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '无法确认导入结果，请查看操作记录。' }
 function loadPending() {
@@ -61,6 +65,12 @@ async function submit() {
   } catch (cause) {
     if (current !== generation.value) return
     error.value = message(cause)
+    if (cause instanceof ApiError && ['runtime_unsupported', 'unsupported_platform'].includes(cause.code ?? '')) {
+      try {
+        updateReference(context.instance, context.subject, next.request_id, { status: 'rejected' })
+        reference.value = null
+      } catch { /* Keep the stored reference if updating it fails. */ }
+    }
   } finally {
     if (current === generation.value) busy.value = false
   }
@@ -74,8 +84,9 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
     <div class="section-heading"><h2 id="script-import-title" class="title-2">导入文件</h2></div>
     <p class="body-6">支持单个文件以及 ZIP、TAR、TAR.GZ、TGZ 压缩包，单次最大 64 MB。</p>
     <form class="import-form" @submit.prevent="submit">
-      <label class="field"><span>选择文件</span><input type="file" :disabled="busy" @change="choose" /></label>
+      <label class="field"><span>选择文件</span><input type="file" :disabled="busy" :aria-describedby="runtimeIssue(runtime) ? 'import-compatibility' : undefined" @change="choose" /></label>
       <p class="body-6">压缩包会导入到当前目录；单个文件会以原文件名保存。</p>
+      <p v-if="runtimeIssue(runtime)" id="import-compatibility" class="body-6" role="status">{{ runtimeIssue(runtime) }}{{ unsupported ? ' 请选择兼容的文件。' : ' 文件可以先导入。' }}</p>
       <button type="submit" class="button-sm" :disabled="!canSubmit"><FileUp :size="18" aria-hidden="true" />{{ busy ? '正在导入' : '导入' }}</button>
     </form>
     <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="operation" class="body-6 import-hint">已开始处理，可在操作记录中查看进度和每项结果。</p></ToastStack>

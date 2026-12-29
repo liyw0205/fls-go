@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve, join, relative } from 'node:path';
-import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility, assertSchemaUpgrade } from './release-common.mjs';
+import { ROOT, context, parseTag, webSnapshot, goTool, goModules, dependencies, releaseDirectory, readRegular, assetName, sha256, inspectArchive, writeExclusive, githubOutputs, schemaCompatibility, assertSchemaUpgrade, command } from './release-common.mjs';
 import { assertNativeHost } from './native-host.mjs';
+import { verifyAndroidModule } from './android-module.mjs';
+import { inspectDockerArchive } from './docker-archive.mjs';
 
 export const SMOKE_CHECKS=['version','health','embedded_assets','schema_storage','authentication','totp_authentication','credential_rotation','notification_authentication','operation_receipts','task_operation_preview','task_operation_reconcile','task_crud','task_bulk_jobs','job_cancel_recovery','schema_upgrade','account_credentials_migration','migration_checkpoint','isolated_database_recovery','install_no_start','update_preserves_data','uninstall_preserves_data'];
 export function assertUpdateFixture(fixture,identity,archiveSHA) {
@@ -37,6 +40,17 @@ export function assertBuildOnlyMode(identity,options={}) {
     assert.ok(!options.reports,'Build-only publication cannot use native smoke reports');
   }
 }
+export function inspectTargetArchive(root,identity,target,archive,webDist,go) {
+  const android=target.id==='android_module_arm64';
+  const docker=target.id.startsWith('docker_linux_');
+  if(!android && !docker) return inspectArchive(root,archive,webDist,go);
+  const outDir=mkdtempSync(join(tmpdir(),'fls-inspect-target-'));
+  try {
+    if(android) verifyAndroidModule({root,go,archivePath:archive,version:identity.version,epoch:identity.epoch,outDir});
+    else inspectDockerArchive({archive,target,identity,outDir});
+    return JSON.parse(command(go,['run','./packaging/archive','inspect-dir','--from',outDir,'--root-name',`fls-go_${identity.version}_${target.id}`,'--web-dist',webDist],{cwd:root}));
+  } finally {rmSync(outDir,{recursive:true,force:true});}
+}
 export function releaseNotes(identity,rows,schema,options={}) {
   const banner=options['allow-build-only']===true
     ? '> 实验性仅构建预发布：仅完成构建与归档校验，不声称 CI 或平台原生生命周期烟测验收。标准发布门禁仍未通过（publishable: false），不属于受支持部署。\n> EXPERIMENTAL BUILD-ONLY PRERELEASE: build/archive verification only; no CI or native lifecycle smoke acceptance is claimed. The standard release gate remains unmet (publishable: false); these are not supported deployments.'
@@ -60,7 +74,7 @@ export function verifyRelease(root,options) {
     const asset=assetName(identity,target);const path=join(directory,asset);
     assert.ok(existsSync(path),'Missing release target: '+target.id);
     const content=readRegular(path);
-    const manifest=verifyArchive(root,identity,target,web,lockedDependencies,inspectArchive(root,path,webDist,go));
+    const manifest=verifyArchive(root,identity,target,web,lockedDependencies,inspectTargetArchive(root,identity,target,path,webDist,go));
     let verification={status:'build_only',commit:identity.commit,checks:[]};
     const smokePath=options.reports?join(resolve(root,options.reports),target.id+'.json'):null;
     if(smokePath && existsSync(smokePath)) {

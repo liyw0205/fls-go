@@ -4,13 +4,16 @@ import { isJob, isObject, isOperation, type Job, type Operation } from './models
 export interface Runtime {
   name: string
   label: string
-  status: 'available' | 'missing' | 'error'
+  status: 'available' | 'missing' | 'error' | 'unsupported'
   command: string
   version: string
   error: string
   install_supported: boolean
   manual_url: string
+  reason?: string
 }
+
+export interface RuntimeCatalog { items: Runtime[]; platform?: string }
 
 export interface Package { name: string; version: string }
 export interface PackagePage { items: Package[]; query: string; page: number; page_size: number; total: number }
@@ -25,9 +28,10 @@ export const validPackageRequirement = (value: string): boolean => value.length 
 const runtimeNames = ['python', 'bash', 'node', 'typescript', 'php', 'ruby', 'perl', 'lua', 'java', 'powershell', 'cmd']
 
 function isRuntime(value: unknown): value is Runtime {
-  if (!isObject(value) || Object.keys(value).length !== 8 || !runtimeNames.includes(String(value.name)) || !safeText(value.label, 80)
-    || !['available', 'missing', 'error'].includes(String(value.status)) || !safeText(value.command, 2048) || !safeText(value.version, 200)
-    || !safeText(value.error, 300) || typeof value.install_supported !== 'boolean' || !safeText(value.manual_url, 2048)) return false
+  if (!isObject(value) || !safeText(value.name, 80) || !safeText(value.label, 80)
+    || !['available', 'missing', 'error', 'unsupported'].includes(String(value.status)) || !safeText(value.command, 2048) || !safeText(value.version, 200)
+    || !safeText(value.error, 300) || typeof value.install_supported !== 'boolean' || !safeText(value.manual_url, 2048)
+    || value.reason !== undefined && !safeText(value.reason, 1000)) return false
   if (value.manual_url) {
     try { if (new URL(value.manual_url).protocol !== 'https:') return false } catch { return false }
   }
@@ -35,18 +39,18 @@ function isRuntime(value: unknown): value is Runtime {
 }
 
 function isPackage(value: unknown): value is Package {
-  return isObject(value) && Object.keys(value).length === 2 && packageName(value.name) && safeText(value.version, 200)
+  return isObject(value) && packageName(value.name) && safeText(value.version, 200)
 }
 
 function isPackagePage(value: unknown): value is PackagePage {
-  return isObject(value) && Object.keys(value).length === 5 && Array.isArray(value.items) && value.items.length <= Number(value.page_size)
+  return isObject(value) && Array.isArray(value.items) && value.items.length <= Number(value.page_size)
     && value.items.every(isPackage) && safeText(value.query, 200) && Number.isSafeInteger(value.page) && Number(value.page) >= 1
     && Number.isSafeInteger(value.page_size) && Number(value.page_size) >= 1 && Number(value.page_size) <= 100
     && Number.isSafeInteger(value.total) && Number(value.total) >= 0
 }
 
 function isSubmission(value: unknown, status: number, reference: RequestRef, kind: string): value is DependencySubmission {
-  if (status !== 202 || !isObject(value) || Object.keys(value).length !== 2 || !isOperation(value.operation) || !isJob(value.job)) return false
+  if (status !== 202 || !isObject(value) || !isOperation(value.operation) || !isJob(value.job)) return false
   const operation = value.operation
   const job = value.job
   const expectedType = kind === 'dependencies.install' ? 'python_package' : 'script_runtime'
@@ -56,10 +60,10 @@ function isSubmission(value: unknown, status: number, reference: RequestRef, kin
     && operation.id === job.operation_id && stateMatches
 }
 
-export async function listRuntimes(signal?: AbortSignal): Promise<Runtime[]> {
-  return api.request('runners', (value, status): value is { items: Runtime[] } => status === 200 && isObject(value)
-    && Object.keys(value).length === 1 && Array.isArray(value.items) && value.items.every(isRuntime), { signal, timeout: 15000 })
-    .then(value => value.items)
+export async function listRuntimes(signal?: AbortSignal): Promise<RuntimeCatalog> {
+  return api.request('runners', (value, status): value is RuntimeCatalog => status === 200 && isObject(value)
+    && Array.isArray(value.items) && value.items.every(isRuntime)
+    && (value.platform === undefined || safeText(value.platform, 80)), { signal, timeout: 15000 })
 }
 
 export async function listPackages(page: number, pageSize: number, query: string, signal?: AbortSignal): Promise<PackagePage> {
@@ -72,7 +76,7 @@ export async function listPackages(page: number, pageSize: number, query: string
 
 export async function listEnvironmentJobs(kind: string, page: number, signal?: AbortSignal): Promise<JobPage> {
   if (!['dependencies.install', 'runners.install'].includes(kind) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new ApiError('invalid_request')
-  return api.request('jobs', (value, status): value is JobPage => status === 200 && isObject(value) && Object.keys(value).length === 4
+  return api.request('jobs', (value, status): value is JobPage => status === 200 && isObject(value)
     && Array.isArray(value.items) && value.items.length <= 20 && value.items.every(isJob) && value.items.every(item => item.kind === kind)
     && Number.isSafeInteger(value.page) && Number(value.page) >= 1 && Number(value.page) <= page
     && value.page_size === 20 && Number.isSafeInteger(value.total) && Number(value.total) >= 0, {
@@ -97,7 +101,7 @@ export async function installRuntime(name: string, reference: RequestRef, signal
 export async function tailDependencyInstallLog(jobID: string, lines = 200, signal?: AbortSignal): Promise<DependencyLog> {
   if (!/^job_[0-9a-f]{32}$/.test(jobID) || !Number.isSafeInteger(lines) || lines < 1 || lines > 1200) throw new ApiError('invalid_request')
   return api.request(`dependencies/jobs/${jobID}/log`, (value, status): value is DependencyLog => status === 200
-    && isObject(value) && Object.keys(value).length === 4 && value.job_id === jobID
+    && isObject(value) && value.job_id === jobID
     && ['queued', 'running', 'succeeded', 'failed', 'cancelled', 'partial', 'unknown'].includes(String(value.status))
     && typeof value.text === 'string' && new TextEncoder().encode(value.text).byteLength <= 256 * 1024 && typeof value.truncated === 'boolean', {
     query: { lines }, signal,

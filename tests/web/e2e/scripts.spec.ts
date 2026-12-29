@@ -329,7 +329,7 @@ test('pulls a real local Git repository, shows progress, and recovers its lost r
       await route.abort('failed')
     })
     await puller.getByRole('button', { name: '开始下载', exact: true }).click()
-    await expect(puller.getByText('无法确认是否保存成功，请先查看操作记录，不要重复操作。', { exact: true })).toBeVisible()
+    await expect(puller.getByText('还无法确认结果。请先查看操作记录，不要重复提交。', { exact: true })).toBeVisible()
     expect(submissions).toBe(1)
     expect(requestID).toMatch(/^[0-9a-f]{32}$/)
 

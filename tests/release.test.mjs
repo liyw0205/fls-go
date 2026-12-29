@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, renameSync, existsSync, realpathSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, release } from 'node:os';
 import { join, resolve, basename, dirname } from 'node:path';
 import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonFile, webSnapshot, writeExclusive, releaseDirectory, sha256, ldflags, githubOutputs, npmCLI } from '../packaging/release-common.mjs';
 import { buildRelease } from '../packaging/build-release.mjs';
@@ -16,7 +16,7 @@ import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 function fixture(parent=tmpdir()) {
   mkdirSync(parent,{recursive:true});
   const root=realpathSync.native(mkdtempSync(join(parent,'fls-release-test-')));
-  const names=['.gitignore','README.md','README.en.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
+  const names=['.gitignore','LICENSE','README.md','README.en.md','go.mod','go.sum','cmd','internal','packaging','web','docs','tests',...(existsSync(join(ROOT,'scripts'))?['scripts']:[]),...(existsSync(join(ROOT,'.github'))?['.github']:[])];
   for(const name of names) {
     cpSync(join(ROOT,name),join(root,name),{recursive:true,filter:path=>!['node_modules','dist','test-results','playwright-report'].includes(basename(path))});
   }
@@ -49,9 +49,12 @@ test('strict Tag grammar and channel selection',()=>{
   for(const tag of ['v0.1.0','v0.1.0-dev.1','v12.34.56-rc.7'])assert.equal(parseTag(tag).version,tag.slice(1));
   for(const tag of ['',null,'0.1.0','v01.1.0','v1.01.0','v1.0.01','v1.0.0-dev.0','v1.0.0-dev.01','v1.0.0-beta.1','v1.0.0+sha','v1.0.0\n','v1.0.0;id'])assert.throws(()=>parseTag(tag));
   const matrix=jsonFile(join(ROOT,'packaging/platforms.json'));
-  assert.equal(releaseTargets(platformMatrix(matrix),'dev').length,5);
+  assert.deepEqual(releaseTargets(platformMatrix(matrix),'dev').map(target=>target.id),[
+    'linux_amd64','linux_arm64','windows_amd64','windows_arm64','termux_arm64',
+    'android_module_arm64','docker_linux_amd64','docker_linux_arm64',
+  ]);
   assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
-  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>delete m.targets[5].reason,m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[4].cgo=1,m=>m.targets[4].native_smoke=true,m=>m.targets[4].enabled=false,m=>m.targets[4].status='smoke_tested']) {
+  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[4].cgo=1,m=>m.targets[4].native_smoke=true,m=>m.targets[4].enabled=false,m=>m.targets[4].status='smoke_tested',m=>m.targets.find(t=>t.id==='android_module_arm64').runner='ubuntu-latest']) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
   }
 });
@@ -137,7 +140,7 @@ test('workflow outputs preserve multiline values without allowing command-file i
   } finally {if(previous===undefined)delete process.env.GITHUB_OUTPUT;else process.env.GITHUB_OUTPUT=previous;}
 });
 
-test('five actual archives including native Termux reuse one Web build and reject incorrect inputs', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
+test('all eight release targets reuse one Web build and reject incorrect archives', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
   const f=fixture(process.env.FLS_RELEASE_TEST_ROOT??tmpdir());
   t.after(()=>{if(process.env.FLS_KEEP_RELEASE_FIXTURE!=='1')rmSync(f.root,{recursive:true,force:true});});
   writeFileSync(join(f.root,'.git/info/exclude'),'/web/node_modules\n');
@@ -145,7 +148,7 @@ test('five actual archives including native Termux reuse one Web build and rejec
   buildWeb(f.root,{tag:f.tag,commit:f.commit});
   const options={tag:f.tag,commit:f.commit};
   const identity=context(f.root,f.tag,f.commit);const web=webSnapshot(f.root,join(f.root,'web/dist'),identity);
-  const rows=buildRelease(f.root,options);assert.equal(rows.length,5);
+  const rows=buildRelease(f.root,options);assert.equal(rows.length,8);
   const rerun=buildRelease(f.root,options);assert.deepEqual(rerun,rows,'Build is not deterministic');
   const directory=join(f.root,'dist/release');
   const verified=verifyRelease(f.root,options);
@@ -178,7 +181,7 @@ test('five actual archives including native Termux reuse one Web build and rejec
     writeFileSync(path,JSON.stringify({...metadata,commit:'0'.repeat(40)}));assert.throws(()=>buildRelease(f.root,options),/Web build identity/);writeFileSync(path,original);
     if(process.platform!=='win32') {symlinkSync(path,join(f.root,'web/dist/linked.json'));assert.throws(()=>buildRelease(f.root,options),/Linked Web/);rmSync(join(f.root,'web/dist/linked.json'));}
     assert.throws(()=>buildRelease(f.root,{...options,out:'../outside'}),/inside dist/);
-    assert.throws(()=>buildRelease(f.root,{...options,target:'android_module_arm64'}),/not enabled/);
+    assert.throws(()=>buildRelease(f.root,{...options,target:'missing_target'}),/not enabled/);
   });
   await t.test('validly repacked archives cannot lie about identity, dependencies, schema or members',()=>{
     const target=identity.selected[0];const path=join(directory,rows[0].asset);const original=readFileSync(path);
@@ -215,9 +218,11 @@ test('five actual archives including native Termux reuse one Web build and rejec
       assert.ok(!existsSync(join(f.root,'dist/matrix-failure/release-manifest.json')));
     } finally {if(go==='go')delete process.env.GO;else process.env.GO=go;rmSync(wrapper,{force:true});}
   });
+  const [major,minor,patch]=identity.base.split('.');
+  const upgradeVersion=`${major}.${minor}.${BigInt(patch)+1n}-dev.1`;
   await t.test('upgrade candidate has a separate real commit, Tag, frontend and binary version',()=>{
     const target=identity.selected[0];const candidate=buildSmokeCandidate(f.root,identity,target);
-    const next=context(candidate.root,candidate.tag,candidate.commit);assert.equal(next.version,'0.1.1-dev.1');assert.notEqual(next.commit,f.commit);
+    const next=context(candidate.root,candidate.tag,candidate.commit);assert.equal(next.version,upgradeVersion);assert.notEqual(next.commit,f.commit);
     const report=JSON.parse(command(process.env.GO??'go',['run','./packaging/archive','inspect','--archive',candidate.archive,'--web-dist',join(candidate.root,'web/dist')],{cwd:candidate.root}));
     assert.equal(Object.values(report.binaries)[0].identity.version,next.version);assert.equal(Object.values(report.binaries)[0].identity.commit,next.commit);
     for(const binary of Object.values(report.binaries))assert.equal(binary.identity.version,next.version);
@@ -228,7 +233,7 @@ test('five actual archives including native Termux reuse one Web build and rejec
     const target=identity.selected[0];const row=rows.find(row=>row.target===target.id);
     const reports=join(f.root,'dist/invalid-native-reports');mkdirSync(reports);
     const path=join(reports,target.id+'.json');
-    const report={format_version:1,target:target.id,tag:f.tag,commit:f.commit,archive_sha256:row.sha256,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:nativeHostFixture(target.goos,target.goarch),schema_upgrade:schemaUpgradeFixture(target),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}};
+    const report={format_version:1,target:target.id,tag:f.tag,commit:f.commit,archive_sha256:row.sha256,goos:target.goos,goarch:target.goarch,result:'passed',checks:SMOKE_CHECKS,native_host:nativeHostFixture(target.goos,target.goarch),schema_upgrade:schemaUpgradeFixture(target),update_fixture:{version:upgradeVersion,commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}};
     try {
       for(const mutate of [r=>delete r.native_host,r=>r.native_host.os_release='6.6.118-android15',r=>r.native_host.executable.interpreter='/system/bin/linker64',r=>r.native_host.kernel.tracer_pid=123,r=>r.native_host.os_machine='aarch64']) {
         const bad=structuredClone(report);mutate(bad);writeFileSync(path,JSON.stringify(bad));
@@ -239,9 +244,12 @@ test('five actual archives including native Termux reuse one Web build and rejec
   });
   await t.test('real lifecycle smoke succeeds only on the actual archive host',async()=>{
     const target=identity.selected.find(target=>target.id===nativePlatform())??identity.selected[0];const row=rows.find(row=>row.target===target.id);
-    if(target.id===nativePlatform() && target.native_smoke) {
+    if(target.goos==='linux' && process.platform==='linux' && /android/i.test(release())) {
+      await assert.rejects(smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/rejected-smoke'}),/Android kernel/);
+      assert.ok(!existsSync(join(f.root,'dist/rejected-smoke')));
+    } else if(target.id===nativePlatform() && target.native_smoke) {
       const report=await smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/native-smoke'});
-      assert.equal(report.result,'passed');assert.equal(report.update_fixture.version,'0.1.1-dev.1');
+      assert.equal(report.result,'passed');assert.equal(report.update_fixture.version,upgradeVersion);
       assert.equal(report.native_host.os_type,target.goos==='linux'?'Linux':'Windows_NT');
       assert.ok(existsSync(join(f.root,'dist/native-smoke',target.id+'.json')));
     } else {

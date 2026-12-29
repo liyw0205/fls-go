@@ -18,6 +18,7 @@ import {
   clearTaskDraft, createTaskDraft, hasChanged, readTaskDraft, saveTaskDraft, TaskDraftError, type TaskDraft,
 } from '../task-drafts'
 import { useSessionStore } from '../session'
+import { commandRuntime, runtimeIssue, useRuntimeCatalog } from '../runtime-capabilities'
 
 type FormFields = { name: string; remark: string; command: string; cron: string; config_path: string; enabled: boolean; pinned: boolean }
 type FieldName = keyof FormFields
@@ -26,6 +27,7 @@ type ConfirmState = { message: string; returnFocus: HTMLElement | null; resolve:
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const { catalog: runtimeCatalog } = useRuntimeCatalog()
 const routeID = computed(() => typeof route.params.id === 'string' ? route.params.id : null)
 const target = computed(() => routeID.value ?? 'new')
 const editing = computed(() => route.name === 'task-edit')
@@ -36,6 +38,9 @@ const restoredRevision = ref<number | null>(null)
 const server = ref<Task | null>(null)
 const baseline = ref<TaskInput>(defaultTaskInput())
 const fields = reactive<FormFields>({ name: '', remark: '', command: '', cron: '', config_path: '', enabled: true, pinned: false })
+const unsupportedRuntime = computed(() => commandRuntime(runtimeCatalog.value, fields.command, true))
+const commandIssue = computed(() => runtimeIssue(unsupportedRuntime.value ?? commandRuntime(runtimeCatalog.value, fields.command)))
+const commandBlocked = computed(() => !!unsupportedRuntime.value && (!source.value || fields.command.trim() !== source.value.command.trim()))
 const selectedProxy = ref('')
 const selectedNotify = ref(defaultTaskInput().notify)
 const notificationPicker = ref<InstanceType<typeof NotificationPicker> | null>(null)
@@ -93,6 +98,7 @@ function message(cause: unknown): string {
   if (cause instanceof ApiError) {
     if (cause.code === 'stale_revision') return '任务已在别处更新，你未保存的修改仍然保留。'
     if (cause.code === 'unsupported_operation') return '该任务操作当前不可用。'
+    if (cause.code === 'runtime_unsupported' || cause.code === 'unsupported_platform') return cause.message
     if (cause.code === 'invalid_request') return '任务内容不符合要求，请检查名称、备注、命令、定时规则和配置文件路径。'
     return cause.message
   }
@@ -194,13 +200,18 @@ function validate(): boolean {
   if (!fields.command) fieldErrors.command = '请输入要保存的命令。'
   else if (bytes(fields.command) > 65536) fieldErrors.command = '命令不能超过 65536 字节。'
   else if (fields.command.includes('\u0000')) fieldErrors.command = '命令不能包含空字符。'
+  else if (commandBlocked.value) fieldErrors.command = '请修改命令，改用这台设备支持的脚本。'
   if (bytes(fields.cron) > 300) fieldErrors.cron = '定时规则不能超过 300 字节。'
   else if (fields.cron.includes('\u0000')) fieldErrors.cron = '定时规则不能包含空字符。'
   const config = fields.config_path.trim()
   if (config && !validTaskConfigPath(config)) fieldErrors.config_path = '请输入有效的相对配置路径。'
   const first = (Object.keys(fieldErrors)[0] as FieldName | undefined)
   if (first) {
-    void nextTick(() => form.value?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+    void nextTick(() => {
+      const field = form.value?.querySelector<HTMLElement>(`[data-field="${first}"]`)
+      field?.scrollIntoView?.({ block: 'center' })
+      focusSafe(field)
+    })
     return false
   }
   return true
@@ -454,7 +465,7 @@ async function save(): Promise<void> {
       await refreshConflict()
       return
     }
-    if (error && (error.kind === 'invalid_request' || error.status === 403 || error.status === 404 || error.code === 'unsupported_operation')) {
+    if (error && (error.kind === 'invalid_request' || error.status === 403 || error.status === 404 || ['unsupported_operation', 'runtime_unsupported', 'unsupported_platform'].includes(error.code ?? ''))) {
       try { updateReference(current.instanceId, current.subject, reference.request_id, { status: 'rejected' }) } catch { operationUncertain.value = true }
       writeError.value = message(cause)
       return
@@ -598,8 +609,13 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
           <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
           <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
         </div>
-        <div class="field" data-field="command"><label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label><textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command)" :aria-describedby="fieldErrors.command ? 'task-command-error' : undefined"></textarea><p v-if="fieldErrors.command" id="task-command-error" class="field-error">{{ fieldErrors.command }}</p></div>
-        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5 或 6 段定时表达式；规则会保存，但目前还不会按它自动执行。</p></div>
+        <div class="field" data-field="command" tabindex="-1">
+          <label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label>
+          <textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command) || commandBlocked" :aria-describedby="[fieldErrors.command && 'task-command-error', commandIssue && 'task-command-compatibility'].filter(Boolean).join(' ') || undefined"></textarea>
+          <p v-if="commandIssue" id="task-command-compatibility" class="body-6" role="status">{{ commandIssue }}{{ unsupportedRuntime && !commandBlocked ? ' 你仍可以修改任务的其他设置。' : '' }}</p>
+          <p v-if="fieldErrors.command" id="task-command-error" class="field-error" role="alert">{{ fieldErrors.command }}</p>
+        </div>
+        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
         <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
         <div class="toggle-fields">
           <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>

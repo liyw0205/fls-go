@@ -66,6 +66,9 @@ export function platformMatrix(matrix) {
       assert.equal(target.native_smoke,target.id!=='windows_arm64','Core native smoke cannot be disabled');
     }
     if(target.id==='termux_arm64')assert.ok(target.enabled && target.cgo===0 && !target.native_smoke && target.status==='build_only' && target.runner==='ubuntu-24.04','Termux is an experimental Android build, not Linux native evidence');
+    if(target.id==='android_module_arm64' || target.id.startsWith('docker_linux_')) {
+      assert.ok(target.cgo===0 && !target.native_smoke && target.status==='build_only','Special archives use build-only verification, not the host installer smoke');
+    }
     if (target.enabled) assert.ok(['ubuntu-24.04','ubuntu-24.04-arm','windows-2022'].includes(target.runner), 'Unpinned runner');
     else assert.ok(typeof target.reason === 'string' && target.reason.length > 0, 'Disabled target needs a reason');
     if (target.status === 'supported') assert.ok(/^[a-f0-9]{40}$/.test(target.verification?.commit) && target.verification.scope?.length > 0, 'Supported target lacks evidence');
@@ -83,8 +86,12 @@ export function context(root, tag, commit, options = {}) {
   const git = args => command('git', args, { cwd: root }).trim();
   assert.equal(git(['rev-parse','--verify',`refs/tags/${tag}^{commit}`]),commit,'Tag commit mismatch');
   assert.equal(git(['rev-parse','HEAD']),commit,'Checkout is not the Tag commit');
-  const remote = spawnSync('git',['rev-parse','--verify','refs/remotes/origin/main'],{cwd:root,encoding:'utf8'});
-  const main = remote.status === 0 ? 'refs/remotes/origin/main' : 'refs/heads/main';
+  const remoteName = process.env.FLS_RELEASE_REMOTE;
+  if(remoteName !== undefined) assert.match(remoteName,/^[A-Za-z0-9][A-Za-z0-9_.-]*$/,'Invalid release remote');
+  const remoteMain = `refs/remotes/${remoteName ?? 'origin'}/main`;
+  const remote = spawnSync('git',['rev-parse','--verify',remoteMain],{cwd:root,encoding:'utf8'});
+  assert.ok(remoteName === undefined || remote.status === 0,'Fetch the selected release remote main first');
+  const main = remote.status === 0 ? remoteMain : 'refs/heads/main';
   git(['merge-base','--is-ancestor',commit,main]);
   assert.equal(git(['status','--porcelain']), '', 'Release source tree must be clean');
   const entries=command('git',['ls-files','--stage','-z'],{cwd:root}).split('\0').filter(Boolean);

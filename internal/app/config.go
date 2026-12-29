@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"fls-go/internal/platform"
 )
@@ -19,6 +20,7 @@ type Config struct {
 	DataDir          string
 	InstallationRoot string
 	ManualSetup      bool
+	rememberDefault  bool
 }
 
 func DefaultDataDir() (string, error) {
@@ -61,14 +63,11 @@ func parseConfig(args []string, executable string) (Config, error) {
 	if binding != nil {
 		defaultDir = binding.DataDir
 	}
-	listen := "127.0.0.1:5700"
-	if env := os.Getenv("FLS_GO_LISTEN"); env != "" {
-		listen = env
-	}
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	cfg := Config{}
-	flags.StringVar(&cfg.Listen, "listen", listen, "listen address")
+	local := flags.Bool("local", false, "allow connections only from this device")
+	flags.StringVar(&cfg.Listen, "listen", "", "listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", defaultDir, "isolated runtime root")
 	flags.BoolVar(&cfg.ManualSetup, "manual-setup", false, "require manual account setup on 127.0.0.1 instead of generating a random initial password")
 	if err := flags.Parse(args); err != nil {
@@ -76,6 +75,13 @@ func parseConfig(args []string, executable string) (Config, error) {
 	}
 	if flags.NArg() != 0 {
 		return Config{}, errors.New("unexpected positional argument")
+	}
+	explicitListen := false
+	flags.Visit(func(f *flag.Flag) {
+		explicitListen = explicitListen || f.Name == "listen"
+	})
+	if explicitListen && *local {
+		return Config{}, errors.New("choose either --local or --listen HOST:PORT")
 	}
 	if cfg.DataDir == "" {
 		return Config{}, errors.New("data-dir is empty")
@@ -94,7 +100,30 @@ func parseConfig(args []string, executable string) (Config, error) {
 	if filepath.Dir(cfg.DataDir) == cfg.DataDir || cfg.DataDir == filepath.Clean(home) {
 		return Config{}, errors.New("unsafe data-dir")
 	}
-	_, port, err := net.SplitHostPort(cfg.Listen)
+	if !explicitListen {
+		cfg.Listen = os.Getenv("FLS_GO_LISTEN")
+		if cfg.Listen == "" {
+			settings, readErr := os.ReadFile(filepath.Join(cfg.DataDir, "listen-address"))
+			switch {
+			case readErr == nil:
+				cfg.Listen = strings.TrimSpace(string(settings))
+			case !errors.Is(readErr, os.ErrNotExist):
+				return Config{}, fmt.Errorf("could not read listen-address: %w", readErr)
+			default:
+				cfg.Listen = "0.0.0.0:5700"
+				// Before listen-address existed, starting with no flags used loopback.
+				// Do not open an unconfigured existing data directory to the network.
+				_, databaseErr := os.Stat(filepath.Join(cfg.DataDir, "data", "panel.sqlite"))
+				if databaseErr == nil {
+					cfg.Listen = "127.0.0.1:5700"
+				} else if !errors.Is(databaseErr, os.ErrNotExist) {
+					return Config{}, databaseErr
+				}
+				cfg.rememberDefault = !*local && !cfg.ManualSetup
+			}
+		}
+	}
+	host, port, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid listen: %w", err)
 	}
@@ -102,5 +131,25 @@ func parseConfig(args []string, executable string) (Config, error) {
 	if err != nil || number < 0 || number > 65535 {
 		return Config{}, errors.New("listen port must be 0..65535 (0 chooses an isolated ephemeral port)")
 	}
+	if *local || (cfg.ManualSetup && !explicitListen) {
+		cfg.Listen = net.JoinHostPort("127.0.0.1", port)
+	} else if cfg.ManualSetup && !net.ParseIP(host).IsLoopback() {
+		return Config{}, errors.New("--manual-setup needs a local address; use --local or --listen 127.0.0.1:PORT")
+	}
 	return cfg, nil
+}
+
+func (c Config) saveDefaultListen() error {
+	if !c.rememberDefault {
+		return nil
+	}
+	file, err := os.OpenFile(filepath.Join(c.DataDir, "listen-address"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(file, c.Listen)
+	return errors.Join(err, file.Close())
 }

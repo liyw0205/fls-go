@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"fls-go/internal/operations"
+	"fls-go/internal/taskcommand"
 )
 
 const onlineImportKind = "online_scripts.tasks.import"
@@ -89,6 +91,11 @@ func (s *Service) ImportOnline(ctx context.Context, request operations.Request, 
 				input, err = normalize(input)
 				if err != nil {
 					return operations.Change{}, ErrInvalid
+				}
+				if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+					skipped++
+					items = append(items, map[string]string{"name": input.Name, "state": "runtime_unsupported"})
+					continue
 				}
 				id, err := newID()
 				if err != nil {

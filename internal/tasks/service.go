@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ import (
 	"fls-go/internal/operations"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/store"
+	"fls-go/internal/taskcommand"
 )
 
 type Service struct {
@@ -339,6 +341,9 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	changed := false
 	execute := func(_ func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error) {
 		return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+			if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+				return operations.Change{}, err
+			}
 			if err := s.refs(ctx, tx, input); err != nil {
 				return operations.Change{}, err
 			}
@@ -420,6 +425,11 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 		reason = "task_disabled_before_start"
 	}
 	return s.existing(ctx, request, "tasks.update", id, revision, input, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
+		if input.Command != current.Command {
+			if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+				return operations.Change{}, err
+			}
+		}
 		if s.scheduler == nil && current.Cron != "" && !current.Enabled && input.Enabled != nil && *input.Enabled {
 			return operations.Change{}, ErrUnsupported
 		}

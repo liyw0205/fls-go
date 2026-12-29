@@ -12,6 +12,7 @@ import { readTaskDraft, saveTaskDraft, createTaskDraft } from '../../../web/src/
 import { taskFixture, receiptFixture } from '../fixtures/task-fixture'
 import PanelApp from '../../../web/src/App.vue'
 import type { Channel } from '../../../web/src/notifications'
+import { linuxRuntimes } from '../fixtures/runtime-fixture'
 
 const taskId = `task_${'a'.repeat(32)}`
 const otherId = `task_${'b'.repeat(32)}`
@@ -28,7 +29,7 @@ const channelFixture = (overrides: Partial<Channel> = {}): Channel => ({
   created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z', ...overrides,
 })
 
-async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>; runs?: boolean; notificationAPI?: boolean } = {}) {
+async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>; runs?: boolean; notificationAPI?: boolean; runtimes?: unknown } = {}) {
   const pinia = (await import('pinia')).createPinia()
   const store = useSessionStore(pinia)
   store.initialized = true
@@ -44,6 +45,7 @@ async function mount(path: string, options: { fetcher?: ReturnType<typeof vi.fn>
     const fetcher = options.fetcher as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+      if (url === '/api/v1/runners') return Promise.resolve(ok(options.runtimes ?? { items: [] }))
       if (url === '/api/v1/onboarding') {
         return Promise.resolve(ok({
           revision: 3,
@@ -567,4 +569,37 @@ it('limits original-reference recovery and slot discovery to four concurrent rea
   expect(active).toBe(0)
   expect(listReferences(instance, 'admin').every(reference => reference.status === 'succeeded')).toBe(true)
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+})
+
+it('shows why an existing Windows task cannot run on Linux but keeps its edit action', async () => {
+  const windowsTask = { ...task, command: 'task "scripts/test job.PS1"' }
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/v1/tasks?')) return ok(page([windowsTask]))
+    throw new Error(`Unexpected request: ${url}`)
+  })
+  const view = await mount('/tasks', { fetcher, runtimes: linuxRuntimes })
+  const run = () => view.root.querySelector<HTMLButtonElement>('[aria-label="运行任务"]')
+  await vi.waitFor(() => expect(run()?.getAttribute('aria-describedby')).toBeTruthy())
+  expect(run()?.disabled).toBe(true)
+  expect(document.getElementById(run()!.getAttribute('aria-describedby')!)?.textContent).toContain('Windows')
+  expect(view.root.querySelector(`a[href="/tasks/${taskId}/edit"]`)).not.toBeNull()
+  run()?.click()
+  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+})
+
+it('blocks saving a new incompatible task, but shows an install hint instead for missing Python', async () => {
+  const fetcher = vi.fn()
+  const view = await mount('/tasks/new', { fetcher, runtimes: linuxRuntimes })
+  input(view.root, '#task-name', 'Example')
+  input(view.root, '#task-command', 'task run.ps1')
+  await vi.waitFor(() => expect(view.root.querySelector('#task-command-compatibility')?.textContent).toContain('Windows'))
+  expect(view.root.querySelector('#task-command')?.getAttribute('aria-invalid')).toBe('true')
+  submit(view.root)
+  await tick()
+  expect(fetcher).not.toHaveBeenCalled()
+  input(view.root, '#task-command', 'task run.py')
+  await vi.waitFor(() => expect(view.root.querySelector('#task-command-compatibility')?.textContent).toContain('安装 Python'))
+  submit(view.root)
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+  expect(fetcher.mock.calls[0]?.[1].method).toBe('POST')
 })

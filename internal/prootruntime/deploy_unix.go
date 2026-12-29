@@ -79,12 +79,7 @@ func InstallDeployment(ctx context.Context, options DeploymentOptions) (result D
 	if readErr == nil {
 		result.Selection = &selection
 	}
-	if wanted.Listen == "" {
-		wanted.Listen = "127.0.0.1:5700"
-		if readErr == nil {
-			wanted.Listen = selection.Current.Listen
-		}
-	}
+	wanted.Listen = deploymentListen(wanted.Listen, selection.Current.Listen)
 	wanted.SHA256 = deploymentSHA(wanted)
 	if err := validateDeployment(wanted); err != nil {
 		return result, err

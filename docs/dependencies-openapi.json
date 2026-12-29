@@ -11,7 +11,7 @@
     "/runners": {
       "get": {
         "operationId": "listScriptRuntimes",
-        "description": "No-store detection for the configured Python, Bash and Node.js commands and supported optional script runtimes. Each version probe is bounded; installation support is reported only when a supported platform installer is available. FLS_PYTHON, FLS_BASH and FLS_NODE select the configured commands.",
+        "description": "No-store detection of the panel process platform and script runtimes. A missing runtime with install_supported=false requires manual setup; unsupported Windows script types are reported separately. FLS_PYTHON, FLS_BASH and FLS_NODE select the configured commands.",
         "responses": {
           "200": {"description": "Runtime detection results.", "headers": {"Cache-Control": {"schema": {"const": "no-store"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RuntimeListResponse"}}}},
           "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Unavailable"}
@@ -36,7 +36,7 @@
     "/dependencies/install": {
       "post": {
         "operationId": "installPythonPackage",
-        "description": "Submits an idempotent Python pip install or uninstall job. Install accepts a package name, optional extras and version constraints; uninstall accepts one package name. The command uses FLS_PYTHON or the platform default and is limited to 30 minutes. An unresolved queued/running/unknown job blocks the normalized package target. Restart does not repeat installation. Query the original operation after a lost response; do not submit under a new request identity.",
+        "description": "Submits an idempotent Python pip install or uninstall job. Install accepts a package name, optional extras and version constraints; uninstall accepts one package name. The command uses FLS_PYTHON or the platform default and is limited to 30 minutes. An unresolved queued/running/unknown install blocks another package or runtime mutation. Restart does not repeat installation. Query the original operation after a lost response; do not submit under a new request identity.",
         "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PackageInstallRequest"}}}},
         "responses": {
@@ -48,12 +48,12 @@
     "/runners/install": {
       "post": {
         "operationId": "installScriptRuntime",
-        "description": "Submits an idempotent system runtime installation job for a supported runtime. Uses a detected Termux or Linux package manager and runs as the service account. Automatic installation is unavailable on Windows, for PowerShell, or when a custom FLS_PYTHON/FLS_BASH/FLS_NODE path is configured for that target. Restart does not repeat installation; an unresolved target remains blocked until explicitly inspected and reconciled.",
+        "description": "Submits an idempotent runtime installation job and verifies the installed interpreter. Uses fixed arguments for a supported package manager as the service account. Windows and native Android require manual setup. On non-Windows, PowerShell and CMD return runtime_unsupported. Missing installer or privileges returns runtime_install_unavailable. An unresolved installation blocks another until reconciled.",
         "parameters": [{"$ref": "#/components/parameters/RequestID"}, {"$ref": "#/components/parameters/IdempotencyKey"}, {"$ref": "#/components/parameters/CSRFToken"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RuntimeInstallRequest"}}}},
         "responses": {
           "202": {"description": "Job accepted or original job returned on replay.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SubmissionResponse"}}}},
-          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Unavailable"}, "503": {"$ref": "#/components/responses/Unavailable"}
+          "400": {"$ref": "#/components/responses/Error"}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Unavailable"}, "503": {"$ref": "#/components/responses/Unavailable"}
         }
       }
     },
@@ -83,9 +83,9 @@
       "RequestID": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
       "Version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
       "JobID": {"type": "string", "pattern": "^job_[0-9a-f]{32}$"},
-      "RuntimeName": {"enum": ["python", "bash", "node", "typescript", "php", "ruby", "perl", "lua", "java"]},
-      "Runtime": {"type": "object", "additionalProperties": false, "required": ["name", "label", "status", "command", "version", "error", "install_supported", "manual_url"], "properties": {"name": {"enum": ["python", "bash", "node", "typescript", "php", "ruby", "perl", "lua", "java", "powershell", "cmd"]}, "label": {"type": "string", "maxLength": 80}, "status": {"enum": ["available", "missing", "error"]}, "command": {"type": "string", "maxLength": 2048}, "version": {"type": "string", "maxLength": 200}, "error": {"type": "string", "maxLength": 300}, "install_supported": {"type": "boolean"}, "manual_url": {"type": "string", "format": "uri-reference"}}},
-      "RuntimeListResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"type": "object", "required": ["items"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Runtime"}}}}}},
+      "RuntimeName": {"enum": ["python", "bash", "node", "typescript", "php", "ruby", "perl", "lua", "java", "powershell", "cmd"]},
+      "Runtime": {"type": "object", "required": ["name", "label", "status", "command", "version", "error", "install_supported", "manual_url", "reason"], "properties": {"name": {"$ref": "#/components/schemas/RuntimeName"}, "label": {"type": "string", "maxLength": 80}, "status": {"enum": ["available", "missing", "error", "unsupported"]}, "command": {"type": "string", "maxLength": 2048}, "version": {"type": "string", "maxLength": 200}, "error": {"type": "string", "maxLength": 300}, "install_supported": {"type": "boolean"}, "manual_url": {"type": "string", "format": "uri-reference"}, "reason": {"type": "string"}}},
+      "RuntimeListResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"type": "object", "required": ["items", "platform"], "properties": {"platform": {"type": "string", "description": "Panel platform: windows, linux, android, termux, docker, proot, or another Go OS name."}, "items": {"type": "array", "items": {"$ref": "#/components/schemas/Runtime"}}}}}},
       "Package": {"type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"}, "version": {"type": "string", "maxLength": 200}}},
       "PackagePage": {"type": "object", "additionalProperties": false, "required": ["items", "query", "page", "page_size", "total"], "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/Package"}}, "query": {"type": "string", "maxLength": 200}, "page": {"type": "integer", "minimum": 1}, "page_size": {"type": "integer", "minimum": 1, "maximum": 100}, "total": {"type": "integer", "minimum": 0}}},
       "PackagePageResponse": {"type": "object", "required": ["ok", "data"], "properties": {"ok": {"const": true}, "data": {"$ref": "#/components/schemas/PackagePage"}}},

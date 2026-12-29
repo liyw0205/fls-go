@@ -9,6 +9,7 @@ import (
 	"fls-go/internal/dependencies"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
+	"fls-go/internal/runtimecap"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -31,7 +32,7 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 			dependencyError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result}})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result, "platform": runtimecap.Platform()}})
 	})
 	router.Get("/api/v1/dependencies/packages", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -127,6 +128,8 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 
 func dependencyError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, dependencies.ErrRuntimeInstallUnavailable):
+		apiError(w, http.StatusUnprocessableEntity, "runtime_install_unavailable", err.Error())
 	case errors.Is(err, dependencies.ErrInvalid), errors.Is(err, operations.ErrInvalid):
 		apiError(w, http.StatusBadRequest, "invalid_request", "Invalid dependency or runtime request")
 	case errors.Is(err, dependencies.ErrInstallActive):

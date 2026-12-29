@@ -7,6 +7,7 @@ import { listReferences, saveReference } from '../../../../web/src/references'
 import { useSessionStore } from '../../../../web/src/session'
 import { operationFixture, requestId } from '../../fixtures/operation-fixture'
 import { runFixture } from '../../fixtures/run-fixture'
+import { unsupportedPowershell } from '../../fixtures/runtime-fixture'
 
 const instance = 'i'.repeat(32)
 const runID = `run_${'f'.repeat(32)}`
@@ -57,4 +58,23 @@ it('settles an accepted debug request from its completed Run after remount', asy
   expect(root.querySelector<HTMLButtonElement>('button')?.disabled).toBe(false)
   expect(root.textContent).toContain('done')
   expect(fetcher).toHaveBeenCalledTimes(3)
+})
+
+it('explains a disabled Windows-only script before a Linux debug request is sent', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  session.instanceId = instance
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: '1'.repeat(64), expires_at: '2099-01-01T00:00:00Z' }
+  const root = document.createElement('div')
+  document.body.append(root)
+  const app = createApp({ render: () => h(ScriptDebug, { path: 'existing.ps1', runtime: unsupportedPowershell }) }).use(pinia)
+  app.mount(root)
+  apps.push(app)
+  const start = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === '启动')!
+  expect(start.disabled).toBe(true)
+  expect(document.getElementById(start.getAttribute('aria-describedby')!)?.textContent).toContain('Windows')
+  start.click()
+  expect(fetcher).not.toHaveBeenCalled()
 })

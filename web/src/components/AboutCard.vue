@@ -17,7 +17,7 @@ onMounted(async () => {
 <template>
   <section class="settings-group about-card" aria-label="关于面板">
     <h2 class="heading-6">关于 FLS Go</h2>
-    <p class="caption-2">FLS（签到与脚本自动化面板）的现代 Go 重构版本，单二进制内嵌前端，支持多脚本任务调度、在线脚本目录、Bot 与多渠道通知。</p>
+    <p class="body-6">FLS Go 是签到和脚本自动化面板。你可以安排脚本定时运行、查找在线脚本，并通过通知渠道或机器人接收任务结果。</p>
     <dl class="data-list" v-if="build">
       <div><dt>面板版本</dt><dd>{{ build.version }}</dd></div>
       <div><dt>代码提交</dt><dd class="mono">{{ build.commit.slice(0, 12) }}</dd></div>

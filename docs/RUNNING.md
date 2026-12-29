@@ -37,7 +37,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 ./bin/fls-go serve --listen 127.0.0.1:15700 --data-dir "$PWD/.test-fls-go/manual"
 ```
 
-浏览器访问 `http://127.0.0.1:15700/`。`serve` 首次启动时若未初始化管理员，会自动生成 `admin` 及随机初始密码，保存在仅属主可读的 `<data-dir>/initial-credentials.json` 并打印一次启动日志，可直接登录，不再受回环地址限制；使用初始密码登录会进入账户安全页提示修改密码，改密后旧会话失效并删除初始密码文件。使用 `--manual-setup` 可保留本机手动初始化流程。登录后服务状态页显示真实连接状态、版本、平台、启动时间、实例身份与内嵌 Web 摘要。刷新失败时显示错误并保留上次记录，不能把旧记录当当前连接成功。
+浏览器访问 `http://127.0.0.1:15700/`。没有管理员时，面板生成 `admin` 和随机密码。请在运行面板的设备上读取数据目录内的 `initial-credentials.json`，不要从日志查找密码。登录后更改密码，面板会删除初始密码文件并撤销旧会话。要手动创建账户，用 `--local --manual-setup` 启动后在本机打开 `/setup`。服务状态页会显示当前连接状态；刷新失败时，保留上次结果并明确标为旧记录。
 
 旧版常用页面地址提供有限的永久重定向：`/history`→`/runs`、`/env`→`/environment`、`/proxy`→`/proxies`、`/pull`→`/scripts`、`/deps`→`/dependencies`、`/notify`→`/notifications`、`/panel/status`→`/service`、`/config`→`/settings`，以及 `/task/new`、`/task/edit/{id}`、`/task/config/{id}`、`/collection/new`、`/collection/edit/{id}` 到对应新页面。会保留查询字符串。旧 `/api/*` 表单接口不做 URL 别名，因为方法、认证防护和 JSON/表单契约不同；`/backup`、`/about`、旧单任务 HTML `/log/{task_id}` 也没有页面别名。旧的在线脚本刷新、安装、任务导入与同步历史不迁移；新版刷新与安装作业使用统一 Job 和 Operation，并在在线脚本页提供对应主体隔离的分页历史；旧任务链接/导入细分记录、归档及逐接口等价流程不迁移。旧代理诊断、通知投递和配置应用回执同样只盘点，不改写成新版原生回执。
 
@@ -446,14 +446,15 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 ## 配置
 
-独立程序的参数优先于环境变量，环境变量优先于默认值。受管理的服务使用安装时绑定的数据根，忽略 `FLS_GO_DATA_DIR`，拒绝指向其他数据根的 `--data-dir`，确保服务与管理器使用同一实例锁。当前尚无持久化业务配置。
+启动参数优先于 `FLS_GO_LISTEN`，其次是数据目录中的 `listen-address`（一行 `HOST:PORT`），最后才用默认值。受管理的服务保留安装时绑定的数据目录，运行时不接受其他数据目录。
 
 | 参数 | 环境变量 | 默认值 |
 | --- | --- | --- |
-| `--listen` | `FLS_GO_LISTEN` | `127.0.0.1:5700` |
+| `--listen HOST:PORT` | `FLS_GO_LISTEN` | 新装 `0.0.0.0:5700`；旧数据目录没有保存地址时保留 `127.0.0.1:5700` |
+| `--local` | 无 | 不与 `--listen` 同用。保留有效端口，只允许本机访问 |
 | `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Termux 为 `$HOME/fls-data`；Windows 为 `%LOCALAPPDATA%\fls-go`；已管理实例使用绑定的原目录 |
 
-端口 0 用于自动分配隔离测试端口，实际地址输出到服务日志。对外监听必须显式指定地址；当前认证链尚未完整，不应开放公网。
+在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板主机的 IP 和端口。端口 `0` 用于隔离测试，系统实际分配的端口会写到日志。不要直接向公网开放；如需公网访问，先配置 HTTPS 和访问控制。修改监听地址后重启。Docker 的宿主机访问范围由端口映射决定，不是容器内的监听地址。
 
 版本中的 `uncommitted`/`unknown` 表示本地构建未注入提交/构建时间，不表示已经发布。这样的本地二进制不能冒充带确切提交、版本和内嵌 Web 身份的安装包。
 
@@ -463,13 +464,13 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 按指定目标摘要选择当前或上一版本，重复请求不反向交换；`discard-runtime-previous` 要求明确确认上一版本摘要，并先持久化移出回滚槽再清理。保留有上一版本时拒绝其他版本的升级，避免隐式覆盖回滚点；同一版本的升级重试只返回现状。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 持有与维护操作相同的锁后才校验配置及 runtime；有未完成升级日志时拒绝启动，须先显式恢复。就绪检查确认 loopback healthz 返回同版本、有效实例身份及启动时间后才报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
-受管启动使用 `select-deployment` 与 `supervise-deployment`。前者在停服且持有 supervisor 锁时复验程序包和当前 runtime，将程序目录名、程序 manifest 摘要、runtime manifest 摘要及 loopback 监听地址原子保存到私有 `control/deployment.json`，保留当前及上一部署。首次选择必须显式传 `--expected-deployment-sha256 none`，之后传原部署摘要；过期请求不能替换新选择，相同目标重试不改写回滚点。`deployment-status` 仅在停服时校验当前组合，失配返回 `repair_required`。摘要用于绑定身份，不是发行签名或完整 runtime 文件树校验。
+受管启动使用 `select-deployment` 与 `supervise-deployment`。前者停服后复验程序包和当前运行环境，并在私有 `control/deployment.json` 中保存当前部署、上一部署和面板监听地址。首次选择传 `--expected-deployment-sha256 none`，之后传原部署摘要。`deployment-status` 可在停服时核对当前组合。面板可以监听所有网卡；控制命令和就绪检查仍在本机运行。
 
 `supervise-deployment` 在获取 supervisor 锁后重新检查持久选择和两个 manifest 摘要，不从 shell 配置读取程序路径。程序清单变化、runtime 已更新但选择尚未提交、未完成的 runtime 升级都会拒绝启动，不自动选新版本或回滚。`restore-deployment --deployment-sha256` 仅接受已保留的当前或上一部署，复验对应程序包后，在同一锁内恢复目标 runtime 并最后发布部署选择；重复指定同一目标不会反向交换。中断导致失配时保持停服，可重试原选择/目标恢复；缺失的程序包或 runtime 槽位不能凭部署记录重建。
 
 `stop-current` 供编排层使用：由 Go 查询并捕获当前实例，只向该实例请求停止，最多等待30秒确认同一实例进程树释放；期间实例变更或原树状态不明会报错，不追停替代实例、不采用裸 PID。低层 `stop --instance` 仍保留。该入口不构成完整安装编排，后续维护操作仍独立获取锁并拒绝活动 supervisor。
 
-`install-deployment` 将上述维护操作接成停服安装/升级流程，输入为已组装 runtime 与完整 Linux 程序包目录，或发行归档及 SHA256SUMS。它先验证来源清单/ELF、完整程序包和同名已准备程序，再停止预检时捕获的原实例；取得 supervisor 锁后再次确认原实例及原部署，在同一锁内恢复未完成 runtime 事务、准备程序、安装/升级 runtime、核对两个清单，并最后原子提交部署选择。完成返回 `installed`，但不自动启动。省略 `--listen` 时保留原部署地址，首次安装才使用 `127.0.0.1:5700`。
+`install-deployment` 先验证已组装的运行环境和完整 Linux 程序包，再停服更新；完成后运行 `supervise-deployment` 启动。省略访问选项会沿用原地址，首次安装默认 `0.0.0.0:5700`。传入 `--local` 只允许本机并保留端口；用 `--listen 0.0.0.0:5700` 恢复，或换成另一个端口。旧 PRoot 模块的 `install-module` 同样支持这两个选项。
 
 安装必须显式指定 `--expected-deployment-sha256`：`none` 用于确认未选择部署的首次安装；原摘要用于绑定已知更新及其重试；`current` 表示本次调用在预检时捕获当前选择，供新的显式安装请求使用，随后仍会持锁复核。结果不确定时应保留原摘要并核对现场，不用 `current` 将旧请求重新绑定到已被其他请求替换的新部署。同目标重试会完整复验并复用既有程序，保留原回滚点；同名不同清单/损坏程序拒绝覆盖。保留有上一 runtime 时仍拒绝第三个不同版本，不隐式丢弃回滚槽；无部署选择且 runtime 不符的旧根也不会被自动接管。
 
@@ -537,7 +538,9 @@ fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 
 模块由 Magisk/KernelSU App 安装，不支持恢复环境刷入。`customize.sh` 仅流式提取固定名 bootstrap，再由 Go 完整校验 ZIP；与 installer 执行的 `customize.sh` 一样，首次 bootstrap 的执行信任来自所选择的 ZIP，不能把执行后的自校验当作执行前认证。Go 用 `/proc/self/exe` 校验当前执行 inode 属于该完整 Android 包。暂存在私有模块目录，不放入独立 runtime/data 根，也不由 shell 展开 rootfs。
 
-此模块是 fls-go 的新部署格式，不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。`android_module_arm64` 仍处于禁用的 planned 发布目标，直到 Magisk/KernelSU App 原生安装、开机、升级/恢复验收通过。
+以上 PRoot 模块不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。
+
+**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，无需 PRoot、Termux 或 Python。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Docker 离线镜像和一键启动见 [Docker 说明](DOCKER.md)。
 
 `install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
 

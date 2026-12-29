@@ -9,12 +9,34 @@ const messages: Record<ApiErrorKind, string> = {
   invalid_request: '填写内容有误，请检查后重试。',
   read_error: '无法加载服务返回的信息，请稍后重试。',
   cancelled: '已取消本次加载。',
-  unknown: '无法确认是否保存成功，请先查看操作记录，不要重复操作。',
+  unknown: '还无法确认结果。请先查看操作记录，不要重复提交。',
   unauthenticated: '登录已失效，请重新登录。',
   forbidden: '当前账号没有权限执行此操作，请刷新页面或重新登录后再试。',
   not_found: '没有找到对应的操作或内容。',
   conflict: '内容已在别处更新，请刷新后重试。',
   busy: '服务正忙，请稍后重试。',
+}
+
+const actionMessages: Record<string, string> = {
+  runtime_unsupported: '运行面板的设备不支持这种脚本。请换用兼容的脚本，或在支持它的设备上运行。',
+  unsupported_platform: '运行面板的设备不支持此操作，请换用支持它的设备。',
+  runtime_install_unavailable: '面板无法自动安装。请到「运行环境」查看原因和配置方法。',
+  python_unavailable: '运行面板的设备没有可用的 Python 或 pip，请到「运行环境」检查。',
+  missing_runner: '运行面板的设备还不能运行这种脚本。请到「运行环境」安装或配置所需程序。',
+  script_type_disabled: '面板设置中没有允许这种脚本。请检查「允许执行的脚本类型」。',
+  unsupported_script_type: '面板不能运行此文件类型，请选择受支持的脚本。',
+  install_command_unavailable: '无法启动安装。请检查运行环境是否已准备好。',
+  install_log_unavailable: '无法创建安装日志，安装未开始。请检查数据目录的空间和写入权限。',
+  install_nonzero_exit: '安装未完成。请查看日志，检查网络、软件源和安装权限后再试。',
+  runtime_probe_failed: '安装命令已结束，但面板仍找不到可用的程序。请检查安装位置和面板的程序搜索路径。',
+  process_start_failed: '无法启动程序，请查看日志。',
+  install_cancelled: '安装已取消，但可能已改动部分文件。请重新检测再决定是否重试。',
+  install_timeout: '安装超时，但可能已改动部分文件。请查看日志并重新检测。',
+  install_process_pending: '还无法确认安装程序是否已退出。请先查看日志，不要重复安装。',
+}
+
+export function actionMessage(code: string): string | undefined {
+  return Object.hasOwn(actionMessages, code) ? actionMessages[code] : undefined
 }
 
 export class ApiError extends Error {
@@ -26,7 +48,7 @@ export class ApiError extends Error {
     // Only stable error codes needed for recovery are retained; message text stays server-side.
     public readonly code?: string,
   ) {
-    super(messages[kind])
+    super((code ? actionMessage(code) : undefined) ?? messages[kind])
     this.name = 'ApiError'
   }
 }
@@ -200,8 +222,9 @@ export class ApiClient {
       if (!isObject(payload)) throw new Error('invalid envelope')
       if (!response.ok) {
         if (payload.ok !== false || !isObject(payload.error) || typeof payload.error.code !== 'string' || typeof payload.error.message !== 'string') throw new Error('invalid error envelope')
-        const kind: ApiErrorKind = status === 409 ? 'conflict' : status === 429 || status === 503 ? 'busy' : status === 403 ? 'forbidden' : status === 404 ? 'not_found' : status === 400 ? 'invalid_request' : business ? 'unknown' : 'read_error'
         const code = /^[a-z][a-z0-9_]{0,63}$/.test(payload.error.code) ? payload.error.code : undefined
+        const runtimeRejection = status === 422 && (code === 'runtime_unsupported' || code === 'runtime_install_unavailable')
+        const kind: ApiErrorKind = status === 409 ? 'conflict' : status === 429 || status === 503 ? 'busy' : status === 403 ? 'forbidden' : status === 404 ? 'not_found' : status === 400 || runtimeRejection ? 'invalid_request' : business ? 'unknown' : 'read_error'
         throw new ApiError(kind, status, options.reference, retryAfter(response), code)
       }
       const pending = file && write && status === 202

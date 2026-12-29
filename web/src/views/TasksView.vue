@@ -18,10 +18,15 @@ import {
   type Run, type RunResolution,
 } from '../runs'
 import { useSessionStore } from '../session'
+import { commandRuntime, runtimeIssue, useRuntimeCatalog } from '../runtime-capabilities'
 
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
+const { catalog: runtimeCatalog, refresh: refreshRuntimes } = useRuntimeCatalog()
+const runIssues = computed(() => new Map(result.value?.items.map(task => [task.id,
+  runtimeIssue(commandRuntime(runtimeCatalog.value, task.command)),
+])))
 const result = ref<TaskPage | null>(null)
 const loading = ref(false)
 const refreshing = ref(false)
@@ -732,6 +737,7 @@ onMounted(() => {
   if (!result.value && !loading.value && !error.value) void refresh()
 })
 onActivated(() => { void refresh() })
+onActivated(() => { void refreshRuntimes() })
 onBeforeUnmount(() => {
   stop()
   if (toastTimer) clearTimeout(toastTimer)
@@ -752,7 +758,7 @@ defineExpose({ refresh })
     <div class="section-heading">
       <h1 id="tasks-title" class="heading-6">任务</h1>
       <div class="heading-toolbar heading-actions">
-        <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh(); refreshRuntimes()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
         <RouterLink to="/tasks/new" class="icon-button" title="新建任务" aria-label="新建任务"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建任务</span></RouterLink>
       </div>
     </div>
@@ -794,6 +800,7 @@ defineExpose({ refresh })
               <span class="last-result">最近结果：<strong :data-result="lastResult(task)">{{ lastResult(task) }}</strong></span>
               <span>已运行 {{ task.run_count }} 次</span>
             </div>
+            <p v-if="runIssues.get(task.id)" :id="`run-compatibility-${task.id}`" class="body-6 task-runtime-issue">{{ runIssues.get(task.id) }}</p>
           </div>
           <div class="task-actions">
             <button type="button" class="icon-button row-icon-btn" :aria-label="`查看任务 ${task.name} 的详情`" title="详情" @click="detailTask = task"><Info :size="18" aria-hidden="true" /><span class="sr-only">详情</span></button>
@@ -804,6 +811,8 @@ defineExpose({ refresh })
               :reference="taskRunViews.get(task.id)?.reference ?? null"
               :blocked="blocked"
               :read-error="Boolean(runError)"
+              :runtime-blocked="Boolean(runIssues.get(task.id))"
+              :runtime-description="runIssues.get(task.id) ? `run-compatibility-${task.id}` : undefined"
               @changed="runChanged"
               @pending="runPending"
             />
@@ -923,6 +932,7 @@ defineExpose({ refresh })
 .task-brief { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
 .task-brief span { min-width: 0; overflow-wrap: anywhere; }
 .task-brief .last-result { flex-basis: 100%; order: 1; }
+.task-runtime-issue { margin: 6px 0 0; overflow-wrap: anywhere; }
 .last-result strong { font-weight: 600; }
 .last-result [data-result="成功"] { color: #057a65; }
 .last-result [data-result$="失败"], .last-result [data-result="超时"] { color: #b92f4a; }

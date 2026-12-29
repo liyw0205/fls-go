@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"net"
 	"net/http"
 	"os"
 	"runtime"
@@ -12,24 +13,53 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+type PanelAccess struct {
+	Scope    string `json:"scope"`
+	Port     int    `json:"port"`
+	LocalURL string `json:"local_url,omitempty"`
+}
+
+func ActivePanelAccess(address *net.TCPAddr, container bool) *PanelAccess {
+	info := &PanelAccess{Scope: "custom", Port: address.Port}
+	if container {
+		info.Scope = "container"
+		return info
+	}
+	ip := address.IP
+	if ip.IsUnspecified() {
+		info.Scope = "network"
+		ip = net.IPv4(127, 0, 0, 1)
+		if address.IP.To4() == nil {
+			ip = net.IPv6loopback
+		}
+	} else if ip.IsLoopback() {
+		info.Scope = "local"
+	}
+	if info.Scope != "custom" {
+		info.LocalURL = "http://" + net.JoinHostPort(ip.String(), strconv.Itoa(address.Port)) + "/"
+	}
+	return info
+}
+
 type systemInfoPayload struct {
-	Hostname       string  `json:"hostname"`
-	OSName         string  `json:"os_name"`
-	KernelArch     string  `json:"kernel_arch"`
-	PID            int     `json:"pid"`
-	CPUCores       int     `json:"cpu_cores"`
-	CPUUsage       float64 `json:"cpu_usage_percent"`
-	LoadAvg        string  `json:"load_avg"`
-	MemTotalBytes  uint64  `json:"mem_total_bytes"`
-	MemUsedBytes   uint64  `json:"mem_used_bytes"`
-	MemUsage       float64 `json:"mem_usage_percent"`
-	ProcRSSBytes   uint64  `json:"process_memory_bytes"`
-	DiskTotalBytes uint64  `json:"disk_total_bytes"`
-	DiskUsedBytes  uint64  `json:"disk_used_bytes"`
-	DiskFreeBytes  uint64  `json:"disk_free_bytes"`
-	UptimeSeconds  int64   `json:"uptime_seconds"`
-	DataDir        string  `json:"data_dir"`
-	Timezone       string  `json:"timezone"`
+	Hostname       string       `json:"hostname"`
+	OSName         string       `json:"os_name"`
+	KernelArch     string       `json:"kernel_arch"`
+	PID            int          `json:"pid"`
+	CPUCores       int          `json:"cpu_cores"`
+	CPUUsage       float64      `json:"cpu_usage_percent"`
+	LoadAvg        string       `json:"load_avg"`
+	MemTotalBytes  uint64       `json:"mem_total_bytes"`
+	MemUsedBytes   uint64       `json:"mem_used_bytes"`
+	MemUsage       float64      `json:"mem_usage_percent"`
+	ProcRSSBytes   uint64       `json:"process_memory_bytes"`
+	DiskTotalBytes uint64       `json:"disk_total_bytes"`
+	DiskUsedBytes  uint64       `json:"disk_used_bytes"`
+	DiskFreeBytes  uint64       `json:"disk_free_bytes"`
+	UptimeSeconds  int64        `json:"uptime_seconds"`
+	DataDir        string       `json:"data_dir"`
+	Timezone       string       `json:"timezone"`
+	Access         *PanelAccess `json:"access,omitempty"`
 }
 
 var cpuSample struct {
@@ -121,9 +151,11 @@ func roundPct(v float64) float64 {
 	return float64(int(v*10+0.5)) / 10
 }
 
-func registerSystemInfo(router chi.Router, started time.Time, dataDir string) {
+func registerSystemInfo(router chi.Router, started time.Time, dataDir string, access *PanelAccess) {
 	router.Get("/api/v1/system-info", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": collectSystemInfo(started, dataDir)})
+		info := collectSystemInfo(started, dataDir)
+		info.Access = access
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": info})
 	})
 }

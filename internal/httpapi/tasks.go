@@ -26,6 +26,7 @@ import (
 	"fls-go/internal/panelupdate"
 	"fls-go/internal/proxies"
 	"fls-go/internal/runner"
+	"fls-go/internal/runtimecap"
 	"fls-go/internal/scheduler"
 	"fls-go/internal/servicecontrol"
 	"fls-go/internal/serviceproxy"
@@ -57,6 +58,7 @@ type Services struct {
 	PanelUpdate    *panelupdate.Manager
 	ServiceProxies *serviceproxy.Manager
 	DataDir        string
+	PanelAccess    *PanelAccess
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -106,6 +108,8 @@ func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxB
 
 func businessError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, runtimecap.ErrUnsupported):
+		apiError(w, http.StatusUnprocessableEntity, "runtime_unsupported", runtimecap.ErrUnsupported.Error())
 	case errors.Is(err, notify.ErrConfig):
 		apiError(w, 400, "invalid_request", "Invalid notification configuration")
 	case errors.Is(err, notify.ErrStale):

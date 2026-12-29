@@ -8,6 +8,7 @@ import { listReferences } from '../../../web/src/references'
 import { useSessionStore } from '../../../web/src/session'
 import PanelSettingsView from '../../../web/src/views/PanelSettingsView.vue'
 import { operationFixture } from '../fixtures/operation-fixture'
+import { linuxRuntimes } from '../fixtures/runtime-fixture'
 
 const initial = {
   revision: 1,
@@ -148,5 +149,39 @@ it('tracks checkbox-only changes, reverts, saves and receipt snapshots independe
     toggle()
     await vi.waitFor(() => expect(submit().disabled).toBe(true))
     expect(writes).toHaveLength(1)
+  } finally { view.close() }
+})
+
+it('shows why an existing Windows script option cannot run on Linux without rewriting its saved value', async () => {
+  let saved: { enabled_types: Record<string, boolean>; revision: number } | undefined
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/runners') return ok(linuxRuntimes)
+    if (url === '/api/v1/system-info') return ok({ access: { scope: 'container', port: 5700 } })
+    if (url === '/api/v1/settings/panel' && options.method === 'GET') return ok(initial)
+    if (url === '/api/v1/settings/panel' && options.method === 'PUT') {
+      saved = JSON.parse(options.body as string)
+      const requestID = (options.headers as Headers).get('X-Request-ID')!
+      return ok(operationFixture({ request_id: requestID, kind: 'settings.panel.update', resource_type: 'settings', resource_id: 'panel', state: 'succeeded',
+        result: { settings: { ...saved, revision: 2 }, scheduler_apply: { state: 'pending', code: 'scheduler_pending' } },
+      }), requestID)
+    }
+    throw new Error(`unexpected request ${url}`)
+  }))
+  const view = mount()
+  try {
+    const checkbox = (label: string) => [...view.root.querySelectorAll<HTMLLabelElement>('.type-options label')]
+      .find(item => item.textContent?.trim() === label)?.querySelector<HTMLInputElement>('input')
+    await vi.waitFor(() => expect(checkbox('.ps1')?.disabled).toBe(true))
+    const ps1 = checkbox('.ps1')!
+    expect(ps1.checked).toBe(false)
+    expect(document.getElementById(ps1.getAttribute('aria-describedby')!)?.textContent).toContain('Windows')
+    expect(checkbox('.py')?.disabled).toBe(false)
+    expect(view.root.textContent).toContain('容器内的端口')
+    const active = view.root.querySelector<HTMLInputElement>('#max-active-runs')!
+    active.value = '5'
+    active.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(false))
+    view.root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(saved).toMatchObject({ enabled_types: { ps1: true }, max_active_runs: 5 }))
   } finally { view.close() }
 })

@@ -37,9 +37,41 @@ func readBounded(reader io.Reader, maximum int64) ([]byte, error) {
 	}
 	return data, nil
 }
+func readPackageDir(from, rootName string) (releasearchive.Archive, error) {
+	archive := releasearchive.Archive{Root: rootName, Files: make(map[string]releasearchive.Entry)}
+	root, err := os.OpenRoot(from)
+	if err != nil {
+		return archive, err
+	}
+	defer root.Close()
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return archive, err
+	}
+	for _, entry := range entries {
+		info, err := root.Lstat(entry.Name())
+		if err != nil {
+			return archive, err
+		}
+		if !info.Mode().IsRegular() {
+			return archive, errors.New("non-regular package member")
+		}
+		file, err := root.Open(entry.Name())
+		if err != nil {
+			return archive, err
+		}
+		data, err := readBounded(file, releasearchive.MaxMember)
+		file.Close()
+		if err != nil {
+			return archive, err
+		}
+		archive.Files[entry.Name()] = releasearchive.Entry{Data: data, Mode: releasearchive.Mode(entry.Name())}
+	}
+	return archive, nil
+}
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("expected pack, inspect, extract or modules")
+		return errors.New("expected pack, inspect, inspect-dir, extract or modules")
 	}
 	if os.Args[1] == "modules" {
 		if len(os.Args) != 2 {
@@ -75,64 +107,44 @@ func run() error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected argument")
 	}
-	if os.Args[1] == "pack" {
-		root, err := os.OpenRoot(*from)
+	var archive releasearchive.Archive
+	var err error
+	switch os.Args[1] {
+	case "pack", "inspect-dir":
+		archive, err = readPackageDir(*from, *rootName)
 		if err != nil {
 			return err
 		}
-		defer root.Close()
-		entries, err := os.ReadDir(*from)
+		if os.Args[1] == "pack" {
+			file, err := os.OpenFile(*output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+			if err != nil {
+				return err
+			}
+			err = releasearchive.Write(file, archive, *format, *epoch)
+			return errors.Join(err, file.Close())
+		}
+	case "inspect", "extract":
+		file, err := os.Open(*input)
 		if err != nil {
 			return err
 		}
-		archive := releasearchive.Archive{Root: *rootName, Files: make(map[string]releasearchive.Entry)}
-		for _, entry := range entries {
-			info, err := root.Lstat(entry.Name())
-			if err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return errors.New("non-regular package member")
-			}
-			file, err := root.Open(entry.Name())
-			if err != nil {
-				return err
-			}
-			data, err := readBounded(file, releasearchive.MaxMember)
-			file.Close()
-			if err != nil {
-				return err
-			}
-			archive.Files[entry.Name()] = releasearchive.Entry{Data: data, Mode: releasearchive.Mode(entry.Name())}
+		defer file.Close()
+		kind := "tar.gz"
+		if strings.HasSuffix(*input, ".zip") {
+			kind = "zip"
 		}
-		file, err := os.OpenFile(*output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		archive, err = releasearchive.Read(file, kind)
 		if err != nil {
 			return err
 		}
-		err = releasearchive.Write(file, archive, *format, *epoch)
-		return errors.Join(err, file.Close())
-	}
-	if os.Args[1] != "inspect" && os.Args[1] != "extract" {
+		if os.Args[1] == "extract" {
+			if err := releasearchive.Extract(archive, *output); err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(map[string]string{"root": archive.Root})
+		}
+	default:
 		return errors.New("unknown archive command")
-	}
-	file, err := os.Open(*input)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	kind := "tar.gz"
-	if strings.HasSuffix(*input, ".zip") {
-		kind = "zip"
-	}
-	archive, err := releasearchive.Read(file, kind)
-	if err != nil {
-		return err
-	}
-	if os.Args[1] == "extract" {
-		if err := releasearchive.Extract(archive, *output); err != nil {
-			return err
-		}
-		return json.NewEncoder(os.Stdout).Encode(map[string]string{"root": archive.Root})
 	}
 	var manifest map[string]any
 	assets := make(map[string][]byte)
