@@ -69,7 +69,6 @@ func reportServiceResult(result manager.ServiceResult, code int, jsonOutput bool
 		fmt.Fprintln(stderr, result.State+": "+result.Error)
 	} else {
 		service := strings.TrimPrefix(result.Service, "systemd:")
-		service = strings.TrimPrefix(service, "windows:")
 		fmt.Fprintf(out, "service %s: %s; installed=%t; enabled=%t; name=%s\n", result.Action, result.State, result.Installed, result.Enabled, service)
 	}
 	return code

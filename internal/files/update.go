@@ -186,7 +186,7 @@ func validateUpdateInput(name, content, version string) error {
 	if !textContent(content) {
 		return ErrInvalid
 	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "android" && runtime.GOOS != "windows" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
 		return ErrUnsupported
 	}
 	return nil

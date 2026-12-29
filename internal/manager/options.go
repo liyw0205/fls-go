@@ -76,8 +76,8 @@ func Parse(action string, args []string) (Options, error) {
 	if options.PackageDir != "" && (options.Archive != "" || options.Checksums != "" || options.Repo != "") || options.Archive != "" && options.Repo != "" {
 		return options, fail(2, "failed", "package inputs are mutually exclusive")
 	}
-	if options.System && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		return options, fail(4, "unsupported", "system installation is currently supported on Linux and Windows")
+	if options.System && runtime.GOOS != "linux" {
+		return options, fail(4, "unsupported", "system installation is currently supported on Linux only")
 	}
 	if *module != "" || *purge || !options.NoStart || options.System && options.DataDir != "" {
 		return options, fail(4, "unsupported", "module management, data removal and starting after management are unavailable; system mode uses its fixed platform data directory")
@@ -136,28 +136,19 @@ func DefaultPaths() (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	return defaultPaths(runtime.GOOS, home, os.Getenv("LOCALAPPDATA"), os.Getenv("PREFIX"), os.Getenv("FLS_GO_BIN_DIR"))
+	return defaultPaths(runtime.GOOS, home, os.Getenv("PREFIX"), os.Getenv("FLS_GO_BIN_DIR"))
 }
 
 func SystemPaths() (Paths, error) {
-	if runtime.GOOS == "windows" {
-		return windowsSystemPaths()
-	}
 	if runtime.GOOS != "linux" {
-		return Paths{}, fail(4, "unsupported", "system installation is currently supported on Linux and Windows")
+		return Paths{}, fail(4, "unsupported", "system installation is currently supported on Linux only")
 	}
 	return Paths{Root: "/opt/fls-go", Data: "/var/lib/fls-go", Bin: "/usr/local/bin", Home: "/root", System: true}, nil
 }
 
-func defaultPaths(goos, home, local, prefix, bin string) (Paths, error) {
-	if goos == "windows" {
-		if local == "" {
-			return Paths{}, errors.New("LOCALAPPDATA is not set")
-		}
-		return Paths{Root: filepath.Join(local, "Programs", "fls-go"), Data: filepath.Join(local, "fls-go"), Home: home}, nil
-	}
+func defaultPaths(goos, home, prefix, bin string) (Paths, error) {
 	if goos != "linux" && goos != "android" {
-		return Paths{}, fail(4, "unsupported", "native packages are available for Linux, Windows and Termux")
+		return Paths{}, fail(4, "unsupported", "native packages are available for Linux and Termux")
 	}
 	if goos == "android" && !filepath.IsAbs(prefix) {
 		return Paths{}, fail(4, "unsupported", "Termux requires an absolute PREFIX")
@@ -200,9 +191,6 @@ func safePath(path string) (string, error) {
 	return absolute, nil
 }
 func samePath(a, b string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
-	}
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 func overlaps(a, b string) bool {

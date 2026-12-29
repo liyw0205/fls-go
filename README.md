@@ -6,7 +6,9 @@ FLS Go 是一个脚本任务管理面板。你可以从浏览器编辑脚本、�
 
 > 当前为开发阶段，部分能力仍待真实浏览器和原生平台验收，发行包能力以对应版本为准。它是独立实现，不会自动读取或接管旧版 FLS 实例；旧数据迁移和兼容边界见下文。
 
-> `v0.1.2-dev.1` 是全平台试用版，不替代正式版。各平台的实测范围以该版本的发布说明为准。用独立的数据目录测试，升级前先备份。
+> 平台范围已调整：不再支持 Windows 和 Docker。从下一个开发预发布起只发布 Linux amd64 / arm64、Termux arm64 和原生 Android 模块 ZIP 共 4 个目标，精简包 3 个。安卓模块后续计划用 chroot rootfs 提供 Python 等脚本运行环境，该能力尚未实现。
+
+> `v0.1.2-dev.1` 是收缩前发布的试用版，不替代正式版；它的 Windows 和 Docker 资产保留可下载，但不再更新。各平台的实测范围以该版本的发布说明为准。用独立的数据目录测试，升级前先备份。
 
 ## 主要功能
 
@@ -44,12 +46,12 @@ FLS Go 是一个脚本任务管理面板。你可以从浏览器编辑脚本、�
 | 平台 | 归档后缀 |
 | --- | --- |
 | Linux x86_64 / ARM64 | `linux_amd64.tar.gz` / `linux_arm64.tar.gz` |
-| Windows x86_64 / ARM64 | `windows_amd64.zip` / `windows_arm64.zip` |
 | Termux ARM64 | `termux_arm64.tar.gz` |
 | Magisk / KernelSU ARM64 | `android_module_arm64.zip` |
-| Docker Linux x86_64 / ARM64 | `docker_linux_amd64.tar.gz` / `docker_linux_arm64.tar.gz` |
 
-Termux 中不要使用 Linux 归档；在 proot 容器内使用对应 Linux 归档。不同平台和归档不能混装。
+这就是当前的 4 个发布目标。Linux x86_64 / ARM64 和 Termux ARM64 另提供单文件精简包（Lite），共 3 个精简包，用同一发布的 `SHA256SUMS-lite` 校验。
+
+Termux 请用 `termux_arm64` 归档，不要使用 Linux 归档；要在 Termux 或旧版 APP 里得到 Linux 运行环境，请用下文的 proot 方式。不同平台和归档不能混装。
 
 ### Linux / Termux：安装、更新或卸载
 
@@ -66,26 +68,27 @@ curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/instal
 
 Linux 优先用可写的命令目录，Termux 用 `$PREFIX/bin`。数据默认在 `$HOME/fls-data`，可用 `--data-dir` 指定绝对路径。更新会保留已记录的数据目录和监听设置；有自定义服务时先按原方式停服。下载校验失败时不替换现有程序。
 
-### Windows：在 PowerShell 中安装、更新或卸载
+### Android 模块（Magisk / KernelSU）
 
-每行是独立命令，顺序同上。先下载脚本，下载成功后再启动它：
+Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。当前模块运行的是原生 Go 面板，不需要 Termux，也不会自带 Python 等脚本运行环境：任务只能调用这台设备上已有的解释器，缺什么请按面板「运行环境」里的提示自行准备兼容 Android 的版本。后续版本计划为该模块加入 chroot rootfs，用它提供 Python 等脚本运行环境；这项能力仍在规划中，尚未实现，请以对应版本的发布说明为准。
 
-```powershell
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install -Local
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p update -Yes
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p uninstall -Yes
+模块以 root 运行，建议仅本机访问。授权 root shell 中运行 `sh /data/adb/modules/fls-go-native/action.sh local` 切到本机，运行 `sh /data/adb/modules/fls-go-native/action.sh lan` 恢复全网；切换保留端口。卸载保留数据。
+
+### Termux 与旧版 APP：proot 运行环境（仍在开发）
+
+想让面板跑在一个完整的 Linux 运行环境里（Debian rootfs、Python、Node.js 等），或者在旧版 APP 的部署方式里继续用，请走 proot 入口，而不是 Android 模块 ZIP。相关命令仍在开发，参数和行为可能随版本调整，请先用独立数据目录在测试设备上验证：
+
+```sh
+fls-go proot install-deployment --source-dir /path/to/runtime --archive /path/to/fls-go_版本_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --expected-deployment-sha256 none --local --json
+fls-go proot deployment-status --json
+fls-go proot supervise-deployment --json
 ```
 
-用户数据默认在 `%LOCALAPPDATA%\fls-go`。安装或更新可追加 `-Version v0.1.2-dev.1`、`-Variant lite`、`-Start` 或 `-NoStart`。要注册 Windows 服务，在管理员 PowerShell 中用标准包，并在安装、更新和卸载时都加 `-System`。如系统策略不允许运行下载的脚本，请遵循本机策略，或下载并校验标准包后手动启动 `fls-go.exe serve`。
-
-### Docker 和 Android 模块
-
-Docker 的[安装、更新、卸载和离线命令](docs/DOCKER.md)根据 Docker 守护进程选择架构。使用 `--local` 限制宿主机端口；更新沿用发布地址、端口和数据卷。Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。模块以 root 运行，建议仅本机访问。授权 root shell 中运行 `sh /data/adb/modules/fls-go-native/action.sh local` 切到本机，运行 `sh /data/adb/modules/fls-go-native/action.sh lan` 恢复全网；切换保留端口。卸载保留数据。
+`--local` 只允许本机访问，省略时首次部署允许其他设备连接；`--listen HOST:PORT` 可指定地址和端口。运行环境的来源锁定、组装、离线搬运、模块打包与回退步骤见[运行说明](docs/RUNNING.md)。这套 proot 部署不兼容旧的 `/data/adb/fls-a.sh` 命令，也不会自动接管旧版数据；请先用旧版支持的导出或备份流程另存，再按新版导入能力处理。
 
 ### 手动运行和访问范围
 
-按同一发布的 `SHA256SUMS` 校验后再解压。标准包和精简包都使用同一个 `fls-go`（Windows 为 `fls-go.exe`）来运行面板、管理安装和备份。手动运行时选择以下一条：
+按同一发布的 `SHA256SUMS` 校验后再解压。标准包和精简包都使用同一个 `fls-go` 来运行面板、管理安装和备份。手动运行时选择以下一条：
 
 ```sh
 ./fls-go serve
@@ -136,7 +139,7 @@ cron: 0 8 * * *
 
 - 全局环境变量在 `/environment` 管理。值加密保存，接口只返回键名和修订信息；任务运行时才解密并传给脚本。
 - 任务可在表单中覆盖自己的环境变量；全局变量、任务变量和代理设置的真实生效顺序见运行说明。
-- 「运行环境」检测面板所在设备的 Python、Bash、Node.js 等。支持自动安装时可在页面安装、再检测；需要手动配置时按页面提示操作。Windows 的 `.bat` 和 `.ps1` 在非 Windows 面板上不可运行，已有文件仍可查看和编辑。
+- 「运行环境」检测面板所在设备的 Python、Bash、Node.js 等。支持自动安装时可在页面安装、再检测；需要手动配置时按页面提示操作。面板运行在 Linux 或 Android 上，`.bat` 和 `.ps1` 脚本无法在这里运行，已有文件仍可查看和编辑。
 - `/proxies` 保存代理配置和检测结果。代理用于任务脚本时，具体环境变量和失效时行为见运行说明。
 
 ### 通知、机器人与账户安全
@@ -162,7 +165,7 @@ cron: 0 8 * * *
   --no-start --yes --json
 ```
 
-更新会保留数据与密钥。Windows 使用 `fls-go.exe` 和 ZIP 归档；详见[运行说明](docs/RUNNING.md)。若更新失败，先查看脚本给出的恢复结果；不要删除数据库的锁或密钥。
+更新会保留数据与密钥；详见[运行说明](docs/RUNNING.md)。若更新失败，先查看脚本给出的恢复结果；不要删除数据库的锁或密钥。
 
 ### 备份与恢复
 
@@ -191,7 +194,7 @@ cron: 0 8 * * *
 
 ### 卸载
 
-使用上方与安装方式匹配的卸载命令。手动用标准包管理器安装时，请停服后使用 `./fls-go uninstall --user --yes`（Windows 使用 `fls-go.exe`）。卸载保留数据目录，不删除已有脚本和解释器。
+使用上方与安装方式匹配的卸载命令。手动用标准包管理器安装时，请停服后使用 `./fls-go uninstall --user --yes`。卸载保留数据目录，不删除已有脚本和解释器。
 
 ## 常见问题
 

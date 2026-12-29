@@ -63,9 +63,9 @@ export function localAssets(directory, identity, options={}) {
 // installer's --variant lite path downloads exactly these five binaries.
 function liteAssets(manifest, options) {
   const directory=resolve(options.lite);
-  const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled && target.id!=='android_module_arm64' && !target.id.startsWith('docker_linux_'));
-  assert.equal(targets.length,5,'Lite publication expects exactly five bare-program targets');
-  const names=targets.map(target=>`fls-go_${manifest.version}_${target.id}_lite${target.goos==='windows'?'.exe':''}`);
+  const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled && target.id!=='android_module_arm64');
+  assert.equal(targets.length,3,'Lite publication expects exactly three bare-program targets');
+  const names=targets.map(target=>`fls-go_${manifest.version}_${target.id}_lite`);
   const present=readdirSync(directory).sort();
   assert.deepEqual(present,[...names,'SHA256SUMS-lite','lite-manifest.json'].sort(),'Lite directory must hold the five programs, one checksum file and the variant manifest');
   const variant=JSON.parse(readRegular(join(directory,'lite-manifest.json'),1024*1024).toString());

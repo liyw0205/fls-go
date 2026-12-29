@@ -1,6 +1,16 @@
+## 平台范围调整
+
+fls-go 不再支持 Windows 和 Docker。从下一个开发预发布起，Release 只提供 4 个目标：Linux amd64、Linux arm64、Termux arm64 和原生 Android 模块 ZIP；精简包相应缩减为 3 个（linux_amd64、linux_arm64、termux_arm64）。已经发布的 `v0.1.2-dev.1` 资产全部保留可下载，包括 Windows 和 Docker 包，但这两个目标此后不再出新版本，相关文档也不再维护。
+
+安卓模块（Magisk / KernelSU）当前仍是原生 Go 面板，不自带 Python 等脚本运行环境；后续版本计划用 chroot rootfs 为模块提供脚本运行环境。Termux 与旧版 APP 的 Linux 运行环境走 proot。这两条路线都在开发中，尚未交付，请以实际安装版本的说明为准。部署和测试今后一律在本机完成，不再依赖远程服务器验证。
+
+fls-go no longer ships Windows or Docker builds. From the next development prerelease, releases provide four targets: Linux amd64, Linux arm64, Termux arm64, and the native Android module ZIP, with three Lite builds. Assets already published for `v0.1.2-dev.1` remain downloadable but receive no further updates. A chroot rootfs for the Android module and the proot runtime for Termux and the legacy app are planned; neither has shipped yet.
+
 ## fls-go v0.1.2-dev.1 全平台试用版
 
 本版用于试用，不替代 `v0.1.1` 正式版。安装或更新时，请显式选择 `v0.1.2-dev.1`。不要直接升级生产实例。
+
+下面描述的是这一版自身包含的目标，其中的 Windows 与 Docker 支持此后不再提供。
 
 ### 安装和运行有什么变化
 

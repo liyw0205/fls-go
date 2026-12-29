@@ -10,7 +10,9 @@ import (
 	"strings"
 )
 
-var ErrUnsupported = errors.New("此脚本只能在 Windows 上运行；仍可查看和编辑已有脚本")
+// ErrUnsupported rejects Windows script types on every panel host. The panel no
+// longer ships a Windows target, so .ps1/.bat/.cmd stay viewable and editable.
+var ErrUnsupported = errors.New("面板不再支持运行 Windows 脚本；仍可查看和编辑已有脚本")
 
 func Platform() string {
 	switch runtime.GOOS {
@@ -25,26 +27,21 @@ func Platform() string {
 		return "android"
 	}
 	switch os.Getenv("FLS_GO_RUNTIME") {
-	case "docker", "proot":
+	case "proot":
 		return os.Getenv("FLS_GO_RUNTIME")
-	}
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return "docker"
 	}
 	return "linux"
 }
 
-func CheckType(kind, goos string) error {
+func CheckType(kind string) error {
 	switch strings.ToLower(strings.TrimPrefix(kind, ".")) {
 	case "ps1", "powershell", "bat", "cmd":
-		if goos != "windows" {
-			return ErrUnsupported
-		}
+		return ErrUnsupported
 	}
 	return nil
 }
 
-func CheckPath(path string) error { return CheckType(filepath.Ext(path), runtime.GOOS) }
+func CheckPath(path string) error { return CheckType(filepath.Ext(path)) }
 
 func Override(name string) string {
 	switch name {
@@ -64,9 +61,6 @@ func Candidates(name, goos string) []string {
 	}
 	switch name {
 	case "python":
-		if goos == "windows" {
-			return []string{"python", "python3"}
-		}
 		return []string{"python3"}
 	case "bash":
 		if goos == "android" && Platform() == "android" {
@@ -79,10 +73,6 @@ func Candidates(name, goos string) []string {
 		return []string{"lua", "lua5.4", "lua5.3"}
 	case "php":
 		return []string{"php", "php84", "php83"}
-	case "powershell":
-		return []string{"pwsh", "powershell"}
-	case "cmd":
-		return []string{"cmd.exe"}
 	default:
 		return []string{name}
 	}

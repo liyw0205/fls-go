@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -92,7 +91,7 @@ func (s *Service) ImportOnline(ctx context.Context, request operations.Request, 
 				if err != nil {
 					return operations.Change{}, ErrInvalid
 				}
-				if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+				if err := taskcommand.CheckPlatform(input.Command); err != nil {
 					skipped++
 					items = append(items, map[string]string{"name": input.Name, "state": "runtime_unsupported"})
 					continue

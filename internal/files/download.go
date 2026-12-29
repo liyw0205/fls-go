@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 )
@@ -45,7 +44,7 @@ func (s *Service) snapshotRoot(create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && before.Mode().Perm()&0077 != 0 {
+	if !before.IsDir() || before.Mode()&os.ModeSymlink != 0 || before.Mode().Perm()&0077 != 0 {
 		return nil, ErrUnsafe
 	}
 	root, err := s.runtime.OpenRoot(snapshotDirectory)
@@ -103,7 +102,7 @@ func (s *Service) RecoverReadSnapshots(ctx context.Context) error {
 			continue
 		}
 		before, err := root.Lstat(item.Name())
-		if err != nil || !before.Mode().IsRegular() || runtime.GOOS != "windows" && before.Mode().Perm()&0077 != 0 {
+		if err != nil || !before.Mode().IsRegular() || before.Mode().Perm()&0077 != 0 {
 			return errors.Join(ErrUnsafe, err)
 		}
 		file, err := openRead(root, item.Name())
@@ -161,7 +160,7 @@ func (s *Service) OpenDownload(ctx context.Context, name, expectedVersion string
 	if err != nil {
 		return fail(err)
 	}
-	if info.Mode().Perm()&0077 != 0 && runtime.GOOS != "windows" {
+	if info.Mode().Perm()&0077 != 0 {
 		return fail(ErrUnsafe)
 	}
 	snapshot, err := s.readInto(ctx, name, expectedVersion, MaxSnapshot, file)
@@ -173,7 +172,7 @@ func (s *Service) OpenDownload(ctx context.Context, name, expectedVersion string
 	if err == nil {
 		err = singleLink(file, actual)
 	}
-	if err != nil || pathErr != nil || actual.Size() != snapshot.Size || !sameMetadata(actual, current) || runtime.GOOS != "windows" && actual.Mode().Perm()&0077 != 0 {
+	if err != nil || pathErr != nil || actual.Size() != snapshot.Size || !sameMetadata(actual, current) || actual.Mode().Perm()&0077 != 0 {
 		return fail(errors.Join(ErrUnsafe, err, pathErr))
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {

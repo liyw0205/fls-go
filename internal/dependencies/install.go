@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -425,7 +424,7 @@ func installCommand(input installInput, isRuntime bool) ([]string, string, error
 }
 
 func runtimeInstallCommand(name string) ([]string, string, error) {
-	if err := runtimecap.CheckType(name, runtime.GOOS); err != nil {
+	if err := runtimecap.CheckType(name); err != nil {
 		return nil, "", err
 	}
 	manual := func(reason string) ([]string, string, error) {
@@ -438,9 +437,7 @@ func runtimeInstallCommand(name string) ([]string, string, error) {
 	switch host {
 	case "android":
 		return manual("原生 Android 不会调用 Termux 包管理器。请配置可在 Android 原生环境运行的解释器，或使用 Termux / 容器部署")
-	case "windows":
-		return manual("请手动安装解释器并加入面板进程的 PATH，然后重启面板")
-	case "linux", "proot", "docker":
+	case "linux", "proot":
 		if os.Geteuid() != 0 {
 			return manual("面板没有安装系统软件的权限。请由管理员安装后重新检测")
 		}

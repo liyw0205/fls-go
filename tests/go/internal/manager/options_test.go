@@ -10,16 +10,10 @@ import (
 func TestDefaultPathsPlatforms(t *testing.T) {
 	home := t.TempDir()
 	prefix := filepath.Join(home, "prefix")
-	for _, goos := range []string{"linux", "android", "windows"} {
-		paths, err := defaultPaths(goos, home, home, prefix, "")
+	for _, goos := range []string{"linux", "android"} {
+		paths, err := defaultPaths(goos, home, prefix, "")
 		if err != nil {
 			t.Fatal(err)
-		}
-		if goos == "windows" {
-			if paths.Data != filepath.Join(home, "fls-go") || paths.Bin != "" {
-				t.Fatal(paths)
-			}
-			continue
 		}
 		bin := filepath.Join(home, ".local", "bin")
 		if goos == "android" {
@@ -29,13 +23,13 @@ func TestDefaultPathsPlatforms(t *testing.T) {
 			t.Fatal(paths)
 		}
 		override := filepath.Join(home, "custom bin")
-		paths, err = defaultPaths(goos, home, "", prefix, override)
+		paths, err = defaultPaths(goos, home, prefix, override)
 		if err != nil || paths.Bin != override {
 			t.Fatal(paths, err)
 		}
 	}
-	for _, args := range [][5]string{{"android", home, "", "", ""}, {"android", home, "", "relative", ""}, {"linux", home, "", "", "relative"}, {"windows", home, "", "", ""}, {"darwin", home, "", "", ""}} {
-		if _, err := defaultPaths(args[0], args[1], args[2], args[3], args[4]); err == nil {
+	for _, args := range [][4]string{{"android", home, "", ""}, {"android", home, "relative", ""}, {"linux", home, "", "relative"}, {"windows", home, "", ""}, {"darwin", home, "", ""}} {
+		if _, err := defaultPaths(args[0], args[1], args[2], args[3]); err == nil {
 			t.Fatal("accepted invalid platform paths", args)
 		}
 	}

@@ -3,7 +3,6 @@ import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync
 import { join, resolve, relative } from 'node:path';
 import { ROOT, context, webSnapshot, goTool, goModules, releaseDirectory, command, assetName, ldflags, sha256, jsonFile, writeExclusive, githubOutputs } from './release-common.mjs';
 import { buildAndroidModule } from './android-module.mjs';
-import { buildDockerArchive } from './docker-archive.mjs';
 
 function notices(root,go,modules,lock) {
   const license=(directory)=> {
@@ -43,25 +42,21 @@ export function buildReleasePackages(root, options, identity) {
   for(const target of selected) {
     const staging=mkdtempSync(join(out,'.stage-'));
     try {
-      const binaryPath=join(staging,target.goos==='windows'?'fls-go.exe':'fls-go');
+      const binaryPath=join(staging,'fls-go');
       command(go,['build','-trimpath','-ldflags',ldflags(identity),'-o',binaryPath,'./cmd/fls-go'],{cwd:root,env:{...process.env,GOOS:target.goos,GOARCH:target.goarch,CGO_ENABLED:String(target.cgo),SOURCE_DATE_EPOCH:String(identity.epoch)}});
       writeFileSync(join(staging,'THIRD_PARTY_NOTICES'),thirdParty);
       writeFileSync(join(staging,'RUNNING.md'),readFileSync(join(root,'docs/RUNNING.md')));
       if(existsSync(join(root,'LICENSE'))) writeFileSync(join(staging,'LICENSE'),readFileSync(join(root,'LICENSE')));
       const archive=join(out,assetName(identity,target));
-      if(target.id.startsWith('docker_linux_')) {
-        writeExclusive(archive,buildDockerArchive({staging,identity,target}));
-      } else {
-        const temporary=`${staging}.${target.format}`;
-        try {
-          if(target.id==='android_module_arm64') {
-            buildAndroidModule({root,go,binaryPath,outputPath:temporary,version:identity.version,epoch:identity.epoch});
-          } else {
-            command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});
-          }
-          writeExclusive(archive,readFileSync(temporary));
-        } finally {rmSync(temporary,{force:true});}
-      }
+      const temporary=`${staging}.${target.format}`;
+      try {
+        if(target.id==='android_module_arm64') {
+          buildAndroidModule({root,go,binaryPath,outputPath:temporary,version:identity.version,epoch:identity.epoch});
+        } else {
+          command(go,['run','./packaging/archive','pack','--from',staging,'--root-name',`fls-go_${identity.version}_${target.id}`,'--format',target.format,'--epoch',String(identity.epoch),'--out',temporary],{cwd:root});
+        }
+        writeExclusive(archive,readFileSync(temporary));
+      } finally {rmSync(temporary,{force:true});}
       results.push({target:target.id,asset:assetName(identity,target),status:'build_only',sha256:sha256(readFileSync(archive))});
     } finally {rmSync(staging,{recursive:true,force:true});}
   }

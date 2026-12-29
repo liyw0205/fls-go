@@ -4,7 +4,9 @@
 
 FLS Go is a browser-based panel for editing scripts, scheduling tasks, checking logs, and managing notifications. The executable includes the web interface. Install Python, Node.js, or other runtimes only if your tasks need them.
 
-The eight-platform `v0.1.2-dev.1` prerelease is for testing. It does not replace the stable release. Check the release notes for validation details, and back up your data before upgrading.
+The supported platforms have changed: there are no more Windows or Docker builds. From the next development prerelease, fls-go ships four targets — Linux amd64 / arm64, Termux arm64, and the native Android module ZIP — with three Lite builds. The Android module is planned to gain a chroot rootfs that provides Python and other script runtimes; that is not implemented yet.
+
+`v0.1.2-dev.1` predates this change and is still downloadable, including its Windows and Docker assets, but those are no longer updated. Check the release notes for validation details, and back up your data before upgrading.
 
 ## Choose your download
 
@@ -13,12 +15,12 @@ Get the archive and its matching `SHA256SUMS` from [GitHub Releases](https://git
 | Platform | Archive suffix |
 | --- | --- |
 | Linux x86_64 / ARM64 | `linux_amd64.tar.gz` / `linux_arm64.tar.gz` |
-| Windows x86_64 / ARM64 | `windows_amd64.zip` / `windows_arm64.zip` |
 | Termux ARM64 | `termux_arm64.tar.gz` |
 | Magisk / KernelSU ARM64 | `android_module_arm64.zip` |
-| Docker Linux x86_64 / ARM64 | `docker_linux_amd64.tar.gz` / `docker_linux_arm64.tar.gz` |
 
-The five desktop and Termux targets also offer a Lite executable and a separate `SHA256SUMS-lite`. Termux needs the Android executable; a PRoot Linux environment instead uses a Linux package.
+Those are the four current release targets. Linux x86_64 / ARM64 and Termux ARM64 also offer a Lite executable — three Lite builds in total — with a separate `SHA256SUMS-lite`.
+
+Termux needs the `termux_arm64` archive, not a Linux one. If you want a full Linux environment inside Termux or in a legacy app deployment, use the proot route described below, which runs the panel against a Linux rootfs.
 
 ## Install, update, or uninstall
 
@@ -37,28 +39,27 @@ The script selects the latest stable release by default. To try the prerelease, 
 
 When run as root with systemd, a new installation starts automatically. Elsewhere, pass `--start` or follow the printed start command. Use `--no-start` to leave the service stopped. If you started a custom service yourself, stop it before updating. An update keeps your recorded data directory and network settings.
 
-### Windows PowerShell
+### Android module (Magisk / KernelSU)
 
-Run only the line you need, in the same order as above:
+Install the ARM64 ZIP in Magisk or KernelSU and reboot; remove it in the same manager, which keeps your data. The module currently runs the native Go panel: it needs no Termux and ships no Python or other script runtime, so tasks can only use interpreters already present on the device. Later versions are planned to add a chroot rootfs that provides Python and similar runtimes for the module; that work has not shipped, so check the release notes of the version you install.
 
-```powershell
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p install -Local
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p update -Yes
-$p = Join-Path $PWD 'fls-go-install.ps1'; Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.ps1' -OutFile $p -ErrorAction Stop; & $p uninstall -Yes
+The module runs as root: prefer local access and run only trusted scripts. In an authorized root shell, `sh /data/adb/modules/fls-go-native/action.sh local` restricts access to this device; run `sh /data/adb/modules/fls-go-native/action.sh lan` to allow network access again. Both keep the port.
+
+### Termux and the legacy app: proot runtime (in development)
+
+To run the panel inside a complete Linux environment (Debian rootfs, Python, Node.js, and so on), or to keep using the legacy app deployment style, use the proot entry points instead of the Android module ZIP. These commands are still in development and their arguments may change, so test them on a spare device with a separate data directory first:
+
+```sh
+fls-go proot install-deployment --source-dir /path/to/runtime --archive /path/to/fls-go_VERSION_linux_arm64.tar.gz --checksums /path/to/SHA256SUMS --expected-deployment-sha256 none --local --json
+fls-go proot deployment-status --json
+fls-go proot supervise-deployment --json
 ```
 
-User installations default to `%LOCALAPPDATA%\fls-go` for data. Add `-Version v0.1.2-dev.1` to select the prerelease or `-Variant lite` to install the Lite executable. Use `-Start` or `-NoStart` to control startup. For a Windows service, open an administrator PowerShell and add `-System` to each action with the standard package. If local policy prohibits downloaded scripts, use a verified ZIP and run `fls-go.exe serve` instead.
-
-### Docker and Android modules
-
-See the [Docker install, update, uninstall, and offline commands](docs/DOCKER.md). Use `--local` on install to restrict the published host port. Updates retain the host address, port, and data volume.
-
-For native ARM64 Android, install the ZIP in Magisk or KernelSU and reboot. The module runs as root: prefer local access and run only trusted scripts. In an authorized root shell, `sh /data/adb/modules/fls-go-native/action.sh local` restricts access to this device; run `sh /data/adb/modules/fls-go-native/action.sh lan` to allow network access again. Both keep the port. Remove the module in the manager; it keeps your data.
+`--local` allows access from this device only; without it a new deployment allows other devices to connect. Use `--listen HOST:PORT` to pick an address and port. [Running and configuration](docs/RUNNING.md) covers building and moving the runtime, module packing, and rollback. This proot deployment does not support the old `/data/adb/fls-a.sh` commands and does not take over data from an earlier installation on its own: export or back it up with the old version first, then import it.
 
 ### Manual start and first login
 
-Verify the archive against the checksums in the same release before extracting it. Then choose one of these commands. On Windows, use `fls-go.exe`:
+Verify the archive against the checksums in the same release before extracting it. Then choose one of these commands:
 
 ```sh
 ./fls-go serve
@@ -75,7 +76,7 @@ At first start, the panel creates `admin` with a random password. On the host, r
 ## Run scripts and keep your data safe
 
 - Open **Runtime environment** to check what the panel host can run. Install a missing runtime there when supported, or follow its manual instructions. The browser's operating system does not determine compatibility.
-- Windows `.bat` and `.ps1` files do not run on non-Windows hosts. You can still view and edit existing files.
+- The panel runs on Linux or Android, so Windows `.bat` and `.ps1` files cannot be executed there. You can still view and edit existing files.
 - When a request is still being verified, wait for the outcome before submitting it again. A stop request does not mean the task has exited.
 - Back up before updating, and keep backups private: the ZIP is not encrypted. Uninstalling keeps the data directory and leaves your interpreters installed.
 

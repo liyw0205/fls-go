@@ -280,7 +280,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		return Submission{Operation: claim.Receipt, Run: run}, tx.Commit()
 	}
 	if debug {
-		if err := runtimecap.CheckType(filepath.Ext(debugPath), s.builder.goos); err != nil {
+		if err := runtimecap.CheckType(filepath.Ext(debugPath)); err != nil {
 			return Submission{}, err
 		}
 	}

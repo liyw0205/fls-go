@@ -198,8 +198,6 @@ func validateRelease(release onlineRelease, version, channel string) error {
 
 func releaseTarget(host string) (string, string, error) {
 	switch {
-	case strings.HasPrefix(host, "windows_"):
-		return host, "zip", nil
 	case host == "android_arm64":
 		return "termux_arm64", "tar.gz", nil
 	case strings.HasPrefix(host, "linux_"):

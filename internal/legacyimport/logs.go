@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -101,7 +100,7 @@ func logRoots(sourceRoot, targetRoot string, create bool) (*files.Service, *file
 	}
 	if destination != nil {
 		info, err := os.Lstat(filepath.Join(targetPath, "log"))
-		if err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		if err != nil || info.Mode().Perm()&0077 != 0 {
 			destination.Close()
 			return nil, nil, errors.Join(store.ErrUnsafePath, err)
 		}

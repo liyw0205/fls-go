@@ -2,10 +2,8 @@ package releasearchive
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
-	"io/fs"
 	"reflect"
 	"sort"
 	"testing"
@@ -26,7 +24,7 @@ func fixture(windows bool) Archive {
 }
 
 func TestRoundTripAndDeterminism(t *testing.T) {
-	for _, format := range []string{"tar.gz", "zip"} {
+	for _, format := range []string{"tar.gz"} {
 		t.Run(format, func(t *testing.T) {
 			original := fixture(format == "zip")
 			var first, second bytes.Buffer
@@ -145,48 +143,6 @@ func rawTar(t *testing.T, change func(*tar.Header) []byte, extra *tar.Header) []
 	return buffer.Bytes()
 }
 
-func rawZIP(t *testing.T, change func(*zip.FileHeader) []byte, extra *zip.FileHeader) []byte {
-	t.Helper()
-	archive := fixture(true)
-	var buffer bytes.Buffer
-	writer := zip.NewWriter(&buffer)
-	write := func(header *zip.FileHeader, data []byte) {
-		if change != nil {
-			if replacement := change(header); replacement != nil {
-				data = replacement
-			}
-		}
-		member, err := writer.CreateHeader(header)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := member.Write(data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	header := &zip.FileHeader{Name: archive.Root + "/"}
-	header.SetMode(fs.ModeDir | 0755)
-	write(header, nil)
-	names := make([]string, 0, len(archive.Files))
-	for name := range archive.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		entry := archive.Files[name]
-		header := &zip.FileHeader{Name: archive.Root + "/" + name}
-		header.SetMode(entry.Mode)
-		write(header, entry.Data)
-	}
-	if extra != nil {
-		write(extra, []byte("x"))
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buffer.Bytes()
-}
-
 func TestTarRejectsDangerousMembers(t *testing.T) {
 	if _, err := Read(bytes.NewReader(rawTar(t, nil, nil)), "tar.gz"); err != nil {
 		t.Fatal("invalid test baseline:", err)
@@ -204,22 +160,6 @@ func TestTarRejectsDangerousMembers(t *testing.T) {
 					t.Fatal("accepted unsafe tar")
 				}
 			})
-		}
-	}
-}
-
-func TestZIPRejectsLinksTraversalDuplicates(t *testing.T) {
-	if _, err := Read(bytes.NewReader(rawZIP(t, nil, nil)), "zip"); err != nil {
-		t.Fatal("invalid test baseline:", err)
-	}
-	root := fixture(true).Root
-	for _, name := range []string{root + "/../manifest.json", root + "/doc/PLAN.md", root + "/manifest.json"} {
-		for _, mode := range []fs.FileMode{0644, fs.ModeSymlink | 0777} {
-			header := &zip.FileHeader{Name: name}
-			header.SetMode(mode)
-			if _, err := Read(bytes.NewReader(rawZIP(t, nil, header)), "zip"); err == nil {
-				t.Fatal("accepted unsafe ZIP", name, mode)
-			}
 		}
 	}
 }
@@ -245,41 +185,4 @@ func TestTarRejectsPermissionAndDirectoryMutations(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestZIPRejectsPermissionAndDirectoryMutations(t *testing.T) {
-	for _, kind := range []string{"directory-mode", "setuid", "setgid", "sticky"} {
-		t.Run(kind, func(t *testing.T) {
-			data := rawZIP(t, func(header *zip.FileHeader) []byte {
-				switch {
-				case kind == "directory-mode" && header.Mode().IsDir():
-					header.SetMode(fs.ModeDir | 0777)
-				case kind == "setuid" && !header.Mode().IsDir():
-					header.SetMode(header.Mode() | fs.ModeSetuid)
-				case kind == "setgid" && !header.Mode().IsDir():
-					header.SetMode(header.Mode() | fs.ModeSetgid)
-				case kind == "sticky" && !header.Mode().IsDir():
-					header.SetMode(header.Mode() | fs.ModeSticky)
-				}
-				return nil
-			}, nil)
-			if _, err := Read(bytes.NewReader(data), "zip"); err == nil {
-				t.Fatal("accepted unsafe ZIP", kind)
-			}
-		})
-	}
-	t.Run("directory-payload", func(t *testing.T) {
-		root := fixture(true).Root
-		data := rawZIP(t, func(header *zip.FileHeader) []byte {
-			if header.Mode().IsDir() {
-				header.Name = root + "_"
-				return []byte("x")
-			}
-			return nil
-		}, nil)
-		data = bytes.ReplaceAll(data, []byte(root+"_"), []byte(root+"/"))
-		if _, err := Read(bytes.NewReader(data), "zip"); err == nil {
-			t.Fatal("accepted directory payload")
-		}
-	})
 }

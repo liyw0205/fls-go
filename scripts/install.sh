@@ -84,7 +84,7 @@ valid_address() {
 if [ "$listen_given" = true ]; then valid_address "$listen_override" || fail '--listen must be HOST:PORT with port 1–65535'; fi
 [ -n "$termux_home" ] || termux_home=$HOME
 case "$termux_home" in /*) ;; *) fail 'TERMUX_HOME must be an absolute path' ;; esac
-[ "$(uname -s)" = Linux ] || fail 'This script supports Linux and Termux; use the release manager on Windows'
+[ "$(uname -s)" = Linux ] || fail 'This script supports Linux and Termux only'
 environment_os=$(uname -o 2>/dev/null || true)
 if [ "$environment_os" = Android ] || { [ -z "$environment_os" ] && [ -n "${TERMUX_VERSION:-}" ]; }; then
   termux=true

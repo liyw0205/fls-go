@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -341,7 +340,7 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 	changed := false
 	execute := func(_ func(context.Context, *sql.Tx, string, string) error) (operations.Receipt, error) {
 		return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
-			if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+			if err := taskcommand.CheckPlatform(input.Command); err != nil {
 				return operations.Change{}, err
 			}
 			if err := s.refs(ctx, tx, input); err != nil {
@@ -426,7 +425,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 	}
 	return s.existing(ctx, request, "tasks.update", id, revision, input, reason, func(ctx context.Context, tx *sql.Tx, current Task) (operations.Change, error) {
 		if input.Command != current.Command {
-			if err := taskcommand.CheckPlatform(input.Command, runtime.GOOS); err != nil {
+			if err := taskcommand.CheckPlatform(input.Command); err != nil {
 				return operations.Change{}, err
 			}
 		}

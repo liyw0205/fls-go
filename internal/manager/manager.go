@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strings"
 
 	"fls-go/internal/platform"
 )
@@ -107,7 +106,7 @@ func installedPaths(paths Paths, host string, explicitBin bool) (Paths, error) {
 		if _, err := safePath(paths.Bin); err != nil {
 			return Paths{}, err
 		}
-	} else if !strings.HasPrefix(host, "windows_") {
+	} else {
 		return Paths{}, errors.New("installed bin_dir is missing")
 	}
 	if _, err := readInstallation(paths.Root, host, paths.Bin); err != nil {
@@ -594,15 +593,6 @@ func (m *Manager) execute(options Options, result *Result) error {
 	}
 	if err := checkDataOwner(paths, state); err != nil {
 		return err
-	}
-	if strings.HasPrefix(m.Host, "windows_") {
-		executable, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if containsPath(filepath.Join(paths.Root, "current"), executable) {
-			return fail(4, "unsupported", "Windows offline replacement requires an external fls-go binary, not the installed active executable")
-		}
 	}
 	if options.Action != "uninstall" {
 		if err := checkDatabaseSchema(paths.Data, pkg.Manifest.Schema); err != nil {

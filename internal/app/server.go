@@ -45,7 +45,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
 		return run(ctx, cfg, logger, nil)
 	}
 	// Unmanaged `serve`: loop in-process on restart requests so restores and
-	// service restart work even without systemd/Windows Service supervision.
+	// service restart work even without systemd supervision.
 	for {
 		err := run(ctx, cfg, logger, nil)
 		if errors.Is(err, servicecontrol.ErrRestart) && ctx.Err() == nil {
@@ -386,7 +386,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	updateMgr := panelupdate.New(cfg.DataDir, currentExecutable)
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
-	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr), os.Getenv("FLS_GO_RUNTIME") == "docker")
+	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr))
 	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
@@ -414,7 +414,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		}
 		if restartRequested.Load() {
 			// Unmanaged runs loop in Run(); supervised runs exit non-zero so
-			// systemd (Restart=on-failure) and Windows recovery relaunch us.
+			// systemd (Restart=on-failure) relaunches supervised runs.
 			return errors.Join(err, serveErr, servicecontrol.ErrRestart)
 		}
 		return errors.Join(err, serveErr)

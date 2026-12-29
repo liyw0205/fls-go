@@ -262,7 +262,7 @@ func buildFixtures(t *testing.T) fixtures {
 		manifest.Toolchains.Go = strings.TrimPrefix(commandForTest(t, source, nil, goTool, "env", "GOVERSION"), "go")
 		manifest.Toolchains.Node = "24.15.0"
 		manifest.Toolchains.NPM = "11.17.0"
-		for _, name := range []string{binaryName("fls-go", host)} {
+		for _, name := range []string{"fls-go"} {
 			path := filepath.Join(output, version, name)
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
@@ -280,7 +280,7 @@ func buildFixtures(t *testing.T) fixtures {
 		for name, entry := range archive.Files {
 			manifest.Files[name] = File{int64(len(entry.Data)), digest(entry.Data), uint32(entry.Mode)}
 		}
-		webFiles, webDigest, err := releasearchive.EmbeddedWeb(archive.Files[binaryName("fls-go", host)].Data)
+		webFiles, webDigest, err := releasearchive.EmbeddedWeb(archive.Files["fls-go"].Data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,9 +312,6 @@ func buildFixtures(t *testing.T) fixtures {
 	commandForTest(t, source, gitEnv, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Second synthetic version")
 	f.second, f.secondDir = build("0.1.1-dev.1")
 	format := "tar.gz"
-	if parts[0] == "windows" {
-		format = "zip"
-	}
 	f.archive = filepath.Join(root, f.second.Archive.Root+"."+format)
 	f.sums = filepath.Join(root, "SHA256SUMS")
 	var buffer bytes.Buffer
@@ -357,7 +354,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		for _, dry := range []bool{true, false} {
 			m := testManager(t, f)
 			first := apply(t, m, install, 0)
-			before, err := os.ReadFile(filepath.Join(first.ProgramDir, binaryName("fls-go", f.host)))
+			before, err := os.ReadFile(filepath.Join(first.ProgramDir, "fls-go"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +366,7 @@ func TestOfflineLifecycle(t *testing.T) {
 			options := update
 			options.DryRun = dry
 			apply(t, m, options, 3)
-			after, err := os.ReadFile(filepath.Join(first.ProgramDir, binaryName("fls-go", f.host)))
+			after, err := os.ReadFile(filepath.Join(first.ProgramDir, "fls-go"))
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatal("schema rejection switched the program", err)
 			}
@@ -401,7 +398,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		if next.PreviousVersion != first.Version || next.Version != f.second.Manifest.Version {
 			t.Fatal(next)
 		}
-		for _, name := range []string{binaryName("fls-go", f.host)} {
+		for _, name := range []string{"fls-go"} {
 			data, err := os.ReadFile(filepath.Join(next.ProgramDir, name))
 			if err != nil || digest(data) != f.second.Manifest.Files[name].SHA256 {
 				t.Fatal("actual binary was not switched", err)
@@ -507,7 +504,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		for name, entry := range f.first.Archive.Files {
 			archive.Files[name] = entry
 		}
-		name := binaryName("fls-go", f.host)
+		name := "fls-go"
 		archive.Files[name] = f.second.Archive.Files[name]
 		if _, err := validatePackage(archive, f.host); err == nil {
 			t.Fatal("accepted binary with mismatched archive identity")
@@ -604,7 +601,7 @@ func TestOfflineLifecycle(t *testing.T) {
 		apply(t, m, update, 3)
 		apply(t, m, uninstall, 3)
 		os.Remove(path)
-		path = filepath.Join(m.Paths.Root, "current", binaryName("fls-go", f.host))
+		path = filepath.Join(m.Paths.Root, "current", "fls-go")
 		original, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

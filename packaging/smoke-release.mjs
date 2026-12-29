@@ -10,7 +10,7 @@ import { ROOT, context, webSnapshot, goTool, goModules, dependencies, inspectArc
 import { verifyArchive, SMOKE_CHECKS } from './verify-release.mjs';
 import { buildSmokeCandidate } from './smoke-candidate.mjs';
 import { collectNativeHost, assertNativeHost } from './native-host.mjs';
-export const nativePlatform=()=>`${process.platform==='win32'?'windows':process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
+export const nativePlatform=()=>`${process.platform}_${process.arch==='x64'?'amd64':process.arch}`;
 function restoreScratchPermissions(path) {
   const stat=lstatSync(path);
   if(!stat.isDirectory())return;
@@ -183,11 +183,11 @@ async function releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web
   const oldPackage=unpack(root,archive,join(scratch,'schema-baseline'),go);
 
 
-  const oldManifest=JSON.parse(command(go,[join(oldPackage,"fls-go"+(target.goos==="windows"?".exe":"")),"version","--json"].slice(1)));const oldIdentity={version:oldManifest.version,commit:oldManifest.commit,build_time:oldManifest.build_time,schema:baseline.schema};const oldWeb={sha256:oldManifest.web_sha256};
+  const oldManifest=JSON.parse(command(go,[join(oldPackage,"fls-go"),"version","--json"].slice(1)));const oldIdentity={version:oldManifest.version,commit:oldManifest.commit,build_time:oldManifest.build_time,schema:baseline.schema};const oldWeb={sha256:oldManifest.web_sha256};
   const home=join(scratch,'schema-upgrade-home');mkdirSync(home);
   const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_BIN_HOME:join(home,'.local/bin')};
   mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
-  const suffix=target.goos==='windows'?'.exe':'';const dataDir=join(home,'runtime');
+  const suffix='';const dataDir=join(home,'runtime');
   const installed=runJSON(existingManager(oldPackage),['install','--user','--package-dir',oldPackage,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
   within(home,installed.program_dir);within(home,dataDir);
   await runtimeSmoke(join(installed.program_dir,'fls-go'+suffix),dataDir,oldIdentity,oldWeb,env);
@@ -257,7 +257,7 @@ export async function smokeRelease(root,options) {
     const home=join(scratch,'home');mkdirSync(home);
     const env={...process.env,HOME:home,USERPROFILE:home,LOCALAPPDATA:join(home,'AppData/Local'),APPDATA:join(home,'AppData/Roaming'),XDG_DATA_HOME:join(home,'.local/share'),XDG_CONFIG_HOME:join(home,'.config'),XDG_STATE_HOME:join(home,'.local/state'),XDG_CACHE_HOME:join(home,'.cache'),XDG_BIN_HOME:join(home,'.local/bin')};
     mkdirSync(env.LOCALAPPDATA,{recursive:true});mkdirSync(env.APPDATA,{recursive:true});
-    const packageDir=unpack(root,archive,join(scratch,'current'),go);const suffix=target.goos==='windows'?'.exe':'';
+    const packageDir=unpack(root,archive,join(scratch,'current'),go);const suffix='';
     const manager=join(packageDir,'fls-go'+suffix);assertVersion(runJSON(manager,['version','--json'],env),identity,web);
     const schemaUpgrade=await releasedSchemaUpgrade(root,scratch,packageDir,identity,target,web,go);
     await runtimeSmoke(join(packageDir,'fls-go'+suffix),join(scratch,'direct-runtime'),identity,web,env,{verifyMFA:true});
@@ -272,24 +272,8 @@ export async function smokeRelease(root,options) {
     const sentinel=join(dataDir,'smoke-sentinel.json');const retained=Buffer.from(JSON.stringify({value:'synthetic data',version:identity.version}));writeFileSync(sentinel,retained,{mode:0o600});
     const candidate=buildSmokeCandidate(root,identity,target);const next=context(candidate.root,candidate.tag,candidate.commit);
     const candidateTarget=next.selected.find(row=>row.id===target.id);const candidatePackage=validatePackage(candidate.root,candidate.archive,next,candidateTarget,go);
-    const updateManager=target.goos==='windows'?join(installed.program_dir,'fls-go.exe'):manager;
+    const updateManager=manager;
     let updated=runJSON(updateManager,['update','--user','--archive',candidate.archive,'--checksums',candidate.checksums,'--data-dir',dataDir,'--no-start','--yes','--json'],env);
-    if(target.goos==='windows') {
-      assert.equal(updated.state,'scheduled','Installed Windows manager did not delegate replacement');
-      const operation=updated.operation_id;assert.match(operation,/^[a-f0-9]{32}$/);
-      const deadline=Date.now()+60000;
-      for(;;) {
-        const query=spawnSync(manager,['update-status','--operation',operation,'--user','--json'],{env,encoding:'utf8',timeout:10000});
-        assert.ok(!query.error,query.error?.message);
-        updated=JSON.parse(query.stdout);
-        if(query.status===0)break;
-        assert.equal(query.status,6,JSON.stringify(updated));
-        assert.equal(updated.state,'scheduled',JSON.stringify(updated));
-        assert.ok(Date.now()<deadline,'Delegated Windows update did not complete');
-        await new Promise(resolve=>setTimeout(resolve,100));
-      }
-      assert.equal(updated.operation_id,operation,'Status returned a different update operation');
-    }
     assert.deepEqual([updated.action,updated.state,updated.version,updated.previous_version,updated.program_dir,updated.data_dir],['update','success',next.version,identity.version,installed.program_dir,dataDir]);
     assert.deepEqual(readFileSync(sentinel),retained,'Update changed retained data');
     for(const name of ['fls-go'+suffix,'fls-go'+suffix])assert.equal(sha256(readRegular(join(installed.program_dir,name))),candidatePackage.files['fls-go'+suffix],'Update did not switch the actual binary');

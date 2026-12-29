@@ -10,14 +10,14 @@ import (
 
 // CheckPlatform checks the panel's declarative task statements, not arbitrary
 // shell text. Arbitrary shell commands are a separate, intentional feature.
-func CheckPlatform(raw, goos string) error {
+func CheckPlatform(raw string) error {
 	for _, line := range strings.FieldsFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		if !IsTaskLine(line) {
 			continue
 		}
 		parts, err := SplitWords(strings.TrimSpace(line))
 		if err == nil && len(parts) > 1 {
-			if err := runtimecap.CheckType(filepath.Ext(parts[1]), goos); err != nil {
+			if err := runtimecap.CheckType(filepath.Ext(parts[1])); err != nil {
 				return err
 			}
 		}

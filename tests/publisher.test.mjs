@@ -29,7 +29,7 @@ function publication(t) {
 function buildOnlyPublication(t) {
   const p=publication(t);
   p.manifest.publishable=false;p.manifest.build_only_publication=true;
-  p.manifest.missing_native_smoke=['linux_amd64','linux_arm64','windows_amd64'];
+  p.manifest.missing_native_smoke=['linux_amd64','linux_arm64'];
   for(const row of p.manifest.targets)row.verification={status:'build_only',commit:p.manifest.commit,checks:[]};
   writeFileSync(join(p.directory,'release-manifest.json'),JSON.stringify(p.manifest));
   return {directory:p.directory,...localAssets(p.directory,undefined,{'allow-build-only':true})};
@@ -81,7 +81,7 @@ async function mockAPI(t, manifest) {
 
 test('publication gate rejects incomplete targets, stale identity and invalid checksums',t=>{
   const p=publication(t);
-  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.checks=[],m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max++,m=>m.missing_native_smoke=['linux_arm64'],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>delete m.targets[2].verification.native_host.windows,m=>m.targets[2].verification.native_host.executable.format='elf',m=>m.targets[3].verification.status='smoke_tested']) {
+  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.checks=[],m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max++,m=>m.missing_native_smoke=['linux_arm64'],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>m.targets[1].verification.native_host.kernel.tracer_pid=1,m=>m.targets[1].verification.native_host.executable.interpreter='/apex/com.android.runtime/bin/linker64',m=>m.targets[3].verification.status='smoke_tested']) {
     const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest));
   }
   const path=join(p.directory,p.manifest.targets[0].asset);const original=readFileSync(path);
@@ -105,7 +105,7 @@ test('experimental publication requires opt-in, honest missing smoke and all row
 
 test('lite programs ship with the release only as a verified complete set',t=>{
   const p=buildOnlyPublication(t);const options={'allow-build-only':true,lite:''};
-  const names=['fls-go_0.1.0-dev.5_linux_amd64_lite','fls-go_0.1.0-dev.5_linux_arm64_lite','fls-go_0.1.0-dev.5_windows_amd64_lite.exe','fls-go_0.1.0-dev.5_windows_arm64_lite.exe','fls-go_0.1.0-dev.5_termux_arm64_lite'];
+  const names=['fls-go_0.1.0-dev.5_linux_amd64_lite','fls-go_0.1.0-dev.5_linux_arm64_lite','fls-go_0.1.0-dev.5_termux_arm64_lite'];
   const lite=mkdtempSync(join(tmpdir(),'fls-lite-test-'));t.after(()=>rmSync(lite,{recursive:true,force:true}));
   const rows=names.map(name=>{const data=Buffer.from('Lite program '+name);writeFileSync(join(lite,name),data);return `${sha256(data)}  ${name}`;});
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n')+'\n');
@@ -117,8 +117,8 @@ test('lite programs ship with the release only as a verified complete set',t=>{
   const firstFile=join(lite,names[0]);const original=readFileSync(firstFile);
   writeFileSync(firstFile,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/Lite checksum mismatch/);
   writeFileSync(firstFile,original);
-  rmSync(join(lite,names[4]));assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
-  writeFileSync(join(lite,names[4]),Buffer.from('Lite program '+names[4]));
+  rmSync(join(lite,names[2]));assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
+  writeFileSync(join(lite,names[2]),Buffer.from('Lite program '+names[2]));
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.concat([rows[0]]).join('\n')+'\n');
   assert.throws(()=>localAssets(p.directory,undefined,options),/must list each/);
   writeFileSync(join(lite,'extra.txt'),'x');assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
@@ -158,7 +158,7 @@ test('both draft preparation and publication require explicit experimental opt-i
   assert.equal(published.state,'published');assert.equal(published.latest,false);
   assert.equal(state.release.prerelease,true);assert.equal(state.release.make_latest,'false');
   assert.equal(state.release.draft,false);assert.equal(p.manifest.publishable,false);
-  assert.deepEqual(p.manifest.missing_native_smoke,['linux_amd64','linux_arm64','windows_amd64']);
+  assert.deepEqual(p.manifest.missing_native_smoke,['linux_amd64','linux_arm64']);
 });
 
 test('draft is completed, download-verified and only then published; reruns do not mutate public release',async t=>{

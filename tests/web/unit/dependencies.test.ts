@@ -37,11 +37,11 @@ it('reads both older and expanded backend runtime information without using the 
   expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/v1/runners', '/api/v1/runners'])
 })
 
-it('does not confuse a container port with a host browser address', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok({ access: { scope: 'container', port: 5700, local_url: 'http://127.0.0.1:5700' } }))
+it('does not confuse a custom bind address with a host browser address', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok({ access: { scope: 'custom', port: 5700, local_url: 'http://127.0.0.1:5700' } }))
     .mockResolvedValueOnce(ok({ access: { scope: 'network', port: 5701, local_url: 'http://127.0.0.1:5701' } }))
     .mockResolvedValueOnce(ok({ os_name: 'Linux' })))
-  await expect(readPanelAccess()).resolves.toMatchObject({ scope: 'container', port: 5700, local_url: undefined })
+  await expect(readPanelAccess()).resolves.toMatchObject({ scope: 'custom', port: 5700, local_url: undefined })
   await expect(readPanelAccess()).resolves.toMatchObject({ scope: 'network', port: 5701, local_url: 'http://127.0.0.1:5701' })
   await expect(readPanelAccess()).resolves.toBeNull()
 })

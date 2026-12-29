@@ -246,9 +246,7 @@ func (m *Manager) downloadURLs(ctx context.Context, s Source, rawURL string) []s
 
 func assetName(tag string) string {
 	suffix := "linux_amd64.tar.gz"
-	if runtime.GOOS == "windows" {
-		suffix = "windows_amd64.zip"
-	} else if runtime.GOARCH == "arm64" {
+	if runtime.GOARCH == "arm64" {
 		suffix = "linux_arm64.tar.gz"
 	}
 	return fmt.Sprintf("fls-go_%s_%s", strings.TrimPrefix(tag, "v"), suffix)

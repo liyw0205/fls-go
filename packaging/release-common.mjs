@@ -46,12 +46,10 @@ export function parseTag(tag) {
 }
 export function platformMatrix(matrix) {
   assert.equal(matrix.format_version, 1, 'Unknown platform matrix version');
-  assert.ok(Array.isArray(matrix.targets) && matrix.targets.length === 8, 'Expected eight platform definitions');
+  assert.ok(Array.isArray(matrix.targets) && matrix.targets.length === 4, 'Expected four platform definitions');
   const expected = new Map([
     ['linux_amd64',['linux','amd64','tar.gz']],['linux_arm64',['linux','arm64','tar.gz']],
-    ['windows_amd64',['windows','amd64','zip']],['windows_arm64',['windows','arm64','zip']],
     ['termux_arm64',['android','arm64','tar.gz']],['android_module_arm64',['android','arm64','zip']],
-    ['docker_linux_amd64',['linux','amd64','tar.gz']],['docker_linux_arm64',['linux','arm64','tar.gz']],
   ]);
   const seen = new Set();
   for (const target of matrix.targets) {
@@ -61,15 +59,14 @@ export function platformMatrix(matrix) {
     assert.ok([0,1].includes(target.cgo) && typeof target.enabled === 'boolean' && typeof target.native_smoke === 'boolean');
     assert.ok(['planned','build_only','smoke_tested','supported'].includes(target.status), 'Invalid platform status');
     assert.ok(!target.enabled || target.status !== 'planned', 'Planned target cannot be enabled');
-    if(['linux_amd64','linux_arm64','windows_amd64','windows_arm64'].includes(target.id)) {
-      assert.ok(target.enabled && target.cgo===0,'All four core release targets must be enabled');
-      assert.equal(target.native_smoke,target.id!=='windows_arm64','Core native smoke cannot be disabled');
+    if(['linux_amd64','linux_arm64'].includes(target.id)) {
+      assert.ok(target.enabled && target.cgo===0 && target.native_smoke,'Both Linux release targets must be enabled with native smoke');
     }
     if(target.id==='termux_arm64')assert.ok(target.enabled && target.cgo===0 && !target.native_smoke && target.status==='build_only' && target.runner==='ubuntu-24.04','Termux is an experimental Android build, not Linux native evidence');
-    if(target.id==='android_module_arm64' || target.id.startsWith('docker_linux_')) {
+    if(target.id==='android_module_arm64') {
       assert.ok(target.cgo===0 && !target.native_smoke && target.status==='build_only','Special archives use build-only verification, not the host installer smoke');
     }
-    if (target.enabled) assert.ok(['ubuntu-24.04','ubuntu-24.04-arm','windows-2022'].includes(target.runner), 'Unpinned runner');
+    if (target.enabled) assert.ok(['ubuntu-24.04','ubuntu-24.04-arm'].includes(target.runner), 'Unpinned runner');
     else assert.ok(typeof target.reason === 'string' && target.reason.length > 0, 'Disabled target needs a reason');
     if (target.status === 'supported') assert.ok(/^[a-f0-9]{40}$/.test(target.verification?.commit) && target.verification.scope?.length > 0, 'Supported target lacks evidence');
   }

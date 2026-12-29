@@ -7,7 +7,6 @@ import (
 	"errors"
 	"maps"
 	"math"
-	"runtime"
 	"time"
 
 	"fls-go/internal/operations"
@@ -284,11 +283,12 @@ func defaultEnabledTypes() map[string]bool {
 	return types
 }
 
-// A restored Windows policy is still valid data, but cannot enable Windows
-// scripts on another OS. Never mutate the stored policy during a read.
+// A policy restored from an older installation is still valid data, but script
+// types this panel cannot run (for example Windows-only ones) stay disabled.
+// Never mutate the stored policy during a read.
 func effectiveTypes(types map[string]bool) map[string]bool {
 	for kind := range types {
-		if runtimecap.CheckType(kind, runtime.GOOS) != nil {
+		if runtimecap.CheckType(kind) != nil {
 			types[kind] = false
 		}
 	}
@@ -364,7 +364,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, input I
 			enabledTypes = current.EnabledTypes
 		} else {
 			for kind, enabled := range enabledTypes {
-				if enabled && runtimecap.CheckType(kind, runtime.GOOS) != nil {
+				if enabled && runtimecap.CheckType(kind) != nil {
 					return operations.Change{}, runtimecap.ErrUnsupported
 				}
 			}

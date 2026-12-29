@@ -1,5 +1,8 @@
 # 运行基础工程
 
+> 平台范围：本项目只发布 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP。Windows 与 Docker 版本已取消，`v0.1.2-dev.1` 已发布的资产保留可下载但不再更新，也不再为它们维护安装说明。proot 是 Termux 与旧版 APP 的运行环境路线，仍在开发；安卓模块后续计划改用 chroot rootfs 提供 Python 等脚本运行环境，尚未实现。部署与测试一律在本机进行。
+
+
 当前源码提供服务健康诊断、版本查询、SQLite 存储与秘密加密、认证/TOTP/凭证轮换 API、中文浏览器认证与原操作回执，以及任务搜索/筛选/分页/创建/编辑/运行/停止和基础离线管理。手动与 Cron 任务执行、停止、执行查询、原执行回执查询与认证日志下载 API 已接入；任务页面读取真实运行状态、退出码和日志，刷新后恢复原请求与占位。原生运行记录页面提供筛选、分页、实际执行证据、日志与完整 CSV 下载；合法 Run ID 的详情页展示当前 Run 快照和不可变的原执行回执。任务当前页批量管理支持真实预览、确认、逐项作业与原回执恢复。Cron 调度状态提供实际计划和有界触发诊断。Linux 一键脚本见 README，负责在线下载与校验后调用离线管理器。公开预发布见 Releases，能力以对应版本为准；三核心平台已有基础离线 smoke，正式部署仍待独立验收。请使用独立运行目录，保持默认本机监听，不接入真实工作负载。
 
 已实现、待验收和待开发状态统一见[重构路线图](REFACTOR-ROADMAP.md)。当前源码已实现旧运行历史、常规脚本及显式运行日志迁移，旧任务/合集32位 ID 访问兼容，已有定向测试、类型检查、构建及真实 CLI/HTTP 联验证据；schema20 到21升级和日志绑定下载已通过隔离联验，最长旧历史 ID 的360与1280像素展示已验收，不代表正式平台发布验收。
@@ -8,7 +11,7 @@
 
 常规任务（手动、Cron、失败重试）合并宿主、全局及任务级环境变量后，覆盖注入 `FLS_TASK_ID`、`FLS_TASK_NAME`、`FLS_TASK_PROCESS_NAME` 和 `PYTHONUNBUFFERED=1`。名称沿用旧版“任务名 → 命令 → 任务 ID”回退；进程标识值为 `fls-task-` 加旧版安全化名称（连续非法文件名字符合并为下划线，压缩空白，名称最多80个字符）。该值是脚本环境中的兼容标识，不表示操作系统进程名已被改写。重试沿用原运行环境快照；脚本调试保留 `FLS_SCRIPT_DEBUG_*`，清除任务三变量，不冒充任务执行。脚本若主动打印环境值，仍可能进入日志；服务不会把环境全文加入原操作回执。
 
-Linux/Android 上 `fls_kill` 兼容默认可用，支持 `-p/-f/-n/-d` 和帮助参数；无参数只显示用法并成功返回，不发送信号。Windows 和其他平台仍不支持。它会依参数查找和终止进程，应只对授权目标使用；保留现有 PID、端口和自进程保护，不放宽为任意错误参数。
+Linux/Android 上 `fls_kill` 兼容默认可用，支持 `-p/-f/-n/-d` 和帮助参数；无参数只显示用法并成功返回，不发送信号。其他平台仍不支持。它会依参数查找和终止进程，应只对授权目标使用；保留现有 PID、端口和自进程保护，不放宽为任意错误参数。
 
 新增认证只读入口 `GET /log/{task_id}?lines=400`（**不带 `/api/v1` 前缀**）。返回 `{"ok":true,"data":{"run":...,"log":"..."}}`，不是旧版 HTML 日志页或旧 `/api/log/{task_id}` 的逐字兼容。选择当前主体该任务最近的 Run（按精确时间及 ID 排序，包含显式迁移归属），尾读最多256 KiB、1–1200行；仅接受单个 `lines` 参数，未知/重复/非法参数返回400。无本人运行记录返回404；未开始且无日志文件的排队、延迟或启动状态返回空正文与真实 Run，不回退到更早日志；文件丢失或身份不符返回现有日志错误。支持既有 Cookie/Bearer 会话，不接受 URL Token；`Cache-Control: no-store`，不创建 Operation、回执、文件或执行。其他主体无法读取。Run 选择与日志读取是独立只读快照，不承诺数据库和文件原子一致，不替代运行历史/原操作查询。契约见 [执行 API](runs-openapi.json)。
 
@@ -25,9 +28,9 @@ go build -trimpath -o bin/fls-go ./cmd/fls-go
 go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 ```
 
-构建后的程序运行不需要 Node.js。Windows 输出文件使用 `.exe` 后缀。Termux ARM64 提供实验性原生 Android 发行包；Android 工具链或运行检查不能代替 Linux、Windows 的独立部署验收。
+构建后的程序运行不需要 Node.js。发布目标是 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP；Windows 与 Docker 版本已取消。Android 工具链或运行检查不能代替 Linux 的独立部署验收。
 
-归档原生检查同时核对宿主内核、CPU 和 Node 的 ELF/PE 文件头，不只信任平台标签。Linux 检查要求可读取内核/proc 证据、常规 Linux 加载器且进程未被跟踪；Windows 检查要求系统 Windows PowerShell 和可用的只读 CIM 查询。成功报告含 `native_host`，缺少或矛盾的宿主证据会阻止核验和发布。这些检查不是签名或可信宿主证明。
+归档原生检查同时核对宿主内核、CPU 和 Node 的 ELF/PE 文件头，不只信任平台标签。Linux 检查要求可读取内核/proc 证据、常规 Linux 加载器且进程未被跟踪。成功报告含 `native_host`，缺少或矛盾的宿主证据会阻止核验和发布。这些检查不是签名或可信宿主证明。
 
 ## 启动与检查
 
@@ -79,7 +82,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 依赖与运行器 API
 
-认证页面 `/dependencies` 显示任务实际使用的运行器状态、Python 包清单及安装/卸载作业历史。Python、Bash 和 Node.js 检测使用 `FLS_PYTHON/FLS_BASH/FLS_NODE`，其余运行器通过 PATH 查找；每项版本检测最多3秒、最多并发4项。缺失命令才显示安装入口，检测失败显示异常；Windows 和不支持自动安装的运行器提供官方安装链接。Python 包来自所选解释器的 `pip list --format=json`，stderr 警告不混入 JSON；清单读取最多10秒，失败不会冒充空环境。契约见[依赖与运行器 OpenAPI 3.1](dependencies-openapi.json)。
+认证页面 `/dependencies` 显示任务实际使用的运行器状态、Python 包清单及安装/卸载作业历史。Python、Bash 和 Node.js 检测使用 `FLS_PYTHON/FLS_BASH/FLS_NODE`，其余运行器通过 PATH 查找；每项版本检测最多3秒、最多并发4项。缺失命令才显示安装入口，检测失败显示异常；不支持自动安装的运行器提供官方安装链接。Python 包来自所选解释器的 `pip list --format=json`，stderr 警告不混入 JSON；清单读取最多10秒，失败不会冒充空环境。契约见[依赖与运行器 OpenAPI 3.1](dependencies-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -118,7 +121,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 | PUT `/api/v1/environment/{key}` | `{value,revision}`；revision=0 创建，正数必须匹配当前 revision 后替换 |
 | DELETE `/api/v1/environment/{key}` | `{revision}`；仅匹配当前版本时删除，保留修订代数以阻止删除后同名重建时旧确认误删新值 |
 
-所有写入需要原请求 ID 和幂等键；Cookie 写入另需同源 Origin 与 CSRF。回执摘要绑定写入意图，但回执结果、原请求查询与浏览器持久化仅保留键名/版本或原请求标识，不存变量值。响应丢失后查询原请求，不自动重发；版本过期时刷新并显式重新操作。新建后替换生成新 revision，删除并重建同名键继续使用更高 revision。执行时环境覆盖顺序为操作系统环境、全局变量、任务变量，再由代理注入项覆盖；Windows 键名按大小写不敏感处理。
+所有写入需要原请求 ID 和幂等键；Cookie 写入另需同源 Origin 与 CSRF。回执摘要绑定写入意图，但回执结果、原请求查询与浏览器持久化仅保留键名/版本或原请求标识，不存变量值。响应丢失后查询原请求，不自动重发；版本过期时刷新并显式重新操作。新建后替换生成新 revision，删除并重建同名键继续使用更高 revision。执行时环境覆盖顺序为操作系统环境、全局变量、任务变量，再由代理注入项覆盖。
 
 旧导入数据使用 `environment/global/<key>` 密文上下文。执行器兼容读取该旧格式，并优先尝试当前 `environment/<key>/value` 上下文；新写入始终使用当前格式，绑定不匹配或认证失败仍拒绝执行。
 
@@ -185,9 +188,9 @@ raw 下载先写入 `.online-install-<job-id>.part` 保留暂存路径，完整�
 
 `POST /api/v1/scripts/file` 创建文本，必填 `path/content`，可选 `confirmation_token`；父目录必须已存在，新文件使用私有权限0600。在目录页面展开“新建文本文件”，输入文件名和文本，先预览完整路径、UTF-8 字节数与摘要，再确认创建；成功后进入新文件详情。空文本有效。预览使用 `kind:scripts.create/options:{path,content_sha256,size}`，不传目标、修订、版本或正文，不检查当前文件；提供的确认令牌绑定精确路径、摘要及字节数，不能换文本后使用。
 
-schema31 的 `script_creates` 账本与原 `scripts.create` 回执在首次 SQL 事务中认领，共用更新/配置写入的4个路径占用；暂存和发布在事务外。Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`；现有文件、目录、链接或特殊目标均不替换，不自动创建父目录。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；成功结果只有原 `path/kind/outcome/version`，不含正文或暂存身份。202 `ok:false/error.code=file_create_unknown` 不是成功，应查询原请求，不能重发；同键重放不重建后来删除的文件。
+schema31 的 `script_creates` 账本与原 `scripts.create` 回执在首次 SQL 事务中认领，共用更新/配置写入的4个路径占用；暂存和发布在事务外。Linux/Android 使用无覆盖原子移动；现有文件、目录、链接或特殊目标均不替换，不自动创建父目录。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；成功结果只有原 `path/kind/outcome/version`，不含正文或暂存身份。202 `ok:false/error.code=file_create_unknown` 不是成功，应查询原请求，不能重发；同键重放不重建后来删除的文件。
 
-schema32 的 `script_directories` 账本与原 `scripts.directory.create` 回执同事务认领，共享4个分层互斥路径槽；路径父目录必须存在，只创建单层空目录，Linux/Android 使用无覆盖原子移动，Windows 使用本地卷无覆盖 `MoveFileEx`。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；原结果只有 `path/kind/outcome`。202 `ok:false/error.code=directory_create_unknown` 不是创建成功，应查询原请求并显式 verify；启动与核验只检查目录身份，不发布暂存内容。`/scripts` 已提供预览、确认创建和跨重挂载查询/核对原请求的入口；路径和确认令牌不持久化。
+schema32 的 `script_directories` 账本与原 `scripts.directory.create` 回执同事务认领，共享4个分层互斥路径槽；路径父目录必须存在，只创建单层空目录，Linux/Android 使用无覆盖原子移动。200 返回已知终态，包括 `failed/target_exists`、`parent_not_found`；原结果只有 `path/kind/outcome`。202 `ok:false/error.code=directory_create_unknown` 不是创建成功，应查询原请求并显式 verify；启动与核验只检查目录身份，不发布暂存内容。`/scripts` 已提供预览、确认创建和跨重挂载查询/核对原请求的入口；路径和确认令牌不持久化。
 
 启动恢复及显式 `action:verify` 只核对原账本证据，绝不发布暂存文件。完整、归属匹配的暂存仍在且目标缺失时证明未发布；目标身份、内容与原记录匹配时证明已发布；发布证据缺失或被替换时保持 unknown。原终态与账本终态同事务提交后才能清理；只能删除已证明归属的暂存，失败/未知或清理未决继续占用路径。创建审计未决的结果代码是 `file_create_unknown`；审计本身未提交的202响应仍使用 `file_update_unknown`，查询的是该审计原请求。文本创建/变更复用文件编辑器的原请求列表，未知创建跨页面/重挂载阻止新文件创建和更新；目录创建在脚本页面独立显示其原请求及核验结果。两者都不持久化路径或预览令牌，文本正文也只留在内存。
 
@@ -201,13 +204,13 @@ schema32 的 `script_directories` 账本与原 `scripts.directory.create` 回执
 
 生产 Writer 与 schema18 文件意图、schema19 任务原绑定先持久认领原请求、随机临时名和路径占用，再准备/原子发布，保留原权限；文件 IO 不在 SQLite 事务中。启动在实例锁内、运行器/HTTP监听之前核对发布证据，或由显式核对只处理当前主体持久拥有的原请求；不重发或回滚。结果先持久提交，再清理，终态历史不改写；最多4个活动/未决占用阻止新键覆盖。没有完整 Record 的请求没有发布资格，终结为未发布但保留不能证明归属的暂存文件和占用，需维护，不按临时名删除任意文件。旧发行包以其实际能力为准。
 
-Linux/Android 保留原有文件交换协议。Windows 的 `windows-replace-v1` 使用本地卷上的 `ReplaceFileW`，保留目标 DACL 及旧文件 `temporary.bak`；暂存目录必须为当前用户所有、保护 DACL 且仅有该用户的完整权限 ACE。API 路径由固定目录句柄的卷 GUID 路径取得，持有不共享 DELETE 的祖先目录句柄，拒绝 reparse/UNC。恢复仅在“原目标+新暂存+无备份”或“新目标+无暂存+原备份”完整身份/版本证据下确定未发布/已发布，其余保持 unknown；终态持久后才能按已验证文件句柄清理。实际文件使用 FlushFileBuffers，不宣称目录 fsync、物理断电或完整 Windows 平台验收。
+Linux/Android 保留原有文件交换协议：暂存目录归当前用户所有且权限受限，写入不覆盖任何已有目标。恢复只在“原目标+新暂存+无备份”或“新目标+无暂存+原备份”这类完整身份与版本证据下判定未发布或已发布，其余保持 unknown；终态持久后才能按已验证文件句柄清理。不宣称目录 fsync 或物理断电恢复已验。
 
 `references.config_tasks` 是全部任务中精确匹配 `config_path` 的引用总数，`reference_scope` 固定为 `config_path`；不解析任意 Shell 命令，不作为重命名安全证明。任务配置接口在文件读取前后核对任务 revision/config_path，观察到变化返回409 `stale_revision`；不持数据库事务等待文件 IO。文件、引用数和任务读取仍是不同快照，外部原地写入也不是跨进程原子事务。
 
 `PUT /api/v1/tasks/{id}/config-file` 必填 `content/expected_version/task_revision`，可选 `confirmation_token`，不接受 `path` 或查询参数。采用脚本 PUT 相同文本/JSON限制、请求身份和Cookie/CSRF/Bearer规则。首次在纯 SQL 事务核对存储的修订/配置路径，认领原请求和共享路径占用，并在 schema19 永久保存原绑定；之后在任务变更/进程启动的共享协调锁内执行 Writer，但文件 I/O 不持 SQL 事务。不递增任务修订、不取消 Run、不执行任务或重载调度。任务修订过期返回409 `stale_revision`，未设置路径404 `config_file_not_set`；文件版本过期仍形成200 failed原回执。
 
-配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用返回409 `unsupported_operation`；Windows 使用上述文件协议及限制。
+配置写入原回执类型是 `tasks.config.update`，结果在原文件字段之外含 `task_id/task_revision`；都是原绑定，不是当前任务。绑定不随暂存证据清理，不因任务改绑/删除而失效。同键及别名只使用已保存原路径和回执，不读当前任务/文件；改变任务ID、修订或内容返回幂等冲突。与普通脚本 PUT 共用4个活动/未决路径占用，不能换入口或新键覆盖未知。200/202与cleanup_pending同脚本PUT；原核对在任务删除后仍可验证保存的文件证据，不需要复活任务。协调器不可用返回409 `unsupported_operation`。
 
 配置摘要预览使用 `kind:tasks.config.update`、`targets:[task_id]`、`revisions:{task_id:task_revision}`、`versions:{file:expected_version}`、`options:{content_sha256}`；不传路径/新文本。仅在SQL读取当前任务绑定，确认令牌同时绑定该原路径；仍返回 `items:[]/evidence_checked:false`，不是文件证据验证。预览后任务改绑必须用最新任务重新预览；丢失写入响应只能查原请求，不能按新绑定自动重写。
 
@@ -348,7 +351,7 @@ HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒�
 | DELETE `/api/v1/bots/onebot-v11/bindings/{id}` | `revision`；撤销当前主体的原绑定，保留旧命令与去重证据 |
 | GET `/ws` | 独立 OneBot 协议鉴权后升级，使用上述头字段，不使用面板 Cookie/Bearer 会话 |
 
-公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web/本机/Windows 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。Bot 向导成功确认由 schema30 单独接通并经阶段验收，不代表平台原生或发行验收。
+公开状态包含 `self_id/allowed_sources`，`api_base` 为空，不含秘密或原消息；客户端仅缓存原请求引用，未知配置写入跨刷新恢复不自动重发。契约见 [Bot OpenAPI 3.1](bots-openapi.json)。协议、HTTP、迁移与 UI 定向验证、类型检查、受影响 vet、Web 构建均通过。独立 schema27 到28升级、实际接入/绑定/只读回复、强制重启 unknown/不重发、撤销/禁用和 SQLite 一致性通过；真实 Termux Chromium 配置响应丢失后跨刷新恢复且 PUT 仅1次，身份检测、向导边界和360/1280像素布局通过，截图已审查。Bot 向导成功确认由 schema30 单独接通并经阶段验收，不代表平台原生或发行验收。
 
 ## Bot 通知目标
 
@@ -452,15 +455,17 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 | --- | --- | --- |
 | `--listen HOST:PORT` | `FLS_GO_LISTEN` | 新装 `0.0.0.0:5700`；旧数据目录没有保存地址时保留 `127.0.0.1:5700` |
 | `--local` | 无 | 不与 `--listen` 同用。保留有效端口，只允许本机访问 |
-| `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Termux 为 `$HOME/fls-data`；Windows 为 `%LOCALAPPDATA%\fls-go`；已管理实例使用绑定的原目录 |
+| `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Termux 为 `$HOME/fls-data`；已管理实例使用绑定的原目录 |
 
-在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板主机的 IP 和端口。端口 `0` 用于隔离测试，系统实际分配的端口会写到日志。不要直接向公网开放；如需公网访问，先配置 HTTPS 和访问控制。修改监听地址后重启。Docker 的宿主机访问范围由端口映射决定，不是容器内的监听地址。
+在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板主机的 IP 和端口。端口 `0` 用于隔离测试，系统实际分配的端口会写到日志。不要直接向公网开放；如需公网访问，先配置 HTTPS 和访问控制。修改监听地址后重启。
 
 版本中的 `uncommitted`/`unknown` 表示本地构建未注入提交/构建时间，不表示已经发布。这样的本地二进制不能冒充带确切提交、版本和内嵌 Web 身份的安装包。
 
 ## 基础离线管理
 
-支持 Linux/Windows/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；Windows 支持管理员 system 安装、专属虚拟服务账户 SCM 注册及 CLI 服务控制；由 systemd/SCM 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
+支持 Linux/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；由 systemd 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。
+
+proot 是 Termux 和旧版 APP 的运行环境路线：面板本体仍按对应平台归档安装，proot 负责提供 Debian rootfs 及 Python 等脚本运行环境。原生 Android 模块 ZIP 走另一条路，当前是原生 Go 面板；后续计划为该模块改用 chroot rootfs 提供同样的运行环境，属于计划、尚未实现。以下入口仍在开发，命令与参数可能随版本调整，`fls-go proot` 与 `fls-goctl proot` 接受相同参数。
 
 D13 proot 控制入口仍在开发，仅适用于 Linux/Android。`install-runtime` 校验组装清单、ELF 架构和文件布局后，将 runtime 一次性原子安装到独立根 `runtime/`；目标冲突、活动 supervisor 或未知旧进程树均拒绝，不覆盖既有文件。`upgrade-runtime` 在 supervisor 停止后校验新 runtime，并用目录原子交换激活新版本，同时保留 `runtime.previous/`；升级日志可在中断后按 manifest 摘要恢复。`restore-runtime` 按指定目标摘要选择当前或上一版本，重复请求不反向交换；`discard-runtime-previous` 要求明确确认上一版本摘要，并先持久化移出回滚槽再清理。保留有上一版本时拒绝其他版本的升级，避免隐式覆盖回滚点；同一版本的升级重试只返回现状。上述操作不改写 `programs/` 或 `data-root/`。`prepare` 用现有离线发行包校验流程核验 `linux_<arch>` manifest 与两个 Go 二进制，再无覆盖发布到独立根 `programs/`。`supervise` 持有与维护操作相同的锁后才校验配置及 runtime；有未完成升级日志时拒绝启动，须先显式恢复。就绪检查确认 loopback healthz 返回同版本、有效实例身份及启动时间后才报 `running`。`status`/`stop` 使用私有 Unix socket 和 supervisor 锁；stop 必须提供 status 返回的原实例 ID。supervisor 中断后不会接管裸 PID，树释放未知时拒绝重启。
 
@@ -540,7 +545,7 @@ fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 
 以上 PRoot 模块不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。
 
-**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，无需 PRoot、Termux 或 Python。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Docker 离线镜像和一键启动见 [Docker 说明](DOCKER.md)。
+**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，当前不需要 PRoot、Termux 或 Python，也不自带 Python 等脚本运行环境；后续版本计划为该模块加入 chroot rootfs 提供脚本运行环境，该能力尚未实现。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Windows 和 Docker 部署已取消，不再提供对应安装说明。
 
 `install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
 
@@ -617,15 +622,13 @@ sudo ./fls-goctl service uninstall
 sudo ./fls-goctl uninstall --system --yes --json
 ```
 
-`service status` 为只读查询；变更动作需要 Linux root 或 Windows 管理员令牌。Linux 会核对 unit 目录与文件归 root 所有、权限安全、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的服务；系统程序卸载会先卸载服务再移除程序入口，保留运行数据。`/service` 面板提供托管服务的停止和重启。system 模式的离线包更新会协调受管理服务；user 模式更新不会停止任意前台进程，活动实例锁仍会拒绝更新。
+`service status` 为只读查询；变更动作需要 Linux root。Linux 会核对 unit 目录与文件归 root 所有、权限安全、有效命令、运行用户/组、工作目录及 drop-in。服务卸载只移除已验证的服务；系统程序卸载会先卸载服务再移除程序入口，保留运行数据。`/service` 面板提供托管服务的停止和重启。system 模式的离线包更新会协调受管理服务；user 模式更新不会停止任意前台进程，活动实例锁仍会拒绝更新。
 
-Windows system 模式固定使用系统 `Program Files\fls-go` 程序根和 `ProgramData\fls-go` 数据根，要求管理员令牌。服务注册为 `FLSGo`，使用专属虚拟服务账户 `NT SERVICE\FLSGo`、自动启动和 unrestricted service SID；服务配置必须与安装根、数据根和启动参数完全匹配，外部同名服务不会被接管。unrestricted SID 保留服务读取程序根和系统运行时文件的能力；数据根 ACL 只授予该服务 SID、Administrators 和 SYSTEM。服务进程通过 SCM 报告启动/停止状态，停止时等待应用优雅退出。Windows system 安装不创建 PATH 入口；安装根内的管理器更新时会委托外部 helper，卸载仍须使用安装根外的已核验 `fls-goctl.exe`。
+受 systemd 托管的运行实例在认证后的 `GET /api/v1/service/control` 返回是否可控、托管模式和当前 `instance_id`。`POST /api/v1/service/control` 接受 `{"action":"stop|restart","instance_id":"..."}`，同时要求 `X-Request-ID`、`Idempotency-Key`，Cookie 会话还要求 CSRF；实例 ID 不匹配时拒绝执行。成功响应为 `202`，附 `service.control` 操作回执，初始状态为 `accepted`，只表示控制请求已持久接收，不表示停止已完成或重启后的实例已就绪。restart 由 systemd 的恢复策略执行；若进程在完成响应前退出，重启恢复会把未完成回执改为 `unknown`，不会自动重放控制动作。Web `/service` 在发送前保存原请求，只允许一个未决控制意图，未知结果须查询原回执，不得换幂等键重试。普通前台进程或不支持的系统服务管理器只读返回 `available:false`，不提供控制动作。
 
-受 systemd/SCM 托管的运行实例在认证后的 `GET /api/v1/service/control` 返回是否可控、托管模式和当前 `instance_id`。`POST /api/v1/service/control` 接受 `{"action":"stop|restart","instance_id":"..."}`，同时要求 `X-Request-ID`、`Idempotency-Key`，Cookie 会话还要求 CSRF；实例 ID 不匹配时拒绝执行。成功响应为 `202`，附 `service.control` 操作回执，初始状态为 `accepted`，只表示控制请求已持久接收，不表示停止已完成或重启后的实例已就绪。restart 由 systemd/SCM 的恢复策略执行；若进程在完成响应前退出，重启恢复会把未完成回执改为 `unknown`，不会自动重放控制动作。Web `/service` 在发送前保存原请求，只允许一个未决控制意图，未知结果须查询原回执，不得换幂等键重试。普通前台进程或不支持的系统服务管理器只读返回 `available:false`，不提供控制动作。
+示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。更新与卸载都从安装根外的已核验管理器执行，不修改 PATH。Linux 管理器默认入口为 `$HOME/.local/bin`，Termux 为 `$PREFIX/bin`；脚本可按权限选择 Linux PATH 目录，通过 `FLS_GO_BIN_DIR` 传给管理器。旧安装自动保留入口及数据绑定，不静默更改数据目录。一键脚本仅在需要时为新 Shell 幂等补充 PATH；system 安装不会在安装时立即启动服务，自动启动配置会在系统启动时生效。
 
-示例的 VERSION/TARGET 与路径必须替换为实际匹配本机的资产。Windows 使用 `.exe` 和 `.zip`；安装根外的已核验 `fls-goctl.exe` 可同步更新，已安装的管理器按下述 helper 流程更新；卸载仍从安装根外执行，不修改 PATH。Linux 管理器默认入口为 `$HOME/.local/bin`，Termux 为 `$PREFIX/bin`；脚本可按权限选择 Linux PATH 目录，通过 `FLS_GO_BIN_DIR` 传给管理器。旧安装自动保留入口及数据绑定，不静默更改数据目录。一键脚本仅在需要时为新 Shell 幂等补充 PATH；system 安装不会在安装时立即启动服务，自动启动配置会在系统启动时生效。
-
-程序位于 Linux `$HOME/.local/lib/fls-go/current` 或 Windows `%LOCALAPPDATA%\Programs\fls-go\current`；JSON 的 `program_dir`、`data_dir` 返回准确位置。数据根与程序根不得重叠；安装只接受空数据根或此安装之前保留的归属目录，不导入旧实例。安装后直接运行 `program_dir` 中的服务或 Unix 入口：
+程序位于 Linux `$HOME/.local/lib/fls-go/current`；JSON 的 `program_dir`、`data_dir` 返回准确位置。数据根与程序根不得重叠；安装只接受空数据根或此安装之前保留的归属目录，不导入旧实例。安装后直接运行 `program_dir` 中的服务或 Unix 入口：
 
 ```sh
 fls-go serve --listen 127.0.0.1:5700
@@ -635,27 +638,17 @@ fls-go serve --listen 127.0.0.1:5700
 
 跨 schema 更新须使用已核验的新包内、安装根外的 `fls-goctl`。管理器要求包的 schema 范围与自身一致，并只读检查已有 SQLite header；不兼容或未决数据库 journal 会在替换前拒绝。旧版本管理器不能直接安装 schema 范围不同的新包。真正的完整性、迁移账本与密钥核对在服务启动时完成；当前只提供检查点的隔离数据库恢复，不提供程序降级或完整在线回滚。
 
-`--dry-run` 验证版本和路径但不写目录，不停止或启动服务；JSON 有 `dry_run:true`。更新与卸载需要 `--yes`，该参数不绕过任何校验。Unix 使用同文件系统原子目录交换；Windows 的停止实例替换有持久化恢复日志。
-
-Windows 从 `current\fls-goctl.exe` 发起更新时，先完整校验包、schema、安装快照与数据归属，再将已安装且摘要匹配的管理器及待更新包复制到程序根旁的 `.fls-go-update-<ID>` 私有目录。目录 ACL 只授予当前调用者；helper 再次验证 ACL、安装身份及原进程路径，取得互斥锁并确认就绪后，父管理器返回 `state=scheduled`、`operation_id` 和进程退出码0。这只确认受理，不代表更新完成；JSON 中的 `exit_code=6` 是尚未确认的操作结果。helper 最多等待原管理器退出120秒，然后重新检查安装身份并复用更新事务；system 模式继续协调受管服务，user 模式不会停止其他活动实例。
-
-保持相同用户、环境和安装模式，从安装根外的已核验管理器查询返回的32位十六进制 ID；system 安装将 `--user` 换为 `--system` 并使用管理员令牌：
-
-```powershell
-.\fls-goctl.exe update-status --operation ID --user --json
-```
-
-查询返回原操作的结果及对应退出码；尚无终态时返回 `scheduled` 和退出码6，不根据当前版本猜测成功。受理和终态回执保存在原数据根 `.fls-go-update-status/`，按安装 ID 绑定；同一操作的回执串行发布且不可覆盖。启动失败、等待超时或终态证据丢失时先查询原 ID、保留证据，不自动重新提交。终态查询会尝试清理身份已核验的 helper 文件；Windows 尚在使用可执行文件或仍有未识别内容时保留目录，后续再次查询可重试清理。受理等待最多15秒；未能确认受理时不会报告更新完成。该路径已接入 Windows 发布 smoke，但仍缺 Windows 原生运行验收。
+`--dry-run` 验证版本和路径但不写目录，不停止或启动服务；JSON 有 `dry_run:true`。更新与卸载需要 `--yes`，该参数不绕过任何校验。更新使用同文件系统原子目录交换。
 
 未完成事务保留 `journal.json`，阻止服务启动。用同一合法输入重试时先核对旧/新文件并恢复；已提交事务只完成清理，不重复替换。损坏或歧义日志返回 unknown，不盲删。失败准备目录与安装归属资料保留供排查，默认卸载移除 current 程序和注册入口、保留全部运行数据，不删除用户解释器。
 
-退出码：0 确认完成（Windows 委托更新的 `scheduled` 响应仅确认受理）；2 参数或确认错误；3 包或归属校验失败；4 不支持；5 权限失败；6 占用或状态未知；7 事务/恢复失败。Windows helper 与 SCM 的原生验收仍待完成。可移植业务备份与隔离恢复已实现，平台原生验收按路线图跟踪。
+退出码：0 确认完成；2 参数或确认错误；3 包或归属校验失败；4 不支持；5 权限失败；6 占用或状态未知；7 事务/恢复失败。可移植业务备份与隔离恢复已实现，平台原生验收按路线图跟踪。
 
 SQLite 文件为运行根内的 `data/panel.sqlite`，不是安装程序目录。初次启动创建空设置，后续启动保留设置并核对迁移 checksum；不读取旧 JSON 或旧数据库。运行根、数据库目录与文件应保持私有权限；坏库或新于当前程序的 schema 会拒绝启动，需保留原文件后诊断，不应删除数据库来消除错误。当前不启用 WAL，不提供设置业务 API。
 
 当前源码 schema 为30。schema30 在首次配置状态中增加 Bot `configured` 证据（Bot 类型/修订、有效绑定 ID、原成功身份检测 Job ID/version），与向导 revision 和原请求回执同事务提交；保留既有通知证据、Bot 密文/绑定/旧状态，绑定撤销或 Bot 改配不删除历史证据。schema29 增加三适配器通知目标并保留原渠道密文/引用/投递状态。schema25 在原向导状态中增加通知 `configured` 及渠道/成功测试版本证据；schema24 保存系统事件和来源登录失败/锁定状态，保留原 Run 事件密文及 Job 关联。schema24 到25与 schema23 到24的独立程序升级和强制重启联验已通过。schema23 保存不可变运行通知策略及加密事件证据，只有一次性 Job 关联，不维护第二套发送状态；schema22 保存默认通知策略修订及成员变更触发器。schema21 保存不可变的旧运行日志证据及历史绑定表，供显式日志迁移与认证下载读取。schema20 的旧运行历史主体归属和原 `runs.log_id` 快照保持不变。历史导入已完成定向与真实联验，不创建虚构的 Operation、日志或运行占位。schema19 保存不可变的任务配置写入原绑定，不随任务删除或文件暂存证据清理而丢失。schema18 保存文件写入意图与路径占用，schema17 追加合集归属修订触发器，schema16 保存调度快照，schema15 保存重试快照。schema14 新增不可变的 Run 随机延迟快照；旧执行的延迟快照保持 null，不猜测或重抽历史值。schema13 新增超时快照及停止原因；旧执行的超时快照保持 null，停止原因保持空，不按当前设置猜测历史，也不改写原 Operation 结果。schema12 追加不可变的原操作与执行绑定，不猜测旧执行的认证主体；schema11 追加首次配置步骤状态表，schema10 新增按主体隔离的面板收藏表和索引。schema9 新增账户版本、用户名约束与显式迁移审计，保留操作确认、作业主体、持久输入及原操作映射、原请求回执、认证凭证与会话、TOTP 与登录挑战、通知策略/代码/发送状态及持久冷却、业务关系、稳定键、引用与分页索引。
 
-密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限，Windows 校验当前用户专属 DACL。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。Windows 不宣称目录 fsync 或物理断电已验。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
+密钥仅存于同一运行根的 `secrets/instance.key`，不写入 SQLite；TOTP、通知代码摘要与历史、变量、任务环境、代理密码、通知秘密、业务通知正文及预览令牌载荷使用版本化 AES-256-GCM 密文。资源、身份与字段作为认证数据，密文不能在字段或实例间直接搬用。POSIX 使用私有权限。绑定后丢失、损坏或不匹配的密钥会拒绝启动，不会自动重建；诊断时保留原数据库与原密钥。普通卸载保留密钥及数据库；这些存储能力不等于对应业务 API 已交付。
 
 ## 旧数据与文件导入
 
@@ -666,9 +659,9 @@ fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR --incl
 fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR --include-scripts --apply
 ```
 
-输出 `scripts` 包含独立源摘要、文件状态、已复制/相同/冲突/待处理数量及跳过路径。相同内容不重写，冲突、不安全目标及不可移植路径不覆盖；脚本内容按原字节保存，支持空文件和二进制，不改写内部绝对路径。仅复制常规文件和所需父目录，不保留空目录或跟随链接；最多扫描10000项，复制总量最多512 MiB。源始终只读，POSIX 目标新文件权限为0600或保留源所有者执行位的0700；Windows 文件继承私有暂存目录的访问控制，不以 POSIX 权限位声明 Windows 权限。
+输出 `scripts` 包含独立源摘要、文件状态、已复制/相同/冲突/待处理数量及跳过路径。相同内容不重写，冲突、不安全目标及不可移植路径不覆盖；脚本内容按原字节保存，支持空文件和二进制，不改写内部绝对路径。仅复制常规文件和所需父目录，不保留空目录或跟随链接；最多扫描10000项，复制总量最多512 MiB。源始终只读，POSIX 目标新文件权限为0600或保留源所有者执行位的0700。
 
-JSON 数据仍先单事务提交，文件随后按独立账本逐项复制和无覆盖原子移动，两阶段不承诺整体回滚。失败命令返回非零并保留 JSON 报告，`applied` 可能表明 JSON 数据已提交，须分别检查 `scripts.applied/pending/files`。未决文件阶段阻止服务启动；使用原源目录及同样的 `--include-scripts --apply` 显式恢复，不自动复制变更后的源。暂存/目标内容及身份证据不一致时保留现场，不按临时文件名删除未知文件。重复完成的同源文件导入返回 `scripts.already_run:true`，不重新复制或恢复后来被用户改删的文件。启动服务前核对所有冲突及其任务引用。当前 Termux 环境已完成定向与真实 CLI 验证，Windows 仅交叉构建通过。
+JSON 数据仍先单事务提交，文件随后按独立账本逐项复制和无覆盖原子移动，两阶段不承诺整体回滚。失败命令返回非零并保留 JSON 报告，`applied` 可能表明 JSON 数据已提交，须分别检查 `scripts.applied/pending/files`。未决文件阶段阻止服务启动；使用原源目录及同样的 `--include-scripts --apply` 显式恢复，不自动复制变更后的源。暂存/目标内容及身份证据不一致时保留现场，不按临时文件名删除未知文件。重复完成的同源文件导入返回 `scripts.already_run:true`，不重新复制或恢复后来被用户改删的文件。启动服务前核对所有冲突及其任务引用。当前 Termux 环境已完成定向与真实 CLI 验证。
 
 旧运行日志须单独显式启用，可与 `--include-scripts` 组合：
 
@@ -677,11 +670,11 @@ fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR --incl
 fls-go import-legacy --source-dir OLD_FLS_ROOT --data-dir FLS_GO_DATA_DIR --include-logs --apply
 ```
 
-只迁移 `task_history.json` 明确引用的源 `log/` 常规文件，不扫描或复制无引用、安装或调试日志。相对叶名及旧 `log/` 引用可映射，旧 Unix/Windows 绝对引用只重定位到固定源日志根，不读取其他目录。共享文件只复制一次、绑定多条历史，保留完整日志而非推断单次重试片段；空文件和二进制按原字节保存。叶名须可移植且不超过255字节，最多10000个日志、合计512 MiB。缺失、链接/特殊文件、非法引用、来源不匹配和目标冲突均报告，不覆盖已有文件或创建虚假下载链接。POSIX 新日志权限0600；Windows 沿用私有暂存访问控制，不以 POSIX 位代替 DACL 验收。
+只迁移 `task_history.json` 明确引用的源 `log/` 常规文件，不扫描或复制无引用、安装或调试日志。相对叶名及旧 `log/` 引用可映射，旧绝对路径引用只重定位到固定源日志根，不读取其他目录。共享文件只复制一次、绑定多条历史，保留完整日志而非推断单次重试片段；空文件和二进制按原字节保存。叶名须可移植且不超过255字节，最多10000个日志、合计512 MiB。缺失、链接/特殊文件、非法引用、来源不匹配和目标冲突均报告，不覆盖已有文件或创建虚假下载链接。POSIX 新日志权限0600。
 
 输出 `logs` 有独立摘要、逐文件状态及 `references` 映射意图，`applied:true` 才表示本阶段完成；相同内容的私有目标可绑定，已完成的同源阶段返回 `already_run:true`，不恢复后来被用户改删的文件。日志阶段在 JSON 和可选脚本阶段之后独立执行，不承诺整体回滚；日志证据、历史绑定与阶段完成同事务提交。失败保留已发布文件、回滚未提交绑定并返回非零，未决阻止服务启动；使用原源目录、原 JSON 和相同标志显式恢复。源 JSON 摘要须与原历史归属一致，变更后的源不猜测旧历史的日志归属；原 JSON 不变时可补入原先缺失的日志，再次显式导入。
 
-schema21 以不可变绑定向历史列表、详情、CSV、仪表盘及现有认证下载提供日志 ID，不改写 `runs.log_id` 快照，不创建 Operation、进程或历史开始时间。真实绑定日志在开始时间缺失时也可下载；下载核对原文件身份、内容摘要和长度，原位内容变化或同内容文件替换均拒绝。旧 schema20 实例升级、CLI 预览/应用/重放及真实 HTTP 认证下载联验已通过，Windows 仅交叉构建验证。
+schema21 以不可变绑定向历史列表、详情、CSV、仪表盘及现有认证下载提供日志 ID，不改写 `runs.log_id` 快照，不创建 Operation、进程或历史开始时间。真实绑定日志在开始时间缺失时也可下载；下载核对原文件身份、内容摘要和长度，原位内容变化或同内容文件替换均拒绝。旧 schema20 实例升级、CLI 预览/应用/重放及真实 HTTP 认证下载联验已通过。
 
 ### 运行设置迁移
 
@@ -826,7 +819,7 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 禁用任务（包括更新表单和批量禁用）或删除任务与取消当前实例的无日志排队/延迟 Run 在同一事务中提交，原执行 Operation 追加 `task_cancel` 事件并记为 `cancelled`，Run 为 `stopped`，消息分别为 `task_disabled_before_start/task_deleted_before_start`。`stop_reason=stop_requested` 表示主动取消，详细动作见消息；删除清空 `task_id` 但保留历史。失败/冲突整体回滚，不提前唤醒计时器或移除队列；同键重放不取消后来的新 Run，重新启用不恢复已取消的 Run。准备中已持有日志但尚无进程时，禁用只持久化取消意图，等日志释放后终结为 `start_failed`，不启动脚本；此时删除仍返回409 `resource_busy`。禁用不隐式停止已运行脚本，删除运行/未知占位仍拒绝。手动执行是明确命令，可执行已禁用任务；禁用只取消该操作提交时的旧待执行 Run。未启动的历史 unknown 不被当前任务变更自动核对。
 
-停止接口按 Run ID 和原操作键幂等：事务提交 `stop_requested` 后才向当前服务持有的受管句柄发送信号，不按 PID 查找或接管进程。仍在队列中的 Run 会被移出并记录 `stopped/stop_requested_while_queued`，原执行 Operation 为 `cancelled`，开始时间和退出码为 null，不创建日志文件或进程，也不增加执行次数。已出队但进程尚未启动时会记录 `start_failed/stop_requested_before_start`，不会启动命令。Linux/Termux 先发 SIGTERM，最多等待5秒，再对原进程组 SIGKILL 并最多等待5秒确认回收；Windows 尝试 CTRL_BREAK_EVENT，服务无可用控制台时退回本句柄的 Job Object 终止，再核实进程树。202 只表示停止意图已持久化，客户端应查询 Run 直到 `slot_released`；停止 Operation 的 `succeeded` 表示意图写入成功，不代表进程已经退出。已完成、重启后为 `unknown`、丢失进程身份或当前实例没有句柄的 Run 返回409 `execution_unavailable`。已启动的 Run 只有在停止请求已成功发出、退出码已知且进程树与日志均释放后才记为 `stopped`。相同幂等键重放不重复发信号或核对。信号或强制升级失败时可用新请求 ID/幂等键重试；回收观察失败成为 `unknown`，但当前实例仍持有原句柄时，也可显式重试回收。正常已接受信号的重复停止和正在核对时的新请求仍拒绝，不自动换键。
+停止接口按 Run ID 和原操作键幂等：事务提交 `stop_requested` 后才向当前服务持有的受管句柄发送信号，不按 PID 查找或接管进程。仍在队列中的 Run 会被移出并记录 `stopped/stop_requested_while_queued`，原执行 Operation 为 `cancelled`，开始时间和退出码为 null，不创建日志文件或进程，也不增加执行次数。已出队但进程尚未启动时会记录 `start_failed/stop_requested_before_start`，不会启动命令。Linux/Termux 先发 SIGTERM，最多等待5秒，再对原进程组 SIGKILL 并最多等待5秒确认回收。202 只表示停止意图已持久化，客户端应查询 Run 直到 `slot_released`；停止 Operation 的 `succeeded` 表示意图写入成功，不代表进程已经退出。已完成、重启后为 `unknown`、丢失进程身份或当前实例没有句柄的 Run 返回409 `execution_unavailable`。已启动的 Run 只有在停止请求已成功发出、退出码已知且进程树与日志均释放后才记为 `stopped`。相同幂等键重放不重复发信号或核对。信号或强制升级失败时可用新请求 ID/幂等键重试；回收观察失败成为 `unknown`，但当前实例仍持有原句柄时，也可显式重试回收。正常已接受信号的重复停止和正在核对时的新请求仍拒绝，不自动换键。
 
 原句柄证明进程树释放并同步关闭日志后，Run 与原执行 Operation 在同一事务中核对完成，原 Operation 追加 `reconcile` 事件；保留实际退出码和首个停止原因，包括 `task_timeout`。失败保持原占位和 `unknown`，不启动第二次任务。成功核对只清除该 Run 的回收故障，其他回收或数据库等故障仍阻止新认领/派发；故障期间同键执行请求仍可读取原 Run。关闭后的资源重新检查也同步保存上述核对结果，不只更新内存。重启后的未知记录不接管，没有通用未知执行核对 API。
 
@@ -861,13 +854,13 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schema 4 还包含 TOTP 状态与挑战，schema 5 包含通知验证状态与代码摘要，schema 6 包含原请求回执映射，schema 7 包含作业主体/输入和原操作映射，schema 8 还包含操作确认摘要及消费映射。恢复目录不得与源实例同时对外启用。当前已有凭证轮换 API，但尚无轮换界面或独立的恢复后会话处理策略，只用于隔离本机验证，不应把恢复实例直接投入生产。
 
-恢复失败的目标保留 `.fls-go-recovery.pending`，服务拒绝启动；不要删除标记来绕过校验，应保留该目录并恢复到另一个新目录。成功后生成 `.fls-go-recovery.json`。数据库命令退出码为 0 成功、2 参数或确认缺失、5 权限失败、6 源实例占用、7 校验或恢复失败。Windows 已同步数据库和密钥文件，但不宣称普通目录 fsync 或物理断电恢复已验。
+恢复失败的目标保留 `.fls-go-recovery.pending`，服务拒绝启动；不要删除标记来绕过校验，应保留该目录并恢复到另一个新目录。成功后生成 `.fls-go-recovery.json`。数据库命令退出码为 0 成功、2 参数或确认缺失、5 权限失败、6 源实例占用、7 校验或恢复失败。数据库与密钥文件同步落盘，但不宣称普通目录 fsync 或物理断电恢复已验。
 
 ## 业务备份与恢复
 
 `fls-goctl backup` 创建包含 SQLite 数据库、匹配的 `secrets/instance.key`、脚本、日志及 `data/` 下业务数据的可移植归档。迁移检查点和 `.fls-go-data.json` 安装归属标记不进入归档。创建备份前必须停止源服务；命令也会取得 `instance.lock`，活动实例会被拒绝。归档带有逐文件 SHA256 清单，并在预览/恢复时验证 SQLite 完整性、schema 和密钥配对。
 
-备份包含实例密钥和业务内容，ZIP 本身没有加密。创建结果限制为 POSIX 私有文件权限或 Windows 当前用户专属 DACL；复制到其他介质时也要保持访问受限。不要将归档放在公开目录或与源运行根相同的位置。
+备份包含实例密钥和业务内容，ZIP 本身没有加密。创建结果限制为 POSIX 私有文件权限；复制到其他介质时也要保持访问受限。不要将归档放在公开目录或与源运行根相同的位置。
 
 ```sh
 ./fls-goctl backup create --data-dir /path/to/source-runtime --output /path/to/private-backups/fls-backup.zip --json
@@ -877,7 +870,7 @@ schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schem
 
 `preview` 会校验归档内所有文件摘要，不写入运行根。恢复目标的父目录必须已存在，目标本身必须不存在；完整运行根先写入同父目录的私有暂存目录，再无覆盖发布。校验或写入失败时不会发布目标；如果清理暂存失败，保留该私有暂存目录以供检查，不要手工复用它。恢复实例使用源实例的凭证和密钥，不要同时启用源与恢复实例。
 
-创建/恢复若在发布后遇到目录同步错误，JSON 回执状态为 `unknown`，归档或目标可能已经存在。先检查回执中给出的路径和实际目录，再决定后续操作；命令不会覆盖已有路径。备份受数据库镜像 2 GiB、归档业务数据 8 GiB 和可用空间限制；Windows 交叉构建不替代原生平台验收。
+创建/恢复若在发布后遇到目录同步错误，JSON 回执状态为 `unknown`，归档或目标可能已经存在。先检查回执中给出的路径和实际目录，再决定后续操作；命令不会覆盖已有路径。备份受数据库镜像 2 GiB、归档业务数据 8 GiB 和可用空间限制。
 
 ### 在线预览与隔离恢复
 

@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 
@@ -125,9 +124,6 @@ func openDeploymentState(path string) (*os.Root, error) {
 
 func programManifestSHA(program string) (string, error) {
 	path := filepath.Join(program, "fls-go")
-	if runtime.GOOS == "windows" {
-		path = filepath.Join(program, "fls-go.exe")
-	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", err

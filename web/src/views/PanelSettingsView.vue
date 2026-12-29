@@ -17,7 +17,7 @@ import ToastStack from '../components/ToastStack.vue'
 const session = useSessionStore()
 const { catalog: runtimeCatalog, refresh: refreshRuntimes } = useRuntimeCatalog()
 const access = ref<PanelAccess | null>(null)
-const accessLabels = { local: '仅本机', network: '允许其他设备连接', custom: '指定网络地址', container: 'Docker 容器内部' }
+const accessLabels = { local: '仅本机', network: '允许其他设备连接', custom: '指定网络地址' }
 function typeRuntime(type: string) { return scriptRuntime(runtimeCatalog.value, `.${type}`) }
 const router = useRouter()
 const route = useRoute()
@@ -248,7 +248,6 @@ onBeforeUnmount(() => {
       <p v-if="access.scope === 'network'" class="body-6">其他设备使用运行面板的设备的 IP 地址和端口。请只向可信网络开放；如需公网访问，请使用 HTTPS 并限制访问。</p>
       <p v-if="access.scope === 'local'" class="body-6">面板不直接接受其他设备的连接。</p>
       <p v-if="access.scope === 'custom'" class="body-6">能否从其他设备访问，取决于启动时指定的地址和网络设置。请只向可信网络开放。</p>
-      <p v-if="access.scope === 'container'" class="body-6">上面是容器内的端口。其他设备能否访问取决于 Docker 安装时设置的宿主机地址和端口。</p>
       <p v-if="runtimeCatalog?.platform === 'android'" class="body-6">原生 Android 模块以 root 身份运行。不需要从其他设备访问时，建议切到仅本机。</p>
       <p class="caption-2">如需更改，请按你的安装方式调整启动选项；重启服务后生效。</p>
     </section>

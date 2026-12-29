@@ -3,7 +3,7 @@ import { listRuntimes, type Runtime, type RuntimeCatalog } from './dependencies'
 import { useSessionStore } from './session'
 
 const platformLabels: Record<string, string> = {
-  windows: 'Windows', linux: 'Linux', termux: 'Termux', android: '原生 Android', docker: 'Docker 容器', proot: 'PRoot',
+  linux: 'Linux', termux: 'Termux', android: '原生 Android', proot: 'PRoot 容器',
 }
 
 export function runtimePlatformLabel(platform?: string): string {
@@ -15,8 +15,17 @@ const names: Record<string, string> = {
   ts: 'typescript', mts: 'typescript', cts: 'typescript', ps1: 'powershell', bat: 'cmd', cmd: 'cmd', php: 'php', rb: 'ruby', pl: 'perl', pm: 'perl', lua: 'lua', jar: 'java',
 }
 
+// Windows script types are rejected on every supported panel host, even when
+// an interpreter happens to exist, so they resolve to a fixed result.
+const unsupportedRuntime = (name: string, label: string): Runtime => ({
+  name, label, status: 'unsupported', command: '', version: '', error: '',
+  install_supported: false, manual_url: '', reason: '面板不再支持运行 Windows 脚本；仍可查看和编辑已有脚本。',
+})
+
 export function scriptRuntime(catalog: RuntimeCatalog | null, path: string): Runtime | undefined {
   const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase()
+  if (extension === 'ps1') return unsupportedRuntime('powershell', 'PowerShell')
+  if (extension === 'bat' || extension === 'cmd') return unsupportedRuntime('cmd', 'Windows 批处理')
   const name = extension ? names[extension] : undefined
   return name ? catalog?.items.find(item => item.name === name) : undefined
 }

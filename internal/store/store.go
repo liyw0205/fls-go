@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -72,14 +71,11 @@ func Open(ctx context.Context, runtimeRoot string) (*Store, error) {
 func databaseURI(path, mode string) string {
 	query := url.Values{"mode": {mode}, "cache": {"private"}, "_pragma": {"foreign_keys(ON)", "busy_timeout(1000)", "synchronous(FULL)"}}
 	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: query.Encode()}
-	if runtime.GOOS == "windows" {
-		uri.Path = "/" + uri.Path
-	}
 	return uri.String()
 }
 
 func private(info os.FileInfo) bool {
-	return runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0
+	return info.Mode().Perm()&0077 == 0
 }
 
 func openRuntimeRoot(root string) (*os.Root, error) {

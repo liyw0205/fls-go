@@ -70,9 +70,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) int {
 	case "install", "update", "uninstall":
 		return runLifecycle(args[0], args[1:], out, stderr)
 	case "serve":
-		if windowsServiceMode() {
-			return runWindowsService(args, stderr)
-		}
 		cfg, err := app.ParseConfig(args[1:])
 		if err != nil {
 			fmt.Fprintln(stderr, err)

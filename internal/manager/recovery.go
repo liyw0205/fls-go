@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"reflect"
-	"runtime"
 	"strings"
 
 	"fls-go/internal/platform"
@@ -66,7 +65,7 @@ func verifySnapshotFiles(root *os.Root, path string, snapshot *Snapshot, partial
 		if !info.Mode().IsRegular() || info.Size() != expected.Size || info.Size() > 128<<20 {
 			return errors.New("installed file changed or linked")
 		}
-		if runtime.GOOS != "windows" && uint32(info.Mode().Perm()) != expected.Mode {
+		if uint32(info.Mode().Perm()) != expected.Mode {
 			return errors.New("installed file permissions changed")
 		}
 		data, err := readRootFile(dir, entry.Name(), 128<<20)
@@ -151,28 +150,15 @@ func (m *Manager) recover(root *os.Root, state *Installation, paths Paths) error
 				}
 			} else {
 				old := journal.Stage
-				if strings.HasPrefix(m.Host, "windows_") {
-					old += "-old"
-				}
 				if err := verifySnapshot(root, old, journal.Previous); err != nil {
 					return fail(6, "unknown", "previous programs cannot be verified for recovery")
 				}
-				if strings.HasPrefix(m.Host, "windows_") {
-					if err := root.Rename("current", journal.Stage); err != nil {
-						return transactionError(err)
-					}
-					if err := root.Rename(old, "current"); err != nil {
-						return transactionError(err)
-					}
-				} else if err := platform.ExchangeDirectories(root, journal.Stage, "current"); err != nil {
+				if err := platform.ExchangeDirectories(root, journal.Stage, "current"); err != nil {
 					return transactionError(err)
 				}
 			}
 		} else if _, err := root.Lstat("current"); errors.Is(err, os.ErrNotExist) && journal.Previous != nil {
 			old := journal.Stage
-			if journal.Action == "update" && strings.HasPrefix(m.Host, "windows_") {
-				old += "-old"
-			}
 			if err := verifySnapshot(root, old, journal.Previous); err != nil {
 				return fail(6, "unknown", "missing current programs and no verified previous programs")
 			}
@@ -202,9 +188,6 @@ func (m *Manager) recover(root *os.Root, state *Installation, paths Paths) error
 
 func finishJournal(root *os.Root, journal Journal, host string) error {
 	old := journal.Stage
-	if journal.Action == "update" && strings.HasPrefix(host, "windows_") {
-		old += "-old"
-	}
 	if _, err := root.Lstat(old); err == nil {
 		if err := verifySnapshotFiles(root, old, journal.Previous, journal.Cleanup); err != nil {
 			return fail(6, "unknown", "committed transaction has an unverified previous directory")

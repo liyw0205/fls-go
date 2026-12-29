@@ -14,13 +14,12 @@ var ErrProcessTree = errors.New("managed process tree has not been released")
 var ErrProcessGone = errors.New("managed process tree exited before stop signal")
 
 type ProcessSpec struct {
-	Args               []string
-	WindowsCommandLine string
-	WorkingDir         string
-	Env                []string
-	Output             *os.File
-	Input              *os.File
-	ErrorOutput        *os.File
+	Args        []string
+	WorkingDir  string
+	Env         []string
+	Output      *os.File
+	Input       *os.File
+	ErrorOutput *os.File
 }
 
 type ProcessExit struct {
@@ -60,9 +59,6 @@ func StartManagedProcess(spec ProcessSpec) (*ManagedProcess, error) {
 		if strings.ContainsRune(arg, 0) {
 			return nil, ErrProcessSpec
 		}
-	}
-	if strings.ContainsRune(spec.WindowsCommandLine, 0) {
-		return nil, ErrProcessSpec
 	}
 	for _, entry := range spec.Env {
 		key, _, found := strings.Cut(entry, "=")

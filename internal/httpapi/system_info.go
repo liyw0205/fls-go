@@ -19,12 +19,8 @@ type PanelAccess struct {
 	LocalURL string `json:"local_url,omitempty"`
 }
 
-func ActivePanelAccess(address *net.TCPAddr, container bool) *PanelAccess {
+func ActivePanelAccess(address *net.TCPAddr) *PanelAccess {
 	info := &PanelAccess{Scope: "custom", Port: address.Port}
-	if container {
-		info.Scope = "container"
-		return info
-	}
 	ip := address.IP
 	if ip.IsUnspecified() {
 		info.Scope = "network"

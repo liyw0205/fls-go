@@ -156,7 +156,7 @@ it('shows why an existing Windows script option cannot run on Linux without rewr
   let saved: { enabled_types: Record<string, boolean>; revision: number } | undefined
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/runners') return ok(linuxRuntimes)
-    if (url === '/api/v1/system-info') return ok({ access: { scope: 'container', port: 5700 } })
+    if (url === '/api/v1/system-info') return ok({ access: { scope: 'network', port: 5700 } })
     if (url === '/api/v1/settings/panel' && options.method === 'GET') return ok(initial)
     if (url === '/api/v1/settings/panel' && options.method === 'PUT') {
       saved = JSON.parse(options.body as string)
@@ -176,7 +176,7 @@ it('shows why an existing Windows script option cannot run on Linux without rewr
     expect(ps1.checked).toBe(false)
     expect(document.getElementById(ps1.getAttribute('aria-describedby')!)?.textContent).toContain('Windows')
     expect(checkbox('.py')?.disabled).toBe(false)
-    expect(view.root.textContent).toContain('容器内的端口')
+    expect(view.root.textContent).toContain('其他设备使用运行面板的设备的 IP 地址和端口')
     const active = view.root.querySelector<HTMLInputElement>('#max-active-runs')!
     active.value = '5'
     active.dispatchEvent(new Event('input', { bubbles: true }))

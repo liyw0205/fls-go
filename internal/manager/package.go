@@ -175,9 +175,7 @@ func loadPackage(options Options, host string) (Package, error) {
 			return Package{}, errors.New("archive is missing from SHA256SUMS")
 		}
 		format := "tar.gz"
-		if strings.HasSuffix(path, ".zip") {
-			format = "zip"
-		} else if !strings.HasSuffix(path, ".tar.gz") {
+		if !strings.HasSuffix(path, ".tar.gz") {
 			return Package{}, errors.New("unsupported archive extension")
 		}
 		archive, err = releasearchive.Read(bytes.NewReader(data), format)
@@ -214,7 +212,7 @@ func boundedDirectory(path string, maximum int) ([]os.DirEntry, error) {
 func validatePackage(archive releasearchive.Archive, host string) (Package, error) {
 	// Packages no longer ship a manifest.json file. Identity and schema range are
 	// read statically from the linked fls-go binary itself.
-	binData := archive.Files[binaryName("fls-go", host)].Data
+	binData := archive.Files["fls-go"].Data
 	if len(binData) == 0 {
 		return Package{}, errors.New("package binary is missing")
 	}
@@ -285,7 +283,7 @@ func validatePackage(archive releasearchive.Archive, host string) (Package, erro
 	if err := verifyBinaryArch(binData, manifest.Platform.OS, manifest.Platform.Arch); err != nil {
 		return Package{}, fail(4, "unsupported", err.Error())
 	}
-	if err := validateBinary(binData, binaryName("fls-go", host), manifest); err != nil {
+	if err := validateBinary(binData, "fls-go", manifest); err != nil {
 		return Package{}, fmt.Errorf("binary verification failed: %w", err)
 	}
 	return Package{Archive: archive, Manifest: manifest}, nil
@@ -336,12 +334,6 @@ func validateBinary(data []byte, name string, manifest Manifest) error {
 	return nil
 }
 
-func binaryName(name, host string) string {
-	if strings.HasPrefix(host, "windows_") {
-		return name + ".exe"
-	}
-	return name
-}
 func newerVersion(next, previous string) bool {
 	a, b := versionPattern.FindStringSubmatch(next), versionPattern.FindStringSubmatch(previous)
 	if a == nil || b == nil {

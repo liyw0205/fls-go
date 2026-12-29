@@ -14,11 +14,10 @@ export function buildLiteVariants(root, { tag, commit, out = 'dist/release-lite'
   const go = goTool(root, identity.toolchains.go);
   const rows = [];
   for (const target of identity.selected) {
-    // These formats wrap the existing Linux and Termux executables, not new Lite binaries.
-    if (target.id === 'android_module_arm64' || target.id.startsWith('docker_linux_')) continue;
-    const isWin = target.goos === 'windows';
-    const binary = isWin ? 'fls-go.exe' : 'fls-go';
-    const dest = join(outDir, `fls-go_${identity.version}_${target.id}_lite${isWin ? '.exe' : ''}`);
+    // The Android module ZIP wraps the existing executable; it has no Lite form.
+    if (target.id === 'android_module_arm64') continue;
+    const binary = 'fls-go';
+    const dest = join(outDir, `fls-go_${identity.version}_${target.id}_lite`);
     execFileSync(go, ['build', '-trimpath', '-ldflags', `-X fls-go/internal/buildinfo.Version=${identity.version} -X fls-go/internal/buildinfo.Commit=${identity.commit} -X fls-go/internal/buildinfo.BuildTime=${identity.build_time}`, '-o', dest, './cmd/fls-go'], {
       cwd: root, stdio: 'inherit', env: { ...process.env, GOOS: target.goos, GOARCH: target.goarch, CGO_ENABLED: String(target.cgo), SOURCE_DATE_EPOCH: String(identity.epoch) },
     });

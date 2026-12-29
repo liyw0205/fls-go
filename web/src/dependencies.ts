@@ -25,7 +25,7 @@ const safeText = (value: unknown, limit: number): value is string => typeof valu
 const packageName = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)
 export const validPackageRequirement = (value: string): boolean => value.length <= 200
   && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(\[[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*\])?((===|==|!=|~=|<=|>=|<|>)[A-Za-z0-9.*+!_-]+(,(===|==|!=|~=|<=|>=|<|>)[A-Za-z0-9.*+!_-]+)*)?$/.test(value)
-const runtimeNames = ['python', 'bash', 'node', 'typescript', 'php', 'ruby', 'perl', 'lua', 'java', 'powershell', 'cmd']
+const runtimeNames = ['python', 'bash', 'node', 'typescript', 'php', 'ruby', 'perl', 'lua', 'java']
 
 function isRuntime(value: unknown): value is Runtime {
   if (!isObject(value) || !safeText(value.name, 80) || !safeText(value.label, 80)

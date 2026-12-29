@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -24,12 +23,6 @@ type Config struct {
 }
 
 func DefaultDataDir() (string, error) {
-	if runtime.GOOS == "windows" {
-		if root := os.Getenv("LOCALAPPDATA"); root != "" {
-			return filepath.Join(root, "fls-go"), nil
-		}
-		return "", errors.New("LOCALAPPDATA is not set")
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

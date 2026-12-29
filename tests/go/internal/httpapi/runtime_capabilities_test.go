@@ -89,9 +89,11 @@ func TestRuntimePlatformAPI(t *testing.T) {
 	if python := items["python"]; python.Status != "missing" || python.InstallSupported || python.Reason == "" {
 		t.Fatalf("missing ≠ unsupported: %+v", python)
 	}
+	// Windows targets are retired: PowerShell/CMD are not offered, and asking to
+	// install them remains an explicit unsupported-runtime rejection.
 	for i, name := range []string{"cmd", "powershell"} {
-		if item := items[name]; item.Status != "unsupported" || item.Command != "" || item.InstallSupported || item.Reason == "" {
-			t.Fatalf("Windows-only runtime: %+v", item)
+		if _, exists := items[name]; exists {
+			t.Fatalf("retired runtime still listed: %s", name)
 		}
 		assertAuthCode(t, authRequest(t, handler, http.MethodPost, url+"/install", `{"name":"`+name+`"}`, writeHeaders(token, 710+i)), 422, "runtime_unsupported")
 	}

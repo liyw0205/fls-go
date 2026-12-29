@@ -3,7 +3,6 @@ package files
 import (
 	"context"
 	"database/sql"
-	"runtime"
 	"strings"
 
 	"fls-go/internal/operations"
@@ -11,18 +10,6 @@ import (
 
 // PathContains compares namespace components, not arbitrary string prefixes.
 func PathContains(parent, name string) bool {
-	if runtime.GOOS == "windows" {
-		parents, names := strings.Split(parent, "/"), strings.Split(name, "/")
-		if len(parents) > len(names) {
-			return false
-		}
-		for i, part := range parents {
-			if !strings.EqualFold(part, names[i]) {
-				return false
-			}
-		}
-		return true
-	}
 	return name == parent || strings.HasPrefix(name, parent+"/")
 }
 

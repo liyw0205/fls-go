@@ -5,17 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 )
 
 // Extract writes only a validated package into an empty, caller-owned staging
 // directory. Partial output is retained on failure and must not be promoted.
 func Extract(archive Archive, destination string) error {
-	format := "tar.gz"
-	if strings.Contains(archive.Root, "_windows_") {
-		format = "zip"
-	}
-	if err := validate(archive, format); err != nil {
+	if err := validate(archive, "tar.gz"); err != nil {
 		return err
 	}
 	info, err := os.Lstat(destination)

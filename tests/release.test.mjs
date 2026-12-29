@@ -50,11 +50,10 @@ test('strict Tag grammar and channel selection',()=>{
   for(const tag of ['',null,'0.1.0','v01.1.0','v1.01.0','v1.0.01','v1.0.0-dev.0','v1.0.0-dev.01','v1.0.0-beta.1','v1.0.0+sha','v1.0.0\n','v1.0.0;id'])assert.throws(()=>parseTag(tag));
   const matrix=jsonFile(join(ROOT,'packaging/platforms.json'));
   assert.deepEqual(releaseTargets(platformMatrix(matrix),'dev').map(target=>target.id),[
-    'linux_amd64','linux_arm64','windows_amd64','windows_arm64','termux_arm64',
-    'android_module_arm64','docker_linux_amd64','docker_linux_arm64',
+    'linux_amd64','linux_arm64','termux_arm64','android_module_arm64',
   ]);
   assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
-  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[4].cgo=1,m=>m.targets[4].native_smoke=true,m=>m.targets[4].enabled=false,m=>m.targets[4].status='smoke_tested',m=>m.targets.find(t=>t.id==='android_module_arm64').runner='ubuntu-latest']) {
+  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[2].cgo=1,m=>m.targets[2].native_smoke=true,m=>m.targets[2].enabled=false,m=>m.targets[2].status='smoke_tested',m=>m.targets.find(t=>t.id==='android_module_arm64').runner='ubuntu-latest']) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
   }
 });
@@ -140,7 +139,7 @@ test('workflow outputs preserve multiline values without allowing command-file i
   } finally {if(previous===undefined)delete process.env.GITHUB_OUTPUT;else process.env.GITHUB_OUTPUT=previous;}
 });
 
-test('all eight release targets reuse one Web build and reject incorrect archives', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
+test('all release targets reuse one Web build and reject incorrect archives', {skip:process.env.FLS_RELEASE_INTEGRATION!=='1',timeout:1200000},async t=>{
   const f=fixture(process.env.FLS_RELEASE_TEST_ROOT??tmpdir());
   t.after(()=>{if(process.env.FLS_KEEP_RELEASE_FIXTURE!=='1')rmSync(f.root,{recursive:true,force:true});});
   writeFileSync(join(f.root,'.git/info/exclude'),'/web/node_modules\n');
@@ -148,13 +147,14 @@ test('all eight release targets reuse one Web build and reject incorrect archive
   buildWeb(f.root,{tag:f.tag,commit:f.commit});
   const options={tag:f.tag,commit:f.commit};
   const identity=context(f.root,f.tag,f.commit);const web=webSnapshot(f.root,join(f.root,'web/dist'),identity);
-  const rows=buildRelease(f.root,options);assert.equal(rows.length,8);
+  assert.deepEqual(identity.selected.map(row=>row.id),['linux_amd64','linux_arm64','termux_arm64','android_module_arm64']);
+  const rows=buildRelease(f.root,options);assert.equal(rows.length,4);
   const rerun=buildRelease(f.root,options);assert.deepEqual(rerun,rows,'Build is not deterministic');
   const directory=join(f.root,'dist/release');
   const verified=verifyRelease(f.root,options);
   assert.equal(verified.web_sha256,web.sha256);assert.equal(verified.publishable,false);
   assert.equal(verified.build_only_publication,undefined);
-  assert.deepEqual(verified.missing_native_smoke,['linux_amd64','linux_arm64','windows_amd64']);
+  assert.deepEqual(verified.missing_native_smoke,['linux_amd64','linux_arm64']);
   assert.throws(()=>verifyRelease(f.root,{...options,'require-smoke':true}),/smoke is required/);
   for(const name of ['SHA256SUMS','release-manifest.json','RELEASES.md'])assert.ok(existsSync(join(directory,name)));
   await t.test('opt-in generates honest build-only manifest without changing standard outputs',()=>{
@@ -209,7 +209,7 @@ test('all eight release targets reuse one Web build and reject incorrect archive
   await t.test('one matrix compilation failure leaves no publishable subset',()=>{
     if(process.platform==='win32')return;
     const go=process.env.GO??'go';const wrapper=join(f.root,'dist/failing-go');
-    writeFileSync(wrapper,`#!${process.execPath}\nimport {spawnSync} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args[0]==='build' && process.env.GOOS==='windows' && process.env.GOARCH==='arm64'){console.error('simulated arm64 matrix build failure');process.exit(42);}\nconst result=spawnSync(${JSON.stringify(go)},args,{stdio:'inherit'});process.exit(result.status??1);\n`);
+    writeFileSync(wrapper,`#!${process.execPath}\nimport {spawnSync} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args[0]==='build' && process.env.GOOS==='linux' && process.env.GOARCH==='arm64'){console.error('simulated arm64 matrix build failure');process.exit(42);}\nconst result=spawnSync(${JSON.stringify(go)},args,{stdio:'inherit'});process.exit(result.status??1);\n`);
     chmodSync(wrapper,0o755);
     try {
       process.env.GO=wrapper;
@@ -250,7 +250,7 @@ test('all eight release targets reuse one Web build and reject incorrect archive
     } else if(target.id===nativePlatform() && target.native_smoke) {
       const report=await smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/native-smoke'});
       assert.equal(report.result,'passed');assert.equal(report.update_fixture.version,upgradeVersion);
-      assert.equal(report.native_host.os_type,target.goos==='linux'?'Linux':'Windows_NT');
+      assert.equal(report.native_host.os_type,'Linux');
       assert.ok(existsSync(join(f.root,'dist/native-smoke',target.id+'.json')));
     } else {
       await assert.rejects(smokeRelease(f.root,{...options,target:target.id,archive:join(directory,row.asset),reports:'dist/rejected-smoke'}),/actual target host|no native smoke/);

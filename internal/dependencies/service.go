@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -235,7 +234,7 @@ func findPython() (string, error) {
 func runtimeSpecs() []runnerSpec {
 	specs := []runnerSpec{
 		{name: "python", label: "Python", versionArgs: []string{"--version"}, manualURL: "https://www.python.org/downloads/", installKey: "python"},
-		{name: "bash", label: "Bash", versionArgs: []string{"--version"}, manualURL: "https://gitforwindows.org/", installKey: "bash"},
+		{name: "bash", label: "Bash", versionArgs: []string{"--version"}, manualURL: "https://www.gnu.org/software/bash/", installKey: "bash"},
 		{name: "node", label: "Node.js", versionArgs: []string{"--version"}, manualURL: "https://nodejs.org/", installKey: "node"},
 		{name: "typescript", label: "TypeScript", versionArgs: []string{"--version"}, manualURL: "https://www.npmjs.com/package/tsx", installKey: "typescript"},
 		{name: "php", label: "PHP", versionArgs: []string{"--version"}, manualURL: "https://www.php.net/downloads.php", installKey: "php"},
@@ -243,15 +242,13 @@ func runtimeSpecs() []runnerSpec {
 		{name: "perl", label: "Perl", versionArgs: []string{"-v"}, manualURL: "https://www.perl.org/get.html", installKey: "perl"},
 		{name: "lua", label: "Lua", versionArgs: []string{"-v"}, manualURL: "https://www.lua.org/download.html", installKey: "lua"},
 		{name: "java", label: "Java", versionArgs: []string{"-version"}, manualURL: "https://adoptium.net/temurin/releases/", installKey: "java"},
-		{name: "powershell", label: "PowerShell", versionArgs: []string{"-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"}, manualURL: "https://github.com/PowerShell/PowerShell/releases", installKey: "powershell"},
-		{name: "cmd", label: "Windows CMD", versionArgs: []string{"/d", "/c", "ver"}, installKey: "cmd"},
 	}
 	return specs
 }
 
 func detectRuntime(ctx context.Context, spec runnerSpec) Runtime {
 	result := Runtime{Name: spec.name, Label: spec.label, Status: "missing", ManualURL: spec.manualURL}
-	if err := runtimecap.CheckType(spec.name, runtime.GOOS); err != nil {
+	if err := runtimecap.CheckType(spec.name); err != nil {
 		result.Status, result.Reason = "unsupported", err.Error()
 		return result
 	}

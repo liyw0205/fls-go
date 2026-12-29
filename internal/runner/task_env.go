@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -62,7 +61,7 @@ func withoutTaskEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment))
 	for _, entry := range environment {
 		key, _, _ := strings.Cut(entry, "=")
-		switch environmentKey(key, runtime.GOOS) {
+		switch key {
 		case "FLS_TASK_ID", "FLS_TASK_NAME", "FLS_TASK_PROCESS_NAME":
 			continue
 		}

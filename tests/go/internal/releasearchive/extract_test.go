@@ -7,7 +7,7 @@ import (
 )
 
 func TestExtractIntoEmptyStaging(t *testing.T) {
-	for _, windows := range []bool{false, true} {
+	for _, windows := range []bool{false} {
 		archive := fixture(windows)
 		destination := t.TempDir()
 		if err := Extract(archive, destination); err != nil {

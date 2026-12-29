@@ -69,18 +69,16 @@ func TestBuildDirectTaskPreservesQuotedArgumentsAndWorkingDirectory(t *testing.T
 }
 
 func TestWindowsTaskPolicyEvenWithExplicitRunnerAndRestoredSettings(t *testing.T) {
+	// Windows panels are retired: .ps1/.bat/.cmd stay viewable and editable but
+	// the runner rejects them on every host, even with explicit runner
+	// overrides and script types restored from old settings.
 	for _, goos := range []string{"linux", "android", "windows"} {
 		builder, root := testBuilder(t, Config{GOOS: goos, EnabledTypes: map[string]bool{"ps1": true, "bat": true}, Runners: map[string]string{"ps1": "pwsh", "bat": "cmd.exe"}})
 		for _, name := range []string{"demo.PS1", "demo.bat", "demo.cmd"} {
 			if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			_, err := builder.Build("task " + name)
-			if goos == "windows" {
-				if err != nil {
-					t.Fatalf("Windows task rejected: %v", err)
-				}
-			} else if err == nil || errorCode(t, err) != "unsupported_platform" {
+			if _, err := builder.Build("task " + name); err == nil || errorCode(t, err) != "unsupported_platform" {
 				t.Fatalf("%s on %s: %v", name, goos, err)
 			}
 		}
@@ -404,12 +402,9 @@ func TestBuildWithEnabledTypesUsesImmutableAliasAwarePolicy(t *testing.T) {
 	}
 }
 
-func TestCommandQuoting(t *testing.T) {
+func TestPOSIXCommandQuoting(t *testing.T) {
 	if got, want := quotePOSIX("a'b"), `'a'\''b'`; got != want {
 		t.Fatalf("POSIX quote = %q; want %q", got, want)
-	}
-	if got, want := quoteWindows(`two words\`), `"two words\\"`; got != want {
-		t.Fatalf("Windows quote = %q; want %q", got, want)
 	}
 }
 

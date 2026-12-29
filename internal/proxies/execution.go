@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"net"
 	"net/url"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -24,12 +23,7 @@ func Inject(ctx context.Context, tx *sql.Tx, database *store.Store, id string, v
 	if !proxy.Enabled {
 		return ErrDisabled
 	}
-	key := func(value string) string {
-		if runtime.GOOS == "windows" {
-			return strings.ToUpper(value)
-		}
-		return value
-	}
+	key := func(value string) string { return value }
 	set := func(name, value string) { values[key(name)] = value }
 	if proxy.Type == "github" {
 		return injectGitPrefix(proxy.URL, values, key)

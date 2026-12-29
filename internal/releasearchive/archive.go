@@ -2,7 +2,6 @@ package releasearchive
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -22,7 +21,7 @@ const (
 	MaxEntries  = 32
 )
 
-var rootPattern = regexp.MustCompile(`^fls-go_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?_((linux|windows)_(amd64|arm64)|termux_arm64)$`)
+var rootPattern = regexp.MustCompile(`^fls-go_(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|rc)\.[1-9][0-9]*)?_(linux_(amd64|arm64)|termux_arm64)$`)
 
 type Entry struct {
 	Data []byte
@@ -35,14 +34,11 @@ type Archive struct {
 
 func AllowedFiles(root string) []string {
 	files := []string{"THIRD_PARTY_NOTICES", "RUNNING.md", "LICENSE"}
-	if strings.Contains(root, "_windows_") {
-		return append(files, "fls-go.exe")
-	}
 	return append(files, "fls-go")
 }
 
 func Mode(name string) fs.FileMode {
-	if name == "fls-go" || name == "fls-go.exe" {
+	if name == "fls-go" {
 		return 0755
 	}
 	return 0644
@@ -52,11 +48,8 @@ func validate(archive Archive, format string) error {
 	if !rootPattern.MatchString(archive.Root) {
 		return errors.New("invalid archive root")
 	}
-	if format != "tar.gz" && format != "zip" {
+	if format != "tar.gz" {
 		return errors.New("unsupported archive format")
-	}
-	if strings.Contains(archive.Root, "_windows_") != (format == "zip") {
-		return errors.New("platform archive format mismatch")
 	}
 	allowed := make(map[string]bool)
 	for _, name := range AllowedFiles(archive.Root) {
@@ -99,27 +92,6 @@ func Write(w io.Writer, archive Archive, format string, epoch int64) error {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if format == "zip" {
-		writer := zip.NewWriter(w)
-		header := &zip.FileHeader{Name: archive.Root + "/", Method: zip.Store, Modified: stamp}
-		header.SetMode(fs.ModeDir | 0755)
-		if _, err := writer.CreateHeader(header); err != nil {
-			return err
-		}
-		for _, name := range names {
-			entry := archive.Files[name]
-			header := &zip.FileHeader{Name: archive.Root + "/" + name, Method: zip.Deflate, Modified: stamp}
-			header.SetMode(entry.Mode)
-			member, err := writer.CreateHeader(header)
-			if err != nil {
-				return err
-			}
-			if _, err := member.Write(entry.Data); err != nil {
-				return err
-			}
-		}
-		return writer.Close()
-	}
 	compressed, err := gzip.NewWriterLevel(w, gzip.BestCompression)
 	if err != nil {
 		return err
@@ -214,54 +186,10 @@ func Read(reader io.Reader, format string) (Archive, error) {
 		archive.Files[name] = Entry{Data: content, Mode: mode}
 		return nil
 	}
-	if format == "zip" {
-		if len(data) < 22 || !bytes.Equal(data[:4], []byte{'P', 'K', 3, 4}) || !bytes.Equal(data[len(data)-22:len(data)-18], []byte{'P', 'K', 5, 6}) {
-			return Archive{}, errors.New("invalid ZIP framing")
-		}
-		reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return Archive{}, err
-		}
-		if reader.Comment != "" || len(reader.File) > MaxEntries {
-			return Archive{}, errors.New("unsupported ZIP metadata")
-		}
-		for _, file := range reader.File {
-			if file.Flags&1 != 0 || file.Comment != "" || file.Mode()&fs.ModeType != 0 && !file.FileInfo().IsDir() {
-				return Archive{}, errors.New("ZIP links or special entries are forbidden")
-			}
-			name, err := memberName(file.Name, file.FileInfo().IsDir())
-			if err != nil {
-				return Archive{}, err
-			}
-			if name == "" {
-				if file.Mode() != fs.ModeDir|0755 || file.UncompressedSize64 != 0 {
-					return Archive{}, errors.New("unsafe directory permissions or payload")
-				}
-				member, err := file.Open()
-				if err != nil {
-					return Archive{}, err
-				}
-				data, readErr := io.ReadAll(io.LimitReader(member, 1))
-				closeErr := member.Close()
-				if readErr != nil || closeErr != nil {
-					return Archive{}, errors.Join(readErr, closeErr)
-				}
-				if len(data) != 0 {
-					return Archive{}, errors.New("directory has payload")
-				}
-				continue
-			}
-			member, err := file.Open()
-			if err != nil {
-				return Archive{}, err
-			}
-			err = readMember(name, file.UncompressedSize64, file.Mode(), member)
-			closeErr := member.Close()
-			if err != nil || closeErr != nil {
-				return Archive{}, errors.Join(err, closeErr)
-			}
-		}
-	} else if format == "tar.gz" {
+	if format != "tar.gz" {
+		return Archive{}, errors.New("unsupported archive format")
+	}
+	{
 		compressed := bytes.NewReader(data)
 		gz, err := gzip.NewReader(compressed)
 		if err != nil {
@@ -315,8 +243,6 @@ func Read(reader io.Reader, format string) (Archive, error) {
 				return Archive{}, errors.New("trailing tar payload")
 			}
 		}
-	} else {
-		return Archive{}, errors.New("unsupported archive format")
 	}
 	if !rootSeen {
 		return Archive{}, errors.New("missing root directory entry")

@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -52,11 +49,6 @@ func StartExecution(command Command, env []string, output *os.File) *Execution {
 	execution := &Execution{done: make(chan struct{})}
 	started := time.Now()
 	spec := platform.ProcessSpec{Args: command.Args, WorkingDir: command.WorkingDir, Env: env, Output: output}
-	if runtime.GOOS == "windows" && command.Shell && len(command.Args) >= 5 && strings.EqualFold(filepath.Base(command.Args[0]), "cmd.exe") {
-		// cmd's /s /c string is not a CRT argv argument. Preserve it verbatim
-		// instead of wrapping it again with backslash-based argv quoting.
-		spec.WindowsCommandLine = quoteWindows(command.Args[0]) + " /d /s /c \"" + command.Args[len(command.Args)-1] + "\""
-	}
 	process, err := platform.StartManagedProcess(spec)
 	if err != nil {
 		logErr := closeOutput(output)

@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"fls-go/internal/releasearchive"
 )
@@ -130,9 +129,6 @@ func run() error {
 		}
 		defer file.Close()
 		kind := "tar.gz"
-		if strings.HasSuffix(*input, ".zip") {
-			kind = "zip"
-		}
 		archive, err = releasearchive.Read(file, kind)
 		if err != nil {
 			return err

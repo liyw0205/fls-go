@@ -373,15 +373,3 @@ linux('No-start does not start on systemd, and bad downloads never interrupt an 
 
 const ps = process.env.FLS_GO_TEST_POWERSHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
 const psAvailable = spawnSync(ps,['-NoLogo','-NoProfile','-Command','exit 0'],{encoding:'utf8',timeout:5000}).status === 0;
-test('Windows installer parses in PowerShell', {skip:!psAvailable && 'PowerShell unavailable'}, () => {
-  const command = `$e=$null; $t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile('${psScript.replaceAll("'","''")}',[ref]$t,[ref]$e); if($e){$e | Write-Error; exit 1}`;
-  const r = spawnSync(ps,['-NoLogo','-NoProfile','-Command',command],{encoding:'utf8',timeout:10000});
-  assert.equal(r.status,0,r.stderr||r.stdout);
-});
-
-test('Windows rejects unconfirmed changes and conflicting listener choices before download', {skip:(process.platform !== 'win32' || !psAvailable) && 'Native Windows PowerShell required'}, () => {
-  for (const [args, expected] of [[['update'],/Use -Yes/], [['install','-Local','-Listen','0.0.0.0:5700'],/Choose -Local or -Listen/], [['install','-Listen','0.0.0.0:0'],/port from 1 to 65535/]]) {
-    const r = spawnSync(ps,['-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',psScript,...args],{encoding:'utf8',timeout:10000});
-    assert.notEqual(r.status,0); assert.match(r.stderr,expected);
-  }
-});

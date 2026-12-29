@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -563,20 +562,13 @@ func (s *Service) cloneRepo(ctx context.Context, input installInput, jobID strin
 }
 
 func (s *Service) runInstallCommand(ctx context.Context, input installInput, repo *repoInstallTarget, log *os.File) (platform.ProcessExit, error) {
-	command := []string{}
-	if runtime.GOOS == "windows" {
-		shell, err := exec.LookPath("cmd.exe")
-		if err != nil {
-			return platform.ProcessExit{}, err
-		}
-		command = []string{shell, "/d", "/s", "/c", input.Command}
-	} else {
-		shell, err := exec.LookPath("sh")
-		if err != nil {
-			return platform.ProcessExit{}, err
-		}
-		command = []string{shell, "-c", input.Command}
+	// Windows panels are no longer shipped; install commands run through the
+	// POSIX shell on every supported host.
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		return platform.ProcessExit{}, err
 	}
+	command := []string{shell, "-c", input.Command}
 	workingDir := s.scriptsRootPath()
 	if repo != nil {
 		workingDir = repo.workingDir

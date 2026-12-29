@@ -108,7 +108,7 @@ func (b *Builder) buildTask(line string) (Command, error) {
 	if len(parts) < 2 || parts[0] != "task" {
 		return Command{}, &BuildError{Code: "task_path_required", Message: "task requires a script path"}
 	}
-	if err := runtimecap.CheckType(filepath.Ext(parts[1]), b.goos); err != nil {
+	if err := runtimecap.CheckType(filepath.Ext(parts[1])); err != nil {
 		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
 	}
 	path, diagnostics, err := b.scriptPath(parts[1])
@@ -116,7 +116,7 @@ func (b *Builder) buildTask(line string) (Command, error) {
 		return Command{}, err
 	}
 	suffix := normalizeType(filepath.Ext(path))
-	if err := runtimecap.CheckType(suffix, b.goos); err != nil {
+	if err := runtimecap.CheckType(suffix); err != nil {
 		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
 	}
 	if enabled, configured := b.enabled[suffix]; configured && !enabled || b.enabled != nil && !configured {
@@ -127,7 +127,7 @@ func (b *Builder) buildTask(line string) (Command, error) {
 		return Command{}, err
 	}
 	return Command{
-		Args: args, Display: joinCommand(args, b.goos), WorkingDir: filepath.Dir(path),
+		Args: args, Display: joinCommand(args), WorkingDir: filepath.Dir(path),
 		Mode: "task", Diagnostics: diagnostics,
 	}, nil
 }
@@ -143,7 +143,7 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 		if err != nil {
 			return Command{}, err
 		}
-		lines[index] = joinCommand(command.Args, b.goos)
+		lines[index] = joinCommand(command.Args)
 		diagnostics = append(diagnostics, command.Diagnostics...)
 	}
 	expanded := strings.Join(lines, "\n")
@@ -157,21 +157,14 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 		expanded = flsKillFunction + "\n\n" + expanded
 	}
 	shellName := "sh"
-	if b.goos == "windows" {
-		shellName = "cmd.exe"
-	} else if b.goos == "android" && runtimecap.Platform() == "android" {
+	if b.goos == "android" && runtimecap.Platform() == "android" {
 		shellName = "/system/bin/sh"
 	}
 	shell, err := b.findRunner("shell", []string{shellName})
 	if err != nil {
 		return Command{}, err
 	}
-	args := []string{shell}
-	if b.goos == "windows" {
-		args = append(args, "/d", "/s", "/c", expanded)
-	} else {
-		args = append(args, "-c", expanded)
-	}
+	args := []string{shell, "-c", expanded}
 	return Command{
 		Args: args, Display: strings.Join(lines, "\n"), WorkingDir: b.root,
 		Mode: "mixed", Shell: true, Diagnostics: diagnostics,
@@ -179,15 +172,8 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 }
 
 func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error) {
-	if suffix == "bat" {
-		cmd, err := b.findRunner(suffix, runtimecap.Candidates("cmd", b.goos))
-		if err != nil {
-			return nil, err
-		}
-		return append([]string{cmd, "/c", path}, extra...), nil
-	}
 	names := map[string]string{
-		"py": "python", "sh": "bash", "js": "node", "ts": "typescript", "ps1": "powershell",
+		"py": "python", "sh": "bash", "js": "node", "ts": "typescript",
 		"php": "php", "rb": "ruby", "pl": "perl", "lua": "lua", "jar": "java",
 	}
 	name, ok := names[suffix]
@@ -200,8 +186,6 @@ func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, error
 	}
 	args := []string{runner}
 	switch suffix {
-	case "ps1":
-		args = append(args, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path)
 	case "jar":
 		args = append(args, "-jar", path)
 	default:
@@ -289,14 +273,10 @@ func normalizeType(ext string) string {
 	}
 }
 
-func joinCommand(args []string, goos string) string {
+func joinCommand(args []string) string {
 	quoted := make([]string, len(args))
 	for index, argument := range args {
-		if goos == "windows" {
-			quoted[index] = quoteWindows(argument)
-		} else {
-			quoted[index] = quotePOSIX(argument)
-		}
+		quoted[index] = quotePOSIX(argument)
 	}
 	return strings.Join(quoted, " ")
 }
@@ -308,33 +288,6 @@ func quotePOSIX(value string) string {
 		return value
 	}
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
-}
-
-func quoteWindows(value string) string {
-	if value != "" && !strings.ContainsAny(value, " \t\n\v\"") {
-		return value
-	}
-	var result strings.Builder
-	result.WriteByte('"')
-	backslashes := 0
-	for _, character := range value {
-		if character == '\\' {
-			backslashes++
-			continue
-		}
-		if character == '"' {
-			result.WriteString(strings.Repeat("\\", backslashes*2+1))
-			result.WriteRune(character)
-			backslashes = 0
-			continue
-		}
-		result.WriteString(strings.Repeat("\\", backslashes))
-		backslashes = 0
-		result.WriteRune(character)
-	}
-	result.WriteString(strings.Repeat("\\", backslashes*2))
-	result.WriteByte('"')
-	return result.String()
 }
 
 func usesFLSKill(command string) bool {

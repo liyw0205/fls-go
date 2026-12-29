@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -162,23 +161,16 @@ func (s *Service) GetOperation(ctx context.Context, principal, id string) (opera
 
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func environmentKey(key, goos string) string {
-	if goos == "windows" {
-		return strings.ToUpper(key)
-	}
-	return key
-}
-
 func overlayEnvironment(environment []string, overrides map[string]string) []string {
 	values := make(map[string]string, len(environment)+len(overrides))
 	for _, entry := range environment {
 		key, value, found := strings.Cut(entry, "=")
 		if found {
-			values[environmentKey(key, runtime.GOOS)] = value
+			values[key] = value
 		}
 	}
 	for key, value := range overrides {
-		values[environmentKey(key, runtime.GOOS)] = value
+		values[key] = value
 	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -197,7 +189,7 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 	for _, entry := range os.Environ() {
 		key, value, found := strings.Cut(entry, "=")
 		if found && key != "" {
-			values[environmentKey(key, runtime.GOOS)] = value
+			values[key] = value
 		}
 	}
 	for _, source := range []struct {
@@ -238,7 +230,7 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 				rows.Close()
 				return nil, operations.ErrCorrupt
 			}
-			values[environmentKey(key, runtime.GOOS)] = string(plain)
+			values[key] = string(plain)
 			count++
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
