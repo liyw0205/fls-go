@@ -67,7 +67,10 @@ function liteAssets(manifest, options) {
   assert.equal(targets.length,5,'Lite publication expects exactly five bare-program targets');
   const names=targets.map(target=>`fls-go_${manifest.version}_${target.id}_lite${target.goos==='windows'?'.exe':''}`);
   const present=readdirSync(directory).sort();
-  assert.deepEqual(present,[...names,'SHA256SUMS-lite'].sort(),'Lite directory must hold the five programs and one checksum file');
+  assert.deepEqual(present,[...names,'SHA256SUMS-lite','lite-manifest.json'].sort(),'Lite directory must hold the five programs, one checksum file and the variant manifest');
+  const variant=JSON.parse(readRegular(join(directory,'lite-manifest.json'),1024*1024).toString());
+  assert.deepEqual([variant.tag,variant.commit,variant.variant],[manifest.tag,manifest.commit,'lite'],'Lite manifest identity mismatch');
+  assert.deepEqual(variant.files.map(row=>row.file).sort(),names.slice().sort(),'Lite manifest files mismatch');
   const sums=readRegular(join(directory,'SHA256SUMS-lite'),16*1024).toString();
   return names.map(name=>{
     const rows=sums.split('\n').filter(line=>line.trim() && line.trim().split(/\s+/)[1]===name);

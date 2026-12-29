@@ -109,6 +109,7 @@ test('lite programs ship with the release only as a verified complete set',t=>{
   const lite=mkdtempSync(join(tmpdir(),'fls-lite-test-'));t.after(()=>rmSync(lite,{recursive:true,force:true}));
   const rows=names.map(name=>{const data=Buffer.from('Lite program '+name);writeFileSync(join(lite,name),data);return `${sha256(data)}  ${name}`;});
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n')+'\n');
+  writeFileSync(join(lite,'lite-manifest.json'),JSON.stringify({tag:p.manifest.tag,commit:p.manifest.commit,variant:'lite',files:names.map(file=>({file}))}));
   options.lite=lite;
   const withLite=localAssets(p.directory,undefined,options);
   assert.deepEqual(withLite.assets.filter(a=>a.name.includes('_lite')).map(a=>a.name).sort(),names.slice().sort());
