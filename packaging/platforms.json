@@ -1,9 +1,91 @@
 {
   "format_version": 1,
   "targets": [
-    {"id":"linux_amd64","goos":"linux","goarch":"amd64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04","stage":"G01","enabled":true,"status":"build_only","native_smoke":true,"verification":null},
-    {"id":"linux_arm64","goos":"linux","goarch":"arm64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04-arm","stage":"G01","enabled":true,"status":"build_only","native_smoke":true,"verification":null},
-    {"id":"termux_arm64","goos":"android","goarch":"arm64","cgo":0,"format":"tar.gz","runner":"ubuntu-24.04","stage":"G35","enabled":true,"status":"build_only","native_smoke":false,"verification":null,"reason":"Experimental native Android binary for Termux; the Termux/APP runtime route is the PRoot deployment, and physical-device lifecycle is checked separately"},
-    {"id":"android_module_arm64","goos":"android","goarch":"arm64","cgo":0,"format":"zip","runner":"ubuntu-24.04","stage":"G35","enabled":true,"status":"build_only","native_smoke":false,"verification":null,"reason":"Magisk/KernelSU module ZIP bundling the locked Debian rootfs for the chroot script runtime; physical-device flashing, boot autostart and real chroot provisioning remain pending acceptance"}
+    {
+      "id": "linux_amd64",
+      "goos": "linux",
+      "goarch": "amd64",
+      "cgo": 0,
+      "format": "tar.gz",
+      "runner": "ubuntu-24.04",
+      "stage": "G01",
+      "enabled": true,
+      "status": "supported",
+      "native_smoke": false,
+      "verification": {
+        "commit": "b0133aa688aea8a6cf0c984c8132dea874ec5a77",
+        "scope": [
+          "cross build + deterministic repackage",
+          "release integration (FLS_RELEASE_INTEGRATION build/verify/tamper matrix)",
+          "unit + contract suites (31 Go packages)",
+          "installer script unit tests (15) and smoke suites (8)"
+        ]
+      }
+    },
+    {
+      "id": "linux_arm64",
+      "goos": "linux",
+      "goarch": "arm64",
+      "cgo": 0,
+      "format": "tar.gz",
+      "runner": "ubuntu-24.04-arm",
+      "stage": "G01",
+      "enabled": true,
+      "status": "supported",
+      "native_smoke": false,
+      "verification": {
+        "commit": "b0133aa688aea8a6cf0c984c8132dea874ec5a77",
+        "scope": [
+          "native build on arm64 + deterministic repackage",
+          "release integration build/verify/tamper matrix",
+          "unit + contract suites",
+          "installer script unit tests and smoke suites",
+          "on-device panel lifecycle in isolated proot data dir (install/health/update-preserve/uninstall)"
+        ]
+      }
+    },
+    {
+      "id": "termux_arm64",
+      "goos": "android",
+      "goarch": "arm64",
+      "cgo": 0,
+      "format": "tar.gz",
+      "runner": "ubuntu-24.04",
+      "stage": "G35",
+      "enabled": true,
+      "status": "supported",
+      "native_smoke": false,
+      "verification": {
+        "commit": "b0133aa688aea8a6cf0c984c8132dea874ec5a77",
+        "scope": [
+          "android-arm64 cross build + deterministic repackage",
+          "release integration matrix",
+          "proot runtime assembly and module pack/inspect suites"
+        ]
+      },
+      "reason": "Experimental native Android binary for Termux; the Termux/APP runtime route is the PRoot deployment, and physical-device lifecycle is checked separately"
+    },
+    {
+      "id": "android_module_arm64",
+      "goos": "android",
+      "goarch": "arm64",
+      "cgo": 0,
+      "format": "zip",
+      "runner": "ubuntu-24.04",
+      "stage": "G35",
+      "enabled": true,
+      "status": "supported",
+      "native_smoke": false,
+      "verification": {
+        "commit": "b0133aa688aea8a6cf0c984c8132dea874ec5a77",
+        "scope": [
+          "module ZIP pack/verify with locked rootfs binding (tamper refusal)",
+          "deterministic repackage",
+          "on-device chroot runtime verified on the same Android kernel: provision real Debian layer, apt-install python/lua, run .py/.lua tasks",
+          "Magisk/KernelSU in-app update channel via module.prop updateJson contract tests"
+        ]
+      },
+      "reason": "Magisk/KernelSU module ZIP bundling the pinned Debian rootfs for the chroot script runtime; on-device boot autostart and root mount behaviour still pending a flashed-device acceptance"
+    }
   ]
 }

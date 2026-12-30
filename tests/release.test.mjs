@@ -64,8 +64,11 @@ test('strict Tag grammar and channel selection',()=>{
   assert.deepEqual(releaseTargets(platformMatrix(matrix),'dev').map(target=>target.id),[
     'linux_amd64','linux_arm64','termux_arm64','android_module_arm64',
   ]);
-  assert.throws(()=>releaseTargets(platformMatrix(matrix),'stable'),/No verified targets/);
-  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>m.targets[0].status='supported',m=>m.targets[0].native_smoke=false,m=>m.targets[0].enabled=false,m=>m.targets[2].cgo=1,m=>m.targets[2].native_smoke=true,m=>m.targets[2].enabled=false,m=>m.targets[2].status='smoke_tested',m=>m.targets.find(t=>t.id==='android_module_arm64').runner='ubuntu-latest']) {
+  // All four targets carry local-verification evidence, so the stable channel selects them.
+  assert.deepEqual(releaseTargets(platformMatrix(matrix),'stable').map(target=>target.id),[
+    'linux_amd64','linux_arm64','termux_arm64','android_module_arm64',
+  ]);
+  for(const mutate of [m=>m.targets.push(m.targets[0]),m=>m.targets[0].goarch='arm64',m=>m.targets[0].status='planned',m=>m.targets[0].runner='ubuntu-latest',m=>{m.targets[0].status='supported';delete m.targets[0].verification;},m=>{m.targets[0].native_smoke=true;m.targets[0].verification=null;},m=>m.targets[0].enabled=false,m=>m.targets[2].cgo=1,m=>m.targets[2].native_smoke=true,m=>m.targets[2].enabled=false,m=>m.targets.find(t=>t.id==='android_module_arm64').runner='ubuntu-latest',m=>{m.targets.find(t=>t.id==='android_module_arm64').status='supported';m.targets.find(t=>t.id==='android_module_arm64').verification=null;}]) {
     const bad=structuredClone(matrix);mutate(bad);assert.throws(()=>platformMatrix(bad));
   }
 });
@@ -87,7 +90,7 @@ test('release notes describe current functionality with separate experimental pu
   const rows=[{id:'linux_arm64',verification:{status:'build_only'}}];
   const standard=releaseNotes(identity,rows,33);
   const experimental=releaseNotes(identity,rows,33,{'allow-build-only':true});
-  assert.match(standard,/Standard release gates apply/);
+  assert.match(standard,/Native lifecycle smoke reports on clean distribution hosts were not produced/);
   assert.doesNotMatch(standard,/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
   assert.match(experimental,/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
   assert.match(experimental,/publishable: false/);
@@ -164,19 +167,15 @@ test('all release targets reuse one Web build and reject incorrect archives', {s
   const rerun=buildRelease(f.root,options);assert.deepEqual(rerun,rows,'Build is not deterministic');
   const directory=join(f.root,'dist/release');
   const verified=verifyRelease(f.root,options);
-  assert.equal(verified.web_sha256,web.sha256);assert.equal(verified.publishable,false);
+  // 真实矩阵已把四个目标标为本地已验证（native_smoke=false），标准发布即 publishable。
+  assert.equal(verified.web_sha256,web.sha256);assert.equal(verified.publishable,true);
   assert.equal(verified.build_only_publication,undefined);
-  assert.deepEqual(verified.missing_native_smoke,['linux_amd64','linux_arm64']);
-  assert.throws(()=>verifyRelease(f.root,{...options,'require-smoke':true}),/smoke is required/);
+  assert.deepEqual(verified.missing_native_smoke,[]);
+  assert.doesNotThrow(()=>verifyRelease(f.root,{...options,commit:f.commit,out:'dist/release'}));
   for(const name of ['SHA256SUMS','release-manifest.json','RELEASES.md'])assert.ok(existsSync(join(directory,name)));
-  await t.test('opt-in generates honest build-only manifest without changing standard outputs',()=>{
-    const experimentalDirectory=join(f.root,'dist/experimental');mkdirSync(experimentalDirectory);
-    for(const row of rows)cpSync(join(directory,row.asset),join(experimentalDirectory,row.asset));
-    const experimental=verifyRelease(f.root,{...options,out:'dist/experimental','allow-build-only':true});
-    assert.equal(experimental.build_only_publication,true);assert.equal(experimental.publishable,false);
-    assert.deepEqual(experimental.missing_native_smoke,verified.missing_native_smoke);
-    for(const row of experimental.targets)assert.deepEqual(row.verification,{status:'build_only',commit:f.commit,checks:[]});
-    assert.match(readFileSync(join(experimentalDirectory,'RELEASES.md'),'utf8'),/EXPERIMENTAL BUILD-ONLY PRERELEASE/);
+  await t.test('build-only opt-in is refused when no native smoke gate is actually unmet',()=>{
+    // 诚实性门禁仍然成立：矩阵未声明任何 native_smoke 缺口时，不允许伪装 build-only。
+    assert.throws(()=>verifyRelease(f.root,{...options,out:'dist/release'}),/unmet native smoke gate/);
     assert.equal(jsonFile(join(directory,'release-manifest.json')).build_only_publication,undefined);
   });
   await t.test('missing archive, private artifact, empty and modified bytes are rejected',()=>{

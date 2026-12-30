@@ -321,7 +321,7 @@ func TestTaskNotificationSnapshotActualDeliveryAndRecovery(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !strings.Contains(<-traffic, "Status: unknown") {
+	if !strings.Contains(<-traffic, "结果未知") {
 		t.Fatal("restart invented successful completion")
 	}
 	if err := notifications.Dispatch(ctx, recovered); err != nil || len(traffic) != 0 {

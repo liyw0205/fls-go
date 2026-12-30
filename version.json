@@ -1,6 +1,6 @@
 {
-  "version": "0.1.2-dev.1",
-  "versionCode": 1798503873,
-  "zipUrl": "https://github.com/liyw0205/fls-go/releases/download/v0.1.2-dev.1/fls-go_0.1.2-dev.1_android_module_arm64.zip",
-  "changelog": "https://github.com/liyw0205/fls-go/releases/download/v0.1.2-dev.1/RELEASES.md"
+  "version": "0.1.2",
+  "versionCode": 1798593060,
+  "zipUrl": "https://github.com/liyw0205/fls-go/releases/download/v0.1.2/fls-go_0.1.2_android_module_arm64.zip",
+  "changelog": "https://github.com/liyw0205/fls-go/releases/download/v0.1.2/RELEASES.md"
 }

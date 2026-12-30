@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -139,6 +138,13 @@ func suffix(value string, limit int) string {
 	return value[start:]
 }
 
+// runStatusLabels turns internal run states into the short Chinese words the
+// notification title shows; users never need to read machine statuses.
+var runStatusLabels = map[string]string{
+	"success": "成功", "failed": "失败", "start_failed": "启动失败",
+	"timeout": "超时", "stopped": "已停止", "cancelled": "已取消", "unknown": "结果未知",
+}
+
 // CompleteRunTx creates immutable event evidence, not a second delivery state.
 // A job claim later links to this evidence in its own transaction.
 func (s *Service) CompleteRunTx(ctx context.Context, tx *sql.Tx, principal string, event RunEvent, title, code, log string) error {
@@ -178,12 +184,18 @@ func (s *Service) CompleteRunTx(ctx context.Context, tx *sql.Tx, principal strin
 		} else if len(body) > 10000 {
 			body = prefix(body, 5000) + "\n[fls-go] log truncated\n" + suffix(body, 5000)
 		}
-		content := fmt.Sprintf("Run: %s\nStatus: %s\nRetry attempt: %d\n", event.RunID, event.Status, event.RetryAttempt)
-		if code != "" {
-			content += "Reason: " + prefix(cleanText(code), 200) + "\n"
+		// 用户只需要任务名和结果：Run/Status/Retry 这些内部字段不再进入通知，
+		// 中文状态并入标题，正文就是脚本输出（失败时最多加一行原因）。
+		label := runStatusLabels[event.Status]
+		if label == "" {
+			label = event.Status
 		}
-		content += "\n" + body
-		plain, err := json.Marshal(eventMessage{title, content})
+		messageTitle := prefix(title+" · "+label, 200)
+		content := body
+		if event.Status != "success" && code != "" {
+			content = "原因: " + prefix(cleanText(code), 300) + "\n\n" + body
+		}
+		plain, err := json.Marshal(eventMessage{messageTitle, content})
 		if err != nil {
 			return err
 		}

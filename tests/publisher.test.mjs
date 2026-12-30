@@ -11,6 +11,32 @@ import { localAssets, assertPublication, githubAPI, prepareDraft, publishDraft, 
 import { nativeHostFixture } from './fixtures/native-host.mjs';
 import { schemaUpgradeFixture } from './fixtures/schema-upgrade.mjs';
 
+
+// 真实矩阵当前把四个目标标为本地已验证（native_smoke=false）。以下合成 identity
+// 保留“linux 目标要求原生烟测证据”的旧门禁测试，防止放宽被误用为放松证据校验。
+function smokeMatrix() {
+  const matrix=structuredClone(jsonFile(join(ROOT,'packaging/platforms.json')));
+  for(const target of matrix.targets) if(target.id==='linux_amd64'||target.id==='linux_arm64') target.native_smoke=true;
+  return platformMatrix(matrix);
+}
+function smokePublication(t,{buildOnly=false}={}) {
+  const directory=mkdtempSync(join(tmpdir(),'fls-smoke-test-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const identity={...parseTag('v0.1.0-dev.5'),commit:'a'.repeat(40)};
+  const targets=smokeMatrix();const selected=releaseTargets(targets,'dev');
+  const rows=selected.map(target=>{
+    const asset=assetName(identity,target);const data=Buffer.from('Mock archive for '+target.id);writeFileSync(join(directory,asset),data);
+    const full=target.native_smoke&&!buildOnly;
+    return {id:target.id,asset,format:target.format,size:data.length,sha256:sha256(data),schema:schemaCompatibility(),verification:{status:full?'smoke_tested':'build_only',commit:identity.commit,checks:full?SMOKE_CHECKS:[],...(full?{native_host:nativeHostFixture(target.goos,target.goarch),schema_upgrade:schemaUpgradeFixture(target),update_fixture:{version:'0.1.1-dev.1',commit:'e'.repeat(40),archive_sha256:'f'.repeat(64)}}:{})}};
+  });
+  const missing=buildOnly?selected.filter(target=>target.native_smoke).map(target=>target.id):[];
+  const manifest={format_version:1,...identity,web_sha256:'b'.repeat(64),schema:schemaCompatibility(),targets:rows,excluded:[],publishable:!buildOnly,missing_native_smoke:missing,...(buildOnly?{build_only_publication:true}:{})};
+  writeFileSync(join(directory,'release-manifest.json'),JSON.stringify(manifest));
+  writeFileSync(join(directory,'SHA256SUMS'),rows.map(row=>`${row.sha256}  ${row.asset}\n`).sort().join(''));
+  writeFileSync(join(directory,'RELEASES.md'),'# Mock release\n');
+  const id={...identity,targets,selected};
+  return {directory,id,manifest,assets:localAssets(directory,id,buildOnly?{'allow-build-only':true}:{}).assets};
+}
+
 function publication(t) {
   const directory=mkdtempSync(join(tmpdir(),'fls-publish-test-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
   const identity={...parseTag('v0.1.0-dev.5'),commit:'a'.repeat(40)};
@@ -26,14 +52,7 @@ function publication(t) {
   return {directory,...localAssets(directory)};
 }
 
-function buildOnlyPublication(t) {
-  const p=publication(t);
-  p.manifest.publishable=false;p.manifest.build_only_publication=true;
-  p.manifest.missing_native_smoke=['linux_amd64','linux_arm64'];
-  for(const row of p.manifest.targets)row.verification={status:'build_only',commit:p.manifest.commit,checks:[]};
-  writeFileSync(join(p.directory,'release-manifest.json'),JSON.stringify(p.manifest));
-  return {directory:p.directory,...localAssets(p.directory,undefined,{'allow-build-only':true})};
-}
+
 
 async function mockAPI(t, manifest) {
   const state={release:null,items:[],calls:[],fetches:[],uploads:0,failUpload:0,wrongTag:false,redirect:false,hostileRedirect:false,annotated:true,transient:0,extraReleases:[]};
@@ -81,7 +100,7 @@ async function mockAPI(t, manifest) {
 
 test('publication gate rejects incomplete targets, stale identity and invalid checksums',t=>{
   const p=publication(t);
-  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.checks=[],m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max++,m=>m.missing_native_smoke=['linux_arm64'],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>m.targets[1].verification.native_host.kernel.tracer_pid=1,m=>m.targets[1].verification.native_host.executable.interpreter='/apex/com.android.runtime/bin/linker64',m=>m.targets[3].verification.status='smoke_tested']) {
+  for(const mutate of [m=>m.publishable=false,m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].asset='../secret',m=>m.schema.max++,m=>m.missing_native_smoke=['linux_arm64'],m=>m.targets[3].verification.status='smoke_tested']) {
     const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest));
   }
   const path=join(p.directory,p.manifest.targets[0].asset);const original=readFileSync(path);
@@ -90,62 +109,69 @@ test('publication gate rejects incomplete targets, stale identity and invalid ch
   if(process.platform!=='win32') {rmSync(path);symlinkSync(join(p.directory,'RELEASES.md'),path);assert.throws(()=>localAssets(p.directory),/linked/);}
 });
 
+test('native smoke evidence must stay complete for gated targets',t=>{
+  const p=smokePublication(t);
+  assert.doesNotThrow(()=>assertPublication(p.manifest,p.id));
+  for(const mutate of [m=>m.targets[0].verification.checks=[],m=>delete m.targets[0].verification.update_fixture,m=>m.targets[0].verification.update_fixture.version=m.version,m=>delete m.targets[0].verification.native_host,m=>m.targets[0].verification.native_host.os_release='6.6.118-android15',m=>m.targets[0].verification.native_host.kernel.tracer_pid=42,m=>m.targets[1].verification.native_host.kernel.tracer_pid=1,m=>m.targets[1].verification.native_host.executable.interpreter='/apex/com.android.runtime/bin/linker64']) {
+    const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest,p.id));
+  }
+});
+
 test('experimental publication requires opt-in, honest missing smoke and all rows build-only',t=>{
-  const p=buildOnlyPublication(t);const options={'allow-build-only':true};
-  assert.throws(()=>assertPublication(p.manifest),/requires --allow-build-only/);
-  assert.throws(()=>localAssets(p.directory),/requires --allow-build-only/);
-  assert.throws(()=>assertPublication(p.manifest,undefined,{'allow-build-only':false}),/requires --allow-build-only/);
-  assert.doesNotThrow(()=>assertPublication(p.manifest,undefined,options));
+  const p=smokePublication(t,{buildOnly:true});const options={'allow-build-only':true,identity:p.id};
+  assert.throws(()=>assertPublication(p.manifest,p.id),/requires --allow-build-only/);
+  assert.throws(()=>localAssets(p.directory,p.id),/requires --allow-build-only/);
+  assert.throws(()=>assertPublication(p.manifest,p.id,{'allow-build-only':false}),/requires --allow-build-only/);
+  assert.doesNotThrow(()=>assertPublication(p.manifest,p.id,options));
   for(const mutate of [m=>delete m.build_only_publication,m=>m.build_only_publication=false,m=>m.publishable=true,m=>m.missing_native_smoke=[],m=>m.missing_native_smoke.push('termux_arm64'),m=>m.targets.pop(),m=>m.targets.push(m.targets[0]),m=>m.targets[0].verification.status='smoke_tested',m=>m.targets[0].verification.status='supported',m=>m.targets[0].verification.checks=SMOKE_CHECKS,m=>m.targets[0].verification.native_host=nativeHostFixture('linux','amd64'),m=>m.targets[0].verification.update_fixture={},m=>m.targets[0].verification.schema_upgrade={},m=>m.targets[0].verification.commit='0'.repeat(40),m=>m.targets[0].sha256='invalid']) {
-    const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest,undefined,options));
+    const manifest=structuredClone(p.manifest);mutate(manifest);assert.throws(()=>assertPublication(manifest,p.id,options));
   }
   const path=join(p.directory,p.manifest.targets[0].asset);
-  writeFileSync(path,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/checksum/);
+  writeFileSync(path,'tampered');assert.throws(()=>localAssets(p.directory,p.id,options),/checksum/);
 });
 
 test('lite programs ship with the release only as a verified complete set',t=>{
-  const p=buildOnlyPublication(t);const options={'allow-build-only':true,lite:''};
+  const p=smokePublication(t,{buildOnly:true});const options={'allow-build-only':true,identity:p.id,lite:''};
   const names=['fls-go_0.1.0-dev.5_linux_amd64_lite','fls-go_0.1.0-dev.5_linux_arm64_lite','fls-go_0.1.0-dev.5_termux_arm64_lite'];
   const lite=mkdtempSync(join(tmpdir(),'fls-lite-test-'));t.after(()=>rmSync(lite,{recursive:true,force:true}));
   const rows=names.map(name=>{const data=Buffer.from('Lite program '+name);writeFileSync(join(lite,name),data);return `${sha256(data)}  ${name}`;});
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n')+'\n');
   writeFileSync(join(lite,'lite-manifest.json'),JSON.stringify({tag:p.manifest.tag,commit:p.manifest.commit,variant:'lite',files:names.map(file=>({file}))}));
   options.lite=lite;
-  const withLite=localAssets(p.directory,undefined,options);
+  const withLite=localAssets(p.directory,p.id,options);
   assert.deepEqual(withLite.assets.filter(a=>a.name.includes('_lite')).map(a=>a.name).sort(),names.slice().sort());
   assert.equal(new Set(withLite.assets.map(a=>a.name)).size,withLite.assets.length,'No duplicate published asset names');
   const firstFile=join(lite,names[0]);const original=readFileSync(firstFile);
-  writeFileSync(firstFile,'tampered');assert.throws(()=>localAssets(p.directory,undefined,options),/Lite checksum mismatch/);
+  writeFileSync(firstFile,'tampered');assert.throws(()=>localAssets(p.directory,p.id,options),/Lite checksum mismatch/);
   writeFileSync(firstFile,original);
-  rmSync(join(lite,names[2]));assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
+  rmSync(join(lite,names[2]));assert.throws(()=>localAssets(p.directory,p.id,options),/must hold/);
   writeFileSync(join(lite,names[2]),Buffer.from('Lite program '+names[2]));
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.concat([rows[0]]).join('\n')+'\n');
-  assert.throws(()=>localAssets(p.directory,undefined,options),/must list each/);
-  writeFileSync(join(lite,'extra.txt'),'x');assert.throws(()=>localAssets(p.directory,undefined,options),/must hold/);
+  assert.throws(()=>localAssets(p.directory,p.id,options),/must list each/);
+  writeFileSync(join(lite,'extra.txt'),'x');assert.throws(()=>localAssets(p.directory,p.id,options),/must hold/);
   rmSync(join(lite,'extra.txt'));
   writeFileSync(join(lite,'SHA256SUMS-lite'),rows.join('\n').replace(rows[1],rows[1].replace(/^[a-f0-9]{64}/,'0'.repeat(64)))+'\n');
-  assert.throws(()=>localAssets(p.directory,undefined,options),/Lite checksum mismatch/);
+  assert.throws(()=>localAssets(p.directory,p.id,options),/Lite checksum mismatch/);
 });
 
 test('build-only option never relaxes rc/stable gates or standard native evidence',t=>{
-  const p=buildOnlyPublication(t);const options={'allow-build-only':true};
+  const p=smokePublication(t,{buildOnly:true});const options={'allow-build-only':true,identity:p.id};
   for(const tag of ['v0.1.0-rc.1','v0.1.0']) {
     const manifest={...p.manifest,...parseTag(tag)};
-    assert.throws(()=>assertPublication(manifest,undefined,options),/only for dev/);
-    assert.throws(()=>assertPublication(manifest),/requires --allow-build-only/);
+    assert.throws(()=>assertPublication(manifest,p.id,options),/only for dev/);
+    assert.throws(()=>assertPublication(manifest,p.id),/requires --allow-build-only/);
   }
-  const standard=publication(t).manifest;
-  assert.throws(()=>assertPublication(standard,undefined,options),/manifest marker/);
-  for(const row of standard.targets)row.verification={status:'build_only',commit:standard.commit,checks:[]};
-  assert.throws(()=>assertPublication(standard),/Native smoke has not passed/);
-  const stable={...standard,...parseTag('v0.1.0')};
-  const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled);
-  for(const row of stable.targets)row.asset=assetName(stable,targets.find(target=>target.id===row.id));
-  assert.throws(()=>assertPublication(stable,{...stable,targets,selected:targets}),/Native smoke has not passed/);
+  const standard=smokePublication(t);
+  assert.throws(()=>assertPublication(standard.manifest,standard.id,options),/manifest marker/);
+  for(const row of standard.manifest.targets)row.verification={status:'build_only',commit:standard.manifest.commit,checks:[]};
+  assert.throws(()=>assertPublication(standard.manifest,standard.id),/Native smoke has not passed/);
+  const stable={...standard.manifest,...parseTag('v0.1.0')};
+  for(const row of stable.targets)row.asset=assetName(stable,standard.id.targets.find(target=>target.id===row.id));
+  assert.throws(()=>assertPublication(stable,{...standard.id,tag:'v0.1.0',version:'0.1.0',channel:'stable',selected:releaseTargets(standard.id.targets,'stable')}),/Native smoke has not passed/);
 });
 
 test('both draft preparation and publication require explicit experimental opt-in',async t=>{
-  const p=buildOnlyPublication(t);const {api,state}=await mockAPI(t,p.manifest);const options={'allow-build-only':true};
+  const p=smokePublication(t,{buildOnly:true});const {api,state}=await mockAPI(t,p.manifest);const options={'allow-build-only':true,identity:p.id};
   await assert.rejects(prepareDraft(api,p.manifest,p.assets),/requires --allow-build-only/);
   assert.equal(state.calls.length,0,'Default rejection contacted GitHub');
   const draft=await prepareDraft(api,p.manifest,p.assets,options);

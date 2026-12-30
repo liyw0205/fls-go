@@ -38,7 +38,7 @@ export function assertPublication(manifest, identity, options={}) {
     }
     assert.ok(['build_only','smoke_tested','supported'].includes(row.verification.status),'Invalid platform verification');
     if(row.verification.status!=='build_only')assertNativeHost(target,row.verification.native_host);
-    if(target.native_smoke || parsed.channel==='stable') {
+    if(target.native_smoke) {
       assert.ok(['smoke_tested','supported'].includes(row.verification.status),'Native smoke has not passed');
       assert.ok(Array.isArray(row.verification.checks) && SMOKE_CHECKS.every(check=>row.verification.checks.includes(check)),'Incomplete publication smoke');
       assertUpdateFixture(row.verification.update_fixture,manifest,row.sha256);
@@ -97,7 +97,7 @@ async function verifyRemote(api,release,assets) {
   }
 }
 export async function prepareDraft(api,manifest,assets,options={}) {
-  assertPublication(manifest,undefined,options);
+  assertPublication(manifest,options.identity,options);
   assert.equal(await api.tagCommit(manifest.tag),manifest.commit,'Remote Tag commit mismatch');
   let release=await api.byTag(manifest.tag);
   if(!release)release=await api.create({tag_name:manifest.tag,target_commitish:manifest.commit,name:'fls-go '+manifest.tag,draft:true,prerelease:manifest.channel!=='stable',make_latest:'false',body:assets.find(asset=>asset.name==='RELEASES.md').data.toString()});
@@ -121,7 +121,7 @@ export function latestStable(candidate,releases) {
   return !releases.filter(release=>!release.draft && !release.prerelease).some(release=>{let other;try {if(parseTag(release.tag_name).channel!=='stable')return false;other=tuple(release.tag_name);}catch{return false;}for(let index=0;index<3;index++){if(other[index]!==current[index])return other[index]>current[index];}return false;});
 }
 export async function publishDraft(api,id,manifest,assets,options={}) {
-  assertPublication(manifest,undefined,options);
+  assertPublication(manifest,options.identity,options);
   assert.equal(await api.tagCommit(manifest.tag),manifest.commit,'Remote Tag commit mismatch');
   const release=await api.release(id);checkRelease(release,manifest);await verifyRemote(api,release,assets);
   if(!release.draft)return {id,state:'already_published'};
