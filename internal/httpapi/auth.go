@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -24,10 +25,55 @@ const sessionCookie = "fls_session"
 
 type sessionKey struct{}
 type setupListenerKey struct{}
+type trustedProxiesKey struct{}
 
 // Connected sockets lose wildcard bind information; keep the actual listener for setup.
 func WithSetupListener(ctx context.Context, address net.Addr) context.Context {
 	return context.WithValue(ctx, setupListenerKey{}, address)
+}
+
+// withTrustedProxies attaches the explicitly trusted reverse proxy CIDRs so
+// scheme decisions can consult the direct TCP peer without trusting any
+// forwarded address.
+func withTrustedProxies(prefixes []netip.Prefix) func(http.Handler) http.Handler {
+	if len(prefixes) == 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), trustedProxiesKey{}, prefixes)))
+		})
+	}
+}
+
+// requestHTTPS reports whether the browser reached the panel over HTTPS,
+// either on this connection or through an explicitly trusted reverse proxy
+// that sent X-Forwarded-Proto: https on a plain HTTP connection.
+func requestHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	prefixes, _ := r.Context().Value(trustedProxiesKey{}).([]netip.Prefix)
+	if len(prefixes) == 0 {
+		return false
+	}
+	peer, err := netip.ParseAddr(requestPeer(r))
+	if err != nil {
+		return false
+	}
+	peer = peer.Unmap()
+	trusted := false
+	for _, prefix := range prefixes {
+		if prefix.Contains(peer) {
+			trusted = true
+			break
+		}
+	}
+	if !trusted {
+		return false
+	}
+	values := r.Header.Values("X-Forwarded-Proto")
+	return len(values) == 1 && values[0] == "https"
 }
 
 func authError(w http.ResponseWriter, err error) {
@@ -138,7 +184,7 @@ func sameOrigin(r *http.Request, required bool) bool {
 	}
 	u, err := url.Parse(origin)
 	scheme := "http"
-	if r.TLS != nil {
+	if requestHTTPS(r) {
 		scheme = "https"
 	}
 	return err == nil && u.Scheme == scheme && strings.EqualFold(u.Host, r.Host) && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
@@ -163,6 +209,12 @@ func localSetup(r *http.Request) bool {
 		if len(r.Header.Values(name)) != 0 {
 			return false
 		}
+	}
+	// A trusted reverse proxy's forwarded protocol must not make manual local
+	// setup reachable through that proxy. Without TLS and without trusted
+	// proxies this is unchanged from the previous behavior.
+	if r.TLS == nil && requestHTTPS(r) {
+		return false
 	}
 	return true
 }
@@ -357,7 +409,7 @@ func registerAuth(router chi.Router, service *auth.Service, events *notify.Servi
 			return
 		}
 		if kind == "cookie" {
-			setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+			setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: requestHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
 	})

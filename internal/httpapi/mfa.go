@@ -15,7 +15,7 @@ func writeCredentials(w http.ResponseWriter, r *http.Request, credentials auth.C
 	}
 	data := map[string]any{"session": credentials.Session}
 	if credentials.Kind == "cookie" {
-		cookie := &http.Cookie{Name: sessionCookie, Value: credentials.Token, Path: "/api/v1", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}
+		cookie := &http.Cookie{Name: sessionCookie, Value: credentials.Token, Path: "/api/v1", HttpOnly: true, Secure: requestHTTPS(r), SameSite: http.SameSiteLaxMode}
 		if credentials.Remember {
 			cookie.Expires = credentials.Session.ExpiresAt
 			cookie.MaxAge = 30 * 24 * 60 * 60
@@ -38,7 +38,7 @@ func setSessionCookies(w http.ResponseWriter, cookie *http.Cookie) {
 
 func authChanged(w http.ResponseWriter, r *http.Request, kind string) {
 	if kind == "cookie" {
-		setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+		setSessionCookies(w, &http.Cookie{Name: sessionCookie, HttpOnly: true, Secure: requestHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: -1})
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "data": map[string]bool{"revoked": true}})
 }

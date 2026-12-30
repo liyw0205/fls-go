@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
@@ -28,6 +29,11 @@ type Health struct {
 
 func NewRouter(instanceID string, started time.Time, authenticationService *auth.Service, operationService *operations.Service, services ...Services) http.Handler {
 	router := chi.NewRouter()
+	var trustedProxies []netip.Prefix
+	if len(services) > 0 {
+		trustedProxies = services[0].TrustedProxies
+	}
+	router.Use(withTrustedProxies(trustedProxies))
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")

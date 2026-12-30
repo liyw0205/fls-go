@@ -12,7 +12,8 @@ import (
 // It returns nil when TLS is not configured, keeping the plain HTTP default.
 // The certificate/key pair must match, the leaf must be inside its validity
 // window, and the private key must stay owner-readable only. X-Forwarded-*
-// headers remain untrusted either way.
+// headers remain untrusted unless --trusted-proxies explicitly allows the
+// direct reverse proxy peer's X-Forwarded-Proto for origin and cookie checks.
 func (c Config) tlsConfig() (*tls.Config, error) {
 	if c.TLSCert == "" {
 		return nil, nil

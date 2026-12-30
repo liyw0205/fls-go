@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 
@@ -63,6 +64,7 @@ type Services struct {
 	ServiceProxies *serviceproxy.Manager
 	DataDir        string
 	PanelAccess    *PanelAccess
+	TrustedProxies []netip.Prefix
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {

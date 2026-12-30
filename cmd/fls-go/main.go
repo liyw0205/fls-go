@@ -100,10 +100,11 @@ func hasFlag(args []string, name string) bool {
 }
 
 func printHelp(out io.Writer) {
-	fmt.Fprintln(out, "fls-go serve [--local | --listen HOST:PORT] [--data-dir PATH] [--manual-setup] [--tls-cert PATH --tls-key PATH]")
+	fmt.Fprintln(out, "fls-go serve [--local | --listen HOST:PORT] [--data-dir PATH] [--manual-setup] [--tls-cert PATH --tls-key PATH] [--trusted-proxies CIDR[,CIDR...]]")
 	fmt.Fprintln(out, "  New installations listen on all IPv4 interfaces at port 5700. Use --local for this device only.")
 	fmt.Fprintln(out, "  --tls-cert/--tls-key serve HTTPS (HTTP/1.1 + h2). The key must be owner-only (0600/0400).")
 	fmt.Fprintln(out, "  --tls-redirect PORT|HOST:PORT adds a plain HTTP listener answering 308 to HTTPS.")
+	fmt.Fprintln(out, "  --trusted-proxies lists reverse proxy CIDRs whose X-Forwarded-Proto: https is trusted for same-origin and Secure-cookie checks only; forwarded IPs are always ignored.")
 	fmt.Fprintln(out, "  Open http://127.0.0.1:5700 on this device. Allow only trusted networks to connect.")
 	fmt.Fprintln(out, "  Read your first password from initial-credentials.json in the data directory, not the service logs.")
 	fmt.Fprintln(out, "fls-go version [--json]")

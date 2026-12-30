@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,9 +23,13 @@ type Config struct {
 	// TLSCert/TLSKey enable built-in HTTPS when both are set; empty keeps plain HTTP.
 	// TLSRedirect is an optional plain HTTP listener (PORT or HOST:PORT) that
 	// answers 308 to the HTTPS form; it requires the TLS flags.
-	TLSCert          string
-	TLSKey           string
-	TLSRedirect      string
+	TLSCert     string
+	TLSKey      string
+	TLSRedirect string
+	// TrustedProxies are direct TCP peers whose X-Forwarded-Proto: https is
+	// accepted for same-origin and Secure-cookie decisions. Empty trusts no
+	// forwarding header.
+	TrustedProxies   []netip.Prefix
 	resolvedRedirect string
 	rememberDefault  bool
 }
@@ -73,11 +78,16 @@ func parseConfig(args []string, executable string) (Config, error) {
 	flags.StringVar(&cfg.TLSCert, "tls-cert", "", "serve HTTPS with this certificate chain file")
 	flags.StringVar(&cfg.TLSKey, "tls-key", "", "private key for --tls-cert; must be owned by this user and readable only by it (0600/0400)")
 	flags.StringVar(&cfg.TLSRedirect, "tls-redirect", "", "plain HTTP redirect listener, PORT or HOST:PORT; requires --tls-cert/--tls-key")
+	trustedProxies := flags.String("trusted-proxies", "", "comma-separated CIDRs of reverse proxies whose X-Forwarded-Proto: https is trusted for origin and Secure-cookie checks")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
 	if flags.NArg() != 0 {
 		return Config{}, errors.New("unexpected positional argument")
+	}
+	cfg.TrustedProxies, err = parseTrustedProxies(*trustedProxies)
+	if err != nil {
+		return Config{}, err
 	}
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return Config{}, errors.New("tls-cert and tls-key must be provided together")
@@ -174,6 +184,33 @@ func parseConfig(args []string, executable string) (Config, error) {
 		return Config{}, errors.New("--manual-setup needs a local address; use --local or --listen 127.0.0.1:PORT")
 	}
 	return cfg, nil
+}
+
+func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	seen := map[netip.Prefix]bool{}
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return nil, errors.New("trusted-proxies contains an empty CIDR")
+		}
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted-proxies CIDR %q", entry)
+		}
+		if prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" {
+			return nil, fmt.Errorf("invalid trusted-proxies CIDR %q: use a plain IPv4 or IPv6 CIDR", entry)
+		}
+		prefix = prefix.Masked()
+		if !seen[prefix] {
+			seen[prefix] = true
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return prefixes, nil
 }
 
 // RedirectAddress returns the listener address for --tls-redirect, filling
