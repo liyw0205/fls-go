@@ -10,6 +10,10 @@
     {
       "url": "http://127.0.0.1:5700/api/v1",
       "description": "Default loopback listener; replace port for an isolated instance."
+    },
+    {
+      "url": "https://PANEL-HOST:5700/api/v1",
+      "description": "Same API over the built-in HTTPS listener when serve runs with --tls-cert/--tls-key."
     }
   ],
   "security": [],

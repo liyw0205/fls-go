@@ -94,9 +94,10 @@ fls-go proot supervise-deployment --json
 ./fls-go serve
 ./fls-go serve --local
 ./fls-go serve --listen 0.0.0.0:5700
+./fls-go serve --listen 0.0.0.0:5700 --tls-cert /etc/letsencrypt/live/example/fullchain.pem --tls-key /etc/letsencrypt/live/example/privkey.pem
 ```
 
-新装默认允许其他设备连接。在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板所在设备的 IP 和端口。只向可信网络开放，不要直接发布到公网；对公网提供访问前配置 HTTPS 和访问控制。`--local` 和 `--listen` 二选一。优先级是启动选项、`FLS_GO_LISTEN`、数据目录内的 `listen-address`、默认值。`--local` 保留选中的端口，改为本机访问；修改启动选项或配置文件后需要重启。
+新装默认允许其他设备连接。在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板所在设备的 IP 和端口。只向可信网络开放，不要直接发布到公网；对公网提供访问前配置 HTTPS（可用 `--tls-cert/--tls-key` 内置 TLS，或反向代理终止）和访问控制。`--local` 和 `--listen` 二选一。优先级是启动选项、`FLS_GO_LISTEN`、数据目录内的 `listen-address`、默认值。`--local` 保留选中的端口，改为本机访问；修改启动选项或配置文件后需要重启。
 
 ## 使用
 

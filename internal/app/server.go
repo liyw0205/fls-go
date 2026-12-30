@@ -38,6 +38,8 @@ import (
 	"fls-go/internal/serviceproxy"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
+
+	"golang.org/x/net/http2"
 )
 
 func Run(ctx context.Context, cfg Config, logger *slog.Logger) (runErr error) {
@@ -340,6 +342,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if host, _, _ := net.SplitHostPort(cfg.Listen); net.ParseIP(host).To4() != nil {
 		network = "tcp4"
 	}
+	tlsConfig, err := cfg.tlsConfig()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen(network, cfg.Listen)
 	if err != nil {
 		return err
@@ -415,12 +421,26 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())
 	}
+	if tlsConfig != nil {
+		server.TLSConfig = tlsConfig
+		// Go 1.24 removed net/http's automatic HTTP/2 wiring; h2 plus HTTP/1.1.
+		if err := http2.ConfigureServer(server, &http2.Server{}); err != nil {
+			return err
+		}
+	}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
+	go func() {
+		if tlsConfig != nil {
+			// Empty file names make ServeTLS use server.TLSConfig.Certificates.
+			done <- server.ServeTLS(listener, "", "")
+			return
+		}
+		done <- server.Serve(listener)
+	}()
 	if ready != nil {
 		ready()
 	}
-	logger.Info("listening", "address", listener.Addr().String())
+	logger.Info("listening", "address", listener.Addr().String(), "tls", tlsConfig != nil)
 	select {
 	case err := <-done:
 		return err

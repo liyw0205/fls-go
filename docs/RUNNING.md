@@ -422,7 +422,7 @@ schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当
 
 发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
-当前 CLI 只提供本机 HTTP 服务，不支持 TLS 终止代理配置，不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务、系统事件及 Bot 源码能力已通过对应程序联验；平台原生及公网部署验收仍未完成，不应开放公网。
+CLI 支持可选内置 TLS：`serve --tls-cert PATH --tls-key PATH`（必须成对提供）后，面板在同一监听地址上以 HTTPS 服务，协议为 TLS 1.2 及以上的 HTTP/1.1 与 HTTP/2。启动前校验证书与私钥配对、叶子证书处于有效期，且私钥为当前用户所有的普通文件、权限不含组和其他位（0600/0400）；任一不满足即拒绝启动，不降级明文。未提供这两个参数时仍是明文 HTTP，行为与旧版一致。会话 Cookie 在服务所见连接为 TLS 时自动带 Secure，同源校验按 https 比较 Origin；仍不支持 TLS 终止代理配置，且不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务、系统事件及 Bot 源码能力已通过对应程序联验；平台原生及公网部署验收仍未完成，不应开放公网。
 
 ### TOTP 与凭证轮换
 
@@ -466,8 +466,9 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 | `--listen HOST:PORT` | `FLS_GO_LISTEN` | 新装 `0.0.0.0:5700`；旧数据目录没有保存地址时保留 `127.0.0.1:5700` |
 | `--local` | 无 | 不与 `--listen` 同用。保留有效端口，只允许本机访问 |
 | `--data-dir` | `FLS_GO_DATA_DIR` | Linux/Termux 为 `$HOME/fls-data`；已管理实例使用绑定的原目录 |
+| `--tls-cert PATH --tls-key PATH` | 无 | 默认不启用，明文 HTTP。成对提供后在同一端口以 HTTPS（HTTP/1.1+HTTP/2）服务；私钥须属主可读（0600/0400） |
 
-在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板主机的 IP 和端口。端口 `0` 用于隔离测试，系统实际分配的端口会写到日志。不要直接向公网开放；如需公网访问，先配置 HTTPS 和访问控制。修改监听地址后重启。
+在本机打开 `http://127.0.0.1:5700/`；其他设备请用面板主机的 IP 和端口。端口 `0` 用于隔离测试，系统实际分配的端口会写到日志。不要直接向公网开放；如需公网访问，先配置 HTTPS（内置 `--tls-cert/--tls-key` 或反向代理终止）和访问控制。修改监听地址或 TLS 参数后重启。
 
 版本中的 `uncommitted`/`unknown` 表示本地构建未注入提交/构建时间，不表示已经发布。这样的本地二进制不能冒充带确切提交、版本和内嵌 Web 身份的安装包。
 

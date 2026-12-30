@@ -19,7 +19,10 @@ type Config struct {
 	DataDir          string
 	InstallationRoot string
 	ManualSetup      bool
-	rememberDefault  bool
+	// TLSCert/TLSKey enable built-in HTTPS when both are set; empty keeps plain HTTP.
+	TLSCert         string
+	TLSKey          string
+	rememberDefault bool
 }
 
 func DefaultDataDir() (string, error) {
@@ -63,11 +66,24 @@ func parseConfig(args []string, executable string) (Config, error) {
 	flags.StringVar(&cfg.Listen, "listen", "", "listen address")
 	flags.StringVar(&cfg.DataDir, "data-dir", defaultDir, "isolated runtime root")
 	flags.BoolVar(&cfg.ManualSetup, "manual-setup", false, "require manual account setup on 127.0.0.1 instead of generating a random initial password")
+	flags.StringVar(&cfg.TLSCert, "tls-cert", "", "serve HTTPS with this certificate chain file")
+	flags.StringVar(&cfg.TLSKey, "tls-key", "", "private key for --tls-cert; must be owned by this user and readable only by it (0600/0400)")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
 	if flags.NArg() != 0 {
 		return Config{}, errors.New("unexpected positional argument")
+	}
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return Config{}, errors.New("tls-cert and tls-key must be provided together")
+	}
+	if cfg.TLSCert != "" {
+		if cfg.TLSCert, err = filepath.Abs(cfg.TLSCert); err != nil {
+			return Config{}, err
+		}
+		if cfg.TLSKey, err = filepath.Abs(cfg.TLSKey); err != nil {
+			return Config{}, err
+		}
 	}
 	explicitListen := false
 	flags.Visit(func(f *flag.Flag) {
