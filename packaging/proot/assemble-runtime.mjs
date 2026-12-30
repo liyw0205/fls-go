@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -131,6 +131,61 @@ function extractRootfsLayer(path, destination, label) {
   }
 }
 
+// OCI image layer merge semantics. A file named `.wh.<name>` deletes the
+// sibling entry <name>; `.wh..wh..opq` makes its directory opaque, dropping
+// everything the merge base had inside it before the layer applies. Legacy
+// char-device 0:0 whiteouts are not read here because OCI tarballs, which is
+// what the locked Debian snapshots contain, only use the .wh. file form.
+const whiteoutPrefix = '.wh.';
+const opaqueDirectoryMarker = '.wh..wh..opq';
+
+export function planLayerWhiteouts(entries) {
+  const clearDirectories = [];
+  const removePaths = [];
+  for (const raw of entries) {
+    const name = raw.replace(/\/$/, '');
+    const directory = posix.dirname(name);
+    const base = posix.basename(name);
+    if (base === opaqueDirectoryMarker) {
+      if (directory !== '.') clearDirectories.push(directory);
+      continue;
+    }
+    if (!base.startsWith(whiteoutPrefix) || base.length === whiteoutPrefix.length) continue;
+    const victim = base.slice(whiteoutPrefix.length);
+    removePaths.push(directory === '.' ? victim : posix.join(directory, victim));
+  }
+  return { clearDirectories, removePaths };
+}
+
+// Applied before extracting the layer so the layer's own files win, matching
+// containerd/OCI mount ordering. Entries are already safety-normalized.
+export function applyLayerWhiteouts(rootfs, entries) {
+  const { clearDirectories, removePaths } = planLayerWhiteouts(entries);
+  for (const directory of clearDirectories) {
+    const path = join(rootfs, directory);
+    let children;
+    try {
+      children = readdirSync(path);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
+      throw error;
+    }
+    for (const child of children) rmSync(join(path, child), { recursive: true, force: true });
+  }
+  for (const victim of removePaths) rmSync(join(rootfs, victim), { recursive: true, force: true });
+}
+
+// tar materializes the markers as plain files; they must never survive into
+// the merged rootfs, even on the first layer.
+export function stripLayerWhiteoutMarkers(rootfs, entries) {
+  for (const raw of entries) {
+    const name = raw.replace(/\/$/, '');
+    const base = posix.basename(name);
+    if (base !== opaqueDirectoryMarker && !(base.startsWith(whiteoutPrefix) && base.length > whiteoutPrefix.length)) continue;
+    rmSync(join(rootfs, name), { recursive: true, force: true });
+  }
+}
+
 function extractTarBytes(data, destination, compression, label) {
   listTarBytes(data, compression, label);
   const args = [
@@ -258,7 +313,6 @@ function readInputs(arch, termuxSources, debianRootfs, aptSources, termuxLock, d
   });
   const image = debianLock.architectures[arch];
   assert.ok(image, `Unsupported Debian rootfs architecture: ${arch}`);
-  assert.equal(image.layers.length, 1, 'OCI layer whiteout handling is not implemented; refusing an incomplete rootfs');
   const layerFiles = image.layers.map((_, index) => inputFile(
     debianRootfs,
     `rootfs-${arch}-layer-${String(index).padStart(2, '0')}.tar.gz`,
@@ -331,8 +385,7 @@ export async function assembleRuntime(outputPath, arch, {
 
   const inputs = readInputs(arch, resolve(termuxSources), resolve(debianRootfs), resolve(aptSources), termuxLock, debianLock);
   const rootfsResult = await verifyRootfsSnapshot({ lock: debianLock, arch, ...inputs.rootfs });
-  assert.equal(inputs.rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
-  const apt = verifyDebianAptDirectory(inputs.aptSources, arch, inputs.rootfs.layerFiles[0], profile);
+  const apt = verifyDebianAptDirectory(inputs.aptSources, arch, inputs.rootfs.layerFiles, profile);
   const stage = mkdtempSync(join(parent, `.${output.split('/').at(-1)}.stage-`));
   let published = false;
   try {
@@ -346,7 +399,10 @@ export async function assembleRuntime(outputPath, arch, {
     for (const [index, layer] of inputs.rootfs.layerFiles.entries()) {
       const layerPath = writeLayer(stage, arch, index, layer);
       try {
+        const entries = listTarFile(layerPath, '--gzip', `Debian rootfs layer ${index}`);
+        applyLayerWhiteouts(rootfs, entries);
         extractRootfsLayer(layerPath, rootfs, `Debian rootfs layer ${index}`);
+        stripLayerWhiteoutMarkers(rootfs, entries);
       } finally {
         rmSync(layerPath, { force: true });
       }

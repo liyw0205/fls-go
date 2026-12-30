@@ -227,7 +227,7 @@ D03.5 脚本调试的已实现范围与验证边界：
 
 | D13 阶段 | 状态 | 边界 |
 | --- | --- | --- |
-| 来源锁定与 runtime 组装 | 已完成 | Termux 签名/包摘要、Debian 13 trixie-slim OCI manifest/config/layer/diff ID、固定 APT snapshot/InRelease/双架构索引和包摘要均校验；arm64/armv7 真实来源材料已锁定并验证。组装脚本摘要进入清单，构建逻辑修正可形成不同版本身份；多层 OCI whiteout 暂拒绝。 |
+| 来源锁定与 runtime 组装 | 已完成 | Termux 签名/包摘要、Debian 13 trixie-slim OCI manifest/config/layer/diff ID、固定 APT snapshot/InRelease/双架构索引和包摘要均校验；arm64/armv7 真实来源材料已锁定并验证。组装脚本摘要进入清单，构建逻辑修正可形成不同版本身份；多层 OCI whiteout 合并语义已实现并有单元/合成层测试（锁定镜像保持单层）。 |
 | 独立根程序准备与进程监管 | 已完成 | Linux 包验证/原子准备、runtime 无覆盖安装、进程树监管、版本绑定 healthz 与原实例状态/停止；Termux arm64 实际运行 Linux 程序通过，显式进程环境排除 `LD_PRELOAD` 注入。 |
 | Runtime 升级、查询与中断恢复 | 已完成 | 停服持锁校验/交换，保留上一 runtime；`runtime-status` 不修改日志/槽位，`recover-runtime` 独立恢复；按目标清单摘要回滚/切回可安全重试，按上一版本摘要显式清理，未完成升级拒绝启动。不同版本的交换/恢复由定向 fixture 验证，新 CLI 查询及幂等选择有实际 arm64 runtime 烟测。 |
 | 额外 APT 包依赖闭包 | 已完成 | `python` 基础档双架构各23个新增包保持不变；`all` 完整档沿用旧项目全部语言/编译/网络工具请求，arm64/armhf 分别新增184/179包，最终262/257个已配置包。两档均以 APT 求解并绑定原 rootfs；arm64 实际安装及 armv7/QEMU 模拟组装通过离线安装、maintainer scripts、依赖/配置状态、CA、venv/SSL/pip 门禁，完整档另通过语言/工具、Java 和 C/C++ 编译运行门禁。已修正 epoch 缓存命名、完整档清单大小及模拟安装超时，支持校验下载缓存与重试；runtime 内 venv 用户后装包跨版本保留不在当前交付范围。 |

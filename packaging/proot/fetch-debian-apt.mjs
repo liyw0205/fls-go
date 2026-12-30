@@ -127,16 +127,36 @@ export function verifyAptPackageIndex({ lock, arch, release, indexBytes, indexTe
   return verified;
 }
 
+// Layers arrive in OCI order (base first). For pinned anchor files such as the
+// archive keyring or the dpkg status, the topmost layer containing the member
+// is the merged view's copy. Layer digests are lock-pinned upstream, so this
+// probe cannot be steered by network content.
+export function extractLayerMember(layers, member, { maxBuffer = MAX_KEYRING, label } = {}) {
+  const list = Array.isArray(layers) ? layers : [layers];
+  // OCI tarballs store bare paths; hand-built archives often prefix "./".
+  const candidates = [member, `./${member}`];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    for (const name of candidates) {
+      const result = spawnSync('tar', ['--extract', '--to-stdout', '--gzip', '--file', '-', name], {
+        input: list[index], maxBuffer,
+      });
+      if (result.error) throw result.error;
+      if (result.status === 0 && result.stdout.length > 0) return result.stdout;
+      // A zero status with empty output is a directory member hit; any other
+      // non-2 status is a broken archive rather than a missing member.
+      if (result.status !== 0) assert.equal(result.status, 2, `tar failed to probe ${label ?? member} in layer ${index}: ${result.stderr?.toString('utf8')?.trim() ?? ''}`);
+    }
+  }
+  throw new Error(`Debian rootfs layers contain no ${label ?? member}`);
+}
+
 function verifyInRelease({ lock, rootfsLayer, inRelease }) {
   const repository = lock.repository;
   assert.ok([1, 2].includes(lock.format_version), 'Unsupported Debian APT lock version');
   assert.equal(inRelease.length, repository.inrelease.size, 'Debian InRelease size mismatch');
   assert.equal(sha256(inRelease), repository.inrelease.sha256, 'Debian InRelease digest mismatch');
 
-  const keyring = command('tar', ['--extract', '--to-stdout', '--gzip', '--file', '-', repository.keyring], {
-    input: rootfsLayer,
-    maxBuffer: MAX_KEYRING,
-  });
+  const keyring = extractLayerMember(rootfsLayer, repository.keyring, { maxBuffer: MAX_KEYRING, label: 'archive keyring' });
   assert.ok(keyring.length > 0 && keyring.length <= MAX_KEYRING, 'Invalid Debian archive keyring');
   const staging = mkdtempSync(join(tmpdir(), 'fls-debian-apt-signature-'));
   try {
@@ -249,13 +269,12 @@ function rootfsSnapshotFiles(directory, arch) {
 export async function readVerifiedAptIndex(directory, arch, rootfsDirectory, lock = JSON.parse(readFileSync(APT_LOCK_PATH, 'utf8'))) {
   const rootfs = rootfsSnapshotFiles(resolve(rootfsDirectory), arch);
   await verifyRootfsSnapshot({ lock: rootfs.lock, arch, indexBytes: rootfs.indexBytes, manifestBytes: rootfs.manifestBytes, configBytes: rootfs.configBytes, layerFiles: rootfs.layerFiles });
-  assert.equal(rootfs.layerFiles.length, 1, 'APT resolution requires the locked single-layer rootfs');
-  const release = verifyInRelease({ lock, rootfsLayer: rootfs.layerFiles[0], inRelease: readFileSync(join(directory, 'InRelease')) }).toString('utf8');
+  const release = verifyInRelease({ lock, rootfsLayer: rootfs.layerFiles, inRelease: readFileSync(join(directory, 'InRelease')) }).toString('utf8');
   const indexBytes = readFileSync(join(directory, `Packages-${lock.architectures[arch].debian_architecture}.xz`));
   verifyIndexDigest(lock, arch, release, indexBytes);
   return {
     indexText: command('xz', ['-dc'], { input: indexBytes, maxBuffer: MAX_INDEX }).toString('utf8'),
-    status: command('tar', ['-xzOf', '-', 'var/lib/dpkg/status'], { input: rootfs.layerFiles[0], maxBuffer: MAX_INDEX }).toString('utf8'),
+    status: extractLayerMember(rootfs.layerFiles, 'var/lib/dpkg/status', { maxBuffer: MAX_INDEX, label: 'dpkg status' }).toString('utf8'),
     rootfsManifest: rootfs.lock.architectures[arch].manifest.digest,
   };
 }
@@ -297,13 +316,11 @@ export async function fetchDebianAptSources(outputPath, arch, rootfsDirectory, p
   assert.ok(target, `Unsupported Debian APT architecture: ${arch}`);
   const rootfs = rootfsSnapshotFiles(resolve(rootfsDirectory), arch);
   await verifyRootfsSnapshot({ lock: rootfs.lock, arch, indexBytes: rootfs.indexBytes, manifestBytes: rootfs.manifestBytes, configBytes: rootfs.configBytes, layerFiles: rootfs.layerFiles });
-  assert.equal(rootfs.layerFiles.length, 1, 'APT keyring extraction requires the locked single-layer rootfs');
 
   const repository = lock.repository;
   assert.ok(repository.base_url.startsWith('https://'), 'Debian APT snapshot URL must use HTTPS');
   const inRelease = await cachedAptDownload(`${repository.base_url}/dists/trixie/InRelease`, repository.inrelease, cache, MAX_JSON);
-  const rootfsLayer = rootfs.layerFiles[0];
-  const releaseBytes = verifyInRelease({ lock, rootfsLayer, inRelease });
+  const releaseBytes = verifyInRelease({ lock, rootfsLayer: rootfs.layerFiles, inRelease });
   const release = releaseBytes.toString('utf8');
   const indexBytes = await cachedAptDownload(`${repository.base_url}/dists/trixie/${target.packages_index.path}`, target.packages_index, cache, MAX_INDEX);
   verifyIndexDigest(lock, arch, release, indexBytes);

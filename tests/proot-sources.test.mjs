@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { assertValidSignature, verifySnapshot } from '../packaging/proot/fetch-termux-sources.mjs';
 import { verifyRootfsSnapshot } from '../packaging/proot/fetch-debian-rootfs.mjs';
@@ -210,5 +211,70 @@ test('APT closure includes virtual alternatives and Pre-Depends, and rejects mis
   verifyInstalledPackages(status, { 'fls-base': { architecture: 'arm64', version: '2' } });
   for (const invalid of [status.replace('installed', 'unpacked'), status.replace('Version: 2', 'Version: 1'), '']) {
     assert.throws(() => verifyInstalledPackages(invalid, { 'fls-base': { architecture: 'arm64', version: '2' } }), /not configured at the locked version/);
+  }
+});
+
+test('OCI layer whiteouts plan, apply, and strip with top-layer-wins ordering', async () => {
+  const { applyLayerWhiteouts, planLayerWhiteouts, stripLayerWhiteoutMarkers } = await import('../packaging/proot/assemble-runtime.mjs');
+  const { extractLayerMember } = await import('../packaging/proot/fetch-debian-apt.mjs');
+
+  assert.deepEqual(planLayerWhiteouts([
+    'gone.txt', '.wh.gone.txt', 'dir/.wh.old', 'dir/.wh..wh..opq', 'usr/share/.wh.X', '.wh.', 'doomed/.wh.child',
+  ]), { clearDirectories: ['dir'], removePaths: ['gone.txt', 'dir/old', 'usr/share/X', 'doomed/child'] });
+
+  const root = mkdtempSync(join(tmpdir(), 'fls whiteout '));
+  try {
+    const rootfs = join(root, 'rootfs');
+    mkdirSync(join(rootfs, 'dir/deep'), { recursive: true });
+    mkdirSync(join(rootfs, 'doomed/child'), { recursive: true });
+    writeFileSync(join(rootfs, 'gone.txt'), 'old');
+    writeFileSync(join(rootfs, 'dir/old'), 'stale');
+    writeFileSync(join(rootfs, 'dir/keep'), 'kept');
+    writeFileSync(join(rootfs, 'dir/deep/nested'), 'inside cleared directory');
+    writeFileSync(join(rootfs, 'doomed/child/file'), 'directory whiteout victim');
+    writeFileSync(join(rootfs, 'untouched.txt'), 'intact');
+
+    // The second layer replaces dir contents via an opaque marker, deletes a
+    // root file and a nested subtree, and re-adds one path after deletion.
+    const entries = ['.wh.gone.txt', 'doomed/.wh.child', 'dir/.wh..wh..opq', 'dir/.wh.old', 'dir/fresh', 'dir/plain.keep'];
+    applyLayerWhiteouts(rootfs, entries);
+    assert.ok(!existsSync(join(rootfs, 'gone.txt')));
+    assert.ok(!existsSync(join(rootfs, 'doomed/child')));
+    // The opaque marker wipes the merged dir/; the layer re-adds what it keeps.
+    assert.ok(!existsSync(join(rootfs, 'dir/old')));
+    assert.ok(!existsSync(join(rootfs, 'dir/keep')));
+    assert.ok(!existsSync(join(rootfs, 'dir/deep')));
+    assert.ok(existsSync(join(rootfs, 'dir')));
+    // Simulated extraction: tar materializes the layer payload plus markers.
+    writeFileSync(join(rootfs, 'dir/fresh'), 'new layer file');
+    writeFileSync(join(rootfs, 'dir/keep'), 'kept by the layer');
+    writeFileSync(join(rootfs, 'dir/.wh..wh..opq'), '');
+    writeFileSync(join(rootfs, 'dir/.wh.old'), '');
+    stripLayerWhiteoutMarkers(rootfs, entries);
+    assert.ok(!existsSync(join(rootfs, 'dir/.wh..wh..opq')));
+    assert.ok(!existsSync(join(rootfs, 'dir/.wh.old')));
+    assert.equal(readFileSync(join(rootfs, 'dir/fresh'), 'utf8'), 'new layer file');
+    assert.equal(readFileSync(join(rootfs, 'dir/keep'), 'utf8'), 'kept by the layer');
+    // The layer keeps everything outside the touched directories untouched.
+    assert.equal(readFileSync(join(rootfs, 'untouched.txt'), 'utf8'), 'intact');
+
+    // Layer member probes pick the topmost layer that provides the file.
+    const mkLayer = (name, files) => {
+      const source = join(root, `${name}-files`);
+      for (const [path, data] of Object.entries(files)) {
+        mkdirSync(dirname(join(source, path)), { recursive: true });
+        writeFileSync(join(source, path), data);
+      }
+      const archive = join(root, `${name}.tar.gz`);
+      assert.equal(spawnSync('tar', ['-czf', archive, '-C', source, '.']).status, 0);
+      return readFileSync(archive);
+    };
+    const base = mkLayer('base', { 'usr/share/keyrings/k.gpg': 'base-key', 'only-base': 'b' });
+    const upper = mkLayer('upper', { 'usr/share/keyrings/k.gpg': 'top-key' });
+    assert.equal(extractLayerMember([base, upper], 'usr/share/keyrings/k.gpg').toString(), 'top-key');
+    assert.equal(extractLayerMember([base, upper], 'only-base').toString(), 'b');
+    assert.throws(() => extractLayerMember([base, upper], 'missing/file'), /contain no missing\/file/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
