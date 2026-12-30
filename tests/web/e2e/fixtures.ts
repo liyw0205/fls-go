@@ -118,6 +118,14 @@ export const test = base.extend<Fixtures>({
   },
   baseURL: async ({ e2eServer }, use) => { await use(e2eServer.baseURL) },
   storageState: async ({ e2eServer }, use) => { await use(e2eServer.storageState) },
+  // Playwright's Chromium reports navigator.language = en-US. Every view suite
+  // asserts the shipped Chinese copy, so pin the interface to the Chinese
+  // source in each page's context before any script runs. The i18n spec clicks
+  // the language switch afterwards, which this respects.
+  page: async ({ page }, use) => {
+    await page.addInitScript(() => { if (!localStorage.getItem('fls-go.locale')) localStorage.setItem('fls-go.locale', 'zh-CN') })
+    await use(page)
+  },
 })
 
 export { expect } from '@playwright/test'

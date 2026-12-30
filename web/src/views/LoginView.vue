@@ -5,6 +5,8 @@ import { useRoute, useRouter } from 'vue-router'
 import SecretField from '../components/SecretField.vue'
 import { passwordLength, validPassword, validUsername } from '../models'
 import { useSessionStore } from '../session'
+import { msg } from '../i18n'
+import LanguageSwitch from '../components/LanguageSwitch.vue'
 import { safeReturnPath } from '../router'
 
 const session = useSessionStore()
@@ -19,12 +21,12 @@ const submitting = ref(false)
 const busy = computed(() => session.status === 'loading' || submitting.value)
 const secret = reactive({ mode: 'input' as 'input', touched: false })
 const migrationRequired = computed(() => session.setup?.migration_required === true)
-const usernameError = computed(() => usernameTouched.value && !validUsername(username.value) ? '用户名需为 3 至 32 位，只能包含英文字母、数字、下划线、点或连字符。' : '')
+const usernameError = computed(() => usernameTouched.value && !validUsername(username.value) ? msg('用户名需为 3 至 32 位，只能包含英文字母、数字、下划线、点或连字符。') : '')
 const passwordError = computed(() => {
   if (!passwordTouched.value) return ''
   const length = passwordLength(password.value)
-  if (length === null) return '密码不能包含不可见字符。'
-  return length >= 8 && length <= 32 ? '' : '密码长度需为 8 至 32 个字符。'
+  if (length === null) return msg('密码不能包含不可见字符。')
+  return length >= 8 && length <= 32 ? '' : msg('密码长度需为 8 至 32 个字符。')
 })
 let active = true
 let viewLoginSettled = false
@@ -96,25 +98,26 @@ async function refreshAccountState() {
 <template>
   <main class="auth-page">
     <div class="auth-brand"><Server :size="24" aria-hidden="true" /><span class="title-2">FLS Go</span></div>
+    <LanguageSwitch class="auth-language" />
     <section class="auth-content" aria-labelledby="login-title" :aria-busy="busy">
-      <h1 id="login-title" class="heading-5">管理员登录</h1>
+      <h1 id="login-title" class="heading-5">{{ msg('管理员登录') }}</h1>
       <div v-if="migrationRequired" class="login-state body-6" role="status">
-        <h2 class="title-3">需要迁移旧版账户</h2>
-        <p class="body-6">旧版账户不能直接在网页登录。请在运行本服务的电脑上打开数据目录，执行下面的命令，并按提示完成迁移。</p>
+        <h2 class="title-3">{{ msg('需要迁移旧版账户') }}</h2>
+        <p class="body-6">{{ msg('旧版账户不能直接在网页登录。请在运行本服务的电脑上打开数据目录，执行下面的命令，并按提示完成迁移。') }}</p>
         <code class="login-command mono">fls-go auth migrate --data-dir 原数据目录</code>
       </div>
       <p v-if="session.error" class="error body-6" role="alert">{{ session.error }}</p>
       <form v-if="!migrationRequired" novalidate @submit.prevent="submit">
         <div class="field">
-          <label for="login-username">用户名</label>
+          <label for="login-username">{{ msg('用户名') }}</label>
           <input id="login-username" v-model="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" :disabled="busy" :aria-invalid="Boolean(usernameError)" :aria-describedby="usernameError ? 'login-username-error' : undefined" @focus="usernameTouched = true" />
           <p v-if="usernameError" id="login-username-error" class="field-error body-6" role="alert">{{ usernameError }}</p>
         </div>
-        <div class="login-secret"><SecretField id="login-password" v-model="password" v-model:mode="secret.mode" v-model:touched="secret.touched" label="密码" autocomplete="current-password" required :disabled="busy" :error="passwordError" /></div>
-        <label class="checkbox-field body-6"><input v-model="remember" type="checkbox" :disabled="busy" /><span>保持登录</span></label>
-        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy"><LogIn :size="18" aria-hidden="true" />{{ busy ? '正在登录' : '登录' }}</button>
+        <div class="login-secret"><SecretField id="login-password" v-model="password" v-model:mode="secret.mode" v-model:touched="secret.touched" :label="msg('密码')" autocomplete="current-password" required :disabled="busy" :error="passwordError" /></div>
+        <label class="checkbox-field body-6"><input v-model="remember" type="checkbox" :disabled="busy" /><span>{{ msg('保持登录') }}</span></label>
+        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy"><LogIn :size="18" aria-hidden="true" />{{ busy ? msg('正在登录') : msg('登录') }}</button>
       </form>
-      <button v-if="migrationRequired || session.error" class="button-sm reconnect-button" type="button" :disabled="busy" @click="refreshAccountState"><RefreshCw :size="18" aria-hidden="true" />刷新账户状态</button>
+      <button v-if="migrationRequired || session.error" class="button-sm reconnect-button" type="button" :disabled="busy" @click="refreshAccountState"><RefreshCw :size="18" aria-hidden="true" />{{ msg('刷新账户状态') }}</button>
     </section>
   </main>
 </template>

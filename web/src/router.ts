@@ -1,5 +1,7 @@
 import type { Pinia } from 'pinia'
+import { watch } from 'vue'
 import { createRouter, createWebHistory, type RouterHistory } from 'vue-router'
+import { locale, msg } from './i18n'
 import { useSessionStore } from './session'
 import { useOnboardingStore } from './onboarding'
 import SetupView from './views/SetupView.vue'
@@ -185,6 +187,8 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
     if (session.authenticated && (to.name === 'login' || to.name === 'verify')) return safeReturnPath(to.query.return)
     return true
   })
-  router.afterEach(to => { document.title = `${String(to.meta.title ?? 'FLS Go')} | FLS Go` })
+  router.afterEach(to => { document.title = `${msg(String(to.meta.title ?? 'FLS Go'))} | FLS Go` })
+  // Re-title the live route when the interface language toggles.
+  watch(locale, () => { document.title = `${msg(String(router.currentRoute.value.meta.title ?? 'FLS Go'))} | FLS Go` })
   return router
 }

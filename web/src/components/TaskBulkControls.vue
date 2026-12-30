@@ -10,6 +10,7 @@ import type { Collection } from '../collections'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import { isTaskBulkAction, previewTaskBulk, submitTaskBulk, taskBulkActions, type TaskBulkAction, type TaskBulkPreview, type TaskBulkSubmission } from '../task-bulk'
+import { locale, msg } from '../i18n'
 
 const props = defineProps<{ tasks: Task[]; collection?: Collection; actions?: readonly TaskBulkAction[] }>()
 const action = defineModel<TaskBulkAction>('action', { required: true })
@@ -30,7 +31,7 @@ const confirmation = ref(false)
 const pendingReference = ref<StoredReference | null>(null)
 const recoveryBlocked = ref(false)
 const submission = ref<TaskBulkSubmission | null>(null)
-const actionNames: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除', move: '移动到合集', remove: '移出合集' }
+const actionNames = computed<Record<TaskBulkAction, string>>(() => ({ enable: msg('启用'), disable: msg('停用'), pin: msg('置顶'), unpin: msg('取消置顶'), copy: msg('复制'), delete: msg('删除'), move: msg('移动到合集'), remove: msg('移出合集') }))
 let controller: AbortController | null = null
 let expiryTimer: ReturnType<typeof setInterval> | null = null
 let generation = 0
@@ -93,11 +94,11 @@ function changeAction() {
 function safeMessage(cause: unknown): string {
   if (cause instanceof ReferenceError) return cause.message
   if (cause instanceof ApiError) {
-    if (cause.code === 'confirmation_required') return '预览已过期，请重新预览。'
-    if (cause.code === 'stale_revision') return '任务内容已更新，请刷新列表后重新选择。'
+    if (cause.code === 'confirmation_required') return msg('预览已过期，请重新预览。')
+    if (cause.code === 'stale_revision') return msg('任务内容已更新，请刷新列表后重新选择。')
     return cause.message
   }
-  return '批量操作失败，请查看操作记录。'
+  return msg('批量操作失败，请查看操作记录。')
 }
 
 function closeConfirmation() {
@@ -132,7 +133,7 @@ async function makePreview() {
   syncStoredReference()
   const scope = scoped()
   if (!scope || previewBlocked.value || !isTaskBulkAction(action.value) || props.actions && !props.actions.includes(action.value)) return
-  if (membership.value && !targetCollectionID.value) { error.value = '请先选择目标合集。'; return }
+  if (membership.value && !targetCollectionID.value) { error.value = msg('请先选择目标合集。'); return }
   const requestedAction = action.value
   const requestedCollectionID = targetCollectionID.value
   controller?.abort()
@@ -171,7 +172,7 @@ async function confirmBulk() {
   const scope = scoped()
   syncStoredReference()
   if (!scope || !value || !requestedAction || action.value !== requestedAction || previewCollectionID.value !== targetCollectionID.value || expired.value || !canApply.value || blocked.value || writing.value) {
-    if (expired.value) { preview.value = null; error.value = '预览已过期，请重新预览。' }
+    if (expired.value) { preview.value = null; error.value = msg('预览已过期，请重新预览。') }
     closeConfirmation()
     return
   }
@@ -264,39 +265,39 @@ defineExpose({ previewSelected })
 </script>
 
 <template>
-  <section class="task-bulk" aria-label="批量任务管理">
+  <section class="task-bulk" :aria-label="msg('批量任务管理')">
     <div class="task-bulk-toolbar">
-      <label class="task-bulk-action"><span>批量操作</span><select v-model="action" :disabled="previewBlocked"><option v-for="item in actions ?? taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
-      <CollectionPicker v-if="membership && !collection" v-model="collectionID" label="目标合集" :disabled="previewBlocked" />
-      <span v-if="membership && collection" class="body-5">目标合集：{{ collection.name }}</span>
-      <button type="button" class="button-sm" :disabled="previewBlocked" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? '正在预览' : '预览' }}</button>
-      <span class="body-6">已选 {{ tasks.length }} 项</span>
+      <label class="task-bulk-action"><span>{{ msg('批量操作') }}</span><select v-model="action" :disabled="previewBlocked"><option v-for="item in actions ?? taskBulkActions" :key="item" :value="item">{{ actionNames[item] }}</option></select></label>
+      <CollectionPicker v-if="membership && !collection" v-model="collectionID" :label="msg('目标合集')" :disabled="previewBlocked" />
+      <span v-if="membership && collection" class="body-5">{{ msg('目标合集：{name}', { name: collection.name }) }}</span>
+      <button type="button" class="button-sm" :disabled="previewBlocked" @click="makePreview"><Search :size="18" aria-hidden="true" />{{ loading ? msg('正在预览') : msg('预览') }}</button>
+      <span class="body-6">{{ msg('已选 {count} 项', { count: tasks.length }) }}</span>
     </div>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <p v-if="loading" class="body-6" role="status">正在加载批量预览</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载批量预览') }}</p>
     <div v-if="preview" class="task-bulk-preview" :aria-busy="loading">
-      <div class="task-bulk-preview-heading"><h2 class="title-3">{{ actionNames[action] }}预览</h2><p class="body-6">共 {{ exportCount }} 项，可处理 {{ canApply }} 项，不能处理 {{ exportCount - canApply }} 项</p></div>
-      <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。{{ action === 'move' ? '其他合集的任务将改变归属。' : '只移出该合集的任务。' }}任务与运行记录保留。</p>
-      <p class="body-6">不能处理的项也会记录逐项结果；确认前请检查每项状态。预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}。</p>
-      <ul class="task-bulk-preview-list"><li v-for="item in preview.items" :key="item.id"><strong>{{ item.name || '任务不可用' }}</strong><span class="mono">{{ item.id }}</span><span :data-applicable="item.can_apply">{{ item.can_apply ? '可处理' : `无法处理：${item.code ?? '未说明原因'}` }}</span></li></ul>
-      <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
-      <button type="button" class="button-sm" :disabled="blocked || expired || !canApply" @click="showConfirmation">{{ action === 'delete' ? '确认删除所选任务' : `确认${actionNames[action]} ${tasks.length} 项` }}</button>
+      <div class="task-bulk-preview-heading"><h2 class="title-3">{{ msg('{action}预览', { action: actionNames[action] }) }}</h2><p class="body-6">{{ msg('共 {total} 项，可处理 {ok} 项，不能处理 {bad} 项', { total: exportCount, ok: canApply, bad: exportCount - canApply }) }}</p></div>
+      <p v-if="membership" class="body-5">{{ msg('目标合集：{target}。{scope}任务与运行记录保留。', { target: collection?.name ?? previewCollectionID ?? '', scope: action === 'move' ? msg('其他合集的任务将改变归属。') : msg('只移出该合集的任务。') }) }}</p>
+      <p class="body-6">{{ msg('不能处理的项也会记录逐项结果；确认前请检查每项状态。预览有效至 {time}。', { time: new Date(preview.expires_at).toLocaleString(locale === 'en-US' ? 'en-US' : 'zh-CN', { hour12: locale !== 'en-US' }) }) }}</p>
+      <ul class="task-bulk-preview-list"><li v-for="item in preview.items" :key="item.id"><strong>{{ item.name || msg('任务不可用') }}</strong><span class="mono">{{ item.id }}</span><span :data-applicable="item.can_apply">{{ item.can_apply ? msg('可处理') : msg('无法处理：{reason}', { reason: item.code ?? msg('未说明原因') }) }}</span></li></ul>
+      <p v-if="expired" class="error body-6" role="alert">{{ msg('预览已过期，请重新预览。') }}</p>
+      <button type="button" class="button-sm" :disabled="blocked || expired || !canApply" @click="showConfirmation">{{ action === 'delete' ? msg('确认删除所选任务') : msg('确认{action} {count} 项', { action: actionNames[action], count: tasks.length }) }}</button>
     </div>
     <div v-if="pendingReference && pendingReference.status !== 'rejected'" class="task-bulk-reference">
-      <span class="body-6" role="status">{{ writing ? '正在处理批量操作' : recoveryBlocked || hasUnresolvedReference ? '上次批量操作结果尚未确认，请不要重复操作' : submission ? '已开始处理' : '上次批量操作已结束' }}</span>
+      <span class="body-6" role="status">{{ writing ? msg('正在处理批量操作') : recoveryBlocked || hasUnresolvedReference ? msg('上次批量操作结果尚未确认，请不要重复操作') : submission ? msg('已开始处理') : msg('上次批量操作已结束') }}</span>
     </div>
     <OperationPanel v-if="pendingReference?.operation_id" compact :request-id="pendingReference.request_id" @reference-change="handleReferenceChange" />
-    <button v-if="completedReference" type="button" class="button-sm" @click="emit('completed')"><RefreshCw :size="18" aria-hidden="true" />刷新任务列表</button>
+    <button v-if="completedReference" type="button" class="button-sm" @click="emit('completed')"><RefreshCw :size="18" aria-hidden="true" />{{ msg('刷新任务列表') }}</button>
     <Teleport to="body">
       <div v-if="confirmation && preview" class="task-bulk-backdrop" @click.self="closeConfirmation">
         <section class="task-bulk-confirm" role="alertdialog" aria-modal="true" aria-labelledby="task-bulk-confirm-title" @keydown="onConfirmKeydown">
-          <h2 id="task-bulk-confirm-title" class="heading-6">{{ action === 'delete' ? '确认删除任务' : `确认${actionNames[action]}任务` }}</h2>
-          <p class="body-5">操作：{{ actionNames[action] }}。共 {{ preview.items.length }} 项，可处理 {{ canApply }} 项，不能处理 {{ preview.items.length - canApply }} 项。</p>
-          <p v-if="membership" class="body-5">目标合集：{{ collection?.name ?? previewCollectionID }}。不删除任务，不停止运行。</p>
-          <p v-if="action === 'delete'" class="error body-6">删除后无法恢复；每项的实际结果请以操作记录为准。</p>
-          <p class="mono body-6">请在 {{ formatDateTime(preview.expires_at) }} 前确认</p>
-          <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">返回</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? '正在处理' : action === 'delete' ? '确认删除' : `确认${actionNames[action]}` }}</button></footer>
+          <h2 id="task-bulk-confirm-title" class="heading-6">{{ action === 'delete' ? msg('确认删除任务') : msg('确认{action}任务', { action: actionNames[action] }) }}</h2>
+          <p class="body-5">{{ msg('操作：{action}。共 {total} 项，可处理 {ok} 项，不能处理 {bad} 项。', { action: actionNames[action], total: preview.items.length, ok: canApply, bad: preview.items.length - canApply }) }}</p>
+          <p v-if="membership" class="body-5">{{ msg('目标合集：{target}。不删除任务，不停止运行。', { target: collection?.name ?? previewCollectionID ?? '' }) }}</p>
+          <p v-if="action === 'delete'" class="error body-6">{{ msg('删除后无法恢复；每项的实际结果请以操作记录为准。') }}</p>
+          <p class="mono body-6">{{ msg('请在 {time} 前确认', { time: formatDateTime(preview.expires_at) }) }}</p>
+          <footer><button data-cancel type="button" class="button-sm" @click="closeConfirmation">{{ msg('返回') }}</button><button type="button" class="button-sm" :disabled="writing || expired" @click="confirmBulk">{{ writing ? msg('正在处理') : action === 'delete' ? msg('确认删除') : msg('确认{action}', { action: actionNames[action] }) }}</button></footer>
         </section>
       </div>
     </Teleport>

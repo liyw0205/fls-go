@@ -12,6 +12,7 @@ import { isCollectionID } from '../collections'
 import { getTask, isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
 import { dedupFetch, peekCache, putCache, taskCacheKey } from '../page-cache'
 import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
+import { locale, msg } from '../i18n'
 import {
   addTaskSelection, removeTaskSelection, syncTaskSelectionWithPage, taskBulkSelectionLimit,
   taskFilterKey, toggleTaskSelection, type TaskSelection,
@@ -81,20 +82,24 @@ function taskMenuPos(id: string): Record<string, string> {
   const top = r.bottom + 178 > window.innerHeight ? Math.max(12, r.top - 184) : r.bottom + 6
   return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
 }
-const actionLabels: Record<TaskBulkAction, string> = { enable: '启用', disable: '停用', pin: '置顶', unpin: '取消置顶', copy: '复制', delete: '删除', move: '移动到合集', remove: '移出合集' }
+const actionLabels = computed<Record<TaskBulkAction, string>>(() => ({ enable: msg('启用'), disable: msg('停用'), pin: msg('置顶'), unpin: msg('取消置顶'), copy: msg('复制'), delete: msg('删除'), move: msg('移动到合集'), remove: msg('移出合集') }))
 const actionBusy = ref<Record<string, TaskBulkAction>>({})
 const actionToast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
 const detailTask = ref<Task | null>(null)
 const logTaskId = ref('')
 const logTask = computed(() => result.value?.items.find(task => task.id === logTaskId.value))
-const lastResultLabels: Record<Task['last_run_status'] & string, string> = { queued: '排队中', retry_wait: '等待重试', delaying: '延迟等待', starting: '正在启动', running: '运行中', success: '成功', failed: '失败', timeout: '超时', stopped: '已停止', start_failed: '启动失败', unknown: '未知' }
+const lastResultLabels = computed<Record<Task['last_run_status'] & string, string>>(() => ({ queued: msg('排队中'), retry_wait: msg('等待重试'), delaying: msg('延迟等待'), starting: msg('正在启动'), running: msg('运行中'), success: msg('成功'), failed: msg('失败'), timeout: msg('超时'), stopped: msg('已停止'), start_failed: msg('启动失败'), unknown: msg('未知') }))
 function activeRun(task: Task) {
   const run = taskRunViews.value.get(task.id)?.run
   return run && !run.slot_released ? run : null
 }
 function lastResult(task: Task) {
   const status = activeRun(task)?.status ?? task.last_run_status
-  return status ? lastResultLabels[status] : '暂无'
+  return status ? lastResultLabels.value[status] : msg('暂无')
+}
+function lastResultKey(task: Task) {
+  const status = activeRun(task)?.status ?? task.last_run_status
+  return status ?? 'none'
 }
 const currentLog = computed(() => {
   const task = logTask.value
@@ -215,7 +220,7 @@ function applyQuery(value: TaskQuery) {
 }
 
 function safeMessage(cause: unknown): string {
-  return cause instanceof ApiError ? cause.message : '无法加载任务列表，请稍后重试。'
+  return cause instanceof ApiError ? cause.message : msg('无法加载任务列表，请稍后重试。')
 }
 
 function stop() {
@@ -314,7 +319,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
   try {
     updateReference(scope.instanceId, scope.subject, reference.request_id, patch)
   } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法更新操作记录，运行操作暂时不能继续。'
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法更新操作记录，运行操作暂时不能继续。')
     addUnresolved(stored)
     return
   }
@@ -325,7 +330,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
 async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal) {
   let stored: StoredReference[]
   try { stored = listReferences(scope.instanceId, scope.subject) } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法加载操作记录，运行操作暂时不能继续。'
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法加载操作记录，运行操作暂时不能继续。')
     return
   }
   if (!isScopeCurrent(scope, epoch, signal)) return
@@ -352,13 +357,13 @@ async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal)
     if (isCancelled(outcome.reason)) return
     addUnresolved(reference)
     if (!(outcome.reason instanceof ApiError && outcome.reason.kind === 'not_found')) {
-      runError.value = '无法确认上次运行结果，运行操作暂时不能继续。'
+      runError.value = msg('无法确认上次运行结果，运行操作暂时不能继续。')
     }
   }
   if (discovered.ok) {
     replaceRuns([...runs.value.filter(run => run.slot_released), ...discovered.value, ...chainRuns])
   } else if (!isCancelled(discovered.reason)) {
-    runError.value = '无法加载运行状态，运行操作暂时不能继续。'
+    runError.value = msg('无法加载运行状态，运行操作暂时不能继续。')
   }
   schedulePoll()
 }
@@ -407,7 +412,7 @@ async function poll() {
     const id = ids[index]!
     if (outcome.status === 'rejected') {
       if (isCancelled(outcome.reason)) return
-      runError.value = '无法刷新运行状态，运行操作暂时不能继续。'
+      runError.value = msg('无法刷新运行状态，运行操作暂时不能继续。')
       return
     }
     chains.set(id, outcome.value)
@@ -434,7 +439,7 @@ async function poll() {
       replaceRuns([...runs.value.filter(run => run.slot_released), ...active])
     } catch (cause) {
       if (!isScopeCurrent(scope, epoch, signal) || isCancelled(cause)) return
-      runError.value = '无法获取当前运行状态，运行操作暂时不能继续。'
+      runError.value = msg('无法获取当前运行状态，运行操作暂时不能继续。')
       return
     }
   }
@@ -511,7 +516,7 @@ async function refresh() {
     if (cause instanceof ApiError && cause.kind === 'unknown' && cause.reference) {
       try { saveReference(scope.instanceId, scope.subject, { ...cause.reference, target: 'operations.by_request', status: 'unknown' }) }
       catch {
-        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存操作记录，请在面板设置的“操作记录”中查询。'
+        if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法保存操作记录，请在面板设置的“操作记录”中查询。')
       }
     }
   } finally {
@@ -567,9 +572,9 @@ const taskRunViews = computed(() => {
 })
 
 function formatDate(value: string | null): string {
-  if (!value) return '从未运行'
+  if (!value) return msg('从未运行')
   const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString('zh-CN', { hour12: false }) : '时间无效'
+  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString(locale.value === 'en-US' ? 'en-US' : 'zh-CN', { hour12: locale.value !== 'en-US' }) : msg('时间无效')
 }
 
 function foreground(event: Event) {
@@ -597,7 +602,7 @@ async function selectAllMatching() {
     if (!isScopeCurrent(scope, epoch)) return
     selectedTasksMap.value = addTaskSelection(selectedTasksMap.value, page.items)
     if (selectedTasksMap.value.size >= taskBulkSelectionLimit && page.total > selectedTasksMap.value.size) {
-      showActionToast('info', `筛选结果共 ${page.total} 项，单次批量操作最多选择 ${taskBulkSelectionLimit} 项，已选满上限。`)
+      showActionToast('info', msg('筛选结果共 {total} 项，单次批量操作最多选择 {limit} 项，已选满上限。', { total: page.total, limit: taskBulkSelectionLimit }))
     }
   } catch (cause) {
     if (isScopeCurrent(scope, epoch)) showActionToast('error', safeMessage(cause))
@@ -614,18 +619,18 @@ function showActionToast(kind: 'info' | 'success' | 'error', message: string) {
 
 function previewFailure(code?: string): string {
   const messages: Record<string, string> = {
-    not_found: '任务已不存在。',
-    stale_revision: '任务内容已变化，请刷新页面后再试。',
-    resource_busy: '任务当前正忙，请稍后再试。',
-    collection_conflict: '合集状态已变化，请刷新页面后再试。',
+    not_found: msg('任务已不存在。'),
+    stale_revision: msg('任务内容已变化，请刷新页面后再试。'),
+    resource_busy: msg('任务当前正忙，请稍后再试。'),
+    collection_conflict: msg('合集状态已变化，请刷新页面后再试。'),
   }
-  return messages[code ?? ''] ?? '当前任务不能执行这个操作。'
+  return messages[code ?? ''] ?? msg('当前任务不能执行这个操作。')
 }
 
 function actionFailure(cause: unknown): string {
   if (cause instanceof ApiError) return cause.message
   if (cause instanceof Error) return cause.message
-  return '操作未完成，请稍后重试。'
+  return msg('操作未完成，请稍后重试。')
 }
 
 function setActionBusy(taskId: string, action: TaskBulkAction | null) {
@@ -708,7 +713,7 @@ async function confirmDelete() {
   const preview = deletePreview.value
   if (!task || !preview || deleteSubmitting.value) return
   if (!preview.items[0]?.can_apply) { deleteError.value = previewFailure(preview.items[0]?.code); return }
-  if (Date.parse(preview.expires_at) <= Date.now()) { deleteError.value = '删除确认已过期，请关闭后重试。'; return }
+  if (Date.parse(preview.expires_at) <= Date.now()) { deleteError.value = msg('删除确认已过期，请关闭后重试。'); return }
   deleteSubmitting.value = true
   deleteError.value = ''
   try {
@@ -716,7 +721,7 @@ async function confirmDelete() {
     updateTaskLocally(task, true)
     deleteTask.value = null
     deletePreview.value = null
-    showActionToast('success', `已删除“${task.name}”`)
+    showActionToast('success', msg('已删除“{name}”', { name: task.name }))
   } catch (cause) {
     deleteError.value = actionFailure(cause)
   } finally {
@@ -734,10 +739,10 @@ async function performSingleAction(task: Task, selectedAction: TaskBulkAction, e
     const operation = await submitSingleTask(task, selectedAction)
     const updated = (operation.result as { task: Task }).task
     if (selectedAction === 'copy') {
-      showActionToast('success', `已复制“${task.name}”`)
+      showActionToast('success', msg('已复制“{name}”', { name: task.name }))
     } else {
       updateTaskLocally(updated)
-      showActionToast('success', `已${actionLabels[selectedAction]}“${task.name}”`)
+      showActionToast('success', msg('已{action}“{name}”', { action: actionLabels.value[selectedAction], name: task.name }))
     }
   } catch (cause) {
     showActionToast('error', actionFailure(cause))
@@ -798,62 +803,62 @@ defineExpose({ refresh })
 <template>
   <section class="tasks-page" aria-labelledby="tasks-title" :aria-busy="loading" @click="openTaskMenu = null">
     <div class="section-heading">
-      <h1 id="tasks-title" class="heading-6">任务</h1>
+      <h1 id="tasks-title" class="heading-6">{{ msg('任务') }}</h1>
       <div class="heading-toolbar heading-actions">
-        <button class="icon-button" type="button" title="刷新任务" aria-label="刷新任务" :disabled="loading" @click="refresh(); refreshRuntimes()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
-        <RouterLink to="/tasks/new" class="icon-button" title="新建任务" aria-label="新建任务"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建任务</span></RouterLink>
+        <button class="icon-button" type="button" :title="msg('刷新任务')" :aria-label="msg('刷新任务')" :disabled="loading" @click="refresh(); refreshRuntimes()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
+        <RouterLink to="/tasks/new" class="icon-button" :title="msg('新建任务')" :aria-label="msg('新建任务')"><Plus :size="20" aria-hidden="true" /><span class="sr-only">{{ msg('新建任务') }}</span></RouterLink>
       </div>
     </div>
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
     <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTasksMap = new Map(); void refresh()" />
-    <p v-if="loading" class="loading-state body-6" role="status">正在加载任务</p>
+    <p v-if="loading" class="loading-state body-6" role="status">{{ msg('正在加载任务') }}</p>
     <div v-else-if="error" class="read-error" role="alert">
       <p class="error body-6">{{ error }}</p>
       <p v-if="storageError" class="error body-6">{{ storageError }}</p>
       <div class="error-actions">
-        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
+        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重试') }}</button>
       </div>
     </div>
     <template v-else-if="result">
       <div v-if="result.total" class="list-meta-bar">
-        <span role="status">共 {{ result.total }} 项</span><span role="status">第 {{ result.page }} / {{ totalPages }} 页</span>
+        <span role="status">{{ msg('共 {count} 项', { count: result.total }) }}</span><span role="status">{{ msg('第 {page} / {total} 页', { page: result.page, total: totalPages }) }}</span>
         <span class="meta-selection">
-          <label class="task-page-select"><input type="checkbox" :checked="pageAllSelected" :indeterminate.prop="pageSomeSelected" @change="selectPage(($event.target as HTMLInputElement).checked)" />本页</label>
-          <button type="button" class="button-sm" :disabled="selectingAll" @click="selectAllMatching">{{ selectingAll ? '正在全选' : `全选筛选结果（≤${taskBulkSelectionLimit}）` }}</button>
-          <span v-if="selectedTasks.length" class="selected-summary" role="status">已选 {{ selectedTasks.length }} 项<template v-if="offPageSelectedCount">（含其他页 {{ offPageSelectedCount }} 项）</template></span>
-          <button v-if="selectedTasks.length" type="button" class="button-sm" @click="selectedTasksMap = new Map()">清除选择</button>
+          <label class="task-page-select"><input type="checkbox" :checked="pageAllSelected" :indeterminate.prop="pageSomeSelected" @change="selectPage(($event.target as HTMLInputElement).checked)">{{ msg('本页') }}</label>
+          <button type="button" class="button-sm" :disabled="selectingAll" @click="selectAllMatching">{{ selectingAll ? msg('正在全选') : msg('全选筛选结果（≤{limit}）', { limit: taskBulkSelectionLimit }) }}</button>
+          <span v-if="selectedTasks.length" class="selected-summary" role="status">{{ msg('已选 {count} 项', { count: selectedTasks.length }) }}<template v-if="offPageSelectedCount">{{ msg('（含其他页 {count} 项）', { count: offPageSelectedCount }) }}</template></span>
+          <button v-if="selectedTasks.length" type="button" class="button-sm" @click="selectedTasksMap = new Map()">{{ msg('清除选择') }}</button>
         </span>
       </div>
       <div v-if="runError || storageError || unresolved.length" class="run-notice" role="alert">
         <span v-if="runError" class="body-6">{{ runError }}</span>
         <span v-if="storageError" class="body-6">{{ storageError }}</span>
-        <span v-if="unresolved.length" class="body-6">上次运行结果尚未确认，请不要重复操作。</span>
-        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重新加载</button>
+        <span v-if="unresolved.length" class="body-6">{{ msg('上次运行结果尚未确认，请不要重复操作。') }}</span>
+        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重新加载') }}</button>
       </div>
       <div v-if="empty" class="empty-state">
-        <p class="title-3">{{ filtered ? '没有符合条件的任务' : '还没有任务' }}</p>
-        <RouterLink v-if="!filtered" to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
-        <button v-else type="button" class="button-sm" @click="applyQuery({ ...query, q: '', enabled: '', collectionId: '', page: 1 })">清除筛选</button>
+        <p class="title-3">{{ filtered ? msg('没有符合条件的任务') : msg('还没有任务') }}</p>
+        <RouterLink v-if="!filtered" to="/tasks/new" class="primary-action button-sm"><Plus :size="18" aria-hidden="true" />{{ msg('新建任务') }}</RouterLink>
+        <button v-else type="button" class="button-sm" @click="applyQuery({ ...query, q: '', enabled: '', collectionId: '', page: 1 })">{{ msg('清除筛选') }}</button>
       </div>
-      <ul v-else class="task-list" aria-label="任务列表">
+      <ul v-else class="task-list" :aria-label="msg('任务列表')">
         <li v-for="task in result.items" :key="task.id" class="task-row" :data-task-id="task.id">
           <div class="task-main">
             <div class="task-title-line">
-              <label class="task-selection"><input type="checkbox" :checked="selectedTasksMap.has(task.id)" :aria-label="`选择任务 ${task.name}`" :disabled="!selectedTasksMap.has(task.id) && selectedTasksMap.size >= taskBulkSelectionLimit" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
-              <Pin v-if="task.pinned" :size="16" aria-label="已置顶" title="已置顶" />
+              <label class="task-selection"><input type="checkbox" :checked="selectedTasksMap.has(task.id)" :aria-label="msg('选择任务 {name}', { name: task.name })" :disabled="!selectedTasksMap.has(task.id) && selectedTasksMap.size >= taskBulkSelectionLimit" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
+              <Pin v-if="task.pinned" :size="16" :aria-label="msg('已置顶')" :title="msg('已置顶')" />
               <h2 class="title-3">{{ task.name }}</h2>
-              <span class="task-status body-6" :data-enabled="task.enabled">{{ task.enabled ? '已启用' : '已停用' }}</span>
+              <span class="task-status body-6" :data-enabled="task.enabled">{{ task.enabled ? msg('已启用') : msg('已停用') }}</span>
             </div>
             <div class="task-brief body-6">
-              <span>{{ task.cron ? `计划：${task.cron}` : '手动执行' }}</span>
-              <span>最近运行：{{ formatDate(activeRun(task)?.start_at ?? task.last_run_at) }}</span>
-              <span class="last-result">最近结果：<strong :data-result="lastResult(task)">{{ lastResult(task) }}</strong></span>
-              <span>已运行 {{ task.run_count }} 次</span>
+              <span>{{ task.cron ? msg('计划：{cron}', { cron: task.cron }) : msg('手动执行') }}</span>
+              <span>{{ msg('最近运行：{time}', { time: formatDate(activeRun(task)?.start_at ?? task.last_run_at) }) }}</span>
+              <span class="last-result">{{ msg('最近结果：') }}<strong :data-result="lastResultKey(task)">{{ lastResult(task) }}</strong></span>
+              <span>{{ msg('已运行 {count} 次', { count: task.run_count }) }}</span>
             </div>
             <p v-if="runIssues.get(task.id)" :id="`run-compatibility-${task.id}`" class="body-6 task-runtime-issue">{{ runIssues.get(task.id) }}</p>
           </div>
           <div class="task-actions">
-            <button type="button" class="icon-button row-icon-btn" :aria-label="`查看任务 ${task.name} 的详情`" title="详情" @click="detailTask = task"><Info :size="18" aria-hidden="true" /><span class="sr-only">详情</span></button>
+            <button type="button" class="icon-button row-icon-btn" :aria-label="msg('查看任务 {name} 的详情', { name: task.name })" :title="msg('详情')" @click="detailTask = task"><Info :size="18" aria-hidden="true" /><span class="sr-only">{{ msg('详情') }}</span></button>
             <TaskRunControls
               :task="task"
               :run="taskRunViews.get(task.id)?.run ?? null"
@@ -866,53 +871,53 @@ defineExpose({ refresh })
               @changed="runChanged"
               @pending="runPending"
             />
-            <RouterLink :to="`/tasks/${task.id}/edit`" class="icon-button row-icon-btn edit-icon-link" :aria-label="`编辑任务 ${task.name}`" :title="`编辑 ${task.name}`"><Pencil :size="17" aria-hidden="true" /><span class="sr-only">编辑</span></RouterLink>
+            <RouterLink :to="`/tasks/${task.id}/edit`" class="icon-button row-icon-btn edit-icon-link" :aria-label="msg('编辑任务 {name}', { name: task.name })" :title="msg('编辑 {name}', { name: task.name })"><Pencil :size="17" aria-hidden="true" /><span class="sr-only">{{ msg('编辑') }}</span></RouterLink>
             <div class="task-menu" @click.stop @keydown.esc.stop.prevent="openTaskMenu = null">
-              <button class="icon-button row-icon-btn" type="button" :data-task-menu-btn="task.id" :aria-label="`更多任务操作 ${task.name}`" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" title="更多操作" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="19" aria-hidden="true" /></button>
+              <button class="icon-button row-icon-btn" type="button" :data-task-menu-btn="task.id" :aria-label="msg('更多任务操作 {name}', { name: task.name })" :aria-expanded="openTaskMenu === task.id" :aria-controls="`task-menu-${task.id}`" :title="msg('更多操作')" @click="openTaskMenu = openTaskMenu === task.id ? null : task.id"><MoreHorizontal :size="19" aria-hidden="true" /></button>
             </div>
           </div>
         </li>
       </ul>
-      <nav class="pagination" aria-label="任务分页">
-        <button type="button" class="button-sm" :disabled="!canGoBack" @click="applyQuery({ ...query, page: query.page - 1 })"><ChevronLeft :size="18" aria-hidden="true" />上一页</button>
+      <nav class="pagination" :aria-label="msg('任务分页')">
+        <button type="button" class="button-sm" :disabled="!canGoBack" @click="applyQuery({ ...query, page: query.page - 1 })"><ChevronLeft :size="18" aria-hidden="true" />{{ msg('上一页') }}</button>
         <span class="body-6">{{ query.page }} / {{ totalPages }}</span>
-        <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">下一页<ChevronRight :size="18" aria-hidden="true" /></button>
+        <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">{{ msg('下一页') }}<ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
     <LogDialog v-if="logTask" :log-id="currentLog.id" :title="logTask.name" :live="currentLog.live" @close="logTaskId = ''" />
     <Teleport to="body">
       <div v-if="openTaskMenu" class="menu-shield" aria-hidden="true" @click.stop="openTaskMenu = null"></div>
-      <div v-for="task in (openTaskMenu ? (result?.items ?? []).filter(item => item.id === openTaskMenu) : [])" :key="`tmenu-${task.id}`" :id="`task-menu-${task.id}`" class="task-menu-items row-menu-popover" role="group" :style="taskMenuPos(task.id)" :aria-label="`${task.name}操作`">
-<button type="button" @click="openTaskLog(task)"><ScrollText aria-hidden="true" />日志</button>
-                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)"><PowerOff aria-hidden="true" />停用</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)"><Play aria-hidden="true" />启用</button>
-                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)"><PinOff aria-hidden="true" />取消置顶</button>
-                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)"><Pin aria-hidden="true" />置顶</button>
-                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)"><Copy aria-hidden="true" />复制</button>
-                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)"><Trash2 aria-hidden="true" />删除</button>
+      <div v-for="task in (openTaskMenu ? (result?.items ?? []).filter(item => item.id === openTaskMenu) : [])" :key="`tmenu-${task.id}`" :id="`task-menu-${task.id}`" class="task-menu-items row-menu-popover" role="group" :style="taskMenuPos(task.id)" :aria-label="msg('{name}操作', { name: task.name })">
+<button type="button" @click="openTaskLog(task)"><ScrollText aria-hidden="true" />{{ msg('日志') }}</button>
+                <button v-if="task.enabled" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'disable', $event)"><PowerOff aria-hidden="true" />{{ msg('停用') }}</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'enable', $event)"><Play aria-hidden="true" />{{ msg('启用') }}</button>
+                <button v-if="task.pinned" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'unpin', $event)"><PinOff aria-hidden="true" />{{ msg('取消置顶') }}</button>
+                <button v-else type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'pin', $event)"><Pin aria-hidden="true" />{{ msg('置顶') }}</button>
+                <button type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'copy', $event)"><Copy aria-hidden="true" />{{ msg('复制') }}</button>
+                <button class="danger" type="button" :disabled="Boolean(actionBusy[task.id])" @click="performSingleAction(task, 'delete', $event)"><Trash2 aria-hidden="true" />{{ msg('删除') }}</button>
               
       </div>
       <div v-if="detailTask" class="task-overlay" @click.self="detailTask = null">
         <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title">
           <header class="task-dialog-heading">
             <div>
-              <p class="task-dialog-kicker">任务详情</p>
+              <p class="task-dialog-kicker">{{ msg('任务详情') }}</p>
               <h2 id="task-detail-title" class="title-2">{{ detailTask.name }}</h2>
             </div>
-            <button class="icon-button" type="button" aria-label="关闭任务详情" title="关闭任务详情" @click="detailTask = null">×</button>
+            <button class="icon-button" type="button" :aria-label="msg('关闭任务详情')" :title="msg('关闭任务详情')" @click="detailTask = null">×</button>
           </header>
           <div class="task-dialog-body">
             <p v-if="detailTask.remark" class="body-6">{{ detailTask.remark }}</p>
-            <p v-else class="caption-2">没有备注。</p>
+            <p v-else class="caption-2">{{ msg('没有备注。') }}</p>
             <section class="task-detail-section">
-              <h3 class="title-3">执行命令</h3>
+              <h3 class="title-3">{{ msg('执行命令') }}</h3>
               <pre class="task-detail-command mono"><code>{{ detailTask.command }}</code></pre>
             </section>
             <dl class="task-detail-meta">
-              <div><dt>配置</dt><dd class="mono"><RouterLink v-if="detailTask.config_path" :to="`/tasks/${detailTask.id}/config`" @click="detailTask = null">{{ detailTask.config_path }}</RouterLink><span v-else>未设置</span></dd></div>
-              <div><dt>合集</dt><dd><RouterLink v-if="isCollectionID(detailTask.collection_id)" :to="`/collections/${detailTask.collection_id}`" @click="detailTask = null">{{ detailTask.collection_id }}</RouterLink><span v-else>未归属</span></dd></div>
-              <div><dt>运行次数</dt><dd>{{ detailTask.run_count }}</dd></div>
-              <div><dt>最近运行</dt><dd>{{ formatDate(detailTask.last_run_at) }}</dd></div>
+              <div><dt>{{ msg('配置') }}</dt><dd class="mono"><RouterLink v-if="detailTask.config_path" :to="`/tasks/${detailTask.id}/config`" @click="detailTask = null">{{ detailTask.config_path }}</RouterLink><span v-else>{{ msg('未设置') }}</span></dd></div>
+              <div><dt>{{ msg('合集') }}</dt><dd><RouterLink v-if="isCollectionID(detailTask.collection_id)" :to="`/collections/${detailTask.collection_id}`" @click="detailTask = null">{{ detailTask.collection_id }}</RouterLink><span v-else>{{ msg('未归属') }}</span></dd></div>
+              <div><dt>{{ msg('运行次数') }}</dt><dd>{{ detailTask.run_count }}</dd></div>
+              <div><dt>{{ msg('最近运行') }}</dt><dd>{{ formatDate(detailTask.last_run_at) }}</dd></div>
             </dl>
             <p class="task-id body-6 mono">{{ detailTask.id }}</p>
           </div>
@@ -924,21 +929,21 @@ defineExpose({ refresh })
         <section class="task-dialog" role="alertdialog" aria-modal="true" aria-labelledby="task-delete-title">
           <header class="task-dialog-heading">
             <div>
-              <p class="task-dialog-kicker">删除任务</p>
+              <p class="task-dialog-kicker">{{ msg('删除任务') }}</p>
               <h2 id="task-delete-title" class="title-2">{{ deleteTask.name }}</h2>
             </div>
-            <button class="icon-button" type="button" aria-label="关闭删除确认" title="关闭删除确认" :disabled="deleteSubmitting" @click="closeDeleteDialog">×</button>
+            <button class="icon-button" type="button" :aria-label="msg('关闭删除确认')" :title="msg('关闭删除确认')" :disabled="deleteSubmitting" @click="closeDeleteDialog">×</button>
           </header>
           <div class="task-dialog-body">
-            <p class="body-5">确认删除这个任务？</p>
-            <p class="caption-2">删除后任务会从列表中移除，已有运行记录会保留。此操作无法撤销。</p>
-            <p v-if="deleteLoading" class="caption-2" role="status">正在检查…</p>
+            <p class="body-5">{{ msg('确认删除这个任务？') }}</p>
+            <p class="caption-2">{{ msg('删除后任务会从列表中移除，已有运行记录会保留。此操作无法撤销。') }}</p>
+            <p v-if="deleteLoading" class="caption-2" role="status">{{ msg('正在检查…') }}</p>
             <p v-else-if="deleteError" class="error caption-2" role="alert">{{ deleteError }}</p>
             <p v-else-if="deletePreview && !deletePreview.items[0]?.can_apply" class="error caption-2" role="alert">{{ previewFailure(deletePreview.items[0]?.code) }}</p>
           </div>
           <footer class="task-dialog-actions">
-            <button type="button" class="button-sm" :disabled="deleteSubmitting" @click="closeDeleteDialog">取消</button>
-            <button type="button" class="button-sm danger-confirm" :disabled="deleteSubmitting || deleteLoading || !deletePreview || !deletePreview.items[0]?.can_apply" @click="confirmDelete">{{ deleteSubmitting ? '正在删除' : '确认删除' }}</button>
+            <button type="button" class="button-sm" :disabled="deleteSubmitting" @click="closeDeleteDialog">{{ msg('取消') }}</button>
+            <button type="button" class="button-sm danger-confirm" :disabled="deleteSubmitting || deleteLoading || !deletePreview || !deletePreview.items[0]?.can_apply" @click="confirmDelete">{{ deleteSubmitting ? msg('正在删除') : msg('确认删除') }}</button>
           </footer>
         </section>
       </div>
@@ -984,8 +989,8 @@ defineExpose({ refresh })
 .task-brief .last-result { flex-basis: 100%; order: 1; }
 .task-runtime-issue { margin: 6px 0 0; overflow-wrap: anywhere; }
 .last-result strong { font-weight: 600; }
-.last-result [data-result="成功"] { color: #057a65; }
-.last-result [data-result$="失败"], .last-result [data-result="超时"] { color: #b92f4a; }
+.last-result [data-result="success"] { color: #057a65; }
+.last-result [data-result$="failed"], .last-result [data-result="timeout"] { color: #b92f4a; }
 .row-icon-btn, .task-actions :deep(.row-icon-btn) { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 7px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); background: #fff; color: var(--ink-soft); text-decoration: none; box-shadow: none; flex: 0 0 36px; }
 .row-icon-btn:hover:not(:disabled), .task-actions .edit-icon-link:hover { background: var(--primary-wash); color: var(--primary); border-color: #c5cafa; }
 .task-actions { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; max-width: 100%; flex-shrink: 0; }

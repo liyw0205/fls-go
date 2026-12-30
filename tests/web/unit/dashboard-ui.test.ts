@@ -182,7 +182,9 @@ it('renders real counts, all Run states, null-safe evidence, and bounded diagnos
   expect(view.root.querySelector('a[href*="legacy-dispatch-id"]')).toBeNull()
   expect(view.root.querySelector('a[href*="legacy-failure-id"]')).toBeNull()
   expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
-  expect(localStorage.length).toBe(0)
+  // The dashboard must not write storage itself; only the i18n locale seed set by unit/setup.ts may exist.
+  expect(localStorage.length).toBe(1)
+  expect(localStorage.getItem('fls-go.locale')).toBe('zh-CN')
   expect(Object.fromEntries(Object.entries(sessionStorage))).toEqual({ 'vue-router:scroll': '{}' })
 })
 

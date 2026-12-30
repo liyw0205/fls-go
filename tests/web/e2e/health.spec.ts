@@ -39,7 +39,9 @@ test('logs into the isolated service, displays live health, and logs out', async
   await expect(page.getByRole('status')).toHaveText('已连接')
   const cookie = (await page.context().cookies()).find(value => value.name === 'fls_session')
   expect(cookie).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/api/v1' })
-  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => !key.startsWith('fls-go.references.v1:')))).toEqual([])
+  // Auth material must stay out of browser storage; the i18n locale choice and
+  // operation references are intentional local preferences.
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => !key.startsWith('fls-go.references.v1:') && key !== 'fls-go.locale'))).toEqual([])
   expect(await page.evaluate(() => Object.keys(sessionStorage).every(key => key === 'vue-router:scroll'))).toBe(true)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 

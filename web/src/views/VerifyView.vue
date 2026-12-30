@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowLeft, Send, Server, ShieldCheck } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
+import { msg } from '../i18n'
+import LanguageSwitch from '../components/LanguageSwitch.vue'
 import { safeReturnPath } from '../router'
 
 const session = useSessionStore()
@@ -16,7 +18,7 @@ const expired = computed(() => !session.challenge || Date.parse(session.challeng
 const remaining = computed(() => Math.max(0, Math.ceil((Date.parse(session.challenge?.resend_at ?? '') - now.value) / 1000)) || 0)
 const delivery = computed(() => {
   const value = session.challenge?.delivery_status
-  return value === 'sent' ? '验证码已发送' : value === 'sending' ? '验证码正在发送' : value === 'failed' ? '验证码发送失败' : value === 'unknown' ? '验证码发送结果未知' : '等待验证码'
+  return value === 'sent' ? msg('验证码已发送') : value === 'sending' ? msg('验证码正在发送') : value === 'failed' ? msg('验证码发送失败') : value === 'unknown' ? msg('验证码发送结果未知') : msg('等待验证码')
 })
 const resendUnavailable = computed(() => session.challenge?.delivery_status === 'unknown' || session.challenge?.delivery_status === 'sending')
 let timer: ReturnType<typeof setInterval> | undefined
@@ -45,19 +47,20 @@ async function back() { session.clear(); await router.replace({ name: 'login', q
 <template>
   <main class="auth-page">
     <div class="auth-brand"><Server :size="24" aria-hidden="true" /><span class="title-2">FLS Go</span></div>
+    <LanguageSwitch class="auth-language" />
     <section class="auth-content" aria-labelledby="verify-title" :aria-busy="busy">
-      <h1 id="verify-title" class="heading-5">身份验证</h1>
-      <p class="body-6 factor-name">{{ notification ? 'Telegram 验证码' : '动态验证码' }}</p>
+      <h1 id="verify-title" class="heading-5">{{ msg('身份验证') }}</h1>
+      <p class="body-6 factor-name">{{ notification ? msg('Telegram 验证码') : msg('动态验证码') }}</p>
       <p v-if="notification" class="body-6" role="status">{{ delivery }}</p>
-      <p v-if="expired" class="error body-6" role="alert">验证已过期，请重新登录。</p>
+      <p v-if="expired" class="error body-6" role="alert">{{ msg('验证已过期，请重新登录。') }}</p>
       <p v-if="session.error" class="error body-6" role="alert">{{ session.error }}</p>
       <form @submit.prevent="submit">
-        <div class="field"><label for="verification-code">验证码</label><input id="verification-code" v-model="code" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" required minlength="6" maxlength="6" :disabled="busy || expired" /></div>
-        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy || expired"><ShieldCheck :size="18" aria-hidden="true" />{{ busy ? '正在验证' : '验证身份' }}</button>
+        <div class="field"><label for="verification-code">{{ msg('验证码') }}</label><input id="verification-code" v-model="code" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" required minlength="6" maxlength="6" :disabled="busy || expired" /></div>
+        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy || expired"><ShieldCheck :size="18" aria-hidden="true" />{{ busy ? msg('正在验证') : msg('验证身份') }}</button>
       </form>
       <div class="auth-secondary-actions">
-        <button class="button-sm" type="button" @click="back"><ArrowLeft :size="18" aria-hidden="true" />返回登录</button>
-        <button v-if="notification" class="button-sm" type="button" :disabled="busy || expired || remaining > 0 || resendUnavailable" @click="resend"><Send :size="18" aria-hidden="true" />{{ remaining > 0 ? `${remaining}秒后重发` : '重新发送' }}</button>
+        <button class="button-sm" type="button" @click="back"><ArrowLeft :size="18" aria-hidden="true" />{{ msg('返回登录') }}</button>
+        <button v-if="notification" class="button-sm" type="button" :disabled="busy || expired || remaining > 0 || resendUnavailable" @click="resend"><Send :size="18" aria-hidden="true" />{{ remaining > 0 ? msg('{remaining}秒后重发', { remaining }) : msg('重新发送') }}</button>
       </div>
     </section>
   </main>

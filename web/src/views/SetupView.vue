@@ -5,6 +5,8 @@ import { useRouter } from 'vue-router'
 import SecretField from '../components/SecretField.vue'
 import { passwordLength as passwordLengthOf, validPassword, validUsername } from '../models'
 import { useSessionStore } from '../session'
+import { msg } from '../i18n'
+import LanguageSwitch from '../components/LanguageSwitch.vue'
 
 const session = useSessionStore()
 const router = useRouter()
@@ -22,19 +24,19 @@ const busy = computed(() => session.status === 'loading' || submitting.value)
 const passwordLength = computed(() => passwordLengthOf(password.value))
 const usernameError = computed(() => {
   if (!usernameTouched.value) return ''
-  return validUsername(username.value) ? '' : '用户名需为 3 至 32 位，只能包含英文字母、数字、下划线、点或连字符。'
+  return validUsername(username.value) ? '' : msg('用户名需为 3 至 32 位，只能包含英文字母、数字、下划线、点或连字符。')
 })
 const passwordError = computed(() => {
   if (!passwordTouched.value) return ''
   const length = passwordLength.value
-  if (length === null) return '密码不能包含不可见字符。'
-  if (length < 8 || length > 32) return '密码长度需为 8 至 32 个字符。'
+  if (length === null) return msg('密码不能包含不可见字符。')
+  if (length < 8 || length > 32) return msg('密码长度需为 8 至 32 个字符。')
   return ''
 })
 const confirmationError = computed(() => {
   if (!confirmationTouched.value) return ''
-  if (!confirmation.value) return '请再次输入密码。'
-  if (confirmation.value !== password.value) return '两次输入的密码不一致。'
+  if (!confirmation.value) return msg('请再次输入密码。')
+  if (confirmation.value !== password.value) return msg('两次输入的密码不一致。')
   return ''
 })
 const canSubmit = computed(() => validUsername(username.value) && validPassword(password.value) && confirmation.value === password.value)
@@ -111,33 +113,34 @@ async function refreshState() {
 <template>
   <main class="auth-page">
     <div class="auth-brand"><Server :size="24" aria-hidden="true" /><span class="title-2">FLS Go</span></div>
+    <LanguageSwitch class="auth-language" />
     <section class="auth-content setup-content" aria-labelledby="setup-title" :aria-busy="busy">
-      <h1 id="setup-title" class="heading-5">初始化管理员账户</h1>
-      <div v-if="state === 'checking'" class="setup-state body-6" role="status">正在加载初始化状态</div>
+      <h1 id="setup-title" class="heading-5">{{ msg('初始化管理员账户') }}</h1>
+      <div v-if="state === 'checking'" class="setup-state body-6" role="status">{{ msg('正在加载初始化状态') }}</div>
       <div v-else-if="state === 'migrate'" class="setup-state setup-notice" role="status">
-        <h2 class="title-3">需要迁移旧版账户</h2>
-        <p class="body-6">旧版账户不能直接在网页登录。请在运行本服务的电脑上打开数据目录，执行下面的命令，并按提示完成迁移。</p>
+        <h2 class="title-3">{{ msg('需要迁移旧版账户') }}</h2>
+        <p class="body-6">{{ msg('旧版账户不能直接在网页登录。请在运行本服务的电脑上打开数据目录，执行下面的命令，并按提示完成迁移。') }}</p>
         <code class="setup-command mono">fls-go auth migrate --data-dir 原数据目录</code>
       </div>
-      <div v-else-if="state === 'complete'" class="setup-state body-6" role="status">管理员账户已创建，请返回登录。</div>
-      <div v-else-if="state === 'uncertain'" class="setup-state body-6" role="status">暂时无法确认账户是否创建成功。刷新状态不会重复创建。</div>
+      <div v-else-if="state === 'complete'" class="setup-state body-6" role="status">{{ msg('管理员账户已创建，请返回登录。') }}</div>
+      <div v-else-if="state === 'uncertain'" class="setup-state body-6" role="status">{{ msg('暂时无法确认账户是否创建成功。刷新状态不会重复创建。') }}</div>
       <p v-if="session.error" class="error body-6" role="alert">{{ session.error }}</p>
       <form v-if="state === 'create'" novalidate @submit.prevent="submit">
         <div class="field">
-          <label for="setup-username">用户名</label>
+          <label for="setup-username">{{ msg('用户名') }}</label>
           <input id="setup-username" v-model="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" :disabled="busy" :aria-invalid="Boolean(usernameError)" :aria-describedby="usernameError ? 'setup-username-error' : 'setup-username-hint'" @focus="usernameTouched = true" />
-          <p id="setup-username-hint" class="field-hint body-6">3 至 32 位，只能包含英文字母、数字、下划线、点或连字符，区分大小写。</p>
+          <p id="setup-username-hint" class="field-hint body-6">{{ msg('3 至 32 位，只能包含英文字母、数字、下划线、点或连字符，区分大小写。') }}</p>
           <p v-if="usernameError" id="setup-username-error" class="field-error body-6" role="alert">{{ usernameError }}</p>
         </div>
         <div class="setup-secret">
-          <SecretField id="setup-password" v-model="password" v-model:mode="passwordMode" v-model:touched="passwordTouched" label="密码" autocomplete="new-password" required :disabled="busy" :error="passwordError" hint="8 至 32 个字符" />
+          <SecretField id="setup-password" v-model="password" v-model:mode="passwordMode" v-model:touched="passwordTouched" :label="msg('密码')" autocomplete="new-password" required :disabled="busy" :error="passwordError" :hint="msg('8 至 32 个字符')" />
         </div>
         <div class="setup-secret">
-          <SecretField id="setup-password-confirmation" v-model="confirmation" v-model:mode="confirmationMode" v-model:touched="confirmationTouched" label="再次输入密码" autocomplete="new-password" required :disabled="busy" :error="confirmationError" />
+          <SecretField id="setup-password-confirmation" v-model="confirmation" v-model:mode="confirmationMode" v-model:touched="confirmationTouched" :label="msg('再次输入密码')" autocomplete="new-password" required :disabled="busy" :error="confirmationError" />
         </div>
-        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy"><UserPlus :size="18" aria-hidden="true" />{{ busy ? '正在创建账户' : '创建管理员账户' }}</button>
+        <button class="primary-button button-sm auth-submit" type="submit" :disabled="busy"><UserPlus :size="18" aria-hidden="true" />{{ busy ? msg('正在创建账户') : msg('创建管理员账户') }}</button>
       </form>
-      <button v-if="state !== 'create'" class="button-sm reconnect-button" type="button" :disabled="busy" @click="refreshState"><RefreshCw :size="18" aria-hidden="true" />刷新账户状态</button>
+      <button v-if="state !== 'create'" class="button-sm reconnect-button" type="button" :disabled="busy" @click="refreshState"><RefreshCw :size="18" aria-hidden="true" />{{ msg('刷新账户状态') }}</button>
     </section>
   </main>
 </template>

@@ -138,6 +138,7 @@ button:disabled { opacity: .52; cursor: default; }
 /* List meta strip so loose counts/hints are inside a clean card bar */
 .list-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink-soft); font-size: 13px; line-height: 18px; min-height: 38px; }
 .list-meta-bar p { margin: 0; }
+.auth-language { display: flex; justify-content: center; margin: -8px 0 12px; }
 /* Popover menu for row actions (teleported to body) */
 .menu-shield { position: fixed; inset: 0; z-index: 185; background: transparent; }
 .row-menu-popover { position: fixed; z-index: 190; display: grid; min-width: 148px; max-width: min(260px, calc(100vw - 24px)); max-height: min(62vh, 340px); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 14px 36px -10px rgba(24, 32, 45, .28); }

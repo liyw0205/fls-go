@@ -472,6 +472,10 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 版本中的 `uncommitted`/`unknown` 表示本地构建未注入提交/构建时间，不表示已经发布。这样的本地二进制不能冒充带确切提交、版本和内嵌 Web 身份的安装包。
 
+## 界面语言（前端 i18n）
+
+面板以中文为源语言：界面文案的中文原文即消息键，`web/src/i18n/en-US.ts` 提供英文对照，未收录的字符串按中文原样显示（增量抽取、永不渲染裸键）。语言判定顺序为 localStorage 面板选择（`fls-go.locale`）→ 浏览器 `navigator.language`（`zh*` 取中文，其余英文）；页脚与初始化/登录/验证页提供 中文/English 切换，选择会持久化并同步 `document.documentElement.lang` 与浏览器标签标题。日期时间随界面语言本地化格式化。已覆盖域：应用外壳导航与路由标题、认证三页、任务域（列表/筛选/批量操作）；其余视图按目录逐域补齐，进度以 `en-US.ts` 为准（快照与占位符一致性测试防漂移，见 `tests/web/unit/i18n.test.ts`）。后端接口文案不受影响，仍按"code 稳定、Message 中文"约定；`i18n` e2e 验证切换与持久化，e2e 夹具默认钉住中文以免既有断言受浏览器语言影响。
+
 ## 基础离线管理
 
 支持 Linux/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；由 systemd 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。

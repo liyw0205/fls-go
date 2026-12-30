@@ -12,5 +12,5 @@ export default defineConfig({
   }],
   build: { sourcemap: false },
   server: { fs: { allow: [fileURLToPath(new URL('.', import.meta.url)), fileURLToPath(new URL('../tests/web', import.meta.url))] }, proxy: { '/api': 'http://127.0.0.1:5700' } },
-  test: { environment: 'jsdom', include: ['../tests/web/unit/**/*.test.ts'], restoreMocks: true },
+  test: { environment: 'jsdom', setupFiles: ['../tests/web/unit/setup.ts'], include: ['../tests/web/unit/**/*.test.ts'], restoreMocks: true },
 })
