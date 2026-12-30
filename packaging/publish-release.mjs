@@ -79,7 +79,13 @@ function liteAssets(manifest, options) {
     const data=readRegular(join(directory,name));
     assert.equal(sha256(data),rows[0].trim().split(/\s+/)[0],'Lite checksum mismatch: '+name);
     return {name,data,size:data.length,sha256:sha256(data)};
-  });
+  }).concat([(() => {
+    // The installer's --variant lite path downloads SHA256SUMS-lite from the
+    // release, so it ships as a published asset (lite-manifest.json stays a
+    // local integrity record only, matching the v0.1.2-dev.1 asset set).
+    const sumsData=readRegular(join(directory,'SHA256SUMS-lite'),16*1024);
+    return {name:'SHA256SUMS-lite',data:sumsData,size:sumsData.length,sha256:sha256(sumsData)};
+  })()]);
 }
 function checkRelease(release,manifest) {
   assert.ok(Number.isSafeInteger(release.id) && release.id>0,'Invalid remote release identity');

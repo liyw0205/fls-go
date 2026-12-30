@@ -140,6 +140,8 @@ test('lite programs ship with the release only as a verified complete set',t=>{
   options.lite=lite;
   const withLite=localAssets(p.directory,p.id,options);
   assert.deepEqual(withLite.assets.filter(a=>a.name.includes('_lite')).map(a=>a.name).sort(),names.slice().sort());
+  assert.ok(withLite.assets.some(a=>a.name==='SHA256SUMS-lite'),'SHA256SUMS-lite must ship with the release for --variant lite installs');
+  assert.ok(!withLite.assets.some(a=>a.name==='lite-manifest.json'),'lite-manifest.json stays a local record');
   assert.equal(new Set(withLite.assets.map(a=>a.name)).size,withLite.assets.length,'No duplicate published asset names');
   const firstFile=join(lite,names[0]);const original=readFileSync(firstFile);
   writeFileSync(firstFile,'tampered');assert.throws(()=>localAssets(p.directory,p.id,options),/Lite checksum mismatch/);
