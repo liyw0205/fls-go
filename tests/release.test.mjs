@@ -96,7 +96,7 @@ test('build-only verification is explicit, dev-only and cannot use native smoke 
   assert.doesNotThrow(()=>assertBuildOnlyMode(parseTag('v0.1.0-rc.1'),{'require-smoke':true}));
 });
 
-test('release notes describe current functionality with separate experimental publication banner',()=>{
+test('release notes keep verification honesty without restating the feature manual',()=>{
   const identity=parseTag('v0.1.0-dev.22');
   const rows=[{id:'linux_arm64',verification:{status:'build_only'}}];
   const standard=releaseNotes(identity,rows,33);
@@ -107,7 +107,12 @@ test('release notes describe current functionality with separate experimental pu
   assert.match(experimental,/publishable: false/);
   assert.match(experimental,/no CI or native lifecycle smoke acceptance is claimed/);
   for(const notes of [standard,experimental]) {
-    for(const pattern of [/Manual\/Cron execution/,/64 MiB/,/new isolated directory/,/task_types can migrate to enabled_types/,/paginated refresh\/install history/,/Video sources.*have been removed/,/schema 33/i,/linux_arm64: build_only/])assert.match(notes,pattern);
+    assert.match(notes,/## 验证状态 \/ Verification/);
+    assert.match(notes,/linux_arm64: build_only/);
+    assert.match(notes,/Schema 33/);
+    assert.match(notes,/README\.md for the full feature list/);
+    assert.match(notes,/新装默认监听所有网卡/);
+    assert.doesNotMatch(notes,/MissAV|Video sources|当前功能|Current functionality/);
     assert.doesNotMatch(notes,/Scheduling, script execution.*not available|调度、脚本执行.*尚未交付/);
   }
 });
@@ -186,7 +191,7 @@ test('all release targets reuse one Web build and reject incorrect archives', {s
   for(const name of ['SHA256SUMS','release-manifest.json','RELEASES.md'])assert.ok(existsSync(join(directory,name)));
   await t.test('build-only opt-in is refused when no native smoke gate is actually unmet',()=>{
     // 诚实性门禁仍然成立：矩阵未声明任何 native_smoke 缺口时，不允许伪装 build-only。
-    assert.throws(()=>verifyRelease(f.root,{...options,out:'dist/release'}),/unmet native smoke gate/);
+    assert.throws(()=>verifyRelease(f.root,{...options,'allow-build-only':true,out:'dist/release'}),/unmet native smoke gate/);
     assert.equal(jsonFile(join(directory,'release-manifest.json')).build_only_publication,undefined);
   });
   await t.test('missing archive, private artifact, empty and modified bytes are rejected',()=>{
@@ -262,7 +267,9 @@ test('all release targets reuse one Web build and reject incorrect archives', {s
         assert.throws(()=>verifyRelease(f.root,{...options,reports}),/native host evidence|Android|Bionic|Traced|CPU mismatch/);
       }
     } finally {rmSync(reports,{recursive:true,force:true});}
-    assert.equal(jsonFile(join(directory,'release-manifest.json')).publishable,false,'Rejected evidence modified publication state');
+    // 被拒证据不得改动发布态：清单与上一轮良好 verify 完全一致（矩阵已全量本地验证，publishable 保持 true）。
+    assert.equal(jsonFile(join(directory,'release-manifest.json')).publishable,true,'Rejected evidence modified publication state');
+    assert.equal(jsonFile(join(directory,'release-manifest.json')).build_only_publication,undefined,'Rejected evidence modified publication state');
   });
   await t.test('real lifecycle smoke succeeds only on the actual archive host',async()=>{
     const target=identity.selected.find(target=>target.id===nativePlatform())??identity.selected[0];const row=rows.find(row=>row.target===target.id);

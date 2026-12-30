@@ -35,6 +35,7 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 ## 发布操作清单（本机发布，不走 GitHub 工作流）
 
 1. 全量门禁：`bash scripts/check-local.sh`；随后 `FLS_RELEASE_INTEGRATION=1 node --test tests/release.test.mjs`（可用 `FLS_MODULE_ROOTFS_ARCHIVE` 指向已缓存的锁定 rootfs 层避免重复下载）。
+0. 更新发布说明：仓根 `RELEASE_NOTES.md` 只维护当前版一节（历史版本说明随各自 Release 的 RELEASES.md 资产留存），发布前替换本版标题、变化与下载文件名。
 2. 构建网页：`node packaging/build-web.mjs --tag <tag> --commit <sha>`。
 3. 构建平台包：`node packaging/build-release.mjs --tag <tag> --commit <sha> --out dist/release`；精简包：`node packaging/build-variants.mjs --tag <tag> --commit <sha> --out dist/release-lite`。
 4. 校验清单：`node packaging/verify-release.mjs --tag <tag> --commit <sha> --out dist/release`。
@@ -60,7 +61,7 @@ Web 路由包含 `/setup`、`/login`、`/verify`、`/onboarding`、`/service`、
 
 首次配置支持在向导内管理通知渠道、测试并确认原成功测试，也可按顺序显式跳过通知与 Bot 两步。Bot 步骤复用 Telegram/QQ/OneBot 管理，选择同主体有效绑定并取得当前修订的成功身份检测后，可显式确认配置，也可跳过；配置/测试本身不自动完成步骤。通知确认只保存证据，不再次发送；独立 `/notifications` 页面中的编辑或测试不会自动完成向导。状态跨重启保存，写操作要求 revision、请求 ID 和幂等键，未知结果只能从 `/api/v1/operations/by-request/{request_id}` 恢复原回执。契约见 [首次配置 OpenAPI 3.1](onboarding-openapi.json)。
 
-原视频源能力（MissAV 入口、面板本地收藏及其 `/api/v1/video/*` API）已于 2026-12-20 移除，`/videos` 路由不再提供。schema10 的 `video_favorites` 表因迁移历史带校验和而保留，但没有任何 API、界面或业务写入；旧备份恢复后其中的历史收藏数据仍留在表中，不可通过产品访问。
+原视频收藏能力已于 2026-12-20 移除（`/api/v1/video/*` 与 `/videos` 不再提供）。schema10 的 `video_favorites` 表因迁移历史带校验和而保留，没有任何 API、界面或业务写入；旧备份恢复后其中的历史数据仍留在表中，不可通过产品访问。
 
 任务表单支持基础字段、代理及 `none/default/custom` 通知策略，保留其他高级设置和已加密环境变量，保存本身不执行脚本。通知选择支持默认策略展示、自定义渠道搜索/分页及跨页选择；保存前复读引用和修订，变化须显式刷新确认，停用/认证渠道不可选。预检锁定输入和重复提交，旧会话校验不触发新会话写入。允许的非敏感字段有界保存为按实例/主体隔离的草稿；命令、秘密及通知选择只在内存，刷新后需重新输入或读取原任务。版本冲突要求显式选择服务端版本或保留草稿继续；响应丢失后查询原请求，不自动换键重发。
 

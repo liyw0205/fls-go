@@ -26,7 +26,7 @@ func TestSchemaTenUpgradePreservesAccountAndTasks(t *testing.T) {
 		t.Fatal("existing account was forced through onboarding", notification, bots, err)
 	}
 	id := "fav_" + strings.Repeat("a", 32)
-	execTest(t, s.DB, "INSERT INTO video_favorites(id,principal,source_id,url,title,created_at,updated_at) VALUES(?,'admin','missav','https://missav.ai/synthetic','Retained favorite','2026-12-11T00:00:00Z','2026-12-11T00:00:00Z')", id)
+	execTest(t, s.DB, "INSERT INTO video_favorites(id,principal,source_id,url,title,created_at,updated_at) VALUES(?,'admin','missav','https://example.invalid/synthetic','Retained favorite','2026-12-11T00:00:00Z','2026-12-11T00:00:00Z')", id)
 	for _, query := range []string{"UPDATE video_favorites SET revision=0", "UPDATE video_favorites SET source_id='other'", "UPDATE video_favorites SET id='invalid'", "UPDATE video_favorites SET title=''"} {
 		if _, err := s.DB.Exec(query); err == nil {
 			t.Fatal("invalid state accepted", query)

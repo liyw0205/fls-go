@@ -92,7 +92,9 @@ test('cross compilation and disabled native smoke cannot be passed as host verif
     else assert.throws(()=>assertNative(target),/Android|Bionic|kernel|Traced|evidence|CPU|loader/i);
   }
   else assert.throws(()=>assertNative({goos,goarch,native_smoke:true}),/Unsupported native smoke/);
-  assert.throws(()=>assertNative({goos,goarch,native_smoke:false}),/no native smoke/);
+  // native_smoke:false must never pass; which honest rejection fires first
+  // depends on the machine (host-observation checks outrank the matrix flag).
+  assert.throws(()=>assertNative({goos,goarch,native_smoke:false}),/no native smoke|Android|Bionic|kernel|Traced|evidence|CPU|loader/i);
   assert.throws(()=>assertNative({goos:goos==='linux'?'windows':'linux',goarch,native_smoke:true}),/Unsupported native smoke|actual target host/);
   assert.throws(()=>assertNative({goos,goarch:goarch==='arm64'?'amd64':'arm64',native_smoke:true}),/actual target host/);
 });

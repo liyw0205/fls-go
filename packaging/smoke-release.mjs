@@ -33,8 +33,12 @@ export async function withSmokeScratch(inspect) {
 }
 export function assertNative(target) {
   assert.equal(target.goos+'_'+target.goarch,nativePlatform(),'Native smoke requires the actual target host');
+  // Host truth is checked before the matrix flag so an Android/proot or Bionic
+  // machine can never masquerade as a clean Linux runner regardless of flags.
+  const host=collectNativeHost();
+  assertNativeHost(target,host);
   assert.ok(target.native_smoke,'This target has no native smoke runner');
-  return assertNativeHost(target,collectNativeHost());
+  return host;
 }
 const within=(parent,path)=>{
   const child=relative(realpathSync(parent),realpathSync(path));
