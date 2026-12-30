@@ -537,10 +537,86 @@ if [ "$action" = uninstall ]; then
   exit 0
 fi
 
-download() {
-  curl -q --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time 180 --retry 2 --output "$2" "$1"
+# BEGIN github-accel (与 scripts/lib/github-accel.sh 及模块 customize.sh 内嵌副本保持字节一致，tests/installer.test.mjs 校验)
+# fls-go GitHub 下载加速（POSIX sh 库，被 scripts/install.sh 与模块 customize.sh 内嵌使用）
+# 内置 2026-12-30 本机实测可用且吞吐最优的 5 个前缀型加速源（候选 16 个，实测筛选，
+# 默认排序 = 当日实测吞吐降序；见 docs/RUNNING.md「容器下载与加速源」）。
+# 仅用于脚本内部的 GitHub 下载；拉取本脚本自身的外层命令不套加速。
+# FLS_GO_ACCEL=off 跳过镜像直接回源；FLS_GO_ACCEL_MIRRORS 可临时覆盖镜像清单。
+
+FLS_GO_ACCEL_MIRRORS_DEFAULT='https://gh.monlor.com/ https://gh-proxy.com/ https://edgeone.gh-proxy.org/ https://gh-proxy.org/ https://ghproxy.net/'
+
+fls_accel_is_github() {
+  case "$1" in
+    https://github.com/*|https://raw.githubusercontent.com/*|https://codeload.github.com/*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
+
+fls_accel_sha() {
+  sha256sum "$1" 2>/dev/null | LC_ALL=C awk 'NR==1{print $1}'
+}
+
+# 单次真实下载：$1=url $2=dest $3=timeout 秒
+fls_accel_curl() {
+  curl -q --fail --show-error --silent --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time "$3" --retry 2 --output "$2" "$1"
+}
+
+# 测延迟排序：对目标 URL 取 16KiB 探测，成功的镜像按 time_total 升序逐行输出；
+# 探测拿不到数字（自定义 curl 包装）时原序输出，探测失败不影响主流程。
+fls_accel_ranked() {
+  _fr_url=$1; _fr_probe=$2; _fr_ranked=
+  for _fr_mirror in $FLS_GO_ACCEL_MIRRORS; do
+    _fr_stats=$(curl -q --fail --silent --location --proto '=https' --proto-redir '=https' \
+      --range 0-16383 --connect-timeout 4 --max-time 10 \
+      --output "$_fr_probe" --write-out '%{time_total} %{size_download}' "$_fr_mirror$_fr_url" 2>/dev/null) || continue
+    set -- $_fr_stats
+    [ "${2:-0}" -gt 0 ] 2>/dev/null || continue
+    _fr_ranked="$_fr_ranked${1:-9999} $_fr_mirror
+"
+  done
+  rm -f "$_fr_probe"
+  if [ -n "$_fr_ranked" ]; then
+    printf '%s' "$_fr_ranked" | LC_ALL=C sort -g -k1,1 | LC_ALL=C awk 'NF>1{$1="";print substr($0,2)}'
+  else
+    printf '%s\n' $FLS_GO_ACCEL_MIRRORS
+  fi
+}
+
+# $1 github url $2 dest $3 期望 sha256（可空） $4 单源超时秒（默认 180）
+fls_accel_download() {
+  _fd_url=$1; _fd_dest=$2; _fd_expected=${3:-}; _fd_limit=${4:-180}
+  FLS_GO_ACCEL_MIRRORS=${FLS_GO_ACCEL_MIRRORS:-$FLS_GO_ACCEL_MIRRORS_DEFAULT}
+  if [ "${FLS_GO_ACCEL:-on}" = off ] || ! fls_accel_is_github "$_fd_url"; then
+    fls_accel_curl "$_fd_url" "$_fd_dest" "$_fd_limit" || return 1
+    [ -s "$_fd_dest" ] || return 1
+    [ -z "$_fd_expected" ] || [ "$(fls_accel_sha "$_fd_dest")" = "$_fd_expected" ] || return 1
+    return 0
+  fi
+  _fd_tmp=${_fd_dest}.accel
+  rm -f "$_fd_tmp"
+  for _fd_mirror in $(fls_accel_ranked "$_fd_url" "${_fd_dest}.probe"); do
+    fls_accel_curl "$_fd_mirror$_fd_url" "$_fd_tmp" "$_fd_limit" || continue
+    [ -s "$_fd_tmp" ] || continue
+    if [ -z "$_fd_expected" ] || [ "$(fls_accel_sha "$_fd_tmp")" = "$_fd_expected" ]; then
+      rm -f "$_fd_tmp.probe" 2>/dev/null
+      mv -- "$_fd_tmp" "$_fd_dest"
+      return 0
+    fi
+  done
+  # 全部镜像失败或被校验拒绝：回退直连（保持旧行为）。
+  if fls_accel_curl "$_fd_url" "$_fd_tmp" "$_fd_limit" && [ -s "$_fd_tmp" ] &&
+    { [ -z "$_fd_expected" ] || [ "$(fls_accel_sha "$_fd_tmp")" = "$_fd_expected" ]; }; then
+    mv -- "$_fd_tmp" "$_fd_dest"
+    return 0
+  fi
+  rm -f "$_fd_tmp"
+  return 1
+}
+# END github-accel
+
+download() { fls_accel_download "$1" "$2" "${3:-}" "${4:-180}"; }
 if [ "$version" = latest ]; then
   download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$work/release.json"
   version=$(jq -er 'select(.draft == false and .prerelease == false).tag_name | select(type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$work/release.json") ||
@@ -554,11 +630,16 @@ package=fls-go_${version}_${target}
 if [ "$variant" = lite ]; then asset=${package}_lite; sums=SHA256SUMS-lite
 else asset=$package.tar.gz; sums=SHA256SUMS; fi
 base=https://github.com/$REPOSITORY/releases/download/v$version
-download "$base/$sums" "$work/$sums"
-expected=$(LC_ALL=C awk -v name="$asset" '
+download "$base/$sums" "$work/$sums" "" 60 || fail 'Could not download the release checksums'
+parse_sums() { LC_ALL=C awk -v name="$asset" '
   { sub(/\r$/, ""); if ($2==name) { count++; if (NF==2 && length($1)==64 && $1!~/[^0-9a-f]/) hash=$1 } }
-  END { if (count!=1 || hash=="") exit 1; print hash }' "$work/$sums") || fail 'The release must list exactly one valid checksum for this package'
-download "$base/$asset" "$work/$asset"
+  END { if (count!=1 || hash=="") exit 1; print hash }' "$work/$sums"; }
+expected=$(parse_sums) || {
+  # 个别镜像会返回 200 但内容损坏；校验文件本身先直连重试一次再判失败。
+  fls_accel_curl "$base/$sums" "$work/$sums" 180 || fail 'Could not download the release checksums'
+  expected=$(parse_sums) || fail 'The release must list exactly one valid checksum for this package'
+}
+download "$base/$asset" "$work/$asset" "$expected" 300
 actual=$(sha256sum "$work/$asset")
 [ "${actual%% *}" = "$expected" ] || fail 'Download checksum mismatch; nothing installed'
 
@@ -686,3 +767,33 @@ rollback_pending=false
 configure_path
 printf '%s\n' "fls-go $version ($variant) $action complete." "Data directory: $resolved_data" \
   "For a new account, read the initial password on this device from: $resolved_data/initial-credentials.json"
+
+# Termux 首次安装补 proot 容器：检测到已有就绪容器则跳过；下载失败只提示，不影响安装结果。
+# FLS_GO_CONTAINER=python|full|skip 选择层级（默认 python，完整版可后续在面板内安装）；
+# FLS_GO_PROOT_ROOT 覆盖容器根（默认 $HOME/.fls-go/proot）；FLS_GO_RUNTIME_TAG 覆盖容器发布标签。
+if [ "$termux" = true ] && [ -x "$bin_dir/fls-go" ]; then
+  container_want=${FLS_GO_CONTAINER:-python}
+  case "$container_want" in python|full)
+    container_root=${FLS_GO_PROOT_ROOT:-$HOME/.fls-go/proot}
+    container_state=$("$bin_dir/fls-go" proot runtime-status --root "$container_root" --json 2>/dev/null | jq -r '.state // empty' 2>/dev/null) || container_state=
+    if [ "$container_state" = ready ]; then
+      printf '%s\n' "proot 运行环境已就绪：$container_root（未重复下载）。"
+    else
+      container_tag=${FLS_GO_RUNTIME_TAG:-runtime-v1}
+      container_base=https://github.com/$REPOSITORY/releases/download/$container_tag
+      container_asset=fls-go-proot_${container_want}_arm64.tar.gz
+      if download "$container_base/container-manifest.json" "$work/container.json" "" 60 &&
+        container_sha=$(jq -er --arg name "$container_asset" '.assets[] | select(.name==$name) | .sha256 | select(type=="string" and test("^[0-9a-f]{64}$"))' "$work/container.json" 2>/dev/null) &&
+        download "$container_base/$container_asset" "$work/$container_asset" "$container_sha" 1200 &&
+        mkdir -p "$container_root" &&
+        "$bin_dir/fls-go" proot unpack-runtime --archive "$work/$container_asset" --destination "$container_root/.incoming.$$" --architecture aarch64 --archive-sha256 "$container_sha" --json >"$work/unpack.json" 2>&1 &&
+        "$bin_dir/fls-go" proot install-runtime --root "$container_root" --source-dir "$container_root/.incoming.$$" --json >"$work/install.json" 2>&1; then
+        rm -rf -- "$container_root/.incoming.$$" "$work/$container_asset"
+        printf '%s\n' "proot 运行环境已安装（$container_want 档）：$container_root。Linux 侧任务可用 fls-go proot 受管入口启动。"
+      else
+        rm -rf -- "$container_root/.incoming.$$" "$work/$container_asset"
+        printf '%s\n' "容器下载或安装未完成（网络或镜像问题），面板与原生功能不受影响；可重试 FLS_GO_CONTAINER=$container_want 再跑本脚本，或稍后在面板内安装。" >&2
+      fi
+    fi
+  ;; esac
+fi

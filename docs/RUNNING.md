@@ -477,6 +477,14 @@ Web `/security` 页面复用以上认证接口，提供密码轮换、TOTP 和 T
 
 面板以中文为源语言：界面文案的中文原文即消息键，`web/src/i18n/en-US.ts` 提供英文对照，未收录的字符串按中文原样显示（增量抽取、永不渲染裸键）。语言判定顺序为 localStorage 面板选择（`fls-go.locale`）→ 浏览器 `navigator.language`（`zh*` 取中文，其余英文）；页脚与初始化/登录/验证页提供 中文/English 切换，选择会持久化并同步 `document.documentElement.lang` 与浏览器标签标题。日期时间随界面语言本地化格式化。已覆盖域：应用外壳导航与路由标题、认证三页、任务域（列表/筛选/批量操作）；其余视图按目录逐域补齐，进度以 `en-US.ts` 为准（快照与占位符一致性测试防漂移，见 `tests/web/unit/i18n.test.ts`）。后端接口文案不受影响，仍按"code 稳定、Message 中文"约定；`i18n` e2e 验证切换与持久化，e2e 夹具默认钉住中文以免既有断言受浏览器语言影响。
 
+## 容器发布与加速源
+
+容器（Linux 运行环境载荷）与程序版本解耦：程序 Release 只含二进制与内嵌 Web；容器归档单独发布在 `runtime-vN` 标签下，更新二进制不重建容器，容器内容变化才递增该标签。当前资产（aarch64）：`fls-go-proot_python_arm64.tar.gz`（Termux proot 基础档，23 个锁定 APT 包闭包，Python 就绪）、`fls-go-proot_full_arm64.tar.gz`（完整档，含 Node/Java 等大包）、`fls-go-chroot_rootfs_arm64.tar.gz`（Magisk/KernelSU 模块 chroot 用的 Debian 层，摘要=debian-rootfs.lock 钉死层，供 ZIP 内附带件损坏时兜底）；配 `SHA256SUMS` 与 `container-manifest.json`（tag、最小可用程序版本、锁来源、逐资产摘要）。构建：前两者由 `packaging/proot/assemble-runtime.mjs` + `fls-go proot pack-runtime` 产出（流程注释在 `packaging/build-container-release.mjs`），工具对目录内资产复验（chroot 件必须等于锁定层）后生成清单；发布用 `gh release upload` 人工执行，**不接入 Release 工作流**——工作流每次全量重建容器既慢又无必要。
+
+消费入口：Termux 一键脚本安装成功后自动 ensure：`FLS_GO_CONTAINER=python|full|skip`（默认 python），容器根 `FLS_GO_PROOT_ROOT`（默认 `$HOME/.fls-go/proot`），已就绪不重复下载；下载经 `fls-go proot unpack-runtime` 全流校验后 `install-runtime` 原子落位，失败只提示不影响安装结果。Magisk/KernelSU 模块 `customize.sh` 在自带 `rootfs.tar.gz` 缺失或校验不过时按 `rootfs.json` 摘要从容器发布拉兜底副本，仍失败不中断刷入（面板「运行环境」可重试）。
+
+加速源：脚本内部 GitHub 下载统一走 `scripts/lib/github-accel.sh`（install.sh 与模块 customize.sh 内嵌同字节副本，installer 测试防漂移）：先对目标 URL 做 16KiB 探测按延迟排序，依次尝试，sha256 不符视为该源失败继续；全部失败回退直连，`FLS_GO_ACCEL=off` 跳过镜像。拉取安装脚本自身的外层命令不套加速源。内置 5 源为 2026-12-30 本机实测（候选 16 个：gh-proxy.com、ghfast.top、ghproxy.net、ghproxy.homeboyc.cn、gh.monlor.com、gh-proxy.org、edgeone.gh-proxy.org、wget.la、fastgit.cc、cors.isteed.cc、mirror.houlang.cloud、ghfile.geekertao.top、hub.gitmirror.com、kkgithub.com、gh.llkk.cc、mirror.ghproxy.com；可用且内容一致仅 6 个，取吞吐前 5，wget.la 约 35 KB/s 落选）：`gh.monlor.com`（1.16 MB/s）、`gh-proxy.com`（0.90）、`edgeone.gh-proxy.org`（0.66）、`gh-proxy.org`（0.34）、`ghproxy.net`（0.16）。镜像仅负责传字节，正确性始终以锁定 sha256 为准；镜像时效性强，改表需重新实测并同步三处副本与文档。
+
 ## 基础离线管理
 
 支持 Linux/Termux 匹配平台的离线包、user 模式和停止状态，默认 no-start。Linux 支持 systemd 主机上的 system 安装及 CLI 服务控制；由 systemd 托管的实例还可在 `/service` 面板执行受当前实例绑定的停止/重启。system 更新会先校验包与 schema，停止已确认的活动服务，执行更新事务并核验服务注册；成功后恢复更新前的活动状态。事务或服务状态无法确认时保持停止并保留恢复证据。管理器支持 GitHub Releases 的 `--repo OWNER/REPO` 在线安装/更新，默认选最高稳定版本；预发布需显式 `--channel prerelease`。在线下载仍以 SHA256SUMS 做完整性校验，不是发布签名。`--purge-data` 尚未交付。一键脚本负责在线下载、依赖安装与 PATH 配置。原生 Termux 只能安装 `termux_arm64` 包，不能安装 Linux ELF。

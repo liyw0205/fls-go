@@ -33,6 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/instal
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh install --local
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh update --yes
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh uninstall --yes
+
+GitHub downloads made *inside* the script (packages, the Termux proot container) automatically probe built-in accelerator mirrors, fall through on failure and end with a direct connection; fetching the script itself is never proxied. Pick the container layer with `FLS_GO_CONTAINER=python|full|skip` (see docs/RUNNING.md, "Container releases and accelerators").
 ```
 
 The script selects the latest stable release by default. To try the prerelease, append `--version v0.1.2-dev.1` to an install or update command. Add `--variant lite` to install the Lite executable. The default data directory is `$HOME/fls-data`; use `--data-dir` with an absolute path for another location.

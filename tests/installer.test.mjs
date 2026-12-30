@@ -37,10 +37,10 @@ function fixture(t, { cpu = 'x86_64', termux = false, systemd = false } = {}) {
   shim('id', 'printf "%s\\n" "$FAKE_UID"\n');
   shim('sleep', 'exit 0\n'); // Make readiness timeouts deterministic in the systemd fixture.
   nodeShim('curl', `
-    import { appendFileSync, copyFileSync, readFileSync } from 'node:fs';
+    import { appendFileSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
     const args=process.argv.slice(2), url=args.at(-1), home=process.env.FIXTURE;
-    appendFileSync(join(home,'requests'),url+'\\n');
+    appendFileSync(join(home,'requests'),(args.includes('--range')?'PROBE ':'')+url+'\\n');
     if (url.endsWith('/healthz')) {
       if (process.env.HEALTH_URL && url !== process.env.HEALTH_URL) process.exit(22);
       const state=JSON.parse(readFileSync(join(home,'active.json'),'utf8'));
@@ -49,8 +49,16 @@ function fixture(t, { cpu = 'x86_64', termux = false, systemd = false } = {}) {
     } else {
       if(!args.includes('--fail')||!args.includes('--proto')||!args.includes('=https'))process.exit(90);
       if(process.env.DOWNLOAD_EXIT)process.exit(Number(process.env.DOWNLOAD_EXIT));
+      const out = args[args.indexOf('--output')+1];
+      const host = url.slice(8).split('/')[0];
+      const direct = ['github.com','raw.githubusercontent.com','api.github.com','objects.githubusercontent.com','codeload.github.com'].includes(host);
+      if (process.env.FL_CONTAINER_HANG && url.includes(process.env.FL_CONTAINER_HANG)) process.exit(28);
+      if (!direct) {
+        if ((process.env.FL_FAIL_MIRRORS||'').split(' ').includes(host)) process.exit(22);
+        if ((process.env.FL_CORRUPT_MIRRORS||'').split(' ').includes(host)) { writeFileSync(out,'corrupted mirror payload'); process.exit(0); }
+      }
       const name = url.endsWith('/releases/latest')?'release.json':url.split('/').slice(-2).join('/');
-      copyFileSync(join(home,name),args[args.indexOf('--output')+1]);
+      copyFileSync(join(home,name),out);
     }
   `);
   const manager = join(root, 'manager.mjs');
@@ -60,6 +68,13 @@ function fixture(t, { cpu = 'x86_64', termux = false, systemd = false } = {}) {
     const [version, variant, platform, source, command, ...args] = process.argv.slice(2);
     const id={version,platform,commit:'${commit}'};
     if(command==='version'){console.log(args.includes('--json')?JSON.stringify(id):version);process.exit()}
+    if(command==='proot'){
+      const action=args[0];
+      if(action==='runtime-status'){console.log(JSON.stringify({state:process.env.PROOT_STATE||'missing'}));process.exit()}
+      if(action==='unpack-runtime'){const destination=args[args.indexOf('--destination')+1];mkdirSync(join(destination,'bin'),{recursive:true});writeFileSync(join(destination,'manifest.json'),JSON.stringify({format_version:2,architecture:args[args.indexOf('--architecture')+1]}));console.log(JSON.stringify({state:'unpacked'}));process.exit()}
+      if(action==='install-runtime'){const source=args[args.indexOf('--source-dir')+1];appendFileSync(join(process.env.FIXTURE,'calls'),JSON.stringify({command:'proot-install',args,version,platform,source:!!source&&existsSync(join(source,'manifest.json'))})+'\\n');if(!existsSync(join(source,'manifest.json')))process.exit(5);console.log(JSON.stringify({state:'installed'}));process.exit()}
+      process.exit(7)
+    }
     if(command==='help'){console.log('fls-go serve [--local]');process.exit()}
     if(command==='serve'){process.exit(1)}
     const root = join(process.env.HOME,'.local/lib/fls-go'), path = join(root,'installation.json'), current = join(root,'current');
@@ -131,13 +146,20 @@ function fixture(t, { cpu = 'x86_64', termux = false, systemd = false } = {}) {
     writeFileSync(sums, `${sha(path)}  ${name}\n`);
     return { path, name, sums };
   }
+  function container(tag = 'runtime-v1', { manifest = true, asset = 'fls-go-proot_python_arm64.tar.gz', bytes = 'synthetic python runtime archive' } = {}) {
+    const dir = join(root, tag); mkdirSync(dir, { recursive: true });
+    const payload = Buffer.from(asset.includes('chroot') ? bytes : 'synthetic ' + asset);
+    writeFileSync(join(dir, asset), payload);
+    if (manifest) writeFileSync(join(dir, 'container-manifest.json'), JSON.stringify({ format_version: 1, tag, assets: [{ name: asset, sha256: createHash('sha256').update(payload).digest('hex') }] }));
+    return { dir, sha256: createHash('sha256').update(payload).digest('hex') };
+  }
   function latest(version, { draft=false, prerelease=false } = {}) { writeFileSync(join(root,'release.json'), JSON.stringify({draft,prerelease,tag_name:`v${version}`})); }
   const run = (...args) => spawnSync('sh', [script, ...args], { env, encoding:'utf8', timeout: 30000 });
   const requests = () => existsSync(join(root,'requests')) ? read(join(root,'requests')).trim().split('\n') : [];
   const calls = () => existsSync(join(root,'calls')) ? read(join(root,'calls')).trim().split('\n').map(JSON.parse) : [];
   const services = () => existsSync(join(root,'systemctl.log')) ? read(join(root,'systemctl.log')).trim().split('\n') : [];
   const clean = () => assert.deepEqual(readdirSync(downloads), [], 'Private downloads cleaned');
-  return { root, home, data, rootDir, bin, tools, prefix, env, release, latest, run, requests, calls, services, clean,
+  return { root, home, data, rootDir, bin, tools, prefix, env, release, container, latest, run, requests, calls, services, clean,
     unit:join(unitDir,'fls-go.service'), image:join(rootDir,'current/fls-go'), listen:join(data,'listen-address') };
 }
 
@@ -150,7 +172,7 @@ linux('Default install uses the stable endpoint, verifies a native package, and 
   assert.match(result.stdout,/initial-credentials\.json/);
   assert.deepEqual(f.calls().map(r=>[r.command,r.args.includes('--dry-run')]),[['install',true],['install',false]]);
   assert.ok(f.calls()[1].args.includes('--no-start') && f.calls()[1].args.includes('--user'));
-  assert.match(f.requests().join('\n'),/releases\/latest.*\n.*\n.*linux_arm64\.tar\.gz/);
+  assert.match(f.requests().filter(line=>!line.startsWith('PROBE ')).join('\n'),/releases\/latest[\s\S]*SHA256SUMS[\s\S]*linux_arm64\.tar\.gz/);
   assert.equal(f.run('install').status,1,'Repeated install must not overwrite the program');
   f.clean();
 });
@@ -373,3 +395,79 @@ linux('No-start does not start on systemd, and bad downloads never interrupt an 
 
 const ps = process.env.FLS_GO_TEST_POWERSHELL ?? (process.platform === 'win32' ? 'powershell.exe' : 'pwsh');
 const psAvailable = spawnSync(ps,['-NoLogo','-NoProfile','-Command','exit 0'],{encoding:'utf8',timeout:5000}).status === 0;
+
+// ===== GitHub 加速源与容器下载 =====
+const accelLib = fileURLToPath(new URL('../scripts/lib/github-accel.sh', import.meta.url));
+const customizeScript = fileURLToPath(new URL('../packaging/android-module/files/customize.sh', import.meta.url));
+
+linux('embedded acceleration library copies stay byte-identical with the canonical file', () => {
+  const canonical = read(accelLib).replace(/\n$/, '');
+  for (const file of [script, customizeScript]) {
+    const match = read(file).match(/# BEGIN github-accel[^\n]*\n([\s\S]*?)\n# END github-accel/);
+    assert.ok(match, `missing accel block in ${file}`);
+    assert.equal(match[1], canonical, 'embedded github-accel copy drifted');
+  }
+});
+
+linux('the mirror chain falls back in order for failing sources, rejects corrupted content, and stops at the first good source', t => {
+  const f=fixture(t,{cpu:'aarch64'}); f.release(first); f.latest(first);
+  f.env.FL_FAIL_MIRRORS='gh.monlor.com gh-proxy.com';
+  f.env.FL_CORRUPT_MIRRORS='edgeone.gh-proxy.org';
+  const result=f.run('install');
+  assert.equal(result.status,0,result.stderr+result.stdout);
+  const real=f.requests().filter(line=>!line.startsWith('PROBE '));
+  assert.ok(real.some(line=>line.startsWith('https://gh-proxy.org/https://github.com/')&&line.endsWith('linux_arm64.tar.gz')), 'the clean mirror served the package');
+  assert.ok(!real.some(line=>line.startsWith('https://ghproxy.net/https://github.com/')&&line.endsWith('linux_arm64.tar.gz')), 'no further sources after success');
+  // sums 被 edgeone 污染后必须直连重取再解析成功。
+  assert.ok(real.some(line=>line==='https://github.com/liyw0205/fls-go/releases/download/v1.2.3/SHA256SUMS'), 'direct retry for the checksums file');
+  f.clean();
+});
+
+linux('FLS_GO_ACCEL=off keeps every request on the direct endpoints', t => {
+  const f=fixture(t,{cpu:'aarch64'}); f.release(first); f.latest(first); f.env.FLS_GO_ACCEL='off';
+  const result=f.run('install');
+  assert.equal(result.status,0,result.stderr);
+  const stray=f.requests().filter(line=>!line.startsWith('PROBE ')&&!/^(https:\/\/github\.com|https:\/\/api\.github\.com)/.test(line));
+  assert.deepEqual(stray, [], 'accelerator prefixes must not appear when disabled');
+});
+
+linux('a first Termux install downloads the python container through the mirror chain', t => {
+  const f=fixture(t,{termux:true,cpu:'aarch64'}); f.release(first,{lite:true}); f.latest(first);
+  f.container();
+  const result=f.run('install','--variant','lite','--local','--version',first);
+  assert.equal(result.status,0,result.stderr+result.stdout);
+  const real=f.requests().filter(line=>!line.startsWith('PROBE '));
+  assert.ok(real.some(line=>line.includes('runtime-v1/container-manifest.json')));
+  assert.ok(real.some(line=>line.includes('runtime-v1/fls-go-proot_python_arm64.tar.gz')));
+  const installs=f.calls().filter(row=>row.command==='proot-install');
+  assert.equal(installs.length,1);
+  assert.equal(installs[0].source,true,'install-runtime must receive the verified unpacked source');
+  assert.match(result.stdout,/proot 运行环境已安装（python 档）/);
+});
+
+linux('a ready Termux container is never downloaded again', t => {
+  const f=fixture(t,{termux:true,cpu:'aarch64'}); f.release(first,{lite:true}); f.latest(first);
+  f.env.PROOT_STATE='ready';
+  const result=f.run('install','--variant','lite','--local','--version',first);
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(!f.requests().some(line=>line.includes('runtime-v1')), 'container release untouched');
+  assert.match(result.stdout,/已就绪/);
+});
+
+linux('FLS_GO_CONTAINER=skip leaves the container release untouched', t => {
+  const f=fixture(t,{termux:true,cpu:'aarch64'}); f.release(first,{lite:true}); f.latest(first);
+  f.env.FLS_GO_CONTAINER='skip';
+  const result=f.run('install','--variant','lite','--local','--version',first);
+  assert.equal(result.status,0,result.stderr);
+  assert.ok(!f.requests().some(line=>line.includes('runtime-v1')));
+});
+
+linux('a failed container download keeps the installed binary working', t => {
+  const f=fixture(t,{termux:true,cpu:'aarch64'}); f.release(first,{lite:true}); f.latest(first);
+  f.container();
+  f.env.FL_CONTAINER_HANG='runtime-v1';
+  const result=f.run('install','--variant','lite','--local','--version',first);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/fls-go 1\.2\.3 .* install complete\./);
+  assert.match(result.stderr,/容器下载或安装未完成/);
+});

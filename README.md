@@ -62,6 +62,8 @@ curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/instal
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh install --local
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh update --yes
 curl -fsSL https://raw.githubusercontent.com/liyw0205/fls-go/main/scripts/install.sh -o fls-go-install.sh && sh fls-go-install.sh uninstall --yes
+
+脚本内部的 GitHub 下载（安装包、Termux proot 容器）自动走内置测速的多源加速并在失败时回退直连；拉取脚本本身不经加速源。容器层级用 `FLS_GO_CONTAINER=python|full|skip` 选择，详见 docs/RUNNING.md「容器发布与加速源」。
 ```
 
 默认选最新正式版；试用 `v0.1.2-dev.1` 时，给安装、更新命令追加 `--version v0.1.2-dev.1`。用 `--variant lite` 安装单文件精简包。缺少工具时，脚本用系统包管理器补齐；Linux 可能需要 `sudo`。有 systemd 且以 root 安装时默认注册并启动服务；其他情况可加 `--start`，或按提示手动运行。用 `--no-start` 保持停止。
