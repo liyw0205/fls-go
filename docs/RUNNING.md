@@ -423,7 +423,8 @@ schema9 将旧账户标记为 `credentials_version=1`，不将旧令牌自动当
 
 发行联验可显式使用 `--input-stdin` 输入私有 JSON，字段为 `current_admin_token/username/password/password_confirm/code`，最大16KiB，拒绝未知字段和多个值；这是本机自动化入口，不是 HTTP API，不接受密码命令参数。普通用户使用交互流程，不把秘密写入 shell 历史或公开文件。迁移完成后重新启动并用新账户登录。
 
-CLI 支持可选内置 TLS：`serve --tls-cert PATH --tls-key PATH`（必须成对提供）后，面板在同一监听地址上以 HTTPS 服务，协议为 TLS 1.2 及以上的 HTTP/1.1 与 HTTP/2。启动前校验证书与私钥配对、叶子证书处于有效期，且私钥为当前用户所有的普通文件、权限不含组和其他位（0600/0400）；任一不满足即拒绝启动，不降级明文。未提供这两个参数时仍是明文 HTTP，行为与旧版一致。会话 Cookie 在服务所见连接为 TLS 时自动带 Secure，同源校验按 https 比较 Origin；仍不支持 TLS 终止代理配置，且不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务、系统事件及 Bot 源码能力已通过对应程序联验；平台原生及公网部署验收仍未完成，不应开放公网。
+CLI 支持可选内置 TLS：`serve --tls-cert PATH --tls-key PATH`（必须成对提供）后，面板在同一监听地址上以 HTTPS 服务，协议为 TLS 1.2 及以上的 HTTP/1.1 与 HTTP/2。启动前校验证书与私钥配对、叶子证书处于有效期，且私钥为当前用户所有的普通文件、权限不含组和其他位（0600/0400）；任一不满足即拒绝启动，不降级明文。未提供这两个参数时仍是明文 HTTP，行为与旧版一致。启用 TLS 后可加 `--tls-redirect PORT|HOST:PORT` 另开一个明文监听：它不运行业务、不设 Cookie、不信任任何转发头，只把全部请求按校验过的 Host 以 308 指向 HTTPS 监听的实际端口（Host 异常返回 400）；跳转端口与 TLS 端口不同，防火墙需同时放行。
+未提供这两个参数时仍是明文 HTTP，行为与旧版一致。会话 Cookie 在服务所见连接为 TLS 时自动带 Secure，同源校验按 https 比较 Origin；仍不支持 TLS 终止代理配置，且不信任 X-Forwarded-For/Proto。Web 登录支持 Cookie 会话与第二因素挑战；普通通知渠道、任务、系统事件及 Bot 源码能力已通过对应程序联验；平台原生及公网部署验收仍未完成，不应开放公网。
 
 ### TOTP 与凭证轮换
 

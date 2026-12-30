@@ -437,6 +437,33 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		}
 		done <- server.Serve(listener)
 	}()
+	if tlsConfig != nil && cfg.RedirectAddress() != "" {
+		redirectAddr := cfg.RedirectAddress()
+		redirectNetwork := "tcp"
+		if host, _, _ := net.SplitHostPort(redirectAddr); net.ParseIP(host).To4() != nil {
+			redirectNetwork = "tcp4"
+		}
+		redirectListener, redirectErr := net.Listen(redirectNetwork, redirectAddr)
+		if redirectErr != nil {
+			return redirectErr
+		}
+		defer redirectListener.Close()
+		tlsAddr := listener.Addr().(*net.TCPAddr)
+		redirectServer := &http.Server{Handler: tlsRedirectHandler(tlsAddr.Port), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+		redirectDone := make(chan error, 1)
+		go func() { redirectDone <- redirectServer.Serve(redirectListener) }()
+		defer func() {
+			shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := redirectServer.Shutdown(shutdown); err != nil {
+				runErr = errors.Join(runErr, redirectServer.Close())
+			}
+			if err := <-redirectDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
+				runErr = errors.Join(runErr, err)
+			}
+		}()
+		logger.Info("redirect listening", "address", redirectListener.Addr().String())
+	}
 	if ready != nil {
 		ready()
 	}

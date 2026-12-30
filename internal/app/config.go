@@ -20,9 +20,13 @@ type Config struct {
 	InstallationRoot string
 	ManualSetup      bool
 	// TLSCert/TLSKey enable built-in HTTPS when both are set; empty keeps plain HTTP.
-	TLSCert         string
-	TLSKey          string
-	rememberDefault bool
+	// TLSRedirect is an optional plain HTTP listener (PORT or HOST:PORT) that
+	// answers 308 to the HTTPS form; it requires the TLS flags.
+	TLSCert          string
+	TLSKey           string
+	TLSRedirect      string
+	resolvedRedirect string
+	rememberDefault  bool
 }
 
 func DefaultDataDir() (string, error) {
@@ -68,6 +72,7 @@ func parseConfig(args []string, executable string) (Config, error) {
 	flags.BoolVar(&cfg.ManualSetup, "manual-setup", false, "require manual account setup on 127.0.0.1 instead of generating a random initial password")
 	flags.StringVar(&cfg.TLSCert, "tls-cert", "", "serve HTTPS with this certificate chain file")
 	flags.StringVar(&cfg.TLSKey, "tls-key", "", "private key for --tls-cert; must be owned by this user and readable only by it (0600/0400)")
+	flags.StringVar(&cfg.TLSRedirect, "tls-redirect", "", "plain HTTP redirect listener, PORT or HOST:PORT; requires --tls-cert/--tls-key")
 	if err := flags.Parse(args); err != nil {
 		return Config{}, err
 	}
@@ -84,6 +89,29 @@ func parseConfig(args []string, executable string) (Config, error) {
 		if cfg.TLSKey, err = filepath.Abs(cfg.TLSKey); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.TLSRedirect != "" && cfg.TLSCert == "" {
+		return Config{}, errors.New("tls-redirect needs tls-cert and tls-key; enable HTTPS first")
+	}
+	if cfg.TLSRedirect != "" {
+		redirect := cfg.TLSRedirect
+		if _, _, splitErr := net.SplitHostPort(redirect); splitErr != nil {
+			if number, convErr := strconv.Atoi(redirect); convErr != nil || number < 0 || number > 65535 {
+				return Config{}, errors.New("tls-redirect port must be 0..65535 (0 chooses an ephemeral port)")
+			}
+			redirect = net.JoinHostPort("", redirect)
+		}
+		redirectHost, redirectPort, splitErr := net.SplitHostPort(redirect)
+		if splitErr != nil {
+			return Config{}, fmt.Errorf("invalid tls-redirect: %w", splitErr)
+		}
+		if number, convErr := strconv.Atoi(redirectPort); convErr != nil || number < 0 || number > 65535 {
+			return Config{}, errors.New("tls-redirect port must be 0..65535 (0 chooses an ephemeral port)")
+		}
+		if redirectHost != "" && net.ParseIP(redirectHost) == nil && !validHostname(redirectHost) {
+			return Config{}, errors.New("invalid tls-redirect host")
+		}
+		cfg.resolvedRedirect = redirect
 	}
 	explicitListen := false
 	flags.Visit(func(f *flag.Flag) {
@@ -146,6 +174,36 @@ func parseConfig(args []string, executable string) (Config, error) {
 		return Config{}, errors.New("--manual-setup needs a local address; use --local or --listen 127.0.0.1:PORT")
 	}
 	return cfg, nil
+}
+
+// RedirectAddress returns the listener address for --tls-redirect, filling
+// the TLS listener host when only a port was given.
+func (c Config) RedirectAddress() string {
+	if c.resolvedRedirect == "" {
+		return ""
+	}
+	redirectHost, redirectPort, err := net.SplitHostPort(c.resolvedRedirect)
+	if err != nil || redirectHost != "" {
+		return c.resolvedRedirect
+	}
+	listenHost, _, listenErr := net.SplitHostPort(c.Listen)
+	if listenErr != nil {
+		listenHost = c.Listen
+	}
+	return net.JoinHostPort(listenHost, redirectPort)
+}
+
+func validHostname(value string) bool {
+	if value == "" || len(value) > 253 {
+		return false
+	}
+	for _, character := range value {
+		if !(character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' ||
+			character >= '0' && character <= '9' || character == '-' || character == '.' || character == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func (c Config) saveDefaultListen() error {
