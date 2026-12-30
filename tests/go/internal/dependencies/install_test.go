@@ -143,7 +143,7 @@ func TestPackageInstallReplayRetainsExitCodeAndOwnerLog(t *testing.T) {
 		t.Fatalf("uninstall replay depended on the current inventory: %#v / %v", failedReplay, err)
 	}
 	log, err := service.TailInstallLog(ctx, "admin", failedJob.ID, 20)
-	if err != nil || !strings.Contains(log.Text, "stdout evidence") || !strings.Contains(log.Text, "stderr evidence") || !strings.Contains(log.Text, "Installer exited: 7") {
+	if err != nil || !strings.Contains(log.Text, "stdout evidence") || !strings.Contains(log.Text, "stderr evidence") || !strings.Contains(log.Text, "安装进程退出码: 7") {
 		t.Fatalf("owner log missed process evidence: %#v / %v", log, err)
 	}
 	for _, secret := range []string{"fake-pass", "query-fixture", "token-fixture-value"} {

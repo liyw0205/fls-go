@@ -60,13 +60,13 @@ func SchedulerReloadHandler(service *scheduler.Runtime) jobs.Handler {
 	return func(ctx context.Context, job jobs.Job, _ jobs.Progress) (operations.Change, error) {
 		expected, err := decodeSchedulerReloadRevision(job.Input)
 		if err != nil {
-			return operations.Change{State: "failed", Code: "invalid_request", Message: "Invalid scheduler reload input"}, nil
+			return operations.Change{State: "failed", Code: "invalid_request", Message: "调度重载请求参数无效"}, nil
 		}
 		if err := service.ReloadExpected(ctx, expected); err != nil {
 			if errors.Is(err, scheduler.ErrStaleRevision) {
-				return operations.Change{State: "failed", Code: "stale_revision", Message: "Scheduler plan revision changed", Result: schedulerSnapshotJSON(service.Snapshot())}, nil
+				return operations.Change{State: "failed", Code: "stale_revision", Message: "调度计划版本已变化", Result: schedulerSnapshotJSON(service.Snapshot())}, nil
 			}
-			return operations.Change{State: "failed", Code: "scheduler_reload_failed", Message: "Scheduler reload failed", Result: schedulerSnapshotJSON(service.Snapshot())}, nil
+			return operations.Change{State: "failed", Code: "scheduler_reload_failed", Message: "调度重载失败", Result: schedulerSnapshotJSON(service.Snapshot())}, nil
 		}
 		return operations.Change{State: "succeeded", Result: schedulerSnapshotJSON(service.Snapshot())}, nil
 	}

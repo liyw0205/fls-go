@@ -16,7 +16,7 @@ func registerScriptRepoPull(router chi.Router, service *files.RepoService, queue
 	}
 	router.Post("/api/v1/scripts/repo-pull", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -55,10 +55,10 @@ func repoPullHTTPError(w http.ResponseWriter, err error) {
 		apiError(w, http.StatusTooManyRequests, "repo_capacity", "Repository pull capacity is currently occupied")
 	case errors.Is(err, jobs.ErrQueue):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusTooManyRequests, "queue_full", "Job queue is full")
+		apiError(w, http.StatusTooManyRequests, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusServiceUnavailable, "service_stopping", "Job service is stopping")
+		apiError(w, http.StatusServiceUnavailable, "service_stopping", "后台任务服务正在停止")
 	default:
 		businessError(w, err)
 	}

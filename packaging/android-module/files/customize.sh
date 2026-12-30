@@ -1,23 +1,23 @@
 #!/system/bin/sh
 
 SKIPUNZIP=1
-[ "$BOOTMODE" = true ] || abort "Install from the Magisk or KernelSU app"
-[ "$ARCH" = arm64 ] || abort "FLS Go requires 64-bit ARM Android"
+[ "$BOOTMODE" = true ] || abort "请在 Magisk 或 KernelSU 管理器内安装本模块"
+[ "$ARCH" = arm64 ] || abort "FLS Go 仅支持 64 位 ARM（arm64）Android"
 
-# The manager already extracted and is sourcing customize.sh; do not replace it.
-set_perm "$MODPATH" 0 0 0755 || abort "Cannot protect module directory"
+# 管理器已解压并正在执行本脚本，不要替换它自身。
+set_perm "$MODPATH" 0 0 0755 || abort "无法保护模块目录权限"
 for file in module.prop service.sh action.sh uninstall.sh fls-go rootfs.tar.gz rootfs.json ANDROID.md RUNNING.md LICENSE THIRD_PARTY_NOTICES; do
-  unzip -p "$ZIPFILE" "$file" >"$MODPATH/$file" || abort "Cannot extract $file"
+  unzip -p "$ZIPFILE" "$file" >"$MODPATH/$file" || abort "无法解压 $file"
   case "$file" in
     *.sh|fls-go) mode=0755 ;;
     *) mode=0644 ;;
   esac
-  set_perm "$MODPATH/$file" 0 0 "$mode" || abort "Cannot set permissions for $file"
+  set_perm "$MODPATH/$file" 0 0 "$mode" || abort "无法设置 $file 的权限"
 done
-"$MODPATH/fls-go" version >/dev/null || abort "The native FLS Go executable could not run on this device"
-ui_print "FLS Go installed. Reboot to start the native service."
-ui_print "On this device: http://127.0.0.1:5700/ (unless you set a different port)."
-ui_print "New installs allow other devices to connect. Use only on a trusted network."
-ui_print "To restrict access, run action.sh local in an authorized root shell."
-ui_print "A locked Debian rootfs is bundled for the chroot script runtime."
-ui_print "Install it after boot from the panel Dependencies page (no download needed)."
+"$MODPATH/fls-go" version >/dev/null || abort "原生 FLS Go 程序无法在这台设备上运行"
+ui_print "FLS Go 已安装，重启后原生服务自动启动。"
+ui_print "本机访问地址：http://127.0.0.1:5700/（未另行设置端口时）。"
+ui_print "全新安装默认允许其他设备连接，请仅在可信网络下使用。"
+ui_print "如需收紧为仅本机访问，可在授权的 root shell 里运行 action.sh local。"
+ui_print "模块已随包附带校验锁定的 Debian rootfs（无需联网下载）。"
+ui_print "重启后在面板「运行环境」页点「安装 Linux 运行环境」即可启用 Python 等解释器。"

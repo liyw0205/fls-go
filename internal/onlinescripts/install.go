@@ -190,7 +190,7 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 		json.Unmarshal(job.Input, &input) != nil || input.ScriptID != *job.ResourceID || !sourceIDPattern.MatchString(input.ScriptID) ||
 		!validDigest(input.CatalogVersion) || (input.Type != "raw" && input.Type != "repo") || validHTTPS(input.Link) != nil ||
 		!files.ValidPath(input.LinkName) || !text(input.Name, 200, true) || !text(input.Command, 65536, false) || strings.ContainsRune(input.Command, 0) {
-		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "Invalid online script install request"}, nil
+		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "在线脚本安装请求无效"}, nil
 	}
 	if input.Type == "raw" {
 		if err := runtimecap.CheckPath(input.LinkName); err != nil {
@@ -198,11 +198,11 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 		}
 	}
 	if s.scriptsRoot == nil || s.logRoot == nil || s.runtimeRoot == "" {
-		return operations.Change{State: "failed", Code: "install_root_unavailable", Message: "Script install directories are unavailable"}, nil
+		return operations.Change{State: "failed", Code: "install_root_unavailable", Message: "脚本安装目录不可用"}, nil
 	}
 	log, err := s.createInstallLog(job)
 	if err != nil {
-		return operations.Change{State: "failed", Code: "install_log_unavailable", Message: "Install log could not be created"}, nil
+		return operations.Change{State: "failed", Code: "install_log_unavailable", Message: "无法创建安装日志"}, nil
 	}
 	defer log.file.Close()
 	fail := func(code, message string) (operations.Change, error) {
@@ -214,7 +214,7 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 		return operations.Change{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return operations.Change{State: "cancelled", Code: "install_cancelled", Message: "Install cancelled before download"}, nil
+		return operations.Change{State: "cancelled", Code: "install_cancelled", Message: "下载前安装已取消"}, nil
 	}
 	parent, name, err := s.openInstallParent(input.LinkName, true)
 	if err != nil {
@@ -231,10 +231,10 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 	if input.Type == "raw" {
 		if err := s.downloadRaw(ctx, input, parent, name, job.ID, log.file, progress); err != nil {
 			if errors.Is(err, ErrInstallPublished) {
-				return operations.Change{State: "partial", Code: "install_publish_cleanup_failed", Message: "Script was published but temporary download cleanup failed"}, nil
+				return operations.Change{State: "partial", Code: "install_publish_cleanup_failed", Message: "脚本已发布，但临时下载文件清理失败"}, nil
 			}
 			if ctx.Err() != nil {
-				return operations.Change{State: "cancelled", Code: "install_cancelled", Message: "Install cancelled during download"}, nil
+				return operations.Change{State: "cancelled", Code: "install_cancelled", Message: "下载过程中安装已取消"}, nil
 			}
 			return fail("install_download_failed", "Script download failed")
 		}
@@ -245,18 +245,18 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				return operations.Change{State: "partial", Code: "install_clone_stopped", Message: "Repository clone stopped; inspect the log and staging directory before retrying"}, nil
+				return operations.Change{State: "partial", Code: "install_clone_stopped", Message: "仓库克隆已停止，请先查看日志与暂存目录再重试"}, nil
 			}
 			_, _ = fmt.Fprintln(log.file, "[fls-go] repository clone failed; the private staging directory may be partial")
 			_ = log.file.Sync()
-			return operations.Change{State: "partial", Code: "install_clone_failed", Message: "Repository clone failed; inspect the install log before retrying"}, nil
+			return operations.Change{State: "partial", Code: "install_clone_failed", Message: "仓库克隆失败，请先查看安装日志再重试"}, nil
 		}
 	}
 	if err := progressJSON(progress, map[string]any{"phase": "installing", "completed": 1, "total": 1}); err != nil {
 		if ctx.Err() != nil {
 			message := "Downloaded script remains installed; the job stopped before completion"
 			if repoTarget != nil {
-				message = "Repository remains in private staging; the job stopped before publication"
+				message = "仓库停留在私有暂存区，任务在发布前停止"
 			}
 			return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: message}, nil
 		}
@@ -264,7 +264,7 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 	}
 	if input.Command != "" {
 		if err := ctx.Err(); err != nil {
-			return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "Downloaded script remains installed; source command did not run"}, nil
+			return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "脚本已下载安装成功，但安装命令未执行"}, nil
 		}
 		if _, err := fmt.Fprintln(log.file, "Running the install command provided by the online catalog"); err != nil {
 			return operations.Change{}, err
@@ -273,7 +273,7 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 			if ctx.Err() != nil {
 				message := "The install command stopped after the script was published"
 				if repoTarget != nil {
-					message = "The install command stopped; the repository remains in private staging and was not published"
+					message = "安装命令已停止，仓库停留在私有暂存区、未发布"
 				}
 				return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: message}, nil
 			}
@@ -281,7 +281,7 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 			if repoTarget != nil {
 				_, _ = fmt.Fprintln(log.file, "[fls-go] repository remains in private staging; it was not published")
 				_ = log.file.Sync()
-				message = "Repository install command failed; the target was not published"
+				message = "仓库安装命令失败，目标未发布"
 			} else {
 				_, _ = fmt.Fprintln(log.file, "[fls-go] install command failed after the script was published")
 				_ = log.file.Sync()
@@ -291,25 +291,25 @@ func (s *Service) InstallHandler(ctx context.Context, job jobs.Job, progress job
 	}
 	if repoTarget != nil {
 		if err := ctx.Err(); err != nil {
-			return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "Repository was prepared but remains in private staging; inspect the log before retrying"}, nil
+			return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "仓库已准备但停留在私有暂存区，请先查看日志再重试"}, nil
 		}
 		if err := progressJSON(progress, map[string]any{"phase": "publishing", "completed": 0, "total": 1}); err != nil {
 			if ctx.Err() != nil {
-				return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "Repository was prepared but remains in private staging"}, nil
+				return operations.Change{State: "partial", Code: "install_cancelled_partial", Message: "仓库已准备但停留在私有暂存区"}, nil
 			}
 			return operations.Change{}, err
 		}
 		if err := publishInstallDirectory(repoTarget.parent, repoTarget.stage, repoTarget.stageName, repoTarget.targetName); err != nil {
 			_, _ = fmt.Fprintln(log.file, "[fls-go] repository install completed in private staging but no-overwrite publication failed")
 			_ = log.file.Sync()
-			return operations.Change{State: "partial", Code: "install_publish_failed", Message: "Repository install remains in private staging; inspect the log and target before retrying"}, nil
+			return operations.Change{State: "partial", Code: "install_publish_failed", Message: "仓库安装仍停留在私有暂存区，请先查看日志与目标目录再重试"}, nil
 		}
 		if err := platform.SyncDirectory(repoTarget.parent); err != nil {
-			return operations.Change{State: "unknown", Code: "install_publish_sync_failed", Message: "Repository was published but its directory could not be synced; inspect the target and log"}, nil
+			return operations.Change{State: "unknown", Code: "install_publish_sync_failed", Message: "仓库已发布但目录未能同步落盘，请检查目标目录与日志"}, nil
 		}
 	}
 	if err := log.file.Sync(); err != nil {
-		return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "Install finished but its log could not be synced"}, nil
+		return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "安装已完成，但日志未能同步"}, nil
 	}
 	result, _ := json.Marshal(map[string]any{"script_id": input.ScriptID, "target": input.LinkName, "downloaded": true, "install_command_executed": input.Command != ""})
 	return operations.Change{State: "succeeded", Result: result}, nil

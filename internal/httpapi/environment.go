@@ -13,7 +13,7 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 	}
 	router.Get("/api/v1/environment", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		items, err := service.List(r.Context())
@@ -26,7 +26,7 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 	})
 	router.Put("/api/v1/environment/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -54,7 +54,7 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 	})
 	router.Delete("/api/v1/environment/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)

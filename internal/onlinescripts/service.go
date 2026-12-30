@@ -210,7 +210,7 @@ func (s *Service) Handler(ctx context.Context, job jobs.Job, progress jobs.Progr
 		SourceID string `json:"source_id"`
 	}
 	if job.Kind != RefreshKind || job.ResourceType != "online_source" || job.ResourceID == nil || *job.ResourceID != defaultSourceID || json.Unmarshal(job.Input, &input) != nil || input.SourceID != defaultSourceID {
-		return operations.Change{State: "failed", Code: "invalid_source_refresh", Message: "Invalid online script refresh job"}, nil
+		return operations.Change{State: "failed", Code: "invalid_source_refresh", Message: "在线脚本刷新任务无效"}, nil
 	}
 	var sourceURL string
 	if err := s.db.DB.QueryRowContext(ctx, "SELECT url FROM online_sources WHERE id=?", input.SourceID).Scan(&sourceURL); err != nil {

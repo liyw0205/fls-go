@@ -21,7 +21,7 @@ func registerScriptImport(router chi.Router, service *files.ImportService, queue
 	}
 	router.Post("/api/v1/scripts/import", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -36,7 +36,7 @@ func registerScriptImport(router chi.Router, service *files.ImportService, queue
 		r.Body = http.MaxBytesReader(w, r.Body, files.MaxImportBytes+1<<20)
 		reader, err := r.MultipartReader()
 		if err != nil {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Invalid multipart request")
+			apiError(w, http.StatusBadRequest, "invalid_request", "上传请求格式无效")
 			return
 		}
 		var target, filename string
@@ -54,7 +54,7 @@ func registerScriptImport(router chi.Router, service *files.ImportService, queue
 				break
 			}
 			if nextErr != nil {
-				apiError(w, http.StatusBadRequest, "invalid_request", "Invalid multipart request")
+				apiError(w, http.StatusBadRequest, "invalid_request", "上传请求格式无效")
 				return
 			}
 			name := part.FormName()
@@ -72,7 +72,7 @@ func registerScriptImport(router chi.Router, service *files.ImportService, queue
 				target = value
 			case "file":
 				if seenFile || part.FileName() == "" {
-					apiError(w, http.StatusBadRequest, "invalid_request", "Exactly one import file is required")
+					apiError(w, http.StatusBadRequest, "invalid_request", "请只上传一个导入文件")
 					return
 				}
 				seenFile = true
@@ -89,7 +89,7 @@ func registerScriptImport(router chi.Router, service *files.ImportService, queue
 			}
 		}
 		if !seenFile {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Exactly one import file is required")
+			apiError(w, http.StatusBadRequest, "invalid_request", "请只上传一个导入文件")
 			return
 		}
 		input.Path = target
@@ -131,10 +131,10 @@ func importHTTPError(w http.ResponseWriter, err error) {
 		apiError(w, http.StatusTooManyRequests, "import_capacity", "Import capacity is currently occupied")
 	case errors.Is(err, jobs.ErrQueue):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusTooManyRequests, "queue_full", "Job queue is full")
+		apiError(w, http.StatusTooManyRequests, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusServiceUnavailable, "service_stopping", "Job service is stopping")
+		apiError(w, http.StatusServiceUnavailable, "service_stopping", "后台任务服务正在停止")
 	default:
 		businessError(w, err)
 	}

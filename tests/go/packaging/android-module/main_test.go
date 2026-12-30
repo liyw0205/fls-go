@@ -123,6 +123,15 @@ func TestNativeAndroidModuleRelease(t *testing.T) {
 	if err := verify(tampered, refused); err == nil || !strings.Contains(err.Error(), "service.sh") {
 		t.Fatalf("verifier accepted the repacked boot script: %v", err)
 	}
+	// The flashed module must advertise the release repository's version.json
+	// so Magisk/KernelSU managers can offer in-app updates.
+	prop := zipMember(t, archive, "module.prop")
+	if !strings.Contains(string(prop), "updateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json") {
+		t.Fatalf("module.prop must pin the updateJson manifest: %s", prop)
+	}
+	if !strings.Contains(string(prop), "versionCode="+epoch) {
+		t.Fatalf("module.prop versionCode must match the release epoch: %s", prop)
+	}
 	entries, err := os.ReadDir(refused)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("tampered module left extracted payloads: %v, %v", entries, err)
@@ -258,4 +267,30 @@ func TestLockSourceStaysRepoRelative(t *testing.T) {
 			t.Fatalf("lock source leaked the build path: %s -> %s", input.path, manifest.LockSource)
 		}
 	}
+}
+
+func zipMember(t *testing.T, archive, name string) string {
+	t.Helper()
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, member := range reader.File {
+		if member.Name != name {
+			continue
+		}
+		file, err := member.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	t.Fatalf("module ZIP has no %s member", name)
+	return ""
 }

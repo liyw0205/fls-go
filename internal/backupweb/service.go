@@ -134,7 +134,7 @@ func (s *Service) restore(ctx context.Context, request operations.Request, diges
 		return claim.Receipt, nil
 	}
 	if pending, pendErr := store.LoadPendingBusinessRestore(ctx, s.runtimeRoot); pendErr != nil || pending != nil {
-		_, _ = s.ops.Advance(context.Background(), request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "rejected", Phase: "complete", Code: "restore_in_progress", Message: "Another restore is pending restart"})
+		_, _ = s.ops.Advance(context.Background(), request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "rejected", Phase: "complete", Code: "restore_in_progress", Message: "已有一次恢复在等待重启生效"})
 		return operations.Receipt{}, ErrRestorePending
 	}
 	current, err := s.ops.Advance(ctx, request.Principal, claim.Receipt.ID, claim.Receipt.Version, operations.Change{State: "running", Phase: "restore"})

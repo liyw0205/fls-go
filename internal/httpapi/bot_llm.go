@@ -14,9 +14,9 @@ func llmError(w http.ResponseWriter, err error) {
 	case errors.Is(err, bots.ErrLLMInvalid):
 		apiError(w, 400, "invalid_request", "Invalid LLM configuration")
 	case errors.Is(err, bots.ErrLLMStale):
-		apiError(w, 409, "stale_revision", "LLM configuration revision changed")
+		apiError(w, 409, "stale_revision", "大模型配置版本已变化")
 	case errors.Is(err, bots.ErrLLMNotConfigured):
-		apiError(w, 409, "llm_not_configured", "LLM is not configured")
+		apiError(w, 409, "llm_not_configured", "尚未配置大模型")
 	case errors.Is(err, bots.ErrLLMUnavailable):
 		apiError(w, 502, "llm_unavailable", "LLM service request failed")
 	default:
@@ -30,7 +30,7 @@ func registerBotLLM(router chi.Router, service *bots.LLMService) {
 	}
 	router.Get("/api/v1/bot-llm", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		settings, err := service.Read(r.Context())
@@ -42,7 +42,7 @@ func registerBotLLM(router chi.Router, service *bots.LLMService) {
 	})
 	router.Put("/api/v1/bot-llm", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		if _, ok := businessRequest(w, r); !ok {
@@ -67,7 +67,7 @@ func registerBotLLM(router chi.Router, service *bots.LLMService) {
 	})
 	router.Post("/api/v1/bot-llm/models", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		if _, ok := businessRequest(w, r); !ok {

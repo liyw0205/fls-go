@@ -357,11 +357,11 @@ func (s *RepoService) Handler(ctx context.Context, job jobs.Job, progress jobs.P
 	decoder := json.NewDecoder(strings.NewReader(string(job.Input)))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !validRepoInput(input) {
-		return operations.Change{State: "failed", Code: "invalid_input", Message: "Repository input is invalid"}, nil
+		return operations.Change{State: "failed", Code: "invalid_input", Message: "仓库请求参数无效"}, nil
 	}
 	urlValue := s.source(job.ID)
 	if urlValue == "" {
-		return operations.Change{State: "unknown", Code: "source_unavailable", Message: "Repository source is unavailable after restart"}, nil
+		return operations.Change{State: "unknown", Code: "source_unavailable", Message: "重启后仓库源不可用"}, nil
 	}
 	parent, err := s.files.importParent(input.Path, false)
 	if err != nil {
@@ -386,20 +386,20 @@ func (s *RepoService) Handler(ctx context.Context, job jobs.Job, progress jobs.P
 	stage, err := parent.OpenRoot(input.StageName)
 	if err != nil {
 		_ = parent.Remove(input.StageName)
-		return operations.Change{State: "unknown", Code: "stage_unknown", Message: "Repository staging evidence is unavailable"}, nil
+		return operations.Change{State: "unknown", Code: "stage_unknown", Message: "仓库暂存区凭据不可用"}, nil
 	}
 	stageID, err := rootIdentity(stage)
 	stage.Close()
 	if err != nil {
 		_ = parent.Remove(input.StageName)
-		return operations.Change{State: "unknown", Code: "stage_unknown", Message: "Repository staging evidence is unavailable"}, nil
+		return operations.Change{State: "unknown", Code: "stage_unknown", Message: "仓库暂存区凭据不可用"}, nil
 	}
 	if err := s.updateRow(ctx, job, input, "cloning", "", stageID, "", "", ""); err != nil {
-		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "Repository ledger cannot be updated"}, nil
+		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "仓库台账无法更新"}, nil
 	}
 	if progress != nil {
 		if err := progress(repoProgress("connecting", input.Path, 0)); err != nil && ctx.Err() == nil {
-			return operations.Change{State: "unknown", Code: "progress_unknown", Message: "Repository progress cannot be persisted"}, nil
+			return operations.Change{State: "unknown", Code: "progress_unknown", Message: "仓库进度无法保存"}, nil
 		}
 	}
 	env, err := repoEnv(ctx, s.db, input.ProxyID, input.ProxyRevision)
@@ -422,7 +422,7 @@ func (s *RepoService) Handler(ctx context.Context, job jobs.Job, progress jobs.P
 	cancelClone()
 	if err != nil {
 		if errors.Is(err, ErrRepoUnknown) {
-			return operations.Change{State: "unknown", Code: "process_unknown", Message: "Repository clone process release cannot be proven"}, nil
+			return operations.Change{State: "unknown", Code: "process_unknown", Message: "无法证明仓库克隆进程已退出"}, nil
 		}
 		code := "clone_failed"
 		if errors.Is(err, context.Canceled) {
@@ -443,19 +443,19 @@ func (s *RepoService) Handler(ctx context.Context, job jobs.Job, progress jobs.P
 		return s.failRepo(ctx, job, input, parent, stageID, "head_unavailable", err)
 	}
 	if err := s.updateRow(ctx, job, input, "publishing", "", stageID, "", head, ""); err != nil {
-		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "Repository ledger cannot be updated"}, nil
+		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "仓库台账无法更新"}, nil
 	}
 	if progress != nil {
 		if err := progress(repoProgress("publishing", input.Path, 1)); err != nil && ctx.Err() == nil {
-			return operations.Change{State: "unknown", Code: "progress_unknown", Message: "Repository progress cannot be persisted"}, nil
+			return operations.Change{State: "unknown", Code: "progress_unknown", Message: "仓库进度无法保存"}, nil
 		}
 	}
 	targetID, err := s.publishRepo(ctx, job, input, parent, stageID, head, env)
 	if err != nil {
-		return operations.Change{State: "unknown", Code: "publish_unknown", Message: "Repository publication cannot be proven"}, nil
+		return operations.Change{State: "unknown", Code: "publish_unknown", Message: "无法证明仓库已发布"}, nil
 	}
 	if err := s.updateRow(ctx, job, input, "terminal", "", stageID, targetID, head, UpdateApplied); err != nil {
-		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "Repository result cannot be committed"}, nil
+		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "仓库结果无法提交"}, nil
 	}
 	result, _ := json.Marshal(RepoResult{Path: input.Path, SourceHost: input.SourceHost, Ref: input.Ref, Head: head, Outcome: UpdateApplied})
 	if progress != nil {
@@ -483,7 +483,7 @@ func (s *RepoService) failRepoWithoutStage(ctx context.Context, job jobs.Job, in
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.updateRow(durable, job, input, "terminal", "", "", "", "", code); err != nil {
-		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "Repository result cannot be committed"}, nil
+		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "仓库结果无法提交"}, nil
 	}
 	return repoChange(input, "failed", code, message, "")
 }
@@ -508,12 +508,12 @@ func (s *RepoService) failRepo(ctx context.Context, job jobs.Job, input RepoInpu
 		code = "cancelled"
 	}
 	if removeErr := removeOwnedRepoStage(parent, input.StageName, stageID); removeErr != nil {
-		return operations.Change{State: "unknown", Code: "cleanup_pending", Message: "Repository staging cleanup is unresolved"}, nil
+		return operations.Change{State: "unknown", Code: "cleanup_pending", Message: "仓库暂存区清理状态未确认"}, nil
 	}
 	durable, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.updateRow(durable, job, input, "terminal", "", stageID, "", "", code); err != nil {
-		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "Repository result cannot be committed"}, nil
+		return operations.Change{State: "unknown", Code: "ledger_unavailable", Message: "仓库结果无法提交"}, nil
 	}
 	state := "failed"
 	if code == "cancelled" {
@@ -847,7 +847,7 @@ FROM script_repo_pulls WHERE operation_id=? AND principal=?`, job.OperationID, j
 	if verified.outcome == UpdateApplied {
 		return operations.Change{State: "succeeded", Result: result}, nil
 	}
-	return operations.Change{State: "failed", Code: "not_applied", Message: "Repository target was not published", Result: result}, nil
+	return operations.Change{State: "failed", Code: "not_applied", Message: "仓库目标未发布", Result: result}, nil
 }
 
 type repoEvidence struct {

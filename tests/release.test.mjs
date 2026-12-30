@@ -45,6 +45,18 @@ test('synthetic release is strictly newer than the pinned schema baseline',t=>{
   assert.ok(BigInt(f.tag.match(/-dev\.([0-9]+)$/)[1])>BigInt(baseline.tag.match(/-dev\.([0-9]+)$/)[1]));
 });
 
+test('module updateJson manifest stays valid for Magisk and KernelSU managers', () => {
+  const manifest=jsonFile(join(ROOT,'version.json'));
+  assert.deepEqual(Object.keys(manifest).sort(),['changelog','version','versionCode','zipUrl'],'version.json field set drift');
+  assert.match(manifest.version,/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(dev|rc)\.[1-9]\d*)?$/,'version.json must carry a released module version');
+  assert.ok(Number.isSafeInteger(manifest.versionCode)&&manifest.versionCode>=315532800&&manifest.versionCode<=2147483647,'versionCode must be an Android-safe epoch');
+  const tag='v'+manifest.version;
+  assert.equal(manifest.zipUrl,`https://github.com/liyw0205/fls-go/releases/download/${tag}/fls-go_${manifest.version}_android_module_arm64.zip`,'zipUrl must point at the exact release asset');
+  assert.equal(manifest.changelog,`https://github.com/liyw0205/fls-go/releases/download/${tag}/RELEASES.md`,'changelog must serve the release notes');
+  const source=readFileSync(join(ROOT,'packaging/android-module/main.go'),'utf8');
+  assert.ok(source.includes('updateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json'),'module.prop must pin this version.json');
+});
+
 test('strict Tag grammar and channel selection',()=>{
   for(const tag of ['v0.1.0','v0.1.0-dev.1','v12.34.56-rc.7'])assert.equal(parseTag(tag).version,tag.slice(1));
   for(const tag of ['',null,'0.1.0','v01.1.0','v1.01.0','v1.0.01','v1.0.0-dev.0','v1.0.0-dev.01','v1.0.0-beta.1','v1.0.0+sha','v1.0.0\n','v1.0.0;id'])assert.throws(()=>parseTag(tag));

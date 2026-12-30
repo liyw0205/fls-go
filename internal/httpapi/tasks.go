@@ -102,7 +102,7 @@ func decodeBusinessLimit(w http.ResponseWriter, r *http.Request, value any, maxB
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(value); err != nil {
-		apiError(w, 400, "invalid_request", "Invalid request fields")
+		apiError(w, 400, "invalid_request", "请求字段无效")
 		return false
 	}
 	return true
@@ -173,7 +173,7 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "unsupported_operation", "Requested action is not available")
 	case errors.Is(err, jobs.ErrQueue):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, 429, "queue_full", "Job queue is full")
+		apiError(w, 429, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
 		w.Header().Set("Retry-After", "5")
 		apiError(w, 503, "service_stopping", "Job service is not accepting work")
@@ -218,7 +218,7 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	}
 	router.Get("/api/v1/settings/time", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		settings, err := service.ReadTimeSettings(r.Context())
@@ -375,7 +375,7 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	}
 	router.Post("/api/v1/tasks/bulk", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)

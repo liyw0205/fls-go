@@ -56,7 +56,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 	if taskService != nil {
 		router.Post("/api/v1/online-scripts/tasks/import", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.RawQuery != "" || r.URL.ForceQuery {
-				apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+				apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 				return
 			}
 			request, ok := businessRequest(w, r)
@@ -82,7 +82,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 	}
 	router.Post("/api/v1/online-scripts/install", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -133,7 +133,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 	})
 	router.Post("/api/v1/online-scripts/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -248,9 +248,9 @@ func onlineScriptError(w http.ResponseWriter, err error) {
 		apiError(w, http.StatusConflict, "stale_version", "The online script changed; reload the catalog before importing tasks")
 	case errors.Is(err, jobs.ErrQueue), errors.Is(err, operations.ErrCapacity):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusTooManyRequests, "queue_full", "Job capacity is currently occupied")
+		apiError(w, http.StatusTooManyRequests, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
-		apiError(w, http.StatusServiceUnavailable, "service_stopping", "Job service is stopping")
+		apiError(w, http.StatusServiceUnavailable, "service_stopping", "后台任务服务正在停止")
 	default:
 		businessError(w, err)
 	}

@@ -28,7 +28,7 @@ func healthAddress(listen string) (string, error) {
 	number, portErr := strconv.Atoi(port)
 	ip := net.ParseIP(host)
 	if err != nil || portErr != nil || number < 1 || number > 65535 || ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
-		return "", errors.New("PRoot needs a loopback or all-interfaces address and a port from 1 to 65535")
+		return "", errors.New("PRoot 需要回环或全网卡地址，端口范围 1-65535")
 	}
 	if ip.IsUnspecified() {
 		if ip.To4() != nil {

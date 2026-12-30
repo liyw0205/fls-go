@@ -5,16 +5,19 @@ MODDIR=$(cd "${0%/*}" && pwd -P) || exit 1
 
 umask 077
 DATA=/data/adb/fls-go-native
+ROOTFS=/data/linux/fls-go
 export HOME="$DATA/home" TMPDIR="$DATA/tmp" FLS_GO_RUNTIME=android-module
 unset FLS_GO_LISTEN
 mkdir -p "$HOME" "$TMPDIR" && chmod 700 "$DATA" "$HOME" "$TMPDIR" || exit 1
 cd "$DATA" || exit 1
 
-# Script runtime environment: the panel provisions "$DATA/rootfs" from the
-# locked rootfs.tar.gz shipped in this module. Re-attach its mounts after each
-# boot when it already exists; the panel repairs mounts on demand as well.
-export FLS_GO_CHROOT="$DATA/rootfs" FLS_GO_MODULE_DIR="$MODDIR"
-ROOTFS="$DATA/rootfs"
+# 脚本运行环境：面板把模块随包的锁定 rootfs 解包到 /data/linux/fls-go。
+# 旧版本曾把它放在模块数据目录内，检测到旧位置时一次性迁移（同一 /data 分区）。
+export FLS_GO_CHROOT="$ROOTFS" FLS_GO_MODULE_DIR="$MODDIR"
+if [ ! -e "$ROOTFS" ] && [ -d "$DATA/rootfs" ]; then
+  mkdir -p /data/linux 2>/dev/null && mv "$DATA/rootfs" "$ROOTFS" 2>/dev/null || :
+fi
+# 开机重新挂上 rootfs 需要的入口（面板运行时也会按需补挂）。
 if [ -f "$ROOTFS/etc/debian_version" ]; then
   mkdir -p "$ROOTFS$DATA" "$ROOTFS/proc" "$ROOTFS/sys" 2>/dev/null
   grep -q " $ROOTFS$DATA " /proc/mounts 2>/dev/null || mount --bind "$DATA" "$ROOTFS$DATA" 2>/dev/null || :
@@ -23,7 +26,7 @@ if [ -f "$ROOTFS/etc/debian_version" ]; then
 fi
 
 if [ ! -e listen-address ]; then
-  # Older module releases listened only on this device. Keep that after an update.
+  # 旧版本模块只监听本机；升级后保持原有设置，避免放宽访问面。
   if [ -f data/panel.sqlite ]; then default=127.0.0.1:5700; else default=0.0.0.0:5700; fi
   (set -C; printf '%s\n' "$default" >listen-address) 2>/dev/null || [ -f listen-address ] || exit 1
 fi

@@ -78,19 +78,19 @@ func (b *Builder) activeChroot() ChrootEnvironment {
 
 func New(config Config) (*Builder, error) {
 	if strings.TrimSpace(config.ScriptRoot) == "" {
-		return nil, &BuildError{Code: "script_root_required", Message: "Script root is required"}
+		return nil, &BuildError{Code: "script_root_required", Message: "缺少脚本根目录"}
 	}
 	root, err := filepath.Abs(config.ScriptRoot)
 	if err != nil {
-		return nil, &BuildError{Code: "invalid_script_root", Message: "Script root is invalid"}
+		return nil, &BuildError{Code: "invalid_script_root", Message: "脚本根目录路径不合法"}
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return nil, &BuildError{Code: "script_root_unavailable", Message: "Script root is unavailable"}
+		return nil, &BuildError{Code: "script_root_unavailable", Message: "脚本根目录不可用"}
 	}
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return nil, &BuildError{Code: "script_root_unavailable", Message: "Script root is not a directory"}
+		return nil, &BuildError{Code: "script_root_unavailable", Message: "脚本根目录不是目录"}
 	}
 	if config.GOOS == "" {
 		config.GOOS = runtime.GOOS
@@ -110,7 +110,7 @@ func New(config Config) (*Builder, error) {
 
 func (b *Builder) Build(raw string) (Command, error) {
 	if strings.TrimSpace(raw) == "" || strings.ContainsRune(raw, 0) {
-		return Command{}, &BuildError{Code: "empty_command", Message: "Task command is empty or invalid"}
+		return Command{}, &BuildError{Code: "empty_command", Message: "任务命令为空或包含非法字符"}
 	}
 	normalized := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"))
 	if !strings.Contains(normalized, "\n") && taskcommand.IsTaskLine(normalized) {
@@ -132,10 +132,10 @@ func (b *Builder) BuildWithEnabledTypes(raw string, enabled map[string]bool) (Co
 func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
 	parts, err := taskcommand.SplitWords(strings.TrimSpace(line))
 	if err != nil {
-		return Command{}, &BuildError{Code: "command_parse", Message: "Task command quoting is invalid"}
+		return Command{}, &BuildError{Code: "command_parse", Message: "任务命令的引号配对不合法"}
 	}
 	if len(parts) < 2 || parts[0] != "task" {
-		return Command{}, &BuildError{Code: "task_path_required", Message: "task requires a script path"}
+		return Command{}, &BuildError{Code: "task_path_required", Message: "task 命令需要跟脚本路径"}
 	}
 	if err := runtimecap.CheckType(filepath.Ext(parts[1])); err != nil {
 		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
@@ -149,7 +149,7 @@ func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
 		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
 	}
 	if enabled, configured := b.enabled[suffix]; configured && !enabled || b.enabled != nil && !configured {
-		return Command{}, &BuildError{Code: "script_type_disabled", Message: "Script type is disabled: ." + suffix}
+		return Command{}, &BuildError{Code: "script_type_disabled", Message: "该脚本类型已停用：." + suffix}
 	}
 	args, viaChroot, err := b.taskArgs(suffix, path, parts[2:])
 	if err != nil {
@@ -191,10 +191,10 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 	expanded := strings.Join(lines, "\n")
 	if usesFLSKill(expanded) {
 		if !b.killCompat {
-			return Command{}, &BuildError{Code: "fls_kill_compatibility_disabled", Message: "fls_kill requires the compatibility option"}
+			return Command{}, &BuildError{Code: "fls_kill_compatibility_disabled", Message: "fls_kill 需要开启兼容选项"}
 		}
 		if b.goos != "linux" && b.goos != "android" {
-			return Command{}, &BuildError{Code: "fls_kill_unsupported_platform", Message: "fls_kill compatibility is supported on Linux and Termux only"}
+			return Command{}, &BuildError{Code: "fls_kill_unsupported_platform", Message: "fls_kill 兼容仅支持 Linux 与 Termux"}
 		}
 		expanded = flsKillFunction + "\n\n" + expanded
 	}
@@ -234,7 +234,7 @@ func (b *Builder) taskArgs(suffix, path string, extra []string) ([]string, bool,
 	}
 	name, ok := names[suffix]
 	if !ok {
-		return nil, false, &BuildError{Code: "unsupported_script_type", Message: "Unsupported script type: ." + suffix}
+		return nil, false, &BuildError{Code: "unsupported_script_type", Message: "不支持的脚本类型：." + suffix}
 	}
 	candidates := runtimecap.Candidates(name, b.goos)
 	if b.activeChroot() != nil && name == "bash" {
@@ -270,7 +270,7 @@ func (b *Builder) findRunner(kind string, candidates []string) (string, bool, er
 		// back to host interpreters and mix two Linuxes in one task.
 		message := "Linux 运行环境中未找到 ." + kind + " 解释器；请到运行环境页安装"
 		if kind == "ts" {
-			message = "No TypeScript runner inside the Linux runtime; install it on the Dependencies page"
+			message = "Linux 运行环境内没有 TypeScript 运行程序，请到运行环境页安装"
 		}
 		return "", false, &BuildError{Code: "missing_runner", Message: message}
 	}
@@ -282,20 +282,20 @@ func (b *Builder) findRunner(kind string, candidates []string) (string, bool, er
 	}
 	message := "此设备找不到 ." + kind + " 脚本的解释器；请到运行环境安装或手动配置"
 	if kind == "ts" {
-		message = "No TypeScript runner is available; install tsx or ts-node"
+		message = "未找到 TypeScript 运行程序，请先安装 tsx 或 ts-node"
 	}
 	return "", false, &BuildError{Code: "missing_runner", Message: message}
 }
 
 func (b *Builder) scriptPath(value string) (string, []Diagnostic, error) {
 	if strings.TrimSpace(value) == "" {
-		return "", nil, &BuildError{Code: "task_path_required", Message: "task requires a script path"}
+		return "", nil, &BuildError{Code: "task_path_required", Message: "task 命令需要跟脚本路径"}
 	}
 	absolute := filepath.IsAbs(value)
 	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, "~\\") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", nil, &BuildError{Code: "invalid_task_path", Message: "Cannot expand the task path"}
+			return "", nil, &BuildError{Code: "invalid_task_path", Message: "无法展开任务路径"}
 		}
 		value = filepath.Join(home, strings.TrimLeft(value[1:], "/\\"))
 		absolute = true
@@ -306,25 +306,25 @@ func (b *Builder) scriptPath(value string) (string, []Diagnostic, error) {
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", nil, &BuildError{Code: "script_not_found", Message: "Task script does not exist"}
+		return "", nil, &BuildError{Code: "script_not_found", Message: "任务脚本不存在"}
 	}
 	relative, err := filepath.Rel(b.root, resolved)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 		code := "script_path_outside_root"
-		message := "Task script must be inside the script root"
+		message := "任务脚本必须位于脚本根目录之内"
 		if absolute {
 			code = "absolute_path_requires_migration"
-			message = "Absolute script path is outside the current script root and requires migration"
+			message = "绝对路径脚本不在当前脚本根目录内，需要先完成迁移"
 		}
 		return "", nil, &BuildError{Code: code, Message: message}
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", nil, &BuildError{Code: "script_not_regular", Message: "Task script is not a regular file"}
+		return "", nil, &BuildError{Code: "script_not_regular", Message: "任务脚本不是普通文件"}
 	}
 	var diagnostics []Diagnostic
 	if absolute {
-		diagnostics = append(diagnostics, Diagnostic{Code: "legacy_absolute_path", Message: "Absolute script path is retained; store a relative path for portable migration"})
+		diagnostics = append(diagnostics, Diagnostic{Code: "legacy_absolute_path", Message: "已保留绝对路径脚本；建议改用相对路径以便迁移"})
 	}
 	return resolved, diagnostics, nil
 }

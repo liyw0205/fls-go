@@ -11,7 +11,7 @@ import (
 	"fls-go/internal/operations"
 )
 
-var errUnsupported = errors.New("chroot runtime environments require Linux or Android")
+var errUnsupported = errors.New("chroot 运行环境仅支持 Linux/Android 主机")
 
 // Manager keeps the same surface on unsupported platforms; New always returns
 // nil so the panel behaves exactly like before on those hosts.

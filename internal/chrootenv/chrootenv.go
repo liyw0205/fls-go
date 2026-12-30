@@ -14,7 +14,7 @@ import (
 
 const (
 	// EnvRootfs points at the directory that will hold the unpacked rootfs.
-	// The native module's service.sh exports it as /data/adb/fls-go-native/rootfs.
+	// The native module's service.sh exports it as /data/linux/fls-go.
 	EnvRootfs = "FLS_GO_CHROOT"
 	// EnvModuleDir is the flashed module directory that ships rootfs.tar.gz.
 	EnvModuleDir = "FLS_GO_MODULE_DIR"
@@ -34,9 +34,9 @@ const (
 )
 
 var (
-	ErrNotConfigured = errors.New("chroot runtime environment is not configured on this host")
-	ErrModuleMissing = errors.New("the flashed module does not ship the locked rootfs")
-	ErrBusy          = errors.New("a runtime environment job is already running")
+	ErrNotConfigured = errors.New("当前面板没有启用 chroot Linux 运行环境")
+	ErrModuleMissing = errors.New("模块内未随附锁定的 rootfs 归档，请升级模块后重试")
+	ErrBusy          = errors.New("已有一个 Linux 运行环境任务尚未结束")
 
 	sha256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	namePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

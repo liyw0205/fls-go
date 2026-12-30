@@ -115,7 +115,7 @@ func (s *Service) PackageHandler(ctx context.Context, job jobs.Job, progress job
 	if err != nil || (input.Action != "install" && input.Action != "uninstall") || input.Action == "install" && !validRequirement(input.Name) ||
 		input.Action == "uninstall" && !validPackageName(input.Name) ||
 		job.ResourceType != "python_package" || job.ResourceID == nil || *job.ResourceID != packageKey(input.Name) {
-		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "Invalid dependency installation request"}, nil
+		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "依赖安装请求无效"}, nil
 	}
 	return s.install(ctx, job, input, false, progress)
 }
@@ -124,7 +124,7 @@ func (s *Service) RuntimeHandler(ctx context.Context, job jobs.Job, progress job
 	input, err := decodeInstallInput(job, RuntimeKind)
 	if err != nil || input.Runtime != strings.ToLower(input.Runtime) || !validRuntime(input.Runtime) ||
 		job.ResourceType != "script_runtime" || job.ResourceID == nil || *job.ResourceID != input.Runtime {
-		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "Invalid runtime installation request"}, nil
+		return operations.Change{State: "failed", Code: "invalid_install_input", Message: "运行环境安装请求无效"}, nil
 	}
 	return s.install(ctx, job, input, true, progress)
 }
@@ -140,12 +140,12 @@ func decodeInstallInput(job jobs.Job, kind string) (installInput, error) {
 func (s *Service) install(ctx context.Context, job jobs.Job, input installInput, isRuntime bool, progress jobs.Progress) (operations.Change, error) {
 	logFile, err := s.createInstallLog(job, input, isRuntime)
 	if err != nil {
-		return operations.Change{State: "failed", Code: "install_log_unavailable", Message: "Install log could not be created"}, nil
+		return operations.Change{State: "failed", Code: "install_log_unavailable", Message: "无法创建安装日志"}, nil
 	}
 	fail := func(code, message string) (operations.Change, error) {
 		_, writeErr := fmt.Fprintf(logFile, "\n[fls-go] %s\n", message)
 		if logErr := errors.Join(writeErr, logFile.Sync(), logFile.Close()); logErr != nil {
-			return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "The installer did not start, but its log could not be confirmed"}, nil
+			return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "安装器未启动，但其日志状态无法确认"}, nil
 		}
 		return operations.Change{State: "failed", Code: code, Message: message}, nil
 	}
@@ -153,10 +153,10 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 		return fail("install_progress_unavailable", "Could not save installation progress")
 	}
 	if err := ctx.Err(); err != nil {
-		_, _ = fmt.Fprintln(logFile, "\n[fls-go] Installation was cancelled before it started")
+		_, _ = fmt.Fprintln(logFile, "\n[fls-go] 安装尚未开始就被取消")
 		_ = logFile.Sync()
 		_ = logFile.Close()
-		return operations.Change{State: "cancelled", Code: "install_cancelled_before_start", Message: "Installation was cancelled before it started"}, nil
+		return operations.Change{State: "cancelled", Code: "install_cancelled_before_start", Message: "安装尚未开始就被取消"}, nil
 	}
 	args, display, err := s.installCommand(input, isRuntime)
 	if err != nil {
@@ -168,7 +168,7 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 		}
 		return fail(code, err.Error())
 	}
-	if _, err = fmt.Fprintf(logFile, "Command: %s\n", display); err != nil {
+	if _, err = fmt.Fprintf(logFile, "执行命令: %s\n", display); err != nil {
 		return fail("install_log_write_failed", "Could not write the installation command to its log")
 	}
 	if err = progressJSON(progress, map[string]any{"phase": "installing", "completed": 0, "total": 1}); err != nil {
@@ -178,26 +178,26 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 	defer cancel()
 	outcome := s.runInstallCommand(installCtx, job.ID, args, logFile)
 	if !outcome.treeReleased {
-		return operations.Change{State: "unknown", Code: "install_process_pending", Message: "Installer process did not release; inspect its log before retrying"}, nil
+		return operations.Change{State: "unknown", Code: "install_process_pending", Message: "安装进程未确认退出，请先查看日志再重试"}, nil
 	}
 	if outcome.logErr != nil {
-		return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "Installer stopped but its log could not be confirmed"}, nil
+		return operations.Change{State: "unknown", Code: "install_log_sync_failed", Message: "安装已停止，但日志状态无法确认"}, nil
 	}
 	if outcome.startErr != nil {
-		return operations.Change{State: "failed", Code: "process_start_failed", Message: "Installer process could not be started; inspect its log"}, nil
+		return operations.Change{State: "failed", Code: "process_start_failed", Message: "安装进程无法启动，请查看安装日志"}, nil
 	}
 	if outcome.waitErr != nil || outcome.returnCode == nil {
-		return operations.Change{State: "unknown", Code: "install_exit_unknown", Message: "Installer stopped without a confirmed exit result; inspect its log"}, nil
+		return operations.Change{State: "unknown", Code: "install_exit_unknown", Message: "安装进程退出结果未知，请查看安装日志"}, nil
 	}
 	result, _ := json.Marshal(map[string]any{"action": input.Action, "name": input.Name, "runtime": input.Runtime, "return_code": *outcome.returnCode})
 	if ctx.Err() != nil {
-		return operations.Change{State: "partial", Code: "install_cancelled", Message: "Installer was stopped after starting; package state may have changed", Result: result}, nil
+		return operations.Change{State: "partial", Code: "install_cancelled", Message: "安装已启动后被中止，软件包状态可能已改变", Result: result}, nil
 	}
 	if installCtx.Err() != nil {
-		return operations.Change{State: "partial", Code: "install_timeout", Message: "Installer exceeded the 30 minute limit; package state may have changed", Result: result}, nil
+		return operations.Change{State: "partial", Code: "install_timeout", Message: "安装超过 30 分钟限制，软件包状态可能已改变", Result: result}, nil
 	}
 	if err = progressJSON(progress, map[string]any{"phase": "complete", "completed": 1, "total": 1}); err != nil {
-		return operations.Change{State: "unknown", Code: "install_progress_unknown", Message: "Installer exited but completion progress could not be saved", Result: result}, nil
+		return operations.Change{State: "unknown", Code: "install_progress_unknown", Message: "安装已结束，但完成进度无法保存", Result: result}, nil
 	}
 	if *outcome.returnCode != 0 {
 		return operations.Change{State: "failed", Code: "install_nonzero_exit", Message: "安装未完成。请查看日志，检查网络、软件源和安装权限后再试。", Result: result}, nil
@@ -248,7 +248,7 @@ func (s *Service) createInstallLog(job jobs.Job, input installInput, isRuntime b
 		return nil, err
 	}
 	logID := "log_" + hex.EncodeToString(random[:])
-	if _, err = fmt.Fprintf(file, "FLS Go %s: %s\nStarted: %s\n", source, name, now); err != nil {
+	if _, err = fmt.Fprintf(file, "FLS Go 安装任务: %s %s\n开始时间: %s\n", source, name, now); err != nil {
 		file.Close()
 		_ = s.logRoot.Remove(filename)
 		return nil, err
@@ -287,14 +287,14 @@ VALUES(?,?,?,'job',?,?,?,?)`, logID, filename, source, job.ID, identity, now, no
 func (s *Service) runInstallCommand(ctx context.Context, jobID string, args []string, logFile *os.File) commandOutcome {
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] Could not create installer output pipe")
+		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] 无法创建安装输出管道")
 		return commandOutcome{startErr: err, treeReleased: true, logErr: errors.Join(writeErr, logFile.Sync(), logFile.Close())}
 	}
 	process, err := platform.StartManagedProcess(platform.ProcessSpec{Args: args, WorkingDir: s.dataDir, Env: os.Environ(), Output: writer})
 	_ = writer.Close()
 	if err != nil {
 		_ = reader.Close()
-		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] Could not start installer")
+		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] 无法启动安装器")
 		logErr := errors.Join(writeErr, logFile.Sync(), logFile.Close())
 		return commandOutcome{startErr: err, treeReleased: true, logErr: logErr}
 	}
@@ -319,12 +319,12 @@ func (s *Service) runInstallCommand(ctx context.Context, jobID string, args []st
 		s.mu.Unlock()
 		_ = reader.Close()
 		logErr := <-outputDone
-		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] Installer process release is unconfirmed; the original handle is retained")
+		_, writeErr := fmt.Fprintln(logFile, "\n[fls-go] 安装进程未确认释放，面板保留原始句柄")
 		logErr = errors.Join(logErr, writeErr, logFile.Sync(), logFile.Close())
 		return commandOutcome{returnCode: exit.ReturnCode, waitErr: waitErr, logErr: logErr}
 	}
 	logErr := <-outputDone
-	_, writeErr := fmt.Fprintf(logFile, "\n[fls-go] Installer exited: %v\n", returnCodeText(exit.ReturnCode))
+	_, writeErr := fmt.Fprintf(logFile, "\n[fls-go] 安装进程退出码: %v\n", returnCodeText(exit.ReturnCode))
 	logErr = errors.Join(logErr, writeErr, logFile.Sync(), logFile.Close())
 	return commandOutcome{returnCode: exit.ReturnCode, treeReleased: true, waitErr: waitErr, logErr: logErr}
 }
@@ -342,13 +342,13 @@ func copyInstallOutput(reader *os.File, destination *os.File) error {
 			for prefix && err == nil {
 				_, prefix, err = stream.ReadLine()
 			}
-			line = []byte("[fls-go] oversized installer output omitted")
+			line = []byte("[fls-go] 超长输出行已省略，避免泄漏凭证")
 		}
 		if len(line) > 0 && remaining > 0 && copyErr == nil {
 			text := redactInstallOutput(string(line), secrets)
 			if len(text)+1 > remaining {
 				remaining = 0
-				_, copyErr = fmt.Fprintln(destination, "[fls-go] installer output truncated at the log limit")
+				_, copyErr = fmt.Fprintln(destination, "[fls-go] 安装输出达到日志上限，后续已截断")
 			} else {
 				remaining -= len(text) + 1
 				_, copyErr = fmt.Fprintln(destination, text)

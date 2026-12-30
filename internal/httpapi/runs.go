@@ -44,7 +44,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		receipt, err := service.GetOperation(r.Context(), session.Subject, chi.URLParam(r, "id"))
@@ -61,7 +61,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct {
@@ -84,7 +84,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		run, err := service.Get(r.Context(), session.Subject, chi.URLParam(r, "id"))
@@ -100,7 +100,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct{}
@@ -121,7 +121,7 @@ func registerRuns(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		id := chi.URLParam(r, "id")
@@ -150,7 +150,7 @@ func registerScriptDebug(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct {
@@ -194,7 +194,7 @@ func registerScriptDebug(router chi.Router, service *runner.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct{}

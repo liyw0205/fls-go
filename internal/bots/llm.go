@@ -21,8 +21,8 @@ import (
 
 var (
 	ErrLLMInvalid       = errors.New("invalid LLM configuration")
-	ErrLLMUnavailable   = errors.New("LLM service unavailable")
-	ErrLLMNotConfigured = errors.New("LLM is not configured")
+	ErrLLMUnavailable   = errors.New("大模型服务不可用")
+	ErrLLMNotConfigured = errors.New("尚未配置大模型")
 )
 
 type LLMSettings struct {
@@ -395,4 +395,4 @@ func (s *LLMService) Complete(ctx context.Context, messages []LLMMessage, tools 
 
 func operationsStale() error { return ErrLLMStale }
 
-var ErrLLMStale = errors.New("LLM configuration revision changed")
+var ErrLLMStale = errors.New("大模型配置版本已变化")

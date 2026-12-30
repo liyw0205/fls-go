@@ -429,7 +429,7 @@ WHERE operation_id=? AND principal=? AND path=? AND phase IN ('reserved','staged
 func (w *Writer) unknownDirectory(ctx context.Context, row directoryRow, cause error) (operations.Receipt, error) {
 	receipt, err := w.ops.Get(ctx, row.Principal, row.OperationID)
 	if err == nil && (receipt.State == "running" || receipt.State == "accepted") {
-		receipt, err = w.ops.Advance(ctx, row.Principal, receipt.ID, receipt.Version, operations.Change{State: "unknown", Phase: "directory_unknown", Code: "directory_create_unknown", Message: "Directory creation requires original evidence reconciliation"})
+		receipt, err = w.ops.Advance(ctx, row.Principal, receipt.ID, receipt.Version, operations.Change{State: "unknown", Phase: "directory_unknown", Code: "directory_create_unknown", Message: "目录创建需要先按原请求对账确认结果"})
 	}
 	return receipt, errors.Join(ErrUpdateUnknown, cause, err)
 }

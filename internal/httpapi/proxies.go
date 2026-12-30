@@ -28,7 +28,7 @@ func registerProxies(router chi.Router, service *proxies.Service, queue *jobs.Se
 	})
 	router.Get("/api/v1/proxies/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		result, err := service.Get(r.Context(), chi.URLParam(r, "id"))
@@ -45,7 +45,7 @@ func registerProxies(router chi.Router, service *proxies.Service, queue *jobs.Se
 				return
 			}
 			if r.URL.RawQuery != "" {
-				apiError(w, 400, "invalid_request", "Query parameters are not supported")
+				apiError(w, 400, "invalid_request", "不支持查询参数")
 				return
 			}
 			var receipt operations.Receipt
@@ -108,7 +108,7 @@ func registerProxies(router chi.Router, service *proxies.Service, queue *jobs.Se
 	})
 	router.Get("/api/v1/proxy-checks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		session := r.Context().Value(sessionKey{}).(auth.Session)
@@ -126,7 +126,7 @@ func registerProxies(router chi.Router, service *proxies.Service, queue *jobs.Se
 				return
 			}
 			if r.URL.RawQuery != "" {
-				apiError(w, 400, "invalid_request", "Query parameters are not supported")
+				apiError(w, 400, "invalid_request", "不支持查询参数")
 				return
 			}
 			var result jobs.Submission

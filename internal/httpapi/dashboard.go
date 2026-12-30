@@ -26,7 +26,7 @@ func registerDashboard(router chi.Router, service *runner.Service, runtime *sche
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		data, err := service.ReadDashboard(r.Context(), session.Subject)

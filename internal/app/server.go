@@ -146,7 +146,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	defer func() { runErr = errors.Join(runErr, dependencyService.Close()) }()
 	// The native Android module exports FLS_GO_CHROOT/FLS_GO_MODULE_DIR; on
 	// every other host New() returns nil and behavior is unchanged.
-	chrootManager := chrootenv.New()
+	chrootManager := chrootenv.New(cfg.DataDir)
 	dependencyService.SetChroot(chrootManager)
 	if chrootManager != nil {
 		if err = jobService.Register(chrootenv.PrepareKind, chrootManager.PrepareHandler); err != nil {

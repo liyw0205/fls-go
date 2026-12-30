@@ -186,7 +186,7 @@ func (s *Service) Start(ctx context.Context) error {
 			return err
 		}
 		if receipt.State == "accepted" || receipt.State == "running" {
-			if _, err := s.ops.AdvanceTx(ctx, tx, item.principal, item.operation, receipt.Version, operations.Change{State: "unknown", Phase: "recovery", Code: "restart_unknown", Message: "Execution completion cannot be verified after restart"}); err != nil {
+			if _, err := s.ops.AdvanceTx(ctx, tx, item.principal, item.operation, receipt.Version, operations.Change{State: "unknown", Phase: "recovery", Code: "restart_unknown", Message: "重启后无法核实执行完成状态"}); err != nil {
 				return err
 			}
 		} else if receipt.State != "unknown" {

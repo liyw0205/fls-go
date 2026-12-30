@@ -3,10 +3,11 @@
 MODDIR=$(cd "${0%/*}" && pwd -P) || exit 1
 BIN="$MODDIR/fls-go"
 DATA=/data/adb/fls-go-native
+ROOTFS=/data/linux/fls-go
 CONFIG="$DATA/listen-address"
 umask 077
 
-# Never act on a saved PID: confirm the executable and full service command.
+# 不依赖保存的 PID：确认进程可执行文件与完整服务命令后再操作。
 service_pids() {
   for exe in /proc/[0-9]*/exe; do
     [ "$(readlink "$exe" 2>/dev/null)" = "$BIN" ] || continue
@@ -25,10 +26,10 @@ service_pids() {
 }
 
 start() {
-  [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || { echo 'Enable the module in its manager before starting.' >&2; return 1; }
+  [ ! -e "$MODDIR/disable" ] && [ ! -e "$MODDIR/remove" ] || { echo '请先在模块管理器里启用本模块再启动。' >&2; return 1; }
   [ -z "$(service_pids)" ] || return 0
   sh "$MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
-  echo "Starting FLS Go. Run status to check the process."
+  echo "FLS Go 正在启动，可用 status 查看进程。"
 }
 
 stop() {
@@ -38,7 +39,7 @@ stop() {
   attempts=0
   while [ -n "$(service_pids)" ]; do
     attempts=$((attempts+1))
-    [ "$attempts" -lt 15 ] || { echo 'FLS Go is still stopping. Check status before trying again.' >&2; return 1; }
+    [ "$attempts" -lt 15 ] || { echo 'FLS Go 仍在停止中，请先用 status 确认后再试。' >&2; return 1; }
     sleep 1
   done
 }
@@ -50,24 +51,21 @@ address() {
   printf '%s\n' "$value"
 }
 
-# Report the chroot script runtime provisioned by the panel from the locked
-# rootfs that ships inside this module. The panel is the only component that
-# unpacks it, and it always verifies the pinned sha256 first.
+# 报告面板从模块随包锁定 rootfs 解包出来的 chroot 脚本运行环境。
+# 解包只由面板完成，且始终先校验发布锁固定的 SHA-256。
 runtime_status() {
-  rootfs="$DATA/rootfs"
-  state="$rootfs/fls-chroot-state.json"
-  if [ ! -f "$state" ]; then
-    echo 'Linux runtime: not installed. Open the panel Dependencies page to install it from the bundled rootfs.'
+  if [ ! -f "$ROOTFS/fls-chroot-state.json" ]; then
+    echo 'Linux 运行环境：未安装。可在面板「运行环境」页从模块自带 rootfs 一键安装。'
     return 0
   fi
-  if grep -q '"state":"ready"' "$state" 2>/dev/null; then
-    python=not-installed
-    if chroot "$rootfs" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin command -v python3 >/dev/null 2>&1; then
-      python=installed
+  if grep -q '"state":"ready"' "$ROOTFS/fls-chroot-state.json" 2>/dev/null; then
+    python=未安装
+    if chroot "$ROOTFS" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin command -v python3 >/dev/null 2>&1; then
+      python=已安装
     fi
-    echo "Linux runtime: ready (python $python). Task scripts run through chroot $rootfs."
+    echo "Linux 运行环境：就绪（Python ${python}）。任务脚本经 chroot $ROOTFS 运行。"
   else
-    echo 'Linux runtime: present but not ready. Use the panel Dependencies page to repair or rebuild it.'
+    echo 'Linux 运行环境：已有状态标记但未就绪，请在面板「运行环境」页修复或重建。'
   fi
 }
 
@@ -75,11 +73,11 @@ case "${1:-status}" in
   status)
     value=$(address) || exit 1
     if [ -n "$(service_pids)" ]; then
-      echo "FLS Go process is running. On this device: http://127.0.0.1:${value##*:}/"
+      echo "FLS Go 进程运行中。本机访问：http://127.0.0.1:${value##*:}/"
     else
-      echo 'FLS Go is stopped. See /data/adb/fls-go-native/service.log for diagnostics.'
+      echo 'FLS Go 已停止。诊断日志见 /data/adb/fls-go-native/service.log。'
     fi
-    case "$value" in 127.*:*|'[::1]:'*) echo 'Saved access: this device only.';; *) echo 'Saved access: other devices may connect. Use only a trusted network.';; esac
+    case "$value" in 127.*:*|'[::1]:'*) echo '当前访问范围：仅本机。';; *) echo '当前访问范围：其他设备也可连接，请仅在可信网络使用。';; esac
     runtime_status ;;
   start) start ;;
   stop) stop ;;
@@ -88,7 +86,7 @@ case "${1:-status}" in
   local|lan)
     value=$(address) || exit 1
     port=${value##*:}
-    case "$port" in ''|*[!0-9]*) echo 'Invalid port in listen-address.' >&2; exit 1 ;; esac
+    case "$port" in ''|*[!0-9]*) echo 'listen-address 里的端口无效。' >&2; exit 1 ;; esac
     [ "$port" -gt 0 ] && [ "$port" -le 65535 ] || exit 1
     running=$(service_pids)
     if [ -n "$running" ]; then stop || exit 1; fi
@@ -97,6 +95,6 @@ case "${1:-status}" in
     tmp=$(mktemp "$DATA/.listen-address.XXXXXX") || exit 1
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s:%s\n' "$host" "$port" >"$tmp" && mv -f -- "$tmp" "$CONFIG" || { [ -z "$running" ] || start; exit 1; }
-    if [ -n "$running" ]; then start; else echo 'Access saved. It will take effect at the next start.'; fi ;;
-  *) echo 'Usage: action.sh [status|start|stop|restart|runtime|local|lan]' >&2; exit 2 ;;
+    if [ -n "$running" ]; then start; else echo '访问范围已保存，将在下次启动时生效。'; fi ;;
+  *) echo '用法：action.sh [status|start|stop|restart|runtime|local|lan]' >&2; exit 2 ;;
 esac

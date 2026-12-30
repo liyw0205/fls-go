@@ -31,7 +31,7 @@ func registerChrootEnv(router chi.Router, manager *chrootenv.Manager, queue *job
 	})
 	router.Post("/api/v1/chroot-env/prepare", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -69,9 +69,9 @@ func chrootError(w http.ResponseWriter, err error) {
 		apiError(w, http.StatusBadRequest, "invalid_request", "运行环境请求无效")
 	case errors.Is(err, jobs.ErrQueue), errors.Is(err, operations.ErrCapacity):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusTooManyRequests, "queue_full", "Job capacity is currently occupied")
+		apiError(w, http.StatusTooManyRequests, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
-		apiError(w, http.StatusServiceUnavailable, "service_stopping", "Job service is stopping")
+		apiError(w, http.StatusServiceUnavailable, "service_stopping", "后台任务服务正在停止")
 	default:
 		businessError(w, err)
 	}

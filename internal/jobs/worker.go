@@ -12,7 +12,7 @@ import (
 func invoke(ctx context.Context, handler Handler, job Job, progress Progress) (change operations.Change, err error) {
 	defer func() {
 		if recover() != nil {
-			change = operations.Change{State: "unknown", Code: "executor_panic", Message: "Job executor did not provide completion evidence"}
+			change = operations.Change{State: "unknown", Code: "executor_panic", Message: "任务执行器未提供完成凭据"}
 			err = nil
 		}
 	}()
@@ -82,15 +82,15 @@ func (s *Service) worker() {
 		change, runErr := invoke(ctx, handler, job, progress)
 		cancel()
 		if runErr != nil {
-			change = operations.Change{State: "unknown", Code: "executor_unknown", Message: "Job executor did not provide durable completion evidence"}
+			change = operations.Change{State: "unknown", Code: "executor_unknown", Message: "任务执行器未提供可持久化的完成凭据"}
 		}
 		switch change.State {
 		case "succeeded", "failed", "cancelled", "partial", "unknown":
 		default:
-			change = operations.Change{State: "unknown", Code: "invalid_completion", Message: "Job executor returned invalid completion evidence"}
+			change = operations.Change{State: "unknown", Code: "invalid_completion", Message: "任务执行器返回了无效的完成凭据"}
 		}
 		if change.Result != nil && operations.ValidateObject(change.Result) != nil || !metadata(change.Code, change.Message) {
-			change = operations.Change{State: "unknown", Code: "invalid_completion", Message: "Job executor returned invalid completion evidence"}
+			change = operations.Change{State: "unknown", Code: "invalid_completion", Message: "任务执行器返回了无效的完成凭据"}
 		}
 		durable, done := context.WithTimeout(context.Background(), 5*time.Second)
 		err = s.update(durable, principal, id, func(tx *sql.Tx, current Job) error {

@@ -29,7 +29,12 @@ import (
 type Manager struct {
 	RootfsDir string
 	ModuleDir string
-	DataDir   string
+	// StateDir holds the recorded-runtime list beside the rootfs (module
+	// service.sh uses /data/linux for the rootfs at /data/linux/fls-go).
+	StateDir string
+	// BindDir is the panel data directory re-bound into the rootfs so task
+	// scripts keep identical absolute paths inside the chroot.
+	BindDir string
 
 	// Test seams; zero values resolve through the live environment.
 	lookPath      func(string) (string, error)
@@ -44,14 +49,17 @@ type Manager struct {
 }
 
 // New builds a Manager from the environment exported by the module's
-// service.sh. It returns nil when FLS_GO_CHROOT is not configured.
-func New() *Manager {
+// service.sh plus the panel's own data directory. It returns nil when
+// FLS_GO_CHROOT is not configured (every host other than the native module).
+func New(dataDir string) *Manager {
 	rootfs := cleanDir(os.Getenv(EnvRootfs))
 	if rootfs == "" {
 		return nil
 	}
 	module := cleanDir(os.Getenv(EnvModuleDir))
-	return &Manager{RootfsDir: rootfs, ModuleDir: module, DataDir: filepath.Dir(rootfs), probeTimeout: 20 * time.Second, readyTTL: 15 * time.Second}
+	// The bind is always requested so scripts keep identical absolute paths
+	// inside the chroot; hosts without mount permissions degrade to a warning.
+	return &Manager{RootfsDir: rootfs, ModuleDir: module, StateDir: filepath.Dir(rootfs), BindDir: cleanDir(dataDir), probeTimeout: 20 * time.Second, readyTTL: 15 * time.Second}
 }
 
 func (m *Manager) Configured() bool { return m != nil && m.RootfsDir != "" }
@@ -111,11 +119,11 @@ func (m *Manager) readState() (State, bool) {
 func (m *Manager) sanity() error {
 	for _, name := range []string{"usr/bin/env", "bin/sh", "usr/bin/apt-get"} {
 		if _, err := os.Stat(filepath.Join(m.RootfsDir, name)); err != nil {
-			return fmt.Errorf("rootfs is missing %s", name)
+			return fmt.Errorf("rootfs 缺少 %s", name)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(m.RootfsDir, "dev", "null")); err != nil {
-		return errors.New("rootfs is missing /dev/null")
+		return errors.New("rootfs 缺少 /dev/null")
 	}
 	return nil
 }
@@ -205,10 +213,10 @@ func (m *Manager) WrapCommand(cwd string, args ...string) ([]string, error) {
 	}
 	bin, err := m.chrootBinary()
 	if err != nil {
-		return nil, fmt.Errorf("this Android system provides no chroot binary: %w", err)
+		return nil, fmt.Errorf("当前 Android 系统没有提供 chroot 命令: %w", err)
 	}
 	if len(args) == 0 {
-		return nil, errors.New("wrapped command requires argv")
+		return nil, errors.New("包裹命令缺少可执行参数")
 	}
 	cwd = cleanDir(cwd)
 	wrapped := []string{bin, m.RootfsDir, "/usr/bin/env", "-i",
@@ -223,7 +231,7 @@ func (m *Manager) WrapCommand(cwd string, args ...string) ([]string, error) {
 // in-rootfs path so callers can wrap it again for execution.
 func (m *Manager) lookPathIn(ctx context.Context, name string) (string, error) {
 	if !namePattern.MatchString(name) && !(strings.HasPrefix(name, "/") && !strings.ContainsAny(name, "\x00\r\n:")) {
-		return "", errors.New("invalid runtime candidate")
+		return "", errors.New("无效的运行环境命令名")
 	}
 	wrapped, err := m.WrapCommand("/", "/bin/sh", "-c", `command -v "$1"`, "fls", name)
 	if err != nil {
@@ -278,13 +286,13 @@ func (m *Manager) writeState(state State) error {
 	return os.Rename(temporary, target)
 }
 
-func (m *Manager) runtimesFile() string { return filepath.Join(m.DataDir, RuntimesFileName) }
+func (m *Manager) runtimesFile() string { return filepath.Join(m.StateDir, RuntimesFileName) }
 
 // RecordRuntime remembers an interpreter installed inside the chroot so a
 // rebuild after a module upgrade can offer to reinstall the same set.
 func (m *Manager) RecordRuntime(name string) error {
 	if !namePattern.MatchString(name) {
-		return errors.New("invalid runtime name")
+		return errors.New("无效的运行环境程序名")
 	}
 	names := m.RecordedRuntimes()
 	for _, existing := range names {
@@ -350,11 +358,13 @@ func (m *Manager) EnsureMounts() []string {
 			warnings = append(warnings, fmt.Sprintf("mount %s 失败: %s", strings.Join(args, " "), firstLine(string(output))))
 		}
 	}
-	dataTarget := filepath.Join(m.RootfsDir, m.DataDir)
-	if err := os.MkdirAll(dataTarget, 0700); err != nil {
-		warnings = append(warnings, "无法在 rootfs 内创建数据挂载点")
-	} else if !mounted(dataTarget) {
-		attempt("--bind", m.DataDir, dataTarget)
+	if m.BindDir != "" {
+		dataTarget := filepath.Join(m.RootfsDir, m.BindDir)
+		if err := os.MkdirAll(dataTarget, 0700); err != nil {
+			warnings = append(warnings, "无法在 rootfs 内创建数据挂载点")
+		} else if !mounted(dataTarget) {
+			attempt("--bind", m.BindDir, dataTarget)
+		}
 	}
 	for _, entry := range [][2]string{{"proc", "proc"}, {"sysfs", "sys"}} {
 		target := filepath.Join(m.RootfsDir, entry[1])
@@ -412,7 +422,7 @@ func (m *Manager) Prepare(ctx context.Context, action string, logf func(string))
 		return ErrNotConfigured
 	}
 	if action != "install" && action != "rebuild" {
-		return errors.New("runtime environment action must be install or rebuild")
+		return errors.New("运行环境操作只支持 install 或 rebuild")
 	}
 	if !m.provisionMu.TryLock() {
 		return ErrBusy
@@ -778,7 +788,7 @@ func (m *Manager) SubmitPrepare(ctx context.Context, queue *jobs.Service, reques
 		return jobs.Submission{}, ErrNotConfigured
 	}
 	if action != "install" && action != "rebuild" {
-		return jobs.Submission{}, fmt.Errorf("runtime environment action must be install or rebuild: %w", operations.ErrInvalid)
+		return jobs.Submission{}, fmt.Errorf("运行环境操作只支持 install 或 rebuild: %w", operations.ErrInvalid)
 	}
 	options, err := json.Marshal(map[string]string{"action": action})
 	if err != nil {

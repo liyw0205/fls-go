@@ -16,7 +16,7 @@ func registerNotify(router chi.Router, service *notify.Service, queue *jobs.Serv
 	}
 	noQuery := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.RawQuery != "" {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return false
 		}
 		return true

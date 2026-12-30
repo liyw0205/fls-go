@@ -514,7 +514,7 @@ func (s *Service) RecoverTx(ctx context.Context, tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		if _, err := s.change(ctx, tx, item.principal, receipt, Change{State: "unknown", Phase: "recovery", Code: "restart_unknown", Message: "No durable completion evidence is available after restart"}, true); err != nil {
+		if _, err := s.change(ctx, tx, item.principal, receipt, Change{State: "unknown", Phase: "recovery", Code: "restart_unknown", Message: "重启后没有可确认的完成凭据"}, true); err != nil {
 			return err
 		}
 	}

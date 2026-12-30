@@ -70,7 +70,7 @@ Linux 优先用可写的命令目录，Termux 用 `$PREFIX/bin`。数据默认�
 
 ### Android 模块（Magisk / KernelSU）
 
-Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。模块运行原生 Go 面板，不需要 Termux，并随包附带固定 SHA-256 的 Debian rootfs（校验值锁在发布锁文件）。在面板「运行环境」页点「安装 Linux 运行环境」即可离线解包到 /data/adb/fls-go-native/rootfs，之后 Python、Bash、Node.js 等解释器一键安装（chroot 内 apt），任务脚本自动经 chroot 调用；重启自动补挂载，模块升级保留数据（rootfs 换版时提示重建并可重装解释器）。未安装运行环境时仍可继续使用设备自备的 Android 兼容解释器。首次真机 Magisk/KernelSU 刷入验收见对应版本发布说明。
+Magisk 或 KernelSU 用户在管理器中安装 ARM64 ZIP 并重启，卸载也在管理器中完成。模块运行原生 Go 面板，不需要 Termux，并随包附带固定 SHA-256 的 Debian rootfs（校验值锁在发布锁文件）。在面板「运行环境」页点「安装 Linux 运行环境」即可离线解包到 /data/linux/fls-go（旧位置自动迁移一次），之后 Python、Bash、Node.js 等解释器一键安装（chroot 内 apt），任务脚本自动经 chroot 调用；重启自动补挂载，模块升级保留数据（rootfs 换版时提示重建并可重装解释器）。未安装运行环境时仍可继续使用设备自备的 Android 兼容解释器。首次真机 Magisk/KernelSU 刷入验收见对应版本发布说明。
 
 模块以 root 运行，建议仅本机访问。授权 root shell 中运行 `sh /data/adb/modules/fls-go-native/action.sh local` 切到本机，运行 `sh /data/adb/modules/fls-go-native/action.sh lan` 恢复全网；切换保留端口。卸载保留数据。
 

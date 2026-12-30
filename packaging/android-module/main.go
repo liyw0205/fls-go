@@ -218,7 +218,9 @@ func moduleAssets(version string, epoch int64) (map[string][]byte, error) {
 		}
 		assets[path] = data
 	}
-	assets["module.prop"] = fmt.Appendf(nil, "id=fls-go-native\nname=FLS Go (Native)\nversion=%s\nversionCode=%d\nauthor=FLS\ndescription=Native ARM64 Android FLS Go service\n", version, epoch)
+	// updateJson lets Magisk/KernelSU managers offer in-app updates from the
+	// release repository's version.json, mirroring the module.prop identity.
+	assets["module.prop"] = fmt.Appendf(nil, "id=fls-go-native\nname=FLS Go (Native)\nversion=%s\nversionCode=%d\nauthor=FLS\ndescription=Native ARM64 Android FLS Go service\nupdateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json\n", version, epoch)
 	return assets, nil
 }
 

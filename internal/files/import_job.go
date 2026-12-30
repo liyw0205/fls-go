@@ -206,7 +206,7 @@ func (s *ImportService) Handler(ctx context.Context, job jobs.Job, progress jobs
 	decoder := json.NewDecoder(strings.NewReader(string(job.Input)))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !validImportInput(input) {
-		return operations.Change{State: "failed", Code: "invalid_input", Message: "Import input is invalid"}, nil
+		return operations.Change{State: "failed", Code: "invalid_input", Message: "导入输入无效"}, nil
 	}
 	cleanupUpload := false
 	defer func() {
@@ -218,16 +218,16 @@ func (s *ImportService) Handler(ctx context.Context, job jobs.Job, progress jobs
 	}()
 	if err := s.verifyUpload(input); err != nil {
 		cleanupUpload = true
-		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "Uploaded content changed"}, nil
+		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "上传内容已变化"}, nil
 	}
 	entries, _, err := s.entries(input)
 	if err != nil {
 		cleanupUpload = true
-		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "Import archive is invalid"}, nil
+		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "导入归档无效"}, nil
 	}
 	if err := s.reserveItems(ctx, job, entries); err != nil {
 		cleanupUpload = true
-		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "Import targets cannot be reserved"}, nil
+		return operations.Change{State: "failed", Code: importErrorCode(err), Message: "无法预留导入目标"}, nil
 	}
 	result := ImportResult{Items: make([]ImportItemResult, 0, len(entries))}
 	for index, entry := range entries {
@@ -240,26 +240,26 @@ func (s *ImportService) Handler(ctx context.Context, job jobs.Job, progress jobs
 				cancelErr := s.cancelRemaining(durable, job)
 				cancel()
 				if cancelErr != nil {
-					return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import cancellation evidence is unavailable"}, nil
+					return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入取消凭据不可用"}, nil
 				}
 				cleanupUpload = true
 				encoded, encodeErr := json.Marshal(result)
 				if encodeErr != nil || operations.ValidateObject(encoded) != nil {
-					return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import cancellation result is unavailable"}, nil
+					return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入取消结果不可确认"}, nil
 				}
-				return operations.Change{State: "cancelled", Code: "cancelled", Message: "Import cancelled", Result: encoded}, nil
+				return operations.Change{State: "cancelled", Code: "cancelled", Message: "导入已取消", Result: encoded}, nil
 			}
-			return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import completion evidence is unavailable"}, nil
+			return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入完成凭据不可用"}, nil
 		}
 		if progress != nil {
 			value, _ := json.Marshal(map[string]any{"phase": "publishing", "completed": index, "total": len(entries), "path": entry.Path})
 			if err := progress(value); err != nil && !errors.Is(err, context.Canceled) {
-				return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import progress evidence is unavailable"}, nil
+				return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入进度凭据不可用"}, nil
 			}
 		}
 		item, err := s.processItem(ctx, job, index, entry)
 		if err != nil {
-			return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import requires original evidence reconciliation"}, nil
+			return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入需要先按原请求对账确认结果"}, nil
 		}
 		result.Items = append(result.Items, item)
 		switch item.Outcome {
@@ -281,13 +281,13 @@ func (s *ImportService) Handler(ctx context.Context, job jobs.Job, progress jobs
 		deleteErr := s.deleteItems(durable, job)
 		cancel()
 		if deleteErr != nil {
-			return operations.Change{State: "unknown", Code: "import_unknown", Message: "Import result is too large to persist"}, nil
+			return operations.Change{State: "unknown", Code: "import_unknown", Message: "导入结果过大，无法持久化"}, nil
 		}
 		cleanupUpload = true
-		return operations.Change{State: "failed", Code: "import_result_too_large", Message: "Import result exceeds the response limit"}, nil
+		return operations.Change{State: "failed", Code: "import_result_too_large", Message: "导入结果超出响应大小上限"}, nil
 	}
 	if err := s.deleteItems(ctx, job); err != nil {
-		return operations.Change{State: "unknown", Code: "import_cleanup_pending", Message: "Import cleanup requires explicit reconciliation"}, nil
+		return operations.Change{State: "unknown", Code: "import_cleanup_pending", Message: "导入清理需要显式对账确认"}, nil
 	}
 	cleanupUpload = true
 	return operations.Change{State: "succeeded", Result: encoded}, nil

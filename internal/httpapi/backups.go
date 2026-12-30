@@ -48,7 +48,7 @@ func backupStorageError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrBusinessBackupContents), errors.Is(err, store.ErrUnsafePath), errors.Is(err, backupweb.ErrInvalid):
 		apiError(w, http.StatusBadRequest, "invalid_request", "Invalid backup request")
 	case errors.Is(err, store.ErrBusinessBackup):
-		apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "Backup archive failed validation")
+		apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "备份归档校验未通过")
 	default:
 		businessError(w, err)
 	}
@@ -68,7 +68,7 @@ func backupDownload(w http.ResponseWriter, r *http.Request, service *backupweb.S
 		return
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
-		apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+		apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 		return
 	}
 	name := chi.URLParam(r, "name")
@@ -95,7 +95,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		items, err := service.List(r.Context())
@@ -112,7 +112,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct {
@@ -124,7 +124,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 		release, err := service.Acquire()
 		if err != nil {
 			w.Header().Set("Retry-After", "5")
-			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "A backup operation is active")
+			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "已有一个备份操作未结束")
 			return
 		}
 		defer release()
@@ -151,7 +151,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct{}
@@ -171,7 +171,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 			return
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		var input struct {
@@ -183,7 +183,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 		release, err := service.Acquire()
 		if err != nil {
 			w.Header().Set("Retry-After", "5")
-			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "A backup operation is active")
+			apiError(w, http.StatusTooManyRequests, "backup_preview_busy", "已有一个备份操作未结束")
 			return
 		}
 		defer release()
@@ -203,7 +203,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 	router.Post("/api/v1/backups/restore", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, 400, "invalid_request", "Query parameters are not supported")
+			apiError(w, 400, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -222,7 +222,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 		release, err := service.Acquire()
 		if err != nil {
 			w.Header().Set("Retry-After", "5")
-			apiError(w, 429, "backup_preview_busy", "A backup operation is active")
+			apiError(w, 429, "backup_preview_busy", "已有一个备份操作未结束")
 			return
 		}
 		defer release()
@@ -256,7 +256,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 	router.Post("/api/v1/backups/preview", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		if _, ok := r.Context().Value(sessionKey{}).(auth.Session); !ok {
@@ -304,7 +304,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 			if errors.Is(previewErr, store.ErrBusinessBackupTooLarge) || errors.As(previewErr, &tooLarge) {
 				apiError(w, http.StatusRequestEntityTooLarge, "body_too_large", "Online preview archive or payload exceeds 64 MiB")
 			} else if errors.Is(previewErr, store.ErrBusinessBackup) {
-				apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "Backup archive failed validation")
+				apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "备份归档校验未通过")
 			} else {
 				apiError(w, http.StatusServiceUnavailable, "backup_preview_unavailable", "Backup preview is unavailable")
 			}

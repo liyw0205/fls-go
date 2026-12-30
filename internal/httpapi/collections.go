@@ -28,7 +28,7 @@ func registerCollections(router chi.Router, service *tasks.Service) {
 	router.Get("/api/v1/collections/{id}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		data, err := service.GetCollection(r.Context(), chi.URLParam(r, "id"))
@@ -41,7 +41,7 @@ func registerCollections(router chi.Router, service *tasks.Service) {
 	write := func(action string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.RawQuery != "" || r.URL.ForceQuery {
-				apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+				apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 				return
 			}
 			request, ok := businessRequest(w, r)

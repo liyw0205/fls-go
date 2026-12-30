@@ -297,10 +297,10 @@ func verifyBinaryArch(data []byte, goos, goarch string) error {
 		}
 		defer obj.Close()
 		if goarch == "arm64" && obj.Machine != elf.EM_AARCH64 {
-			return errors.New("ELF architecture is not arm64")
+			return errors.New("ELF 架构不是 arm64")
 		}
 		if goarch == "amd64" && obj.Machine != elf.EM_X86_64 {
-			return errors.New("ELF architecture is not amd64")
+			return errors.New("ELF 架构不是 amd64")
 		}
 	} else {
 		obj, err := pe.NewFile(bytes.NewReader(data))
@@ -309,10 +309,10 @@ func verifyBinaryArch(data []byte, goos, goarch string) error {
 		}
 		defer obj.Close()
 		if goarch == "arm64" && obj.Machine != pe.IMAGE_FILE_MACHINE_ARM64 {
-			return errors.New("PE architecture is not arm64")
+			return errors.New("PE 架构不是 arm64")
 		}
 		if goarch == "amd64" && obj.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
-			return errors.New("PE architecture is not amd64")
+			return errors.New("PE 架构不是 amd64")
 		}
 	}
 	return nil

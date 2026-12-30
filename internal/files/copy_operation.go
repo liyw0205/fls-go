@@ -67,7 +67,7 @@ func (w *Writer) copy(ctx context.Context, request CopyRequest) (operations.Rece
 	defer cancel()
 	return w.ops.Execute(durable, operations.Request{Principal: request.Principal, RequestID: request.RequestID, Key: request.Key, Intent: copyIntent(request)}, func(ctx context.Context, _ *sql.Tx) (operations.Change, error) {
 		fail := func(code string) (operations.Change, error) {
-			return operations.Change{State: "failed", Phase: "copy", Code: code, Message: "Copy did not complete"}, nil
+			return operations.Change{State: "failed", Phase: "copy", Code: code, Message: "复制未完成"}, nil
 		}
 		if _, err := w.files.InspectChange(ctx, request.SourcePath); err != nil {
 			if errors.Is(err, ErrStale) {

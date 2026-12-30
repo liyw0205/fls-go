@@ -83,7 +83,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		allowed := map[string]bool{"action": true, "path": true, "destination": true, "snapshot_version": true, "destination_version": true, "references_version": true, "manual_reviewed": true, "confirmation_token": true}
 		for name, value := range fields {
 			if !allowed[name] || string(value) == "null" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}
@@ -121,7 +121,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		}
 		for name, value := range input {
 			if value == nil || name != "path" && name != "destination" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}
@@ -148,7 +148,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		}
 		for name, value := range input {
 			if value == nil || name != "path" && name != "confirmation_token" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}
@@ -177,7 +177,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		}
 		for name, value := range input {
 			if value == nil || name != "path" && name != "content" && name != "confirmation_token" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}
@@ -207,7 +207,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		}
 		for name, value := range input {
 			if value == nil || name != "path" && name != "content" && name != "expected_version" && name != "confirmation_token" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}
@@ -245,7 +245,7 @@ func registerFileWrites(router chi.Router, writer *files.Writer, taskService *ta
 		}
 		for name, value := range fields {
 			if string(value) == "null" || name != "content" && name != "expected_version" && name != "task_revision" && name != "confirmation_token" {
-				apiError(w, 400, "invalid_request", "Invalid request fields")
+				apiError(w, 400, "invalid_request", "请求字段无效")
 				return
 			}
 		}

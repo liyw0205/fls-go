@@ -20,7 +20,7 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 	router.Get("/api/v1/runners", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		if _, ok := r.Context().Value(sessionKey{}).(auth.Session); !ok {
@@ -53,7 +53,7 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 	})
 	router.Post("/api/v1/dependencies/install", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -76,7 +76,7 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 	})
 	router.Post("/api/v1/runners/install", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)
@@ -131,18 +131,18 @@ func dependencyError(w http.ResponseWriter, err error) {
 	case errors.Is(err, dependencies.ErrRuntimeInstallUnavailable):
 		apiError(w, http.StatusUnprocessableEntity, "runtime_install_unavailable", err.Error())
 	case errors.Is(err, dependencies.ErrInvalid), errors.Is(err, operations.ErrInvalid):
-		apiError(w, http.StatusBadRequest, "invalid_request", "Invalid dependency or runtime request")
+		apiError(w, http.StatusBadRequest, "invalid_request", "依赖或运行环境请求无效")
 	case errors.Is(err, dependencies.ErrInstallActive):
-		apiError(w, http.StatusConflict, "install_active", "An operation for this dependency or runtime is unresolved")
+		apiError(w, http.StatusConflict, "install_active", "该依赖或运行环境已有一条未确认的操作")
 	case errors.Is(err, operations.ErrNotFound):
-		apiError(w, http.StatusNotFound, "not_found", "Dependency or installation record not found")
+		apiError(w, http.StatusNotFound, "not_found", "未找到依赖或安装记录")
 	case errors.Is(err, dependencies.ErrUnavailable):
-		apiError(w, http.StatusServiceUnavailable, "python_unavailable", "The configured Python runtime or pip is unavailable")
+		apiError(w, http.StatusServiceUnavailable, "python_unavailable", "已配置的 Python 或 pip 不可用")
 	case errors.Is(err, jobs.ErrQueue), errors.Is(err, operations.ErrCapacity):
 		w.Header().Set("Retry-After", "5")
-		apiError(w, http.StatusTooManyRequests, "queue_full", "Job capacity is currently occupied")
+		apiError(w, http.StatusTooManyRequests, "queue_full", "任务队列已满，请稍后再试")
 	case errors.Is(err, jobs.ErrClosed):
-		apiError(w, http.StatusServiceUnavailable, "service_stopping", "Job service is stopping")
+		apiError(w, http.StatusServiceUnavailable, "service_stopping", "后台任务服务正在停止")
 	default:
 		businessError(w, err)
 	}

@@ -14,7 +14,7 @@ func registerPanelSettings(router chi.Router, service *panelsettings.Service) {
 	}
 	router.Get("/api/v1/settings/panel", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		settings, err := service.List(r.Context())
@@ -27,7 +27,7 @@ func registerPanelSettings(router chi.Router, service *panelsettings.Service) {
 	})
 	router.Put("/api/v1/settings/panel", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			apiError(w, http.StatusBadRequest, "invalid_request", "Query parameters are not supported")
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
 			return
 		}
 		request, ok := businessRequest(w, r)

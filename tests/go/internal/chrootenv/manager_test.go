@@ -95,7 +95,7 @@ func newTestManager(t *testing.T) (*Manager, string) {
 	if err := os.MkdirAll(module, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manager := &Manager{RootfsDir: rootfs, ModuleDir: module, DataDir: dataDir, probeTimeout: 5e9, readyTTL: -1}
+	manager := &Manager{RootfsDir: rootfs, ModuleDir: module, StateDir: dataDir, probeTimeout: 5e9, readyTTL: -1}
 	// Never touch the live mount table or PATH binaries in unit tests.
 	manager.lookPath = func(name string) (string, error) { return "", os.ErrNotExist }
 	manager.mountInfoFile = filepath.Join(dataDir, "mounts")

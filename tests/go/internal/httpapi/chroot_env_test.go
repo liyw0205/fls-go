@@ -42,7 +42,7 @@ func chrootRouterFixture(t *testing.T) (http.Handler, *jobs.Service, *chrootenv.
 	if err := os.MkdirAll(module, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manager := &chrootenv.Manager{RootfsDir: rootfs, ModuleDir: module, DataDir: root}
+	manager := &chrootenv.Manager{RootfsDir: rootfs, ModuleDir: module, StateDir: root}
 	// The route test exercises admission and receipts; the provisioning itself
 	// is unit tested inside chrootenv. This handler parks until shutdown so
 	// the queued-job conflict path stays observable.

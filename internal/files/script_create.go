@@ -311,7 +311,7 @@ func createCode(err error) string {
 func (w *Writer) unknownCreate(ctx context.Context, row createRow, cause error) (operations.Receipt, error) {
 	receipt, err := w.ops.Get(ctx, row.Principal, row.OperationID)
 	if err == nil && (receipt.State == "running" || receipt.State == "accepted") {
-		receipt, err = w.ops.Advance(ctx, row.Principal, receipt.ID, receipt.Version, operations.Change{State: "unknown", Phase: "file_create_unknown", Code: "file_create_unknown", Message: "File creation requires original evidence reconciliation"})
+		receipt, err = w.ops.Advance(ctx, row.Principal, receipt.ID, receipt.Version, operations.Change{State: "unknown", Phase: "file_create_unknown", Code: "file_create_unknown", Message: "文件创建需要先按原请求对账确认结果"})
 	}
 	return receipt, errors.Join(ErrUpdateUnknown, cause, err)
 }

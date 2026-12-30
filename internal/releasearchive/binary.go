@@ -40,7 +40,7 @@ func openBinary(data []byte) (*binaryObject, error) {
 					}
 				}
 			}
-			return nil, errors.New("ELF identity address is outside file")
+			return nil, errors.New("ELF 标识地址越出文件范围")
 		}
 	} else if object, err := pe.NewFile(bytes.NewReader(data)); err == nil {
 		defer object.Close()
@@ -63,7 +63,7 @@ func openBinary(data []byte) (*binaryObject, error) {
 					}
 				}
 			}
-			return nil, errors.New("PE identity address is outside file")
+			return nil, errors.New("PE 标识地址越出文件范围")
 		}
 	} else {
 		return nil, errors.New("unsupported identity binary format")
