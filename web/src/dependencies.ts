@@ -13,7 +13,8 @@ export interface Runtime {
   reason?: string
 }
 
-export interface RuntimeCatalog { items: Runtime[]; platform?: string }
+export type RuntimeEnvironment = 'host' | 'chroot' | 'proot'
+export interface RuntimeCatalog { items: Runtime[]; platform?: string; environment?: RuntimeEnvironment }
 
 export interface Package { name: string; version: string }
 export interface PackagePage { items: Package[]; query: string; page: number; page_size: number; total: number }
@@ -64,7 +65,8 @@ function isSubmission(value: unknown, status: number, reference: RequestRef, kin
 export async function listRuntimes(signal?: AbortSignal): Promise<RuntimeCatalog> {
   return api.request('runners', (value, status): value is RuntimeCatalog => status === 200 && isObject(value)
     && Array.isArray(value.items) && value.items.every(isRuntime)
-    && (value.platform === undefined || safeText(value.platform, 80)), { signal, timeout: 15000 })
+    && (value.platform === undefined || safeText(value.platform, 80))
+    && (value.environment === undefined || value.environment === 'host' || value.environment === 'chroot' || value.environment === 'proot'), { signal, timeout: 15000 })
 }
 
 export async function listPackages(page: number, pageSize: number, query: string, signal?: AbortSignal): Promise<PackagePage> {

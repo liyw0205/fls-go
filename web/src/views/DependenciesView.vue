@@ -3,7 +3,7 @@ import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
-import { getChrootEnv, installPackage, installRuntime, listEnvironmentJobs, listPackages, listRuntimes, prepareChrootEnv, validPackageRequirement, type ChrootEnvStatus, type PackagePage, type Runtime } from '../dependencies'
+import {getChrootEnv, installPackage, installRuntime, listEnvironmentJobs, listPackages, listRuntimes, prepareChrootEnv, validPackageRequirement, type ChrootEnvStatus, type PackagePage, type Runtime, type RuntimeEnvironment} from '../dependencies'
 import type { Job } from '../models'
 import { runtimeIssue, runtimePlatformLabel } from '../runtime-capabilities'
 import { listReferences, ReferenceError, saveReference, updateReference, type StoredReference } from '../references'
@@ -14,6 +14,7 @@ import OperationPanel from '../components/OperationPanel.vue'
 const session = useSessionStore()
 const runtimes = ref<Runtime[]>([])
 const platform = ref<string>()
+const environment = ref<RuntimeEnvironment>()
 const packages = ref<PackagePage | null>(null)
 const chroot = ref<ChrootEnvStatus | null>(null)
 const chrootConfirm = ref<'install' | 'rebuild' | null>(null)
@@ -112,14 +113,14 @@ async function load(includeRuntimes = true) {
   error.value = ''
   packageError.value = ''
   const results = await Promise.allSettled([
-    includeRuntimes ? listRuntimes(signal) : Promise.resolve({ items: runtimes.value, platform: platform.value }),
+    includeRuntimes ? listRuntimes(signal) : Promise.resolve({ items: runtimes.value, platform: platform.value, environment: environment.value }),
     listPackages(page.value, 20, query.value, signal),
     getChrootEnv(signal),
   ])
   if (!valid()) return
   const [runtimeResult, packageResult] = results
-  if (runtimeResult.status === 'fulfilled') { runtimes.value = runtimeResult.value.items; platform.value = runtimeResult.value.platform }
-  else { runtimes.value = []; platform.value = undefined; error.value = message(runtimeResult.reason) }
+  if (runtimeResult.status === 'fulfilled') { runtimes.value = runtimeResult.value.items; platform.value = runtimeResult.value.platform; environment.value = runtimeResult.value.environment }
+  else { runtimes.value = []; platform.value = undefined; environment.value = undefined; error.value = message(runtimeResult.reason) }
   if (packageResult.status === 'fulfilled') { packages.value = packageResult.value; page.value = packageResult.value.page }
   else { packages.value = null; packageError.value = message(packageResult.reason) }
   const chrootResult = results[2]
@@ -216,7 +217,7 @@ watch([() => session.instanceId, () => session.session], () => {
   controller?.abort(); historyController?.abort(); writeController?.abort(); generation++; historyGeneration++
   writing.value = false; loading.value = false; historyLoading.value = false; confirmation.value = null
   historyPage.value = 1; historyTotal.value = 0; historyError.value = ''; packageInput.value = ''
-  references.value = []; selected.value = null; history.value = []; runtimes.value = []; packages.value = null; platform.value = undefined; chroot.value = null; chrootConfirm.value = null
+  references.value = []; selected.value = null; history.value = []; runtimes.value = []; packages.value = null; platform.value = undefined; environment.value = undefined; chroot.value = null; chrootConfirm.value = null
   loadReferences()
   if (pending.value) selected.value = { requestId: pending.value.request_id }
   refresh()
@@ -247,7 +248,7 @@ defineExpose({ refresh })
       </div>
     </section>
     <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">脚本运行所需程序</h2>
-      <p class="body-6">{{ platform ? `面板运行在 ${runtimePlatformLabel(platform)}。` : '这里显示运行面板的设备上的程序。' }} 浏览器所在的设备无需安装。</p>
+      <p class="body-6">{{ platform ? `面板运行在 ${runtimePlatformLabel(platform)}。` : '这里显示运行面板的设备上的程序。' }}{{ environment === 'proot' ? '解释器检测与任务脚本经已安装的 proot 容器运行。' : environment === 'chroot' ? '解释器检测与任务脚本经模块自带的 chroot 运行环境执行。' : '' }} 浏览器所在的设备无需安装。</p>
       <p v-if="pending" class="body-6" role="status">安装或卸载还没结束，或结果尚未确认。<button type="button" class="button-sm" @click="activeTab = 'history'; selected = { requestId: pending.request_id }">查看安装记录</button></p>
       <ul class="runtime-list">
         <li v-for="(item, index) in runtimes" :key="item.name" class="runtime-row">

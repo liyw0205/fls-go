@@ -431,6 +431,11 @@
                 "type": "string",
                 "description": "Panel platform: linux, termux, android, proot, or another Go OS name."
               },
+              "environment": {
+                "type": "string",
+                "enum": ["host", "chroot", "proot"],
+                "description": "Where runtime detection, installation and task execution land; absent means host."
+              },
               "items": {
                 "type": "array",
                 "items": {

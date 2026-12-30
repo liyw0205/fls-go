@@ -18,6 +18,7 @@ import (
 	"fls-go/internal/chrootenv"
 	"fls-go/internal/operations"
 	"fls-go/internal/platform"
+	"fls-go/internal/prootenv"
 	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
 )
@@ -59,6 +60,36 @@ func (s *Service) SetChroot(manager *chrootenv.Manager) {
 	if manager != nil {
 		s.chroot = manager
 	}
+}
+
+// SetProot routes dependency and interpreter work through an installed proot
+// container instead (Termux without the Magisk module). The provider satisfies
+// the same narrow interface; wiring a proot container never coexists with the
+// module chroot because callers only reach this when no chroot exists.
+func (s *Service) SetProot(manager prootProvider) {
+	if manager != nil {
+		s.chroot = manager
+	}
+}
+
+type prootProvider interface {
+	ChrootRuntime
+}
+
+// Environment names where interpreter detection, installation and task
+// commands currently land: the module chroot, an active proot container, or
+// the host. Only one provider is wired per instance.
+func (s *Service) Environment() string {
+	if s.chroot == nil {
+		return "host"
+	}
+	if !s.chroot.Active() {
+		return "host"
+	}
+	if _, ok := s.chroot.(*prootenv.Manager); ok {
+		return "proot"
+	}
+	return "chroot"
 }
 
 // chrootActive reports whether runtime work should go into the rootfs.

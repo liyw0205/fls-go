@@ -95,6 +95,8 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 认证页面 `/dependencies` 显示任务实际使用的运行器状态、Python 包清单及安装/卸载作业历史。Python、Bash 和 Node.js 检测使用 `FLS_PYTHON/FLS_BASH/FLS_NODE`，其余运行器通过 PATH 查找；每项版本检测最多3秒、最多并发4项。缺失命令才显示安装入口，检测失败显示异常；不支持自动安装的运行器提供官方安装链接。Python 包来自所选解释器的 `pip list --format=json`，stderr 警告不混入 JSON；清单读取最多10秒，失败不会冒充空环境。契约见[依赖与运行器 OpenAPI 3.1](dependencies-openapi.json)。
 
+解释器与依赖工作的落点按运行环境择一：原生模块（`FLS_GO_CHROOT` 生效）走随包 chroot rootfs；Termux 未装模块但已 `install-runtime` proot 容器（`FLS_GO_PROOT_ROOT`，默认 `$HOME/.fls-go/proot`，音量键/一键脚本/container-install.sh 任一路径安装）时，检测、`LookPathIn`、apt 安装与任务脚本执行统一经该 proot 容器（`--root-id --link2symlink`、绑定 `/dev /proc /sys` 与面板数据目录、guest PATH 固定，宿主仅注入 loader/库路径）；两者都不存在则保持宿主行为。模块 chroot 与 proot 容器互斥，同一实例不会同时接线。容器缺席时页面与接口完全等同旧行为，不产生 proot 探测副作用。
+
 | 方法/路径 | 输入与行为 |
 | --- | --- |
 | GET `/api/v1/runners` | 不接受查询参数；返回可用、缺失或检测异常及自动安装能力 |

@@ -32,7 +32,7 @@ func registerDependencies(router chi.Router, service *dependencies.Service, queu
 			dependencyError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result, "platform": runtimecap.Platform()}})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": result, "platform": runtimecap.Platform(), "environment": service.Environment()}})
 	})
 	router.Get("/api/v1/dependencies/packages", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
