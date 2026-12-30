@@ -12,6 +12,10 @@ import { isCollectionID } from '../collections'
 import { getTask, isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
 import { dedupFetch, peekCache, putCache, taskCacheKey } from '../page-cache'
 import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
+import {
+  addTaskSelection, removeTaskSelection, syncTaskSelectionWithPage, taskBulkSelectionLimit,
+  taskFilterKey, toggleTaskSelection, type TaskSelection,
+} from '../task-selection'
 import { listReferences, saveReference, updateReference, type ReferenceStatus, type StoredReference } from '../references'
 import {
   isTaskRunReference, listOccupiedRuns, parseTaskRunTarget, readRunChain, reconcileReference, taskRunTarget,
@@ -66,7 +70,7 @@ function queryFromRoute(): TaskQuery {
   return { q: q.slice(0, 201), enabled, collectionId: isCollectionID(route.query.collection_id) ? route.query.collection_id : '', page: pageRaw >= 1 && pageRaw <= 1000000 ? pageRaw : 1, pageSize: 20 }
 }
 const query = ref<TaskQuery>({ q: '', enabled: '', page: 1, pageSize: 20 })
-const selectedTaskIDs = ref(new Set<string>())
+const selectedTasksMap = ref<TaskSelection>(new Map())
 const bulkAction = ref<TaskBulkAction>('disable')
 const openTaskMenu = ref<string | null>(null)
 function taskMenuPos(id: string): Record<string, string> {
@@ -124,7 +128,13 @@ const deleteSubmitting = ref(false)
 const deleteError = ref('')
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
-const selectedTasks = computed(() => (result.value?.items ?? []).filter(task => selectedTaskIDs.value.has(task.id)))
+const selectedTasks = computed(() => [...selectedTasksMap.value.values()])
+const pageTasks = computed(() => result.value?.items ?? [])
+const pageSelectedCount = computed(() => pageTasks.value.filter(task => selectedTasksMap.value.has(task.id)).length)
+const pageAllSelected = computed(() => pageTasks.value.length > 0 && pageSelectedCount.value === pageTasks.value.length)
+const pageSomeSelected = computed(() => pageSelectedCount.value > 0 && !pageAllSelected.value)
+const offPageSelectedCount = computed(() => selectedTasksMap.value.size - pageSelectedCount.value)
+const selectingAll = ref(false)
 const empty = computed(() => !loading.value && !error.value && result.value !== null && result.value.items.length === 0)
 const filtered = computed(() => Boolean(query.value.q) || Boolean(query.value.enabled) || Boolean(query.value.collectionId))
 const canGoBack = computed(() => query.value.page > 1)
@@ -479,6 +489,8 @@ async function refresh() {
     putCache(cacheKey, page)
     if (!isScopeCurrent(scope, epoch, signal)) return
     result.value = page
+    // Cross-page selection survives paging; rows reappearing here refresh their pinned revision.
+    selectedTasksMap.value = syncTaskSelectionWithPage(selectedTasksMap.value, page.items)
     if (page.items.length === 0 && page.total > 0 && query.value.page > 1) {
       const last = Math.max(1, Math.ceil(page.total / page.page_size))
       if (query.value.page <= last) throw new ApiError('read_error')
@@ -565,10 +577,33 @@ function foreground(event: Event) {
 }
 
 function toggleTask(task: TaskPage['items'][number], checked: boolean) {
-  const next = new Set(selectedTaskIDs.value)
-  if (checked && next.size < 100) next.add(task.id)
-  else if (!checked) next.delete(task.id)
-  selectedTaskIDs.value = next
+  selectedTasksMap.value = toggleTaskSelection(selectedTasksMap.value, task, checked)
+}
+
+function selectPage(checked: boolean) {
+  selectedTasksMap.value = checked
+    ? addTaskSelection(selectedTasksMap.value, pageTasks.value)
+    : removeTaskSelection(selectedTasksMap.value, pageTasks.value.map(task => task.id))
+}
+
+async function selectAllMatching() {
+  if (selectingAll.value || !result.value) return
+  const scope = captureScope()
+  const epoch = generation
+  if (!scope) return
+  selectingAll.value = true
+  try {
+    const page = await listTasks({ ...query.value, page: 1, pageSize: taskBulkSelectionLimit })
+    if (!isScopeCurrent(scope, epoch)) return
+    selectedTasksMap.value = addTaskSelection(selectedTasksMap.value, page.items)
+    if (selectedTasksMap.value.size >= taskBulkSelectionLimit && page.total > selectedTasksMap.value.size) {
+      showActionToast('info', `筛选结果共 ${page.total} 项，单次批量操作最多选择 ${taskBulkSelectionLimit} 项，已选满上限。`)
+    }
+  } catch (cause) {
+    if (isScopeCurrent(scope, epoch)) showActionToast('error', safeMessage(cause))
+  } finally {
+    if (isScopeCurrent(scope, epoch)) selectingAll.value = false
+  }
 }
 
 function showActionToast(kind: 'info' | 'success' | 'error', message: string) {
@@ -637,10 +672,10 @@ function updateTaskLocally(task: Task, remove = false) {
   const items = keep ? page.items.map(item => item.id === task.id ? task : item) : page.items.filter(item => item.id !== task.id)
   const total = remove || (exists && !keep) ? Math.max(0, page.total - (exists ? 1 : 0)) : page.total
   result.value = { ...page, items, total }
-  if (remove) {
-    const next = new Set(selectedTaskIDs.value)
-    next.delete(task.id)
-    selectedTaskIDs.value = next
+  if (selectedTasksMap.value.has(task.id)) {
+    selectedTasksMap.value = remove
+      ? removeTaskSelection(selectedTasksMap.value, [task.id])
+      : new Map(selectedTasksMap.value).set(task.id, task)
   }
 }
 
@@ -711,16 +746,23 @@ async function performSingleAction(task: Task, selectedAction: TaskBulkAction, e
   }
 }
 
+let lastFilterKey = taskFilterKey(query.value)
 watch(() => route.fullPath, () => {
   openTaskMenu.value = null
-  selectedTaskIDs.value = new Set()
-  query.value = queryFromRoute()
+  const nextQuery = queryFromRoute()
+  const filterKey = taskFilterKey(nextQuery)
+  // Page navigation keeps the cross-page selection; changing the filter drops it.
+  if (filterKey !== lastFilterKey) {
+    selectedTasksMap.value = new Map()
+    lastFilterKey = filterKey
+  }
+  query.value = nextQuery
   void refresh()
 }, { immediate: true })
 watch([() => session.instanceId, () => session.session], () => {
   stop()
   openTaskMenu.value = null
-  selectedTaskIDs.value = new Set()
+  selectedTasksMap.value = new Map()
   result.value = null
   runs.value = []
   operations.value = []
@@ -763,7 +805,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <TaskFilters :model-value="query" @update:model-value="applyQuery" />
-    <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTaskIDs = new Set(); void refresh()" />
+    <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTasksMap = new Map(); void refresh()" />
     <p v-if="loading" class="loading-state body-6" role="status">正在加载任务</p>
     <div v-else-if="error" class="read-error" role="alert">
       <p class="error body-6">{{ error }}</p>
@@ -773,7 +815,15 @@ defineExpose({ refresh })
       </div>
     </div>
     <template v-else-if="result">
-      <div v-if="result.total" class="list-meta-bar" role="status"><span>共 {{ result.total }} 项</span><span>第 {{ result.page }} / {{ totalPages }} 页</span></div>
+      <div v-if="result.total" class="list-meta-bar">
+        <span role="status">共 {{ result.total }} 项</span><span role="status">第 {{ result.page }} / {{ totalPages }} 页</span>
+        <span class="meta-selection">
+          <label class="task-page-select"><input type="checkbox" :checked="pageAllSelected" :indeterminate.prop="pageSomeSelected" @change="selectPage(($event.target as HTMLInputElement).checked)" />本页</label>
+          <button type="button" class="button-sm" :disabled="selectingAll" @click="selectAllMatching">{{ selectingAll ? '正在全选' : `全选筛选结果（≤${taskBulkSelectionLimit}）` }}</button>
+          <span v-if="selectedTasks.length" class="selected-summary" role="status">已选 {{ selectedTasks.length }} 项<template v-if="offPageSelectedCount">（含其他页 {{ offPageSelectedCount }} 项）</template></span>
+          <button v-if="selectedTasks.length" type="button" class="button-sm" @click="selectedTasksMap = new Map()">清除选择</button>
+        </span>
+      </div>
       <div v-if="runError || storageError || unresolved.length" class="run-notice" role="alert">
         <span v-if="runError" class="body-6">{{ runError }}</span>
         <span v-if="storageError" class="body-6">{{ storageError }}</span>
@@ -789,7 +839,7 @@ defineExpose({ refresh })
         <li v-for="task in result.items" :key="task.id" class="task-row" :data-task-id="task.id">
           <div class="task-main">
             <div class="task-title-line">
-              <label class="task-selection"><input type="checkbox" :checked="selectedTaskIDs.has(task.id)" :aria-label="`选择任务 ${task.name}`" :disabled="!selectedTaskIDs.has(task.id) && selectedTaskIDs.size >= 100" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
+              <label class="task-selection"><input type="checkbox" :checked="selectedTasksMap.has(task.id)" :aria-label="`选择任务 ${task.name}`" :disabled="!selectedTasksMap.has(task.id) && selectedTasksMap.size >= taskBulkSelectionLimit" @change="toggleTask(task, ($event.target as HTMLInputElement).checked)" /></label>
               <Pin v-if="task.pinned" :size="16" aria-label="已置顶" title="已置顶" />
               <h2 class="title-3">{{ task.name }}</h2>
               <span class="task-status body-6" :data-enabled="task.enabled">{{ task.enabled ? '已启用' : '已停用' }}</span>
@@ -954,6 +1004,10 @@ defineExpose({ refresh })
 .task-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .task-selection { display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; flex: 0 0 44px; }
 .task-selection input { width: 20px; height: 20px; accent-color: #057a65; }
+.meta-selection { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.task-page-select { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; }
+.task-page-select input { width: 18px; height: 18px; accent-color: #057a65; }
+.selected-summary { color: #057a65; font-weight: 600; }
 .task-title-line svg { color: #057a65; flex-shrink: 0; }
 .task-title-line h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .task-status { padding: 2px 8px; border-radius: 4px; background: #ecedf0; color: #51545b; font-weight: 500; white-space: nowrap; }

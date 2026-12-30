@@ -210,3 +210,49 @@ test('expires an open confirmation and restores focus without submitting', async
   expect(await page.locator('#app').getAttribute('inert')).toBeNull()
   expect(writes).toBe(0)
 })
+
+test('keeps the selection across pages and selects all filtered tasks in one bulk run', async ({ page }) => {
+  const prefix = `CrossPage ${randomBytes(4).toString('hex')}`
+  await signIn(page)
+  const names = Array.from({ length: 21 }, (_, index) => `${prefix} ${String(index + 1).padStart(2, '0')}`)
+  await Promise.all(names.map(name => createTask(page, name)))
+  await page.goto('/tasks')
+  await page.getByRole('searchbox', { name: '搜索任务' }).fill(prefix)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: `共 ${names.length} 项` })).toBeVisible()
+
+  const summary = page.locator('.selected-summary')
+  const rowChecks = page.locator('.task-row input[type="checkbox"]')
+  await rowChecks.first().check()
+  await rowChecks.nth(1).check()
+  await expect(summary).toHaveText('已选 2 项')
+  await page.getByRole('button', { name: '下一页' }).click()
+  await expect(summary).toHaveText('已选 2 项（含其他页 2 项）')
+  await rowChecks.first().check()
+  await expect(summary).toHaveText('已选 3 项（含其他页 2 项）')
+
+  await page.getByRole('button', { name: /全选筛选结果/ }).click()
+  await expect(summary).toHaveText('已选 21 项（含其他页 20 项）')
+
+  const controls = page.getByRole('region', { name: '批量任务管理' })
+  await controls.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(controls.getByText('共 21 项，可处理 21 项，不能处理 0 项', { exact: true })).toBeVisible()
+  let writes = 0
+  page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/tasks/bulk') writes++ })
+  const submission = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/tasks/bulk'))
+  await controls.getByRole('button', { name: '确认停用 21 项', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '确认停用', exact: true }).click()
+  expect((await submission).status()).toBe(202)
+  await expect.poll(async () => {
+    const response = await page.request.get('/api/v1/tasks', { params: { page: 1, page_size: 100, q: prefix } })
+    const items = (await response.json()).data.items as Array<{ enabled: boolean }>
+    return items.filter(task => !task.enabled).length
+  }, { timeout: 30000 }).toBe(21)
+  expect(writes).toBe(1)
+
+  // Changing the filter clears the retained cross-page selection.
+  await page.getByRole('searchbox', { name: '搜索任务' }).fill(`${prefix} 0`)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(summary).toHaveCount(0)
+  await expect(page.getByRole('region', { name: '批量任务管理' })).toHaveCount(0)
+})
