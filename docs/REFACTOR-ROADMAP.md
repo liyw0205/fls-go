@@ -1,6 +1,6 @@
 # FLS 到 fls-go 重构方案与进度
 
-> 平台范围（2026-12-29 起）：Windows 与 Docker 目标已取消，其实现、脚本与验收项已从计划中移除；下文保留的历史阶段与验收记录仅作过程存档。当前发布目标为 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP；安卓模块后续计划改用 chroot rootfs 提供脚本运行环境（未实现），Termux 与旧版 APP 的运行环境路线为 proot（仍在开发）。
+> 平台范围（2026-12-29 起）：Windows 与 Docker 目标已取消，其实现、脚本与验收项已从计划中移除；下文保留的历史阶段与验收记录仅作过程存档。当前发布目标为 Linux amd64/arm64、Termux arm64 和原生 Android 模块 ZIP。安卓模块的 chroot rootfs 脚本运行环境已随 v0.1.2 交付（ZIP 附带锁定层，面板「运行环境」一键解包/装解释器，真机刷入验收仍列 D13）；Termux 与旧版 APP 走 proot 路线，容器归档自 runtime-v1 起独立于程序版本发布（见 RUNNING.md「容器发布与加速源」），一键脚本与模块音量键在首次安装时选择档位，后续环境经面板补装。
 
 本文统一记录旧版 `fls` 的功能迁移和 `fls-go` 的后续开发，不另建重复清单。旧版范围参考 `fls/README.md`、`fls/docs/COMMANDS.md` 和 `fls/fls_manager/routes/`；实现边界见[项目说明](PROJECT.md)与[运行说明](RUNNING.md)。
 
