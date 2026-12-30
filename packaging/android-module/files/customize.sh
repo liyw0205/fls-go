@@ -6,7 +6,7 @@ SKIPUNZIP=1
 
 # 管理器已解压并正在执行本脚本，不要替换它自身。
 set_perm "$MODPATH" 0 0 0755 || abort "无法保护模块目录权限"
-for file in module.prop service.sh action.sh uninstall.sh fls-go rootfs.tar.gz rootfs.json container.json ANDROID.md RUNNING.md LICENSE THIRD_PARTY_NOTICES; do
+for file in module.prop service.sh action.sh uninstall.sh fls-go rootfs.tar.gz rootfs.json container.json container-install.sh ANDROID.md RUNNING.md LICENSE THIRD_PARTY_NOTICES; do
   unzip -p "$ZIPFILE" "$file" >"$MODPATH/$file" || abort "无法解压 $file"
   case "$file" in
     *.sh|fls-go) mode=0755 ;;
@@ -128,4 +128,32 @@ if command -v sha256sum >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && [ 
       fi
     fi
   fi
+fi
+
+# 首次安装的容器档选择（音量键交互，参考 AdGuardHomeForRoot 模块安装实践：
+# getevent 轮询 KEY_VOLUME，上=确认、下=否定、30 秒无输入取默认）。
+# 下载动作在首次开机由 service.sh 后台执行，避免刷入流程被网络阻塞。
+container_choice=skip
+if command -v getevent >/dev/null 2>&1 && { [ -d /dev/input ] || [ "${FLS_GO_TEST_INPUT:-}" = 1 ]; }; then
+  ui_print " "
+  ui_print "音量键选择（10 秒内可按，超时取默认）："
+  ui_print "  音量上 = 首次开机后台下载 proot 完整档容器（Node/Java 等完整 Linux 环境）"
+  ui_print "  音量下 / 不按键 = 不下载（默认；chroot 基础环境与 Python 等可按需在面板安装）"
+  choice_deadline=$(( $(date +%s) + 30 ))
+  choice_events="$TMPDIR/fls-go-keys.$$"
+  rm -f "$choice_events"
+  while :; do
+    timeout 1 getevent -lc 1 2>&1 | grep KEY_VOLUME >"$choice_events" 2>/dev/null
+    if grep -q KEY_VOLUMEUP "$choice_events" 2>/dev/null; then container_choice=full; break; fi
+    if grep -q KEY_VOLUMEDOWN "$choice_events" 2>/dev/null; then container_choice=skip; break; fi
+    [ "$(date +%s)" -lt "$choice_deadline" ] || { ui_print "无按键输入：默认不下载完整档容器。"; break; }
+  done
+  rm -f "$choice_events"
+  if [ "$container_choice" = full ]; then
+    ui_print "已选择：首次开机后台下载完整档容器（日志见 /data/adb/fls-go-native/container-install.log）。"
+    printf 'full\n' >"$MODPATH/container-choice" || abort "无法记录音量键选择"
+    set_perm "$MODPATH/container-choice" 0 0 0644 || abort "无法设置选择文件权限"
+  fi
+else
+  ui_print "（本环境未提供 getevent，跳过音量键选择；默认不下载完整档容器。）"
 fi

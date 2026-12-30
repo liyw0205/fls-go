@@ -2,8 +2,8 @@
 
 MODDIR=$(cd "${0%/*}" && pwd -P) || exit 1
 BIN="$MODDIR/fls-go"
-DATA=/data/adb/fls-go-native
-ROOTFS=/data/linux/fls-go
+DATA=${FLS_GO_MODULE_DATA:-/data/adb/fls-go-native}
+ROOTFS=${FLS_GO_MODULE_ROOTFS:-/data/linux/fls-go}
 CONFIG="$DATA/listen-address"
 umask 077
 
@@ -96,5 +96,16 @@ case "${1:-status}" in
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s:%s\n' "$host" "$port" >"$tmp" && mv -f -- "$tmp" "$CONFIG" || { [ -z "$running" ] || start; exit 1; }
     if [ -n "$running" ]; then start; else echo '访问范围已保存，将在下次启动时生效。'; fi ;;
-  *) echo '用法：action.sh [status|start|stop|restart|runtime|local|lan]' >&2; exit 2 ;;
+  container)
+    case "${2:-status}" in
+      python|full) exec sh "$MODDIR/container-install.sh" "$2" ;;
+      status)
+        if [ -f "$DATA/container-runtime.proot" ]; then
+          echo "proot 容器：$(cat "$DATA/container-runtime.proot")"
+        else
+          echo 'proot 容器：未安装。可用 action.sh container full 下载完整档（刷入时音量上键也会触发）。'
+        fi ;;
+      *) echo '用法：action.sh container [status|python|full]' >&2; exit 2 ;;
+    esac ;;
+  *) echo '用法：action.sh [status|start|stop|restart|runtime|local|lan|container]' >&2; exit 2 ;;
 esac

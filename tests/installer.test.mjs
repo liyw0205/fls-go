@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+function nodeShimTo(path, body) {
+  writeFileSync(path, `#!/bin/sh\nexec ${quote(process.execPath)} -e ${quote(body)} -- "$@"\n`, { mode: 0o755 });
+}
 const script = fileURLToPath(new URL('../scripts/install.sh', import.meta.url));
 const psScript = fileURLToPath(new URL('../scripts/install.ps1', import.meta.url));
 const linux = (name, fn) => test(name, { skip: process.platform === 'win32' && 'Linux shell installer' }, fn);
@@ -402,7 +405,7 @@ const customizeScript = fileURLToPath(new URL('../packaging/android-module/files
 
 linux('embedded acceleration library copies stay byte-identical with the canonical file', () => {
   const canonical = read(accelLib).replace(/\n$/, '');
-  for (const file of [script, customizeScript]) {
+  for (const file of [script, customizeScript, fileURLToPath(new URL('../packaging/android-module/files/container-install.sh', import.meta.url))]) {
     const match = read(file).match(/# BEGIN github-accel[^\n]*\n([\s\S]*?)\n# END github-accel/);
     assert.ok(match, `missing accel block in ${file}`);
     assert.equal(match[1], canonical, 'embedded github-accel copy drifted');
@@ -470,4 +473,118 @@ linux('a failed container download keeps the installed binary working', t => {
   assert.equal(result.status,0,result.stderr);
   assert.match(result.stdout,/fls-go 1\.2\.3 .* install complete\./);
   assert.match(result.stderr,/容器下载或安装未完成/);
+});
+
+// ===== 模块安装：音量键选择与容器安装器 =====
+const moduleFiles = fileURLToPath(new URL('../packaging/android-module/files', import.meta.url));
+
+function moduleFixture(t, { key = null, hasGetevent = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'fls-module-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const members = join(root, 'members'), modpath = join(root, 'modpath'), tools = join(root, 'tools');
+  const data = join(root, 'data'), logs = join(root, 'prints');
+  mkdirSync(members); mkdirSync(modpath); mkdirSync(tools); mkdirSync(data); mkdirSync(join(root, 'tmp'));
+  const names = ['module.prop', 'service.sh', 'action.sh', 'uninstall.sh', 'ANDROID.md', 'RUNNING.md', 'LICENSE', 'THIRD_PARTY_NOTICES', 'container-install.sh'];
+  for (const name of names) writeFileSync(join(members, name), `member ${name}\n`);
+  writeFileSync(join(members, 'fls-go'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const rootfs = Buffer.from('synthetic locked rootfs layer');
+  writeFileSync(join(members, 'rootfs.tar.gz'), rootfs);
+  writeFileSync(join(members, 'rootfs.json'), JSON.stringify({ format_version: 1, kind: 'fls-go-module-rootfs', sha256: sha(join(members, 'rootfs.tar.gz')), size: rootfs.length }) + '\n');
+  writeFileSync(join(members, 'container.json'), '{"format_version":1,"repository":"liyw0205/fls-go","tag":"runtime-v1","assets":{"chroot_rootfs":"fls-go-chroot_rootfs_arm64.tar.gz","proot_python":"fls-go-proot_python_arm64.tar.gz","proot_full":"fls-go-proot_full_arm64.tar.gz"}}\n');
+  const shim = (name, text) => writeFileSync(join(tools, name), '#!/bin/sh\n' + text, { mode: 0o755 });
+  shim('ui_print', 'printf \'%s\\n\' "$1" >>' + quote(logs) + '\n');
+  shim('set_perm', 'exit 0');
+  shim('abort', 'printf \'abort: %s\\n\' "$1" >&2; exit 1');
+  shim('unzip', 'name=$3; src="$FAKE_ZIP_DIR/$name"; [ -f "$src" ] || { echo "missing $name" >&2; exit 1; }; cat "$src"');
+  shim('timeout', 'shift; exec "$@"');
+  if (hasGetevent) shim('getevent', `printf '%s\\n' "${key ?? 'nothing'}"`);
+  return { root, members, modpath, tools, data, logs,
+    env: { ...process.env, BOOTMODE: 'true', ARCH: 'arm64', ZIPFILE: join(root, 'fake.zip'), MODPATH: modpath,
+      FAKE_ZIP_DIR: members, TMPDIR: join(root, 'tmp'), FLS_GO_MODULE_DATA: data, FLS_GO_TEST_INPUT: hasGetevent ? '1' : '', PATH: `${tools}:${process.env.PATH}` } };
+}
+
+linux('customize.sh maps volume up to the full container choice', t => {
+  const f = moduleFixture(t, { key: 'KEY /dev/input/event1: KEY_VOLUMEUP', hasGetevent: true });
+  const r = spawnSync('sh', [join(moduleFiles, 'customize.sh')], { env: f.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(read(join(f.modpath, 'container-choice')), 'full\n');
+});
+
+linux('customize.sh volume down keeps the default without a choice file', t => {
+  const f = moduleFixture(t, { key: 'KEY /dev/input/event1: KEY_VOLUMEDOWN', hasGetevent: true });
+  const r = spawnSync('sh', [join(moduleFiles, 'customize.sh')], { env: f.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!existsSync(join(f.modpath, 'container-choice')));
+});
+
+linux('customize.sh skips the volume prompt without getevent', t => {
+  const f = moduleFixture(t);
+  const r = spawnSync('sh', [join(moduleFiles, 'customize.sh')], { env: f.env, encoding: 'utf8', timeout: 30000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(read(f.logs), /未提供 getevent/);
+  assert.ok(!existsSync(join(f.modpath, 'container-choice')));
+});
+
+linux('container-install.sh downloads through the mirror chain, verifies and installs the runtime', t => {
+  const root = mkdtempSync(join(tmpdir(), 'fls-container-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const moddir = join(root, 'mod'), tools = join(root, 'tools'), data = join(root, 'data'), srv = join(root, 'srv');
+  for (const dir of [moddir, tools, data, srv]) mkdirSync(dir);
+  const asset = 'fls-go-proot_full_arm64.tar.gz';
+  const payload = Buffer.from('synthetic full proot archive');
+  const assetSha = createHash('sha256').update(payload).digest('hex');
+  writeFileSync(join(srv, 'container-manifest.json'), JSON.stringify({ format_version: 1, tag: 'runtime-v1', assets: [
+    { name: 'fls-go-proot_python_arm64.tar.gz', kind: 'proot', profile: 'python', architecture: 'aarch64', size: 9, sha256: '0'.repeat(64) },
+    { name: asset, kind: 'proot', profile: 'full', architecture: 'aarch64', size: payload.length, sha256: assetSha },
+  ] }, null, 2));
+  writeFileSync(join(srv, asset), payload);
+  writeFileSync(join(moddir, 'container.json'), '{"format_version":1,"repository":"liyw0205/fls-go","tag":"runtime-v1","assets":{"chroot_rootfs":"fls-go-chroot_rootfs_arm64.tar.gz","proot_python":"fls-go-proot_python_arm64.tar.gz","proot_full":"fls-go-proot_full_arm64.tar.gz"}}\n');
+  copyFileSync(join(moduleFiles, 'container-install.sh'), join(moddir, 'container-install.sh'));
+  writeFileSync(join(moddir, 'fls-go'), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${join(root, 'manager-calls')}'\nfor a in "$@"; do prev=$next; next=$a; case "$prev" in --destination|--source-dir) mkdir -p "$a"; printf runtime >"$a/manifest.json";; esac; done\nexit 0\n`, { mode: 0o755 });
+  nodeShimTo(join(tools, 'curl'), `
+    const args=process.argv.slice(1), url=args.at(-1), home='${join(root, 'srv')}';
+    const out=args[args.indexOf('--output')+1];
+    require('node:fs').appendFileSync('${join(root, 'requests')}', url+'\\n');
+    if (process.env.FL_BAD_ASSET && url.endsWith('.tar.gz')) { require('node:fs').writeFileSync(out,'garbage from a lying mirror\\n'); process.exit(0); }
+    const name=url.split('/').pop();
+    require('node:fs').copyFileSync(require('node:path').join(home,name), out);
+  `);
+  const env = { ...process.env, PATH: `${tools}:${process.env.PATH}`, FLS_GO_MODULE_DATA: data, FLS_GO_PROOT_ROOT: join(root, 'proot'), FLS_GO_CONTAINER_LOG: join(root, 'container.log') };
+  const result = spawnSync('sh', [join(moddir, 'container-install.sh'), 'full'], { env, encoding: 'utf8', timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout + read(join(root, 'container.log')));
+  assert.match(result.stdout, /^ok: full container installed/);
+  assert.equal(read(join(data, 'container-runtime.proot')), 'installed=full root=' + join(root, 'proot') + '\n');
+  const requests = read(join(root, 'requests')).trim().split('\n');
+  assert.ok(requests.some(line => line.startsWith('https://gh.monlor.com/https://github.com/') && line.endsWith('container-manifest.json')), 'mirror tried first for the manifest');
+  assert.ok(requests.some(line => line.startsWith('https://gh.monlor.com/https://github.com/') && line.endsWith(asset)), 'mirror tried first for the asset');
+  const manager = read(join(root, 'manager-calls')).trim().split('\n');
+  assert.equal(manager.length, 2, 'unpack then install, exactly once each');
+  assert.ok(manager[0].includes('--archive-sha256 ' + assetSha), 'unpack pins the manifest digest');
+  assert.ok(manager[1].includes('install-runtime'));
+  // 谎报内容的镜像必须被摘要拒绝并最终失败，且不留半成品标记。
+  rmSync(join(data, 'container-runtime.proot'));
+  const bad = spawnSync('sh', [join(moddir, 'container-install.sh'), 'full'], { env: { ...env, FL_BAD_ASSET: '1' }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(bad.status, 4, 'checksum rejections exhaust the chain');
+  assert.ok(!existsSync(join(data, 'container-runtime.proot')));
+  assert.match(read(join(root, 'container.log')), /下载失败或校验不过/);
+});
+
+linux('service.sh runs the chosen container install once on first boot', t => {
+  const root = mkdtempSync(join(tmpdir(), 'fls-service-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const moddir = join(root, 'mod'), tools = join(root, 'tools'), data = join(root, 'data');
+  mkdirSync(moddir); mkdirSync(tools); mkdirSync(data);
+  copyFileSync(join(moduleFiles, 'service.sh'), join(moddir, 'service.sh'));
+  writeFileSync(join(moddir, 'container-choice'), 'full\n');
+  writeFileSync(join(moddir, 'container-install.sh'), '#!/bin/sh\nprintf ran >>' + quote(join(root, 'ran')) + '\n', { mode: 0o755 });
+  writeFileSync(join(moddir, 'fls-go'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(tools, 'mount'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${tools}:${process.env.PATH}`, FLS_GO_MODULE_DATA: data, FLS_GO_MODULE_ROOTFS: join(root, 'rootfs') };
+  assert.equal(spawnSync('sh', [join(moddir, 'service.sh')], { env, encoding: 'utf8', timeout: 60000 }).status, 0);
+  for (let waited = 0; waited < 50 && !existsSync(join(root, 'ran')); waited += 1) execFileSync('sleep', ['0.1']);
+  assert.equal(read(join(root, 'ran')), 'ran', 'the volume-key choice triggers exactly one background install');
+  assert.ok(!existsSync(join(moddir, 'container-choice')), 'the choice is consumed');
+  assert.equal(spawnSync('sh', [join(moddir, 'service.sh')], { env, encoding: 'utf8', timeout: 60000 }).status, 0);
+  execFileSync('sleep', ['0.3']);
+  assert.equal(read(join(root, 'ran')), 'ran', 'never re-downloads after consumption');
 });

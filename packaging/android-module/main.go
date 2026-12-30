@@ -202,7 +202,7 @@ func run(args []string) error {
 
 func moduleAssets(version string, epoch int64) (map[string][]byte, error) {
 	assets := make(map[string][]byte)
-	for _, name := range []string{"ANDROID.md", "customize.sh", "service.sh", "action.sh", "uninstall.sh"} {
+	for _, name := range []string{"ANDROID.md", "customize.sh", "service.sh", "action.sh", "uninstall.sh", "container-install.sh"} {
 		data, err := templates.ReadFile("files/" + name)
 		if err != nil {
 			return nil, err
@@ -220,7 +220,7 @@ func moduleAssets(version string, epoch int64) (map[string][]byte, error) {
 	}
 	// container.json points the installer at the detached container release so
 	// a damaged bundled rootfs can be re-fetched through the mirror chain.
-	assets["container.json"] = []byte("{\n  \"format_version\": 1,\n  \"repository\": \"liyw0205/fls-go\",\n  \"tag\": \"runtime-v1\",\n  \"assets\": {\n    \"chroot_rootfs\": \"fls-go-chroot_rootfs_arm64.tar.gz\",\n    \"proot_python\": \"fls-go-proot_python_arm64.tar.gz\",\n    \"proot_full\": \"fls-go-proot_full_arm64.tar.gz\"\n  }\n}\n")
+	assets["container.json"] = []byte("{\"format_version\":1,\"repository\":\"liyw0205/fls-go\",\"tag\":\"runtime-v1\",\"assets\":{\"chroot_rootfs\":\"fls-go-chroot_rootfs_arm64.tar.gz\",\"proot_python\":\"fls-go-proot_python_arm64.tar.gz\",\"proot_full\":\"fls-go-proot_full_arm64.tar.gz\"}}\n")
 	// updateJson lets Magisk/KernelSU managers offer in-app updates from the
 	// release repository's version.json, mirroring the module.prop identity.
 	assets["module.prop"] = fmt.Appendf(nil, "id=fls-go-native\nname=FLS Go (Native)\nversion=%s\nversionCode=%d\nauthor=FLS\ndescription=Native ARM64 Android FLS Go service\nupdateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json\n", version, epoch)
