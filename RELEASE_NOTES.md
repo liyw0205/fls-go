@@ -1,5 +1,3 @@
-## fls-go v0.1.3
-
 本版聚焦面板接入方式与批量操作体验，并把英文界面推进到核心域。历史版本说明见各 Release 自带的 RELEASES.md 资产。
 
 ### 本版变化
@@ -19,6 +17,6 @@
 
 本正式版基于本机全量验证：Go 单元/契约/集成测试、前端单测与 Playwright e2e、安装脚本套件、发布链集成（确定性构建、篡改拒绝、身份绑定）全部通过。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false；请在隔离目录试用后再用于重要工作负载。
 
-## fls-go v0.1.3
+### English summary
 
 Built-in HTTPS (`serve --tls-cert/--tls-key`, HTTP/1.1 + HTTP/2, strict pre-start validation of the key pair and private-key permissions), cross-page bulk task selection with filter-wide select-all (cap 100 per operation), incremental English UI covering the shell, auth pages and the task domain with browser-language detection and a persistent switcher, and OCI whiteout merge semantics in the proot runtime assembler (the locked image stays single-layer, existing artifacts unchanged). Published on local full verification; native smoke reports on clean hosts are still pending, so `native_smoke` stays false — trial in an isolated directory before critical workloads.
