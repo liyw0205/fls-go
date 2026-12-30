@@ -8,6 +8,7 @@ import { ROOT, parseTag, platformMatrix, releaseTargets, context, command, jsonF
 import { buildRelease } from '../packaging/build-release.mjs';
 import { verifyRelease, SMOKE_CHECKS, assertBuildOnlyMode, releaseNotes } from '../packaging/verify-release.mjs';
 import { buildWeb } from '../packaging/build-web.mjs';
+import { renderVersionJson, UPDATE_JSON_URL } from '../packaging/update-version-json.mjs';
 import { buildSmokeCandidate } from '../packaging/smoke-candidate.mjs';
 import { smokeRelease, nativePlatform } from '../packaging/smoke-release.mjs';
 import { nativeHostFixture } from './fixtures/native-host.mjs';
@@ -43,6 +44,16 @@ test('synthetic release is strictly newer than the pinned schema baseline',t=>{
   assert.equal(candidate.base,jsonFile(join(ROOT,'web/package.json')).version);
   assert.equal(candidate.channel,'dev');
   assert.ok(BigInt(f.tag.match(/-dev\.([0-9]+)$/)[1])>BigInt(baseline.tag.match(/-dev\.([0-9]+)$/)[1]));
+});
+
+test('update-version-json regenerates the committed manifest for the live tag', () => {
+  const tag=process.env.FLS_LIVE_RELEASE_TAG??'v0.1.2';
+  const commit=command('git',['rev-parse',tag+'^{commit}'],{cwd:ROOT}).trim();
+  const expected=renderVersionJson(ROOT,tag,commit);
+  const committed=jsonFile(join(ROOT,'version.json'));
+  assert.deepEqual(committed,expected,'version.json must equal the deterministic render of the newest released tag');
+  const moduleSource=readFileSync(join(ROOT,'packaging/android-module/main.go'),'utf8');
+  assert.ok(moduleSource.includes(`updateJson=${UPDATE_JSON_URL}`),'module.prop must pin the raw update URL checked here');
 });
 
 test('module updateJson manifest stays valid for Magisk and KernelSU managers', () => {

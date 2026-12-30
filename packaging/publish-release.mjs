@@ -59,8 +59,9 @@ export function localAssets(directory, identity, options={}) {
   if(options.lite!==undefined) assets.push(...liteAssets(manifest,options));
   return {manifest,assets};
 }
-// Lite variants ship beside the release as a separate program set; the
-// installer's --variant lite path downloads exactly these five binaries.
+// Lite variants ship beside the release as a separate program set: three
+// bare binaries whose digests the installer verifies via SHA256SUMS-lite
+// (published as an asset too); lite-manifest.json stays a local record.
 function liteAssets(manifest, options) {
   const directory=resolve(options.lite);
   const targets=platformMatrix(jsonFile(join(ROOT,'packaging/platforms.json'))).filter(target=>target.enabled && target.id!=='android_module_arm64');

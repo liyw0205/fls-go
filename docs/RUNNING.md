@@ -32,6 +32,16 @@ go build -trimpath -o bin/fls-goctl ./cmd/fls-goctl
 
 归档原生检查同时核对宿主内核、CPU 和 Node 的 ELF/PE 文件头，不只信任平台标签。Linux 检查要求可读取内核/proc 证据、常规 Linux 加载器且进程未被跟踪。成功报告含 `native_host`，缺少或矛盾的宿主证据会阻止核验和发布。这些检查不是签名或可信宿主证明。
 
+## 发布操作清单（本机发布，不走 GitHub 工作流）
+
+1. 全量门禁：`bash scripts/check-local.sh`；随后 `FLS_RELEASE_INTEGRATION=1 node --test tests/release.test.mjs`（可用 `FLS_MODULE_ROOTFS_ARCHIVE` 指向已缓存的锁定 rootfs 层避免重复下载）。
+2. 构建网页：`node packaging/build-web.mjs --tag <tag> --commit <sha>`。
+3. 构建平台包：`node packaging/build-release.mjs --tag <tag> --commit <sha> --out dist/release`；精简包：`node packaging/build-variants.mjs --tag <tag> --commit <sha> --out dist/release-lite`。
+4. 校验清单：`node packaging/verify-release.mjs --tag <tag> --commit <sha> --out dist/release`。
+5. 推送代码与标签：`git -c http.version=HTTP/1.1 push https://github.com/liyw0205/fls-go.git <sha>:refs/heads/main`，再推送 `refs/tags/<tag>`（非强推；main 若已前进先合并）。
+6. 上传并发布：`GITHUB_REPOSITORY=liyw0205/fls-go GITHUB_TOKEN=$(gh auth token) TAG=<tag> COMMIT=<sha> node packaging/publish-release.mjs --phase prepare --directory dist/release --lite dist/release-lite`，核对输出资产与 SHA 后 `--phase publish --id <release_id>`。
+7. **更新模块渠道**：`node packaging/update-version-json.mjs --tag <tag> --commit <sha>` 生成仓根 `version.json`（versionCode 取 tag 提交 epoch，与 `module.prop` 一致），提交并推送 main；Magisk / KernelSU 管理器据此向旧模块推送更新。发布后可用 `--check` 验证一致性。
+
 ## 启动与检查
 
 ```sh
@@ -545,7 +555,7 @@ fls-goctl proot inspect-module --archive "$work/fls-go-module.zip" --json
 
 以上 PRoot 模块不兼容旧 `/data/adb/fls-a.sh` 命令，也不会自动接管旧 `/data/fls/project`、`/data/fls/runtime`。旧配置、脚本和日志应先通过旧版支持的导出/备份流程另行保存，再按新版导入能力处理；旧模块回执、投递和诊断历史不会转成新版原生历史。当前模块载荷仅提供 Android arm64；旧版 armv7 模块不能原位升级到该载荷。
 
-**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，不需要 PRoot 或 Termux。模块 ZIP 随包附带固定 SHA-256 的 Debian arm64 rootfs 归档（`rootfs.tar.gz` + `rootfs.json`，摘要锁定在 `packaging/proot/debian-rootfs.lock.json`）：面板以 root 运行，可在「运行环境」页把归档校验后解包到 `/data/linux/fls-go`，随后一键安装 Python、Bash、Node.js 等解释器（chroot 内 apt），任务脚本自动经 chroot 调用。重启后 service.sh 自动补挂载；模块升级保留数据，rootfs 版本变化时面板提示重建并按记录重装解释器。未安装运行环境时行为与旧版一致（仅 Android 原生 sh 与自备解释器）。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`。模块 `module.prop` 声明了 `updateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json`，Magisk / KernelSU 管理器可据此提示模块更新；发布新版本时必须同步更新仓库根目录 `version.json`（`version`、`versionCode` 取模块包的版本与 epoch，`zipUrl` 指向该 Release 的 `fls-go_<version>_android_module_arm64.zip`，`changelog` 指向 Release 附件 `RELEASES.md`），并保持与 `tests/release.test.mjs` 的契约校验一致。，先停用占用此端口的旧服务。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Windows 和 Docker 部署已取消，不再提供对应安装说明。
+**原生模块另走独立路径**：`android_module_arm64` 是实验性 Magisk / KernelSU ZIP，直接运行 Android ARM64（aarch64）Go 程序，不需要 PRoot 或 Termux。模块 ZIP 随包附带固定 SHA-256 的 Debian arm64 rootfs 归档（`rootfs.tar.gz` + `rootfs.json`，摘要锁定在 `packaging/proot/debian-rootfs.lock.json`）：面板以 root 运行，可在「运行环境」页把归档校验后解包到 `/data/linux/fls-go`，随后一键安装 Python、Bash、Node.js 等解释器（chroot 内 apt），任务脚本自动经 chroot 调用。重启后 service.sh 自动补挂载；模块升级保留数据，rootfs 版本变化时面板提示重建并按记录重装解释器。未安装运行环境时行为与旧版一致（仅 Android 原生 sh 与自备解释器）。通过管理器安装后重启，访问 `http://127.0.0.1:5700/`，先停用占用此端口的旧服务。模块 `module.prop` 声明了 `updateJson=https://raw.githubusercontent.com/liyw0205/fls-go/main/version.json`，Magisk / KernelSU 管理器可据此提示模块更新；发布新版本时必须同步更新仓库根目录 `version.json`（`version`、`versionCode` 取模块包的版本与 epoch，`zipUrl` 指向该 Release 的 `fls-go_<version>_android_module_arm64.zip`，`changelog` 指向 Release 附件 `RELEASES.md`），并保持与 `tests/release.test.mjs` 的契约校验一致。数据和日志保存在 `/data/adb/fls-go-native`，不自动迁移旧模块数据。下文 `proot install-module` 不适用于此 ZIP。Windows 和 Docker 部署已取消，不再提供对应安装说明。
 
 `install-module` 复用受管安装编排，校验完成后将原部署摘要、监听参数及原 ZIP 摘要保存在私有 pending 回执，最后才发布模块文件与 installed 回执并解除 pending。成功仍停服，不自动回滚或启动。中断后使用相同 ZIP、模块目录、独立根和监听参数重试；`current` 重试复用 pending 中原摘要，不重新绑定当时现状。pending 时拒绝启动/状态，但经过回执及执行身份校验的 `module-stop` 仍可停止原实例。不得删除 pending 后盲目重发或换包覆盖；独立根恢复仍使用前文显式部署/runtime 命令。
 
@@ -831,7 +841,7 @@ Cron 由内部派发器认领，不增加接受客户端 `source` 或计划时�
 
 首次手动认领从已保存设置读取 `task_timeout_seconds`，缺省1800秒，0禁用，整数范围0..9223372036；非法值或重复键拒绝认领并回滚，不静默改成默认值。值作为不可变的 `timeout_seconds` 保存在 Run 中，认领后改设置不改变该次执行及重试链，同键重放不重读当前策略。超时从实际进程开始按单调时钟计算，不包含排队、重试等待或命令构造时间，也不使用面板虚拟时间。到期先共同提交 Run 的 `stop_requested/stop_reason=task_timeout` 与原 Operation 的 timeout 事件，再向原句柄请求优雅停止及5秒后强制升级。释放前仍是 `running`；只有信号接受且进程树、日志释放后才记 `timeout/task_timeout`，原 Operation 为 `failed`，保留真实退出码（优雅处理TERM返回0仍是超时）。先到的用户停止或服务关闭原因不会被超时覆盖，超时原因也不会被后续关闭覆盖。信号未接受或资源未释放不伪称超时已完成，仅已确认的失败/超时按重试策略继续。超时意图或终态提交故障保留原占位，阻止新认领/派发；已有受管句柄只用于资源清理，不把清理当作已提交的终态。
 
-终态 Run 与原 Operation 同事务保存；成功要求真实退出码为0、受管进程组/Job Object已释放、日志已同步关闭。日志建档或进程启动失败不伪造开始时间、退出码或成功；终态保存失败保留占位并拒绝新认领。下载校验原日志文件身份，拒绝替换、符号链接和硬链接；排队、重试等待、延迟或准备前取消的 Run 只有日志记录，下载返回409 `log_unavailable`，不返回空的成功日志。关闭取消等待队列、重试等待与延迟，只停止本次会话拥有的句柄，并等进程和日志资源回收后释放实例锁。重启时旧未释放记录（含 `queued/retry_wait/delaying`）与原 Operation 共同记为 `unknown`，不按旧 PID 接管或杀进程、不自动出队或重跑；仍保留占位与已存重试关系/间隔/延迟/超时/停止原因。通用未知执行核对仍未实现；日志尾读可通过日志管理 API 获取，不单独提供 Run 日志尾读接口；脚本调试具有独立的有界日志尾。执行容量和队列容量目前是服务选项，尚无设置 API。原 Operation 保留其历史快照形状，旧结果可能没有 `retry_of/retry_run_id/retry_interval_seconds/delay_seconds/timeout_seconds/stop_reason`；客户端应读取 Run 接口获取当前完整字段。
+终态 Run 与原 Operation 同事务保存；成功要求真实退出码为0、受管进程组/Job Object已释放、日志已同步关闭。日志建档或进程启动失败不伪造开始时间、退出码或成功；终态保存失败保留占位并拒绝新认领。下载校验原日志文件身份，拒绝替换、符号链接和硬链接；排队、重试等待、延迟或准备前取消的 Run 只有日志记录，下载返回409 `log_unavailable`，不返回空的成功日志。关闭取消等待队列、重试等待与延迟，只停止本次会话拥有的句柄，并等进程和日志资源回收后释放实例锁。重启时旧未释放记录（含 `queued/retry_wait/delaying`）与原 Operation 共同记为 `unknown`，不按旧 PID 接管或杀进程、不自动出队或重跑；仍保留占位与已存重试关系/间隔/延迟/超时/停止原因。通用未知执行核对仍未实现；日志尾读可通过日志管理 API 获取，不单独提供 Run 日志尾读接口；脚本调试具有独立的有界日志尾。执行容量和队列容量可通过面板设置 API 调整（`max_active_runs` 上限 32、`max_queued_runs` 上限 100，即时生效并持久化）。原 Operation 保留其历史快照形状，旧结果可能没有 `retry_of/retry_run_id/retry_interval_seconds/delay_seconds/timeout_seconds/stop_reason`；客户端应读取 Run 接口获取当前完整字段。
 
 批量仅支持 enable/disable/pin/unpin/copy/delete；同 ID 同 revision 合并，冲突版本拒绝。逐项事务保留成功、失败和未处理数量，不把部分成功当全成功。作业和原操作为 `unknown` 时，reconcile 在单一事务中追加事件并同步更新作业及原操作；需新请求 ID、幂等键和当前 `expected_version`。目前仅 `tasks.bulk` 注册核对器：它校验每项派生请求 ID、规范化意图摘要及同事务终态回执，不读取任务当前字段，也不会重排缺少回执的项。`verify` 按证据生成全成功/部分/未应用结果；`confirm_applied` 要求全部存在成功回执，`confirm_not_applied` 要求一项也没有，证据混合或损坏会拒绝并保持 `unknown`。新数据库事务保证回执、作业和原操作共同提交或共同回滚。默认2个执行器、100条等待队列，每类最多100个作业；满队列返回429，证据容量不足返回503，均不留下已接受的孤立操作。运行取消只发信号，已完成分项不回滚；页面离开或查询取消不会取消作业。重启后未完成作业与原操作一致变 unknown，普通重放不会重新入队。终态保存失败保留未完成状态并拒绝新作业，需保留证据后诊断。
 
