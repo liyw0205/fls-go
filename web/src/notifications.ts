@@ -13,6 +13,14 @@ export interface Channel { id: string; name: string; channel: string; enabled: b
 export interface ChannelInput { name: string; channel: string; enabled: boolean; log_mode: string; reset_fields: boolean; proxy_id: string; fields: Record<string, { mode: 'keep' | 'replace' | 'clear'; value?: string }> }
 export const notificationChannelLabels: Record<string, string> = { bark: 'Bark', serverj: 'Server 酱', pushplus: 'PushPlus', telegram: 'Telegram', qywxbot: '企业微信', dingding: '钉钉', feishu: '飞书', smtp: 'SMTP', ntfy: 'Ntfy', wxpusher: 'WxPusher', gotify: 'Gotify', pushdeer: 'PushDeer', webhook: 'Webhook', bot: '机器人通知' }
 export function notificationChannelLabel(channel: string): string { return notificationChannelLabels[channel] ?? channel }
+export interface ValidationIssue { field: string; message: string }
+export interface ChannelValidation { id: string; channel: string; valid: boolean; issues: ValidationIssue[] }
+export function validateChannel(channelID: string, signal?: AbortSignal) {
+  return api.request(`notifications/${channelID}/validate`, (v, status): v is ChannelValidation => status === 200 && isObject(v)
+    && v.id === channelID && typeof v.channel === 'string' && types.includes(v.channel) && typeof v.valid === 'boolean'
+    && Array.isArray(v.issues) && v.issues.length <= 64
+    && v.issues.every(issue => isObject(issue) && typeof issue.field === 'string' && typeof issue.message === 'string' && issue.message.length <= 500), { signal })
+}
 export interface ChannelPage { items: Channel[]; page: number; page_size: number; total: number }
 export interface NotifyDefaults { ids: string[]; revision: number }
 export interface DeliverySnapshot { id: string; name: string; channel: string; revision: number }

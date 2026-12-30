@@ -9,6 +9,7 @@ import { clonePanelSettings, isPanelSettings, readPanelSettings, scriptTypes, wr
 import { useSessionStore } from '../session'
 import { runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
 import { readPanelAccess, type PanelAccess } from '../panel-access'
+import { readProxyTrust, type ProxyTrust } from '../proxy-trust'
 import PanelUpdateCard from '../components/PanelUpdateCard.vue'
 import AboutCard from '../components/AboutCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
@@ -17,6 +18,7 @@ import ToastStack from '../components/ToastStack.vue'
 const session = useSessionStore()
 const { catalog: runtimeCatalog, refresh: refreshRuntimes } = useRuntimeCatalog()
 const access = ref<PanelAccess | null>(null)
+const proxyTrust = ref<ProxyTrust | null>(null)
 const accessLabels = { local: '仅本机', network: '允许其他设备连接', custom: '指定网络地址' }
 function typeRuntime(type: string) { return scriptRuntime(runtimeCatalog.value, `.${type}`) }
 const router = useRouter()
@@ -102,6 +104,9 @@ async function load() {
   void readPanelAccess(active.signal).then(result => {
     if (!active.signal.aborted && sameContext(value)) access.value = result
   }).catch(() => { if (!active.signal.aborted && sameContext(value)) access.value = null })
+  void readProxyTrust(active.signal).then(result => {
+    if (!active.signal.aborted && sameContext(value)) proxyTrust.value = result
+  }).catch(() => { if (!active.signal.aborted && sameContext(value)) proxyTrust.value = null })
   try {
     const found = await readPanelSettings(active.signal)
     if (epoch !== generation || active.signal.aborted || !sameContext(value)) return
@@ -250,6 +255,14 @@ onBeforeUnmount(() => {
       <p v-if="access.scope === 'custom'" class="body-6">能否从其他设备访问，取决于启动时指定的地址和网络设置。请只向可信网络开放。</p>
       <p v-if="runtimeCatalog?.platform === 'android'" class="body-6">原生 Android 模块以 root 身份运行。不需要从其他设备访问时，建议切到仅本机。</p>
       <p class="caption-2">如需更改，请按你的安装方式调整启动选项；重启服务后生效。</p>
+    </section>
+    <section v-if="proxyTrust" class="settings-group" aria-labelledby="proxy-trust-title">
+      <h2 id="proxy-trust-title" class="title-3">受信反向代理</h2>
+      <p class="body-5">{{ proxyTrust.configured_count ? `已配置 ${proxyTrust.configured_count} 个受信 CIDR` : '未启用（默认不信任任何转发头）' }}</p>
+      <p v-if="proxyTrust.configured_cidrs.length" class="body-6">受信地址：<code>{{ proxyTrust.configured_cidrs.join(', ') }}</code></p>
+      <p class="body-6">已采信 {{ proxyTrust.trusted_requests }} 次，未采信 {{ proxyTrust.untrusted_requests }} 次<span v-if="proxyTrust.last_observed_at">；最近一次 {{ proxyTrust.last_observed_at }}：{{ proxyTrust.last_trusted ? '已采信为 HTTPS' : '未采信' }}（直连{{ proxyTrust.last_peer_in_cidr ? '命中' : '未命中' }}受信 CIDR，X-Forwarded-Proto 头数量 {{ proxyTrust.last_forwarded_scheme_count }}）。</span></p>
+      <p class="body-6">该日志只记录是否采信与来源命中情况，不保存客户端地址或转发头内容。</p>
+      <p class="caption-2">由启动参数 --trusted-proxies 配置，重启服务后生效。</p>
     </section>
     <form v-if="settings" class="settings-form" @submit.prevent="save">
       <fieldset :disabled="blocked">

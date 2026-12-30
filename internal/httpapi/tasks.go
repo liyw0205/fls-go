@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"fls-go/internal/apitokens"
 	"fls-go/internal/auth"
 	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
@@ -65,6 +66,7 @@ type Services struct {
 	DataDir        string
 	PanelAccess    *PanelAccess
 	TrustedProxies []netip.Prefix
+	APITokens      *apitokens.Service
 }
 
 func businessRequest(w http.ResponseWriter, r *http.Request) (operations.Request, bool) {
@@ -220,6 +222,7 @@ func registerTasks(router chi.Router, service *tasks.Service, jobService *jobs.S
 	if service == nil {
 		return
 	}
+	registerSchedulePreview(router, service)
 	router.Get("/api/v1/settings/time", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Save, Send, Trash2 } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Save, Send, ShieldCheck, Trash2 } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { ApiError, newRequestRef } from '../api'
-import { getChannel, getDefaults, getDelivery, getNotifySchema, listChannels, listDeliveries, notificationChannelLabel, submitDelivery, systemEventLabel, writeChannel, writeDefaults, type Channel, type ChannelInput, type ChannelPage, type Delivery, type DeliveryPage, type NotifyDefaults, type NotifyDefinition } from '../notifications'
+import { getChannel, getDefaults, getDelivery, getNotifySchema, listChannels, listDeliveries, notificationChannelLabel, submitDelivery, systemEventLabel, validateChannel, writeChannel, writeDefaults, type Channel, type ChannelInput, type ChannelPage, type ChannelValidation, type Delivery, type DeliveryPage, type NotifyDefaults, type NotifyDefinition } from '../notifications'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 // Fields the channel cannot work without. These never offer 无密码/不设置.
@@ -62,6 +62,9 @@ const form = reactive({ name: '', channel: 'webhook', enabled: true, log_mode: '
 const proxyId = ref('')
 const testingIds = ref<Set<string>>(new Set())
 const testToast = ref<{ kind: 'success' | 'error'; text: string } | null>(null)
+const validation = ref<{ id: string; result: ChannelValidation } | null>(null)
+const validatingIds = ref<Set<string>>(new Set())
+function isValidating(id: string) { return validatingIds.value.has(id) }
 let testToastTimer: ReturnType<typeof setTimeout> | undefined
 function showTestToast(kind: 'success' | 'error', text: string) {
   if (testToastTimer) clearTimeout(testToastTimer)
@@ -228,6 +231,23 @@ async function changeDefault(channel: Channel, enabled: boolean) {
     return writeDefaults(policy, ids, revisions, reference)
   })
 }
+async function validate(channel: Channel) {
+  if (validatingIds.value.has(channel.id) || writing.value || props.disabled) return
+  validatingIds.value = new Set([...validatingIds.value, channel.id])
+  actionError.value = ''
+  validation.value = null
+  try {
+    const result = await validateChannel(channel.id)
+    validation.value = { id: channel.id, result }
+  } catch (cause) {
+    actionError.value = message(cause)
+  } finally {
+    const next = new Set(validatingIds.value)
+    next.delete(channel.id)
+    validatingIds.value = next
+  }
+}
+
 async function test(channel: Channel) {
   const s = scope()
   if (!s || testingIds.value.has(channel.id) || writing.value || props.disabled) return
@@ -398,7 +418,8 @@ defineExpose({ refresh })
       </section>
     </div>
     <p v-if="loading && !channels" class="body-6" role="status">正在加载通知</p>
-    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ notificationChannelLabel(channel.channel) }} · {{ channel.enabled ? '启用' : '停用' }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 登录验证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">机器人：{{ botNames[channel.fields.BOT_KIND ?? ''] }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button test-send-btn" :class="{ 'is-testing': isTesting(channel.id) }" :title="isTesting(channel.id) ? `正在测试 ${channel.name}` : `测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled || isTesting(channel.id)" @click="test(channel)"><Send :class="{ 'pulse-sending': isTesting(channel.id) }" aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
+    <ul v-if="channels" class="channel-list"><li v-for="channel in channels.items" :key="channel.id"><div class="row-info"><h2 class="title-3">{{ channel.name }}</h2><p class="body-6">{{ notificationChannelLabel(channel.channel) }} · {{ channel.enabled ? '启用' : '停用' }} · {{ channel.task_count }} 项任务{{ channel.auth_bound ? ' · 登录验证渠道' : '' }}</p><p v-if="channel.channel === 'bot'" class="body-6">机器人：{{ botNames[channel.fields.BOT_KIND ?? ''] }}</p></div><div class="actions"><label class="checkbox-field body-6"><input type="checkbox" :checked="defaults?.ids.includes(channel.id)" :disabled="blocked || !defaults || channel.auth_bound || !channel.enabled && !channel.default" @change="changeDefault(channel, ($event.target as HTMLInputElement).checked)" /><span>默认</span></label><button type="button" class="icon-button" :title="isValidating(channel.id) ? `正在校验 ${channel.name}` : `校验 ${channel.name}`" :aria-label="`校验 ${channel.name}`" :disabled="blocked || channel.auth_bound || isValidating(channel.id)" @click="validate(channel)"><ShieldCheck aria-hidden="true" /></button><button type="button" class="icon-button test-send-btn" :class="{ 'is-testing': isTesting(channel.id) }" :title="isTesting(channel.id) ? `正在测试 ${channel.name}` : `测试 ${channel.name}`" :aria-label="`测试 ${channel.name}`" :disabled="blocked || channel.auth_bound || !channel.enabled || isTesting(channel.id)" @click="test(channel)"><Send :class="{ 'pulse-sending': isTesting(channel.id) }" aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${channel.name}`" :aria-label="`编辑 ${channel.name}`" :disabled="blocked || channel.auth_bound" @click="begin(channel)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${channel.name}`" :aria-label="`删除 ${channel.name}`" :disabled="blocked || channel.auth_bound || channel.task_count > 0 || channel.default" @click="deleting = channel"><Trash2 aria-hidden="true" /></button></div></li></ul>
+    <section v-if="validation" class="validation-result body-6" role="status" aria-live="polite"><p v-if="validation.result.valid">离线校验通过：字段与格式完整，未发送任何消息。</p><template v-else><p>离线校验发现问题（未发送任何消息）：</p><ul><li v-for="(issue, index) in validation.result.issues" :key="index"><code v-if="issue.field" class="mono">{{ issue.field }}</code> {{ issue.message }}</li></ul></template><button type="button" class="button-sm" @click="validation = null">关闭</button></section>
     <p v-if="channels && !channels.total" class="body-6">暂无符合条件的渠道</p>
     <div v-if="channels" class="pagination body-6"><span>共 {{ channels.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页渠道" aria-label="上一页渠道" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页渠道" aria-label="下一页渠道" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     </div>
@@ -487,6 +508,9 @@ defineExpose({ refresh })
 </template>
 
 <style scoped>
+.validation-result { display: grid; gap: 8px; margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; }
+.validation-result p { margin: 0; }
+.validation-result ul { margin: 0; padding-left: 20px; }
 .notifications-page, fieldset { min-width: 0; }
 .test-send-btn.is-testing { color: var(--muted) !important; background: #f1f3f8 !important; cursor: wait; }
 .pulse-sending { animation: fls-test-pulse 1s ease-in-out infinite; }

@@ -224,7 +224,11 @@ func requestCredential(r *http.Request) (string, string, error) {
 		if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") || strings.ContainsAny(values[0][7:], " \t\r\n") {
 			return "", "", auth.ErrUnauthenticated
 		}
-		return values[0][7:], "bearer", nil
+		value := values[0][7:]
+		if isAPIToken(value) {
+			return value, "apitoken", nil
+		}
+		return value, "bearer", nil
 	}
 	var token string
 	count := 0
@@ -242,7 +246,15 @@ func requestCredential(r *http.Request) (string, string, error) {
 
 func requireSession(w http.ResponseWriter, r *http.Request, service *auth.Service) (auth.Session, string, string, bool) {
 	token, kind, err := requestCredential(r)
-	if err != nil || service == nil {
+	if err != nil {
+		authError(w, auth.ErrUnauthenticated)
+		return auth.Session{}, "", "", false
+	}
+	if kind == "apitoken" {
+		session, ok := resolveAPIToken(w, r, token)
+		return session, token, kind, ok
+	}
+	if service == nil {
 		authError(w, auth.ErrUnauthenticated)
 		return auth.Session{}, "", "", false
 	}

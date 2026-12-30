@@ -10,6 +10,7 @@ import {
 } from '../account-security'
 import { validPassword, type Challenge } from '../models'
 import { useSessionStore } from '../session'
+import APITokenCard from '../components/APITokenCard.vue'
 import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
 import ToastStack from '../components/ToastStack.vue'
 
@@ -448,6 +449,8 @@ onBeforeUnmount(() => {
         </form>
         <p v-if="account.totp_enabled" class="caption-2">动态验证码已启用。设置 Telegram 通知时，需要输入新的动态验证码，但不会自动开启通知验证。</p>
       </section>
+
+      <APITokenCard :revision="account.revision" :disabled="blocked || Boolean(uncertain)" />
 
       <p class="security-footer caption-2">修改密码、启用或关闭验证方式、更改 Telegram 配置后，所有已登录设备都会退出。每次安全操作都需要重新输入验证码。</p>
     </template>

@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"fls-go/internal/apitokens"
 	"fls-go/internal/auth"
 	"fls-go/internal/buildinfo"
 	"fls-go/internal/files"
@@ -34,6 +35,13 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		trustedProxies = services[0].TrustedProxies
 	}
 	router.Use(withTrustedProxies(trustedProxies))
+	proxyTrust := newProxyTrustState(trustedProxies)
+	router.Use(withProxyTrustObserver(proxyTrust))
+	var tokenService *apitokens.Service
+	if len(services) > 0 {
+		tokenService = services[0].APITokens
+	}
+	router.Use(withAPITokens(tokenService))
 	router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -48,6 +56,8 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		notificationService = services[0].Notify
 	}
 	registerAuth(router, authenticationService, notificationService)
+	registerAPITokens(router, tokenService, authenticationService)
+	registerProxyTrustDiagnostics(router, proxyTrust)
 	var jobService *jobs.Service
 	var fileWriter *files.Writer
 	var logService *logmanage.Service

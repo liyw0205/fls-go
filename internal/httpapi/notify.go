@@ -85,6 +85,18 @@ func registerNotify(router chi.Router, service *notify.Service, queue *jobs.Serv
 		result, err := service.Get(r.Context(), chi.URLParam(r, "id"))
 		respond(w, result, err)
 	})
+	router.Get("/api/v1/notifications/{id}/validate", func(w http.ResponseWriter, r *http.Request) {
+		if !noQuery(w, r) {
+			return
+		}
+		result, err := service.ValidateChannel(r.Context(), chi.URLParam(r, "id"))
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, result, nil)
+	})
 	write := func(action string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			request, ok := businessRequest(w, r)

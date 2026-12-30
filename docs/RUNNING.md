@@ -280,6 +280,7 @@ Web `/notifications` 提供13种普通渠道及 `bot` 通知目标管理、默�
 | DELETE `/api/v1/notifications/{id}` | `{revision}`；认证绑定、任务或默认策略引用时拒绝 |
 | GET/PUT `/api/v1/notifications/defaults` | 读取 `{ids,revision}`；写入 `{ids,revision,revisions:{渠道ID:渠道修订}}`，最多100个选定渠道，可显式清空 |
 | POST `/api/v1/notifications/{id}/test` | `{revision}`，202 仅代表作业已认领，发送固定测试消息 |
+| GET `/api/v1/notifications/{id}/validate` | 只读离线校验：不联网、不发送、不产生作业；返回 `valid` 与字段级 `issues`，不含配置值或秘密 |
 | GET `/api/v1/notification-deliveries` | 当前主体的测试与业务投递记录，支持 `page/page_size`；有未认领事件时返回 `pending_count`，不计入作业 `total` |
 | POST `/api/v1/notifications/page-open` | JSON `page` 为认证路由类型白名单；回执为 `notifications.page_open`，结果含 `system_event` 及 `channel_count`，不含 IP/UA 或正文 |
 | GET `/api/v1/notification-deliveries/{id}` | Job 状态、非秘密渠道快照和原投递关系；业务记录附 `event:{run_id,status,retry_attempt}`，不返回正文或密文 |
@@ -430,6 +431,8 @@ CLI 支持可选内置 TLS：`serve --tls-cert PATH --tls-key PATH`（必须成�
 
 如需经反向代理明文回源，可加 `--trusted-proxies CIDR[,CIDR...]`（默认空，行为与旧版逐字节一致）。仅当直连 TCP 来源 IP 命中列出的 CIDR，且请求只带一个 `X-Forwarded-Proto: https` 时，才把该请求按 HTTPS 处理：同源校验按 `https` 比较 Origin，会话 Cookie 的 Secure 判定同样按 `https` 处理；多值、组合值或非 `https` 一律不采信，直连已是 TLS 的请求不会因该头降级为 HTTP。该豁免不影响 `X-Forwarded-For`/`X-Real-IP` 等地址头（登录限流、审计和通知仍使用真实 TCP 来源），也不影响 `--local --manual-setup` 的本机初始化限制：受信代理声明的 `X-Forwarded-Proto: https` 不会让 `POST /api/v1/auth/setup` 通过本机检查。启用后只信任管理员显式配置的反向代理地址，请确保代理会覆盖客户端伪造的 `X-Forwarded-Proto`。
 
+`GET /api/v1/proxy-trust` 需要 Cookie 或 Bearer 会话并拒绝查询参数，返回 `configured_cidrs/configured_count`、采信和未采信的累计次数，以及最近一次判定的 `last_trusted/last_peer_in_cidr/last_forwarded_scheme_count/last_observed_at`。这里只记录是否采信、直连来源是否命中受信 CIDR 与 `X-Forwarded-Proto` 头数量，不保存客户端地址、转发头内容或其他请求信息；计数在进程内累计，重启重置。面板设置页 `/settings` 展示该只读诊断。
+
 ### TOTP 与凭证轮换
 
 | 方法/路径 | JSON 请求/行为 |
@@ -445,6 +448,12 @@ CLI 支持可选内置 TLS：`serve --tls-cert PATH --tls-key PATH`（必须成�
 TOTP 使用 SHA1、6 位、30 秒和前后各一个时间窗。确认、登录验证和敏感操作会持久化消费代码计数器，已用代码不能再用；应等待新的代码，不能连续复用登录代码来禁用或轮换凭证。确认/禁用/轮换原子提升管理员 revision，清空所有 Cookie/Bearer 会话与未完成登录挑战，成功后必须重新登录。
 
 启用后 `/auth/login` 返回 202 与 `verification_required:true`、`challenge.challenge_id/method/expires_at`，不返回会话或 Cookie。挑战有效 5 分钟、最多 5 次尝试、最多 32 个，正常重启可继续；`/auth/verify` 通过后才生成会话，模式和 remember 来自原挑战，不能在验证请求中切换。Cookie 挑战验证要求同源 Origin；Bearer 验证不回退 Cookie。错误代码返回 400 `invalid_code`，过期 410 `challenge_expired`，尝试耗尽 429 `verification_attempts_exhausted`，已消费/不存在挑战 401 `invalid_challenge`。没有 TOTP 恢复码流程，不应删除库或密钥来绕过 MFA。
+
+### 长期 API 令牌
+
+`GET /api/v1/settings/api-tokens` 返回 `{items:[{id,name,scope,created_at,last_used_at?,use_count}],max}`；`POST /api/v1/settings/api-tokens` 需要 `{name,scope,current_password,revision}`，`scope` 为 `read` 或 `write`，201 返回 `data.token`（64 位十六进制明文，仅此一次）与 `record`；`DELETE /api/v1/settings/api-tokens/{id}` 需要 `{current_password,revision}` 并立即失效。名称 1–64 字符，最多 64 个令牌；SQLite 只保存 SHA-256 摘要。
+
+外部调用使用 `Authorization: Bearer fls_<64hex>`。`read` 令牌只能 GET/HEAD/OPTIONS，写请求返回 403 `token_read_only`；所有令牌不能访问 `/api/v1/auth/*` 和 `/api/v1/settings/*`（403 `token_forbidden`），因此不能管理令牌、改密或关闭第二因素；令牌管理只允许真实 Cookie/Bearer 会话并需要当前密码确认。令牌不使用 CSRF，也不能登录或触发公开 Webhook 端点（其端点只认无会话的独立 Webhook 令牌）。吊销立即生效，使用计数和最近使用时间在列表更新。面板 `/security` 页提供查看、生成、一次性复制与删除入口。
 
 ### Telegram 通知验证码
 
@@ -791,7 +800,7 @@ CLI 默认输出 `inventory`，只检查固定已知路径，不递归搜寻其�
 
 面板设置页 `/settings` 按单例 `revision` 保存完整配置，写入与操作回执在同一事务提交；旧 `/api/v1/settings/time` 仍提供兼容的只读时钟投影。时区范围为 -23..23 小时，按固定 UTC 偏移处理，不包含夏令时；面板校准范围为 ±9223372036 秒，只影响面板虚拟时钟和 Cron。全局超时范围0..9223372036秒，0关闭；默认随机延迟范围0..120秒，0关闭；最大并发范围1..32，最大排队范围1..100。全局超时按新运行认领时快照，已认领运行不受后续修改影响。并发变更立即用于新认领；降低并发不会终止已有运行，降低队列上限不会删除已有排队项，新请求在当前排队数达到新上限时拒绝。配置响应中的 `scheduler_apply=pending/scheduler_pending` 表示已请求异步重载，不保证新调度计划有效；无效 Cron 候选继续保留上一个有效计划并通过调度诊断报告。
 
-Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条件取交集。读取已存时区和面板时间校准换算面板虚拟时间。相同表达式重载保留下次触发时间、刷新任务修订，不因频繁刷新推迟执行。每个到期时间只消费一次；迟到超过1秒跳过并推进下次时间，不补跑积压或停机期间的任务。忙碌、队列满或不支持的代理/通知策略会跳过该次触发，不重试触发本身。已认领的 Cron Run 可按自身策略失败重试，不取消已有待重试任务。
+Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条件取交集。读取已存时区和面板时间校准换算面板虚拟时间。`GET /api/v1/schedule/preview?cron=<表达式>&count=<1..20>` 需要 Cookie 或 Bearer 会话，按当前面板时钟返回严格递增的下次执行时间 `{cron,timezone_offset_hours,panel_time_offset_seconds,next:[{virtual_at,real_at}]}`（默认 5 次）；非法表达式返回 400 `invalid_cron`，参数错误返回 400 `invalid_request`，不修改计划、不执行任务、不写回执。面板任务表单提供“预览下次执行”按钮。相同表达式重载保留下次触发时间、刷新任务修订，不因频繁刷新推迟执行。每个到期时间只消费一次；迟到超过1秒跳过并推进下次时间，不补跑积压或停机期间的任务。忙碌、队列满或不支持的代理/通知策略会跳过该次触发，不重试触发本身。已认领的 Cron Run 可按自身策略失败重试，不取消已有待重试任务。
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
 

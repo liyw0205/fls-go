@@ -351,6 +351,10 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	}
 	// Produce a genuine schema-38 database by removing migration 039's column
 	// and the later webhook table before rewinding the recorded version.
+	// Remove objects introduced after schema 38.
+	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS api_tokens"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS task_webhooks"); err != nil {
 		t.Fatal(err)
 	}
@@ -446,8 +450,8 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	}
 	defer migrated.Close()
 	var version int
-	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 41 {
-		t.Fatalf("expected user_version=41 after migration, got %d (%v)", version, err)
+	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 42 {
+		t.Fatalf("expected user_version=42 after migration, got %d (%v)", version, err)
 	}
 	// Column proxy_id restored by migration 039.
 	if _, err := migrated.DB.Exec("SELECT proxy_id FROM notification_channels LIMIT 1"); err != nil {

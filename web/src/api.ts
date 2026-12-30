@@ -25,6 +25,7 @@ const actionMessages: Record<string, string> = {
   missing_runner: '运行面板的设备还不能运行这种脚本。请到「运行环境」安装或配置所需程序。',
   script_type_disabled: '面板设置中没有允许这种脚本。请检查「允许执行的脚本类型」。',
   unsupported_script_type: '面板不能运行此文件类型，请选择受支持的脚本。',
+  invalid_cron: '定时规则无效，请检查表达式（支持 5 或 6 段）。',
   install_command_unavailable: '无法启动安装。请检查运行环境是否已准备好。',
   install_log_unavailable: '无法创建安装日志，安装未开始。请检查数据目录的空间和写入权限。',
   install_nonzero_exit: '安装未完成。请查看日志，检查网络、软件源和安装权限后再试。',
@@ -170,7 +171,9 @@ export class ApiClient {
     const url = apiPath(path, options.query, file)
     const method = options.method ?? 'GET'
     const write = method !== 'GET'
-    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && !/^tasks\/(?:task_)?[0-9a-f]{32}\/webhook$/.test(path) && path !== 'operations/preview' && path !== 'backups/preview'
+    // Token issuance and revocation use password confirmation, not a business receipt.
+    const apiTokenWrite = path === 'settings/api-tokens' || /^settings\/api-tokens\/tok_[0-9a-f]{32}$/.test(path)
+    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && !apiTokenWrite && !/^tasks\/(?:task_)?[0-9a-f]{32}\/webhook$/.test(path) && path !== 'operations/preview' && path !== 'backups/preview'
     const restore = options.backupRestore
     const rawRestore = path === 'backups/restore' && method === 'POST' && !file && restore !== undefined
     if (restore !== undefined && (!rawRestore || options.query !== undefined || !/^[0-9a-f]{64}$/.test(restore.sha256)

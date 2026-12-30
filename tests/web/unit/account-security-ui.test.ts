@@ -75,6 +75,7 @@ function expectSecretsNotPersisted() {
 it('rotates the password through the existing auth API and returns to login after session revocation', async () => {
   const fetcher = vi.fn(async (input: string, options: RequestInit) => {
     if (input === '/api/v1/settings/auth') return ok(authState)
+    if (input === '/api/v1/settings/api-tokens') return ok({ items: [], max: 64 })
     if (input === '/api/v1/settings/password') {
       expect(options.method).toBe('POST')
       expect(new Headers(options.headers).get('X-CSRF-Token')).toBe(sessionValue.csrf_token)
@@ -106,6 +107,7 @@ it('keeps an uncertain revoking write locked instead of sending a second passwor
   let attempts = 0
   const fetcher = vi.fn(async (input: string) => {
     if (input === '/api/v1/settings/auth') return ok(authState)
+    if (input === '/api/v1/settings/api-tokens') return ok({ items: [], max: 64 })
     if (input === '/api/v1/settings/password') { attempts++; throw new Error('response lost') }
     throw new Error(`unexpected request ${input}`)
   })

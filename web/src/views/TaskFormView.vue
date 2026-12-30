@@ -5,6 +5,8 @@ import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/
 import TaskWebhookCard from '../components/TaskWebhookCard.vue'
 import FormActions from '../components/FormActions.vue'
 import { focusSafe } from '../focus'
+import { formatDateTime } from '../datetime'
+import { previewSchedule, validCronInput, type SchedulePreview } from '../schedule'
 import ProxyPicker from '../components/ProxyPicker.vue'
 import NotificationPicker from '../components/NotificationPicker.vue'
 import ToastStack from '../components/ToastStack.vue'
@@ -49,6 +51,10 @@ const checkingNotify = ref(false)
 const loading = ref(false)
 const readError = ref('')
 const fieldErrors = reactive<Partial<Record<FieldName | 'form', string>>>({})
+const schedulePreview = ref<SchedulePreview | null>(null)
+const scheduleError = ref('')
+const scheduleLoading = ref(false)
+const canPreviewSchedule = computed(() => !locked.value && validCronInput(fields.cron))
 const storageError = ref('')
 const writeError = ref('')
 const notice = ref('')
@@ -90,7 +96,7 @@ const formInput = computed<TaskInput>(() => ({
   proxy_id: selectedProxy.value || null,
   notify: { mode: selectedNotify.value.mode, ids: [...selectedNotify.value.ids] },
 }))
-const locked = computed(() => busy.value || checkingNotify.value || loading.value || saved.value && !editing.value)
+const locked = computed(() => busy.value || checkingNotify.value || loading.value || scheduleLoading.value || saved.value && !editing.value)
 const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, cron: fields.cron, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
 const sourceRevision = computed(() => restoredRevision.value ?? source.value?.revision ?? null)
 const contextKey = computed(() => scope.value && isEditTarget.value ? `${scope.value.instanceId}|${scope.value.subject}|${target.value}` : '')
@@ -223,6 +229,46 @@ function stopRead(): void {
   controller?.abort()
   controller = null
   loading.value = false
+  stopSchedulePreview()
+}
+
+// Previewing never changes the task; a stale answer is discarded when the
+// expression, session or route changes.
+let scheduleController: AbortController | null = null
+let scheduleGeneration = 0
+function stopSchedulePreview(): void {
+  scheduleGeneration++
+  scheduleController?.abort()
+  scheduleController = null
+  scheduleLoading.value = false
+}
+
+async function previewCron(): Promise<void> {
+  const expression = fields.cron.trim()
+  if (!validCronInput(expression) || locked.value) return
+  stopSchedulePreview()
+  const epoch = scheduleGeneration
+  const request = new AbortController()
+  scheduleController = request
+  scheduleLoading.value = true
+  scheduleError.value = ''
+  schedulePreview.value = null
+  try {
+    const result = await previewSchedule(expression, request.signal)
+    if (disposed || epoch !== scheduleGeneration || request.signal.aborted) return
+    if (fields.cron.trim() !== expression) return
+    schedulePreview.value = result
+  } catch (cause) {
+    if (disposed || epoch !== scheduleGeneration || request.signal.aborted) return
+    if (cause instanceof ApiError && cause.code === 'invalid_cron') scheduleError.value = cause.message
+    else if (cause instanceof ApiError && cause.kind === 'cancelled') return
+    else scheduleError.value = '无法预览下次执行时间，请稍后重试。'
+  } finally {
+    if (!disposed && epoch === scheduleGeneration) {
+      scheduleLoading.value = false
+      scheduleController = null
+    }
+  }
 }
 
 function focusables(): HTMLElement[] {
@@ -551,6 +597,11 @@ watch(() => session.session, (value, previous) => {
     stopRead()
   }
 })
+watch(() => fields.cron, () => {
+  stopSchedulePreview()
+  schedulePreview.value = null
+  scheduleError.value = ''
+})
 watch(() => contextKey.value, () => { if (session.authenticated && isEditTarget.value) void refresh() })
 watch(() => [route.name, route.query.saved], () => { if (session.authenticated && isEditTarget.value) void refresh() })
 
@@ -616,7 +667,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
           <p v-if="commandIssue" id="task-command-compatibility" class="body-6" role="status">{{ commandIssue }}{{ unsupportedRuntime && !commandBlocked ? ' 你仍可以修改任务的其他设置。' : '' }}</p>
           <p v-if="fieldErrors.command" id="task-command-error" class="field-error" role="alert">{{ fieldErrors.command }}</p>
         </div>
-        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron)" :aria-describedby="fieldErrors.cron ? 'task-cron-error' : undefined" /><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
+        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><div class="cron-row"><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron) || Boolean(scheduleError)" :aria-describedby="[fieldErrors.cron && 'task-cron-error', scheduleError && 'task-cron-preview-error'].filter(Boolean).join(' ') || undefined" /><button id="task-cron-preview" type="button" class="button-sm" :disabled="locked || !canPreviewSchedule" @click="previewCron">{{ scheduleLoading ? '正在计算' : '预览下次执行' }}</button></div><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else-if="scheduleError" id="task-cron-preview-error" class="field-error" role="alert">{{ scheduleError }}</p><div v-else-if="schedulePreview && schedulePreview.cron === fields.cron.trim()" class="cron-preview" aria-live="polite"><p class="body-6">按面板时间（UTC{{ schedulePreview.timezone_offset_hours >= 0 ? '+' : '' }}{{ schedulePreview.timezone_offset_hours }}）接下来的执行时间：</p><ol><li v-for="run in schedulePreview.next" :key="run.virtual_at">{{ formatDateTime(run.virtual_at) }}</li></ol></div><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
         <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
         <div class="toggle-fields">
           <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
@@ -693,6 +744,11 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 .conflict h2 { display: flex; gap: 8px; align-items: center; margin: 0 0 12px; color: #79530b; }
 .conflict p { margin: 0 0 12px; }
 .conflict-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.cron-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cron-row input { flex: 1 1 220px; min-width: 0; }
+.cron-preview { display: grid; gap: 4px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; }
+.cron-preview p { margin: 0; color: var(--muted); }
+.cron-preview ol { margin: 0; padding-left: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .operation-recovery { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: #fafbfe; }
 .operation-recovery h2 { margin: 0 0 12px; }
 .operation-recovery p { margin: 0 0 12px; }

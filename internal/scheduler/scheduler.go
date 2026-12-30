@@ -91,6 +91,37 @@ func Next(expr string, now time.Time, loc *time.Location) (time.Time, error) {
 	return candidate.In(loc), nil
 }
 
+// Preview returns the next `count` panel-time matches at or after now without
+// touching the runtime. Callers use it to validate a draft expression with the
+// same rules the dispatcher applies.
+func Preview(expr string, now time.Time, loc *time.Location, count int) ([]time.Time, error) {
+	if loc == nil {
+		return nil, fmt.Errorf("scheduler location is nil")
+	}
+	if count < 1 || count > 20 {
+		return nil, fmt.Errorf("preview count must be 1..20")
+	}
+	schedule, err := parse(expr, loc)
+	if err != nil {
+		return nil, err
+	}
+	cursor := now.In(loc)
+	times := make([]time.Time, 0, count)
+	for len(times) < count {
+		// robfig/cron returns the first match strictly after its argument; step
+		// back one nanosecond so an exact match counts, like Next does.
+		candidate := schedule.spec.Next(cursor.Add(-time.Nanosecond))
+		if candidate.IsZero() {
+			return nil, fmt.Errorf("cron has no next fire time")
+		}
+		candidate = candidate.In(loc)
+		times = append(times, candidate)
+		// Advance past the matched second to avoid duplicating it.
+		cursor = candidate.Add(time.Second)
+	}
+	return times, nil
+}
+
 func BuildPlan(tasks []Task, realNow time.Time, loc *time.Location, panelOffset time.Duration) (Plan, error) {
 	if loc == nil {
 		return Plan{}, fmt.Errorf("scheduler location is nil")
