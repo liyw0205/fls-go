@@ -38,6 +38,7 @@ import (
 	"fls-go/internal/serviceproxy"
 	"fls-go/internal/store"
 	"fls-go/internal/tasks"
+	"fls-go/internal/webhooks"
 
 	"golang.org/x/net/http2"
 )
@@ -266,6 +267,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		}
 		logger.Info("backup restore activation completed", "restore_id", appliedRestore.Pending.RestoreID, "failed", appliedRestore.ApplyErr != "")
 	}
+	webhookService := webhooks.New(database)
 	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService, Builder: runner.Config{
 		Chroot: func() runner.ChrootEnvironment {
 			if chrootManager == nil || !chrootManager.Configured() {
@@ -416,7 +418,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
 	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr))
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Webhooks: webhookService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

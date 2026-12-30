@@ -60,6 +60,13 @@ func (s *Service) AuthState(ctx context.Context, token, kind string) (AuthState,
 	return state, err
 }
 
+// ConfirmPassword re-verifies the caller's live session against the current
+// administrator password and revision, the same gate sensitive auth changes use.
+func (s *Service) ConfirmPassword(ctx context.Context, token, kind, current string, revision int64) error {
+	_, err := s.reauthenticate(ctx, token, kind, current, revision)
+	return err
+}
+
 func (s *Service) reauthenticate(ctx context.Context, token, kind, current string, revision int64) (string, error) {
 	if revision < 1 || !(validCredential(current) || ValidPassword(current)) {
 		return "", ErrInvalid

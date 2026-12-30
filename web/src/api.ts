@@ -170,7 +170,7 @@ export class ApiClient {
     const url = apiPath(path, options.query, file)
     const method = options.method ?? 'GET'
     const write = method !== 'GET'
-    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && path !== 'operations/preview' && path !== 'backups/preview'
+    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && !/^tasks\/(?:task_)?[0-9a-f]{32}\/webhook$/.test(path) && path !== 'operations/preview' && path !== 'backups/preview'
     const restore = options.backupRestore
     const rawRestore = path === 'backups/restore' && method === 'POST' && !file && restore !== undefined
     if (restore !== undefined && (!rawRestore || options.query !== undefined || !/^[0-9a-f]{64}$/.test(restore.sha256)

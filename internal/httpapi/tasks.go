@@ -32,6 +32,7 @@ import (
 	"fls-go/internal/servicecontrol"
 	"fls-go/internal/serviceproxy"
 	"fls-go/internal/tasks"
+	"fls-go/internal/webhooks"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -42,6 +43,7 @@ type Services struct {
 	Repo           *files.RepoService
 	Tasks          *tasks.Service
 	Runner         *runner.Service
+	Webhooks       *webhooks.Service
 	Jobs           *jobs.Service
 	Scheduler      *scheduler.Runtime
 	Onboarding     *onboarding.Service

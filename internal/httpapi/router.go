@@ -64,6 +64,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerDependencies(router, services[0].Dependencies, services[0].Jobs)
 		registerChrootEnv(router, services[0].Chroot, services[0].Jobs)
 		registerRuns(router, services[0].Runner)
+		registerWebhooks(router, services[0].Webhooks, authenticationService, services[0].Tasks, services[0].Runner)
 		registerLogManagement(router, logService)
 		registerEnvironment(router, services[0].Environment)
 		registerPanelSettings(router, services[0].PanelSettings)

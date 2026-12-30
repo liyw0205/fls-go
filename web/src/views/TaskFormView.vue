@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
+import TaskWebhookCard from '../components/TaskWebhookCard.vue'
 import FormActions from '../components/FormActions.vue'
 import { focusSafe } from '../focus'
 import ProxyPicker from '../components/ProxyPicker.vue'
@@ -641,6 +642,7 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
         </section>
         <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，定时计划尚未生效' : ''" @save="save" @cancel="cancel" />
       </form>
+        <TaskWebhookCard v-if="editing && server" :task-id="target" />
     </template>
     <Teleport to="body">
       <section v-if="confirm" class="confirm-layer" role="presentation" @click.self="answer(false)">

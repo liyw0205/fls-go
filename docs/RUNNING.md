@@ -790,6 +790,10 @@ Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条�
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
 
+### Webhook 触发 API
+
+每个任务可配置一个外部触发令牌：`POST /api/v1/tasks/{id}/webhook` 与 `DELETE /api/v1/tasks/{id}/webhook`（JSON `current_password/revision`，与凭证轮换同级确认；请求走会话 Cookie/Bearer + CSRF）分别生成/轮换与吊销，明文令牌只在生成响应的 `data.token` 出现一次，SQLite 仅存 SHA-256 摘要；`GET /api/v1/tasks/{id}/webhook` 返回 `configured/created_at/last_used_at/trigger_count`，不含秘密。外部系统调用公开端点 `POST /api/v1/webhooks/<64hex 令牌>` 即触发该任务一次执行（请求体 ≤4 KiB，内容忽略；无需也不接受任何会话，不信任 X-Forwarded-*），成功返回 202 与 `run_id/status`。触发复用手动执行全链路（排队、并发、超时、重试、通知、历史），同任务已有运行占用槽位时按既有语义返回 429 `queue_full`/409 `resource_busy`；令牌进程内限速每分钟 6 次，超限 429 `webhook_rate_limited`（`Retry-After: 60`）。轮换或吊销后旧令牌立即 404 `webhook_unknown`；删除任务级联删除其 Webhook（schema41 `task_webhooks` 表）。面板任务编辑页提供生成/轮换/删除与一次性复制入口。限速状态在进程内，重启重置，不是分布式防护。
+
 ### 批量任务归属 API
 
 `POST /api/v1/tasks/bulk` 支持原六种动作及 `move/remove`；后两者必须带非空 `collection_id`。`move` 指定目标合集，允许从其他合集显式移动；`remove` 指定原合集，其他合集的成员返回分项 `collection_conflict`，未归属任务成功记录 `unchanged`。目标合集每项在事务内重查，不要求整批合集 revision。输入1..100项，相同 ID/revision 去重，冲突 revision 拒绝，按首次出现顺序执行。旧六种动作须省略 collection_id 或设为 null。写入拒绝任何查询参数，包括裸 `?`，并沿用严格 JSON、请求身份和 Cookie Origin/CSRF 规则。

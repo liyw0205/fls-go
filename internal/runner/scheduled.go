@@ -50,3 +50,13 @@ func (s *Service) scheduledReplay(ctx context.Context, tx *sql.Tx, principal, ta
 	}
 	return Submission{Operation: receipt, Run: run}, true, err
 }
+
+// SubmitWebhook fires a run for a webhook token hit. Each call must carry a
+// fresh unique key; the run follows the normal manual submission lifecycle and
+// inherits queue, capacity, timeout and notification behaviour unchanged.
+func (s *Service) SubmitWebhook(ctx context.Context, taskID string, revision int64, key string) (Submission, error) {
+	if len(key) != 32 {
+		return Submission{}, ErrInvalid
+	}
+	return s.submit(ctx, operations.Request{Principal: "admin", RequestID: key, Key: key}, taskID, revision, nil, "")
+}

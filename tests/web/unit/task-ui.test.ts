@@ -368,10 +368,15 @@ it('loads the latest task on stale revision without overwriting the draft, then 
 it('keeps the dirty form when a background refresh finishes and does not overwrite it', async () => {
   let resolveFirst!: (value: Response) => void
   let reads = 0
-  const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(resolve => {
-    reads++
-    if (reads === 1) resolveFirst = resolve
-  }))
+  const cardPath = (url: string) => url.includes('/api/v1/settings/auth') || url.endsWith('/webhook')
+  const fetcher = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (cardPath(url)) return Promise.resolve(ok(url.endsWith('/webhook') ? { configured: false, trigger_count: 0 } : { username: 'admin', credentials_version: 2, revision: 1, totp_enabled: false, notification_configured: false, notification_enabled: false }))
+    return new Promise<Response>(resolve => {
+      reads++
+      if (reads === 1) resolveFirst = resolve
+    })
+  })
   const view = await mount(`/tasks/${taskId}/edit`, { fetcher })
   await tick()
   input(view.root, '#task-name', '正在编辑')
@@ -383,7 +388,7 @@ it('keeps the dirty form when a background refresh finishes and does not overwri
   await vi.waitFor(() => expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('正在编辑'))
   view.root.querySelector<HTMLButtonElement>('[aria-label="刷新任务配置"]')!.click()
   await tick()
-  expect(fetcher).toHaveBeenCalledOnce()
+  expect(fetcher.mock.calls.filter(([input]) => !cardPath(String(input)))).toHaveLength(1)
   expect(view.root.querySelector<HTMLInputElement>('#task-name')?.value).toBe('正在编辑')
   expect(view.root.querySelector<HTMLTextAreaElement>('#task-command')?.value).toBe('echo local-only')
 })

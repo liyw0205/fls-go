@@ -332,7 +332,7 @@ func rewriteManifestSchemaVersion(t *testing.T, archive []byte, version int) []b
 
 // TestRestoreMigratesOlderSchema38Backup proves restoring an older schema-38
 // backup works end to end: verify, stage, apply on restart, store.Open migrate
-// 38 -> 40, and FinalizeRestore receipt persistence.
+// 38 -> current, and FinalizeRestore receipt persistence.
 func receiptPrincipal(t *testing.T, db *store.Store, id string) string {
 	t.Helper()
 	var p string
@@ -349,7 +349,11 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Produce a genuine schema-38 database by removing migration 039's column.
+	// Produce a genuine schema-38 database by removing migration 039's column
+	// and the later webhook table before rewinding the recorded version.
+	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS task_webhooks"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := oldDB.DB.Exec("ALTER TABLE notification_channels DROP COLUMN proxy_id"); err != nil {
 		t.Fatal(err)
 	}
@@ -442,8 +446,8 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	}
 	defer migrated.Close()
 	var version int
-	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 40 {
-		t.Fatalf("expected user_version=40 after migration, got %d (%v)", version, err)
+	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 41 {
+		t.Fatalf("expected user_version=41 after migration, got %d (%v)", version, err)
 	}
 	// Column proxy_id restored by migration 039.
 	if _, err := migrated.DB.Exec("SELECT proxy_id FROM notification_channels LIMIT 1"); err != nil {

@@ -224,6 +224,11 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 			switch r.URL.Path {
 			case "/api/v1/auth/setup", "/api/v1/auth/login", "/api/v1/auth/verify", "/api/v1/auth/resend-code", "/api/v1/auth/session", "/api/v1/auth/logout":
 			default:
+				if r.Method == http.MethodPost && isWebhookTriggerPath(r.URL.Path) {
+					// Public bearer-token trigger; the handler validates the
+					// token shape, the digest lookup and a per-token rate limit.
+					break
+				}
 				session, _, _, ok := requireSession(w, r, service)
 				if !ok {
 					return
