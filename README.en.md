@@ -75,6 +75,13 @@ New installations listen on all IPv4 interfaces on port 5700. Open `http://127.0
 
 The panel reads an explicit command-line option first, then `FLS_GO_LISTEN`, then `listen-address` in the data directory. `--local` keeps the effective port but binds only to this device. Existing data directories without a listener setting retain the previous loopback default. Restart after changing the setting. Do not combine `--local` with `--listen`. When a reverse proxy terminates TLS and forwards plain HTTP, add `--trusted-proxies CIDR[,CIDR...]`; do not enable it without limiting it to your proxy address, because clients could otherwise forge the forwarded protocol.
 
+## Account security and integrations
+
+- **Long-lived API tokens** on `/security`: create named read-only or read+write tokens for scripts; the plaintext is shown once, stored only as a SHA-256 digest, and can be revoked immediately. Call the API with `Authorization: Bearer fls_<64 hex>`. Read-only tokens are limited to GET/HEAD/OPTIONS; no token can access account or settings endpoints or manage other tokens. Token management needs a real signed-in session plus the current password.
+- **Cron preview** in the task form: shows the next runs using the panel timezone and time offset, matching the scheduler rules, without saving or executing anything.
+- **Trusted reverse proxy diagnostics** on `/settings`: shows the configured CIDRs and how many requests were trusted or not, with the latest decision (whether the direct peer matched a trusted CIDR and how many `X-Forwarded-Proto` headers arrived). Only counts and booleans are kept in memory; client addresses and header values are never stored.
+- **Offline notification channel validation**: each saved channel has a validate action that checks required fields, URLs, templates, headers, SMTP and Telegram formats without sending a message or making network requests. It returns field-level issues and never echoes configured values.
+
 At first start, the panel creates `admin` with a random password. On the host, read `initial-credentials.json` in the data directory, log in, and change the password. The panel removes the file after the password change. It does not reset existing accounts. For manual setup, start with `--local --manual-setup` and open `/setup` on the host without a proxy.
 
 ## Run scripts and keep your data safe

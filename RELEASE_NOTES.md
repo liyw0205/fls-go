@@ -1,23 +1,23 @@
-本版把「跑脚本的 Linux 环境」在 Android/Termux 两条路都接进了产品：安装时可选档，装完后面板直接管。
+本版把面板接入与自动化接口补齐：长期 API 令牌、Cron 下次执行预览、通知渠道离线校验，以及面向反向代理部署的受信反代模式与诊断。
 
 ### 本版变化
 
-- 任务 Webhook 触发：每个任务可生成一个一次性展示的令牌地址，外部系统 `POST /api/v1/webhooks/<令牌>` 即可触发执行（无需登录、请求体忽略、每分钟 6 次限速）；走手动执行同一链路——排队、并发、超时、重试、通知、历史全部一致；轮换或删除立即失效，任务删除级联清理（schema41）。任务编辑页提供生成/轮换/删除与复制入口。
-- proot 容器纳入面板：Termux 装了 runtime 容器档后，面板「运行环境」的检测、apt 安装解释器、pip 包管理与任务脚本执行自动落到容器内；状态接口新增 `environment`（host|chroot|proot），页面明示当前落点。模块 chroot 与 proot 容器互斥择一，容器缺席时行为与旧版一致。
-- Magisk/KernelSU 刷入音量键选档：管理器内安装时按音量上键 = 首次开机后台从容器发布下载完整档（5 源加速回退 + SHA-256 校验）；音量下或不按键 = 默认不下载，之后可用 `action.sh container full` 或面板补装。
-- HTTPS 增强：`serve --tls-redirect PORT|HOST:PORT` 可另开明文监听，把全部请求按校验过的 Host 以 308 指向 HTTPS；不运行业务、不设 Cookie、不信任转发头。
-- 容器发布体系（runtime-v1，独立于程序版本）：proot 基础档（Python 就绪）/完整档 与 chroot 锁定 rootfs 兜底件；一键脚本首次安装自动 ensure（`FLS_GO_CONTAINER=python|full|skip`），脚本内 GitHub 下载默认经过 5 个实测加速源、失败逐源回退、最后直连（详见 docs/RUNNING.md）。
+- 长期 API 令牌（schema42）：账户安全页可创建命名的只读 / 读写令牌，明文只在生成时显示一次，数据库仅存 SHA-256 摘要，可随时删除并立即失效。外部脚本使用 `Authorization: Bearer fls_<64hex>` 调用业务 API；只读令牌只能查询，任何令牌都不能访问账户或设置管理接口，令牌管理需要真实登录会话和当前密码。
+- 受信反向代理模式：`serve --trusted-proxies CIDR[,CIDR...]`（默认空）允许在反向代理终止 TLS 后明文回源；仅当直连来源命中配置 CIDR 且只带一个 `X-Forwarded-Proto: https` 时，才按 HTTPS 判定同源校验与会话 Cookie Secure。X-Forwarded-For 等地址头、登录限流、审计和本机初始化限制不受影响。系统设置页显示已配置 CIDR 与最近采信统计（只保留计数与布尔值，不保存地址或头内容）。
+- Cron 下次执行预览：任务表单新增“预览下次执行”，按面板时区与时间校准显示未来若干次触发时间；`GET /api/v1/schedule/preview` 复用调度器同一套解析规则，非法表达式明确报错，不修改计划、不执行任务。
+- 通知渠道离线校验：通知列表新增校验入口，`GET /api/v1/notifications/{id}/validate` 检查必填项、URL、模板、请求头、SMTP 与 Telegram 格式，不联网、不发送、不产生作业；返回字段级问题且不回显配置值。
+- 文档与测试：RUNNING / README 同步新接口与说明，补充 Go 与 Web 测试，schema 版本更新到 42 并同步旧备份迁移夹具。
 
 ### 下载 / Downloads
 
-- 标准包：`fls-go_0.1.4_linux_amd64.tar.gz`、`fls-go_0.1.4_linux_arm64.tar.gz`、`fls-go_0.1.4_termux_arm64.tar.gz`、`fls-go_0.1.4_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
+- 标准包：`fls-go_0.1.5_linux_amd64.tar.gz`、`fls-go_0.1.5_linux_arm64.tar.gz`、`fls-go_0.1.5_termux_arm64.tar.gz`、`fls-go_0.1.5_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
 - 精简包（3 个裸程序）：配 `SHA256SUMS-lite` 成套校验。
-- 完整清单与逐目标验证记录见 `release-manifest.json`；容器归档在独立的 `runtime-v1` 发布中。
+- 完整清单与逐目标验证记录见 `release-manifest.json`；容器归档仍使用独立的 `runtime-v1` 发布，本版未改动。
 
 ### 验证范围（诚实说明）
 
-本正式版基于本机全量验证：Go 单元/契约/集成、前端单测与 Playwright e2e、安装脚本套件、发布链集成（确定性构建、篡改拒绝、身份绑定）全部通过。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false；Webhook/proot 面板/音量键的真机端到端验收同样待设备。请在隔离目录试用后再用于重要工作负载。
+本正式版基于本机全量验证：Go 单元/契约/集成、前端单测与构建、安装与发布链集成测试全部通过。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false；受信反代、API 令牌、Cron 预览与通知校验的浏览器/真机端到端验收同样待设备。请先在隔离目录试用再用于重要工作负载。
 
 ### English summary
 
-Task webhook triggers (per-task token URL, public POST, 6/min rate limit, full manual-run lifecycle), the panel now detects/installs/runs through an installed proot container on Termux (new `environment` field: host|chroot|proot), Magisk volume-key container pick on flash (volume up = fetch the full tier on first boot via the five-mirror accelerator chain with SHA-256 verification), `serve --tls-redirect` for 308 HTTP→HTTPS signposting, and the detached `runtime-v1` container release. Published on local full verification; clean-host native smoke reports and on-device acceptance of the new flows are still pending — trial in an isolated directory first.
+Long-lived API tokens (named read-only or read+write, SHA-256 stored, shown once, revocable, blocked from account/settings endpoints), trusted reverse-proxy mode via `--trusted-proxies CIDR[,CIDR...]` with read-only diagnostics on the settings page, cron next-run preview in the task form and `GET /api/v1/schedule/preview`, and offline notification channel validation (`GET /api/v1/notifications/{id}/validate`, no network, field-level issues, no echoed values); schema 42. Published on local full verification; clean-host native smoke reports and on-device acceptance of the new flows are still pending — trial in an isolated directory first.
