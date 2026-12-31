@@ -1,23 +1,23 @@
-本版改进任务编辑页：可以在面板里直接编辑任务环境变量，长表单改为分区导航，选择类控件改用浮窗。
+本版给在线脚本目录加上「分类」：脚本源 fls-scripts 的 `category` 字段现在会进入面板，并能按分类筛选。
 
 ### 本版变化
 
-- 任务环境变量可编辑：任务编辑页新增「代理与环境变量」分区，可新增变量、覆盖已有键的值或删除某个键。变量值仍加密保存且不回显，留空表示保持原值；没有改动时保存请求完全不带 `env` 字段，因此改名称、备注不会清空既有变量。
-- 接口契约调整：`tasks` 创建/更新的 `env` 改为按键补丁（字符串=新增或覆盖，`null`=删除，省略=不改动），不再因为提交部分变量而删掉其余键。
-- 编辑页布局：分成基本信息 / 命令与配置 / 定时规则 / 代理与环境变量 / 通知 / 其他设置六个分区，顶部提供粘性分区导航（点击跳转、滚动高亮）；启用与置顶开关上移到名称、备注之后；编辑页右上角不再放「新建任务」。
-- 选择类控件浮窗化：代理选择、通知自定义渠道、合集筛选与批量移动目标、功能代理和下载加速源，统一改成点击触发行打开叠加对话框，不再在卡片中间向下展开把后续字段挤走；搜索、分页、清除、延迟测试与未知请求恢复逻辑保持不变。
-- 端到端测试：在 360px 手机视口验证环境变量真实生效（改备注不清空、覆盖/删除/新增后执行输出确实变化）、分区导航可用、浮窗开合正常且页面无横向滚动。
+- 目录条目带分类：`GET /api/v1/online-scripts` 的每个脚本始终返回 `category`，空字符串表示源没有给出分类；响应新增 `categories` 汇总（当前搜索词下出现的分类与计数，按名称排序，未分类排在最后，计数不受已选分类影响）。
+- 筛选能力：`q` 现在也会匹配分类名（搜「网盘」能出全部网盘脚本）；新增 `category` 查询参数做精确筛选，大小写不敏感、不做前缀匹配，`category=未分类` 或 `none` 命中源里没有给分类的脚本，空值等于不过滤；参数校验与 `q` 同规则（≤200 字节、拒绝控制字符），非法值返回 400。
+- `/online-scripts` 页面在搜索框下方新增分类 chip 一排（全部 / 各分类 / 未分类，带计数），点选写入地址栏并回到第 1 页，翻页保留所选分类；脚本卡片与详情弹窗显示分类，未分类不显示徽标。
+- 兼容与降级：分类属于可选展示元数据，源缺字段、超长（>40 字符）或含控制字符时按空分类处理，不会让整份目录刷新失败；发布快照的 `metadata` 仅在脚本真有分类时才多出该键，因此旧条目的版本哈希保持不变，已绑定的安装/导入快照不会被无谓地判为过期。注意源本身内容变化会改变目录版本，需要刷新后重新选择，这是数据变化而非本次改动引入的行为。
+- 契约同步：`docs/online-scripts-openapi.json` 的 `Script`、新增 `ScriptCategory`、`Catalog` 与 GET 参数已同步；运行说明写明筛选与降级语义。
 
 ### 下载 / Downloads
 
-- 标准包：`fls-go_0.1.7_linux_amd64.tar.gz`、`fls-go_0.1.7_linux_arm64.tar.gz`、`fls-go_0.1.7_termux_arm64.tar.gz`、`fls-go_0.1.7_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
+- 标准包：`fls-go_0.1.8_linux_amd64.tar.gz`、`fls-go_0.1.8_linux_arm64.tar.gz`、`fls-go_0.1.8_termux_arm64.tar.gz`、`fls-go_0.1.8_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
 - 精简包（3 个裸程序）：配 `SHA256SUMS-lite` 成套校验。
 - 完整清单与逐目标验证记录见 `release-manifest.json`；容器归档仍使用独立的 `runtime-v1` 发布。数据库仍为 schema 42，升级不涉及迁移。
 
 ### 验证范围（诚实说明）
 
-本正式版基于本机全量验证：Go 单元/契约/集成、前端单测与构建、49 项浏览器端到端测试全部通过。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false；本次界面验收覆盖本机 Chromium 的 360px 与 1280px 视口，未覆盖真机浏览器与其他浏览器内核。请先在隔离目录试用再用于重要工作负载。
+本正式版基于本机全量验证：Go 单元/契约/集成（含新增分类透传、筛选、降级、旧缓存快照可核验用例）、前端 60 文件 705 项单测与构建、49 项 Playwright 端到端全部通过。另用真实 fls-scripts 目录（22 条，含 5 个分类）在 360px Chromium 验证 chip 渲染、点选筛选与搜索联动后确认；该联网用例依赖外部源，未纳入常驻门禁。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false。请先在隔离目录试用再用于重要工作负载。
 
 ### English summary
 
-Task environment variables are now editable in the task editor (add / overwrite / delete per key; values stay write-only and untouched keys are never rewritten), the long form is split into sections with a sticky section navigator, enable/pin moved up, and all selection pickers (proxy, notification channels, collections, service/accelerator proxies) open as overlay dialogs instead of expanding inline. `env` on task create/update became a per-key patch. Verified by full local gates plus 360px and 1280px browser end-to-end runs; clean-host native smoke reports remain pending.
+The online script catalog now carries the source's optional `category`: every item always exposes it (empty = none), the response adds a `categories` summary, `q` also matches category names, and a new `category` query parameter filters by exact, case-insensitive name (`未分类`/`none` selects uncategorized items). The `/online-scripts` page gains a category chip row that stays in the URL and resets paging, and cards show the category badge. Malformed source values degrade to empty instead of failing the whole refresh, and published snapshots only change bytes for scripts that actually gained a category, so old version hashes keep verifying. Verified by full local gates plus a live-CDN browser check; clean-host native smoke reports remain pending.
