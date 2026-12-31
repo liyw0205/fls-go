@@ -16,6 +16,7 @@ const accelFields: { key: string; label: string; hint: string }[] = [
 const networkFields: { key: string; label: string; hint: string }[] = [
   { key: 'bots', label: 'Telegram 机器人', hint: '用于机器人与平台通信（仅选择代理列表里的 HTTP/SOCKS 网络代理）' },
   { key: 'auth_telegram', label: '账号安全 Telegram 验证', hint: '用于登录二次验证发送 Telegram 验证码（仅网络代理）' },
+  { key: 'backup', label: 'WebDAV 备份', hint: '用于上传/下载 WebDAV 备份（仅网络代理；不设置时直连）' },
 ]
 
 async function load() {

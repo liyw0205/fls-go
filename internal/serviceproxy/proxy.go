@@ -26,7 +26,7 @@ var ErrProxyUnavailable = errors.New("绑定的代理不存在或已停用")
 // Bindings maps scope names to proxy IDs (empty string means direct connection).
 type Bindings map[string]string
 
-var Scopes = []string{"panel_update", "online_scripts", "bots", "auth_telegram"}
+var Scopes = []string{"panel_update", "online_scripts", "bots", "auth_telegram", "backup"}
 
 // BuiltinSource is a built-in GitHub URL-prefix accelerator selectable without
 // adding entries to the Proxy Management list.

@@ -419,6 +419,82 @@ FROM logs l WHERE l.id=? AND `+logOwnerSQL()+` LIMIT 1`, id, principal, principa
 	return operations.Change{State: "succeeded", Phase: "delete", Result: json.RawMessage(`{"deleted":true}`)}, nil
 }
 
+// DeleteExpired removes one expired log with logmanage's file-identity check.
+// It is used by instance-wide history cleanup after expired runs/jobs are gone,
+// so it does not require a run_submissions principal. Logs still referenced by
+// any run or job row, legacy logs, or logs newer than cutoff are left alone.
+func (s *Service) DeleteExpired(ctx context.Context, id string, cutoff time.Time) (bool, error) {
+	if s == nil || !validLogID(id) {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var filename, source, identity, created string
+	err = tx.QueryRowContext(ctx, `SELECT l.relative_path,l.source,l.file_identity_json,l.created_at FROM logs l
+WHERE l.id=?
+AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.log_id=l.id)
+AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.log_id=l.id)
+AND NOT EXISTS(SELECT 1 FROM legacy_run_logs lr WHERE lr.log_id=l.id)
+AND NOT EXISTS(SELECT 1 FROM legacy_log_files lf WHERE lf.log_id=l.id)`, id).
+		Scan(&filename, &source, &identity, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if source == "legacy" {
+		return false, nil
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return false, err
+	}
+	if createdAt.After(cutoff) {
+		return false, nil
+	}
+	if !validLogPath(filename) || !json.Valid([]byte(identity)) {
+		return false, nil
+	}
+	file, info, _, inspectErr := s.inspect(id, filename, identity)
+	if inspectErr != nil {
+		if !errors.Is(inspectErr, os.ErrNotExist) {
+			return false, nil
+		}
+	} else {
+		if file != nil {
+			if err := file.Close(); err != nil {
+				return false, err
+			}
+		}
+		if info == nil {
+			return false, nil
+		}
+		if err := s.root.Remove(filename); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		if err := platform.SyncDirectory(s.root); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM logs WHERE id=? AND source!='legacy' AND file_identity_json=?`, id, identity)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (s *Service) GetPolicy(ctx context.Context, principal string) (Policy, error) {
 	if !validPrincipal(principal) {
 		return Policy{}, ErrInvalid

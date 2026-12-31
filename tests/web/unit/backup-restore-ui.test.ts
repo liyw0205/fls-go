@@ -14,6 +14,9 @@ const id = `op_${'c'.repeat(32)}`
 const digest = 'd'.repeat(64)
 const stored = { request_id: 'a'.repeat(32), idempotency_key: 'b'.repeat(32), target: 'backups.restore', status: 'unknown' as const }
 const mounted: Array<() => void> = []
+// The page now also loads optional WebDAV configuration on mount; only count
+// requests that belong to the assertion under test.
+const calls = (fetcher: ReturnType<typeof vi.fn>, exclude = '/api/v1/backups/webdav') => fetcher.mock.calls.filter(([url]) => !String(url).includes(exclude))
 function operation(requestId: string, state = 'succeeded'): Operation {
   const pending = ['prepared', 'accepted', 'running'].includes(state)
   return { id, request_id: requestId, kind: 'backups.restore', resource_type: 'backup_restore', resource_id: pending ? null : `restore-${id}`,
@@ -32,6 +35,7 @@ function mount(instanceId = instance, subject = 'admin') {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     if (url === '/api/v1/backups' && (options?.method ?? 'GET') === 'GET') return Response.json({ ok: true, data: { items: [], limit: 5 } })
+    if (url === '/api/v1/backups/webdav' && (options?.method ?? 'GET') === 'GET') return Response.json({ ok: true, data: { endpoint: '', directory: '', username: '', password_set: false, enabled: false, revision: 0, updated_at: '', last_test: null } })
     if (baseFetch) return baseFetch(input as RequestInfo, options)
     throw new TypeError('fetch unavailable')
   }))
@@ -112,7 +116,7 @@ it('restores only after preview and explicit confirmation, saves the scoped refe
   await nextTick()
   expect(document.querySelector('.dialog-card')?.textContent).toContain('自动重启并应用所选备份')
   expect(hash).not.toHaveBeenCalled()
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(calls(fetcher)).toHaveLength(1)
   button(document, '取消').click()
   await nextTick()
   expect(hash).not.toHaveBeenCalled()
@@ -125,7 +129,7 @@ it('restores only after preview and explicit confirmation, saves the scoped refe
   expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).toContain('备份已恢复并生效')
   expect(root.querySelector('[aria-label="恢复结果"]')?.textContent).not.toContain('/root/')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'succeeded', operation_id: id })
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
+  expect(calls(fetcher).filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
 })
 
 it.each([[429, 'backup_preview_busy'], [403, 'csrf_failed'], [400, 'invalid_request']] as const)('unlocks only a known pre-claim refusal: %s %s', async (status, code) => {
@@ -140,7 +144,7 @@ it.each([[429, 'backup_preview_busy'], [403, 'csrf_failed'], [400, 'invalid_requ
   await vi.waitFor(() => expect(listReferences(instance, 'admin')[0]?.status).toBe('rejected'))
   expect(root.textContent).toContain('未受理')
   expect(input(root).disabled).toBe(false)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(calls(fetcher)).toHaveLength(2)
 })
 
 it.each(['accepted', 'prepared', 'running', 'unknown', 'lost'])('blocks replacement restore writes but allows read-only preview across remount for %s', async state => {
@@ -167,7 +171,7 @@ it.each(['accepted', 'prepared', 'running', 'unknown', 'lost'])('blocks replacem
   expect(button(first.root, '恢复所选内容').disabled).toBe(true)
   // Read-only preview still works while the restore write is locked.
   submit(first.root)
-  await vi.waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(2))
+  await vi.waitFor(() => expect(calls(fetcher).filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(2))
   expect(document.querySelector('.dialog-card')).toBeNull()
   first.close()
   const second = mount()
@@ -193,7 +197,7 @@ it('recovers success using the original request, releases the lock and displays 
   expect(input(root).disabled).toBe(false)
   expect(root.textContent).toContain('已生效')
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ status: 'succeeded', operation_id: id })
-  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+  expect(calls(fetcher).every(([, options]) => options.method === 'GET')).toBe(true)
 })
 
 it('recovers an alias reference from the original receipt and updates the alias evidence', async () => {
@@ -209,7 +213,7 @@ it('recovers an alias reference from the original receipt and updates the alias 
   await vi.waitFor(() => expect(root.querySelector('[aria-label="恢复结果"]')).toBeTruthy())
   expect(input(root).disabled).toBe(false)
   expect(listReferences(instance, 'admin')).toEqual([{ ...alias, status: 'succeeded', operation_id: id }])
-  expect(fetcher.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+  expect(calls(fetcher).every(([, options]) => options.method === 'GET')).toBe(true)
 })
 
 it.each(['succeeded', 'failed'] as const)('keeps malformed %s restore evidence locked across remount without success', async state => {
@@ -244,8 +248,8 @@ it.each(['succeeded', 'failed'] as const)('keeps malformed %s restore evidence l
   await vi.waitFor(() => expect(previewButton(second.root).disabled).toBe(false))
   expect(second.root.querySelector('[aria-label="恢复结果"]')).toBeNull()
   expect(listReferences(instance, 'admin')[0]?.status).toBe('unknown')
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(1)
+  expect(calls(fetcher).filter(([url]) => url === '/api/v1/backups/restore')).toHaveLength(1)
+  expect(calls(fetcher).filter(([url]) => url === '/api/v1/backups/preview')).toHaveLength(1)
 })
 
 it('does not unlock not-found or malformed recovery and does not resend, but allows read-only preview', async () => {
@@ -299,7 +303,7 @@ it('fails closed when reference persistence fails, before dispatching the restor
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota detail') })
   await confirm(root)
   await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法保存操作记录'))
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(calls(fetcher)).toHaveLength(1)
   expect(root.textContent).not.toContain('quota detail')
   expect(localStorage.length).toBe(0)
 })
@@ -323,7 +327,7 @@ it.each(['session', 'instance', 'logout', 'unmount'] as const)('drops a hash com
   expect(signal?.aborted).toBe(true)
   release(digest)
   await nextTick(); await nextTick()
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(calls(fetcher)).toHaveLength(1)
   expect(localStorage.length).toBe(0)
   if (change !== 'unmount') {
     expect(input(root)).not.toBe(original)
@@ -370,5 +374,6 @@ it('does not load restore references from another instance or subject', async ()
   expect(input(second.root).disabled).toBe(false)
   expect(first.root.textContent).not.toContain(stored.request_id)
   expect(second.root.textContent).not.toContain(stored.request_id)
-  expect(fetcher).not.toHaveBeenCalled()
+  // Only the optional WebDAV config read is allowed; no restore reference lookup.
+  expect(calls(fetcher)).toHaveLength(0)
 })

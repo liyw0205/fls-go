@@ -23,6 +23,7 @@ import (
 	"fls-go/internal/auth"
 	"fls-go/internal/backupweb"
 	"fls-go/internal/operations"
+	"fls-go/internal/schema"
 	"fls-go/internal/store"
 )
 
@@ -358,6 +359,12 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS task_webhooks"); err != nil {
 		t.Fatal(err)
 	}
+	// schema 43/44 tables are also newer than 38.
+	for _, table := range []string{"webdav_backups", "cleanup_settings"} {
+		if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS " + table); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := oldDB.DB.Exec("ALTER TABLE notification_channels DROP COLUMN proxy_id"); err != nil {
 		t.Fatal(err)
 	}
@@ -450,8 +457,8 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	}
 	defer migrated.Close()
 	var version int
-	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 42 {
-		t.Fatalf("expected user_version=42 after migration, got %d (%v)", version, err)
+	if err := migrated.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schema.Current().Max {
+		t.Fatalf("expected user_version=%d after migration, got %d (%v)", schema.Current().Max, version, err)
 	}
 	// Column proxy_id restored by migration 039.
 	if _, err := migrated.DB.Exec("SELECT proxy_id FROM notification_channels LIMIT 1"); err != nil {

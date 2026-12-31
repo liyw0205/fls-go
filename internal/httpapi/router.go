@@ -85,6 +85,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerEnvironment(router, services[0].Environment)
 		registerPanelSettings(router, services[0].PanelSettings)
 		registerBackup(router, services[0].Backup)
+		RegisterCleanup(router, services[0].Cleanup)
 		registerServiceControl(router, services[0].ServiceControl)
 		registerPanelUpdate(router, services[0].PanelUpdate, listenAddrFromServices(services))
 		registerServiceProxies(router, services[0].ServiceProxies)

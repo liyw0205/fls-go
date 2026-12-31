@@ -297,7 +297,7 @@ func authentication(service *auth.Service) func(http.Handler) http.Handler {
 				if !ok {
 					return
 				}
-				if longBackupRequest(r) || r.Method == http.MethodPost && r.URL.Path == "/api/v1/bot-llm/models" {
+				if longBackupRequest(r) || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/bot-llm/models" || r.URL.Path == "/api/v1/cleanup/run") {
 					// Authenticate within five seconds; the handler sets its own deadline.
 					cancel()
 					r = r.WithContext(requestContext)

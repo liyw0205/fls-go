@@ -12,6 +12,7 @@ import { listReferences, ReferenceError, saveReference, updateReference, type St
 import { fetchHealth } from '../health'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import BackupWebDAVCard from '../components/BackupWebDAVCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 
@@ -441,6 +442,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
         <button class="button-sm" type="button" :disabled="blocked || !preview.contents.length" @click="prepareRestore">恢复所选内容</button>
       </section>
     </section>
+    <BackupWebDAVCard :backups="backups" :locked="blocked" @restored="loadBackups(true); loadReferences()" />
     <section v-if="restored" aria-label="恢复结果" class="preview-card">
       <h2 class="title-3">{{ restored.activated ? '备份已恢复并生效' : '恢复已准备' }}</h2>
       <dl><dt>恢复编号</dt><dd class="mono">{{ restored.restore_id }}</dd><dt>启用状态</dt><dd>{{ restored.activated ? '已生效' : '待重启' }}</dd><template v-if="restored.preview"><dt>备份内容</dt><dd>{{ restored.preview.contents.map(category => backupContentLabels[category]).join('、') }}</dd><dt>备份时间</dt><dd>{{ new Date(restored.preview.created_at).toLocaleString() }}</dd></template></dl>

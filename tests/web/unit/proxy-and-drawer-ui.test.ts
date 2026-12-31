@@ -251,7 +251,7 @@ describe('mobile navigation drawer gestures and proxy pickers', () => {
     document.body.append(overviewRoot)
     overviewApp.mount(overviewRoot)
     apps.push(overviewApp)
-    await vi.waitFor(() => expect(overviewRoot.querySelectorAll('.service-proxy-box .picker-trigger').length).toBe(4))
+    await vi.waitFor(() => expect(overviewRoot.querySelectorAll('.service-proxy-box .picker-trigger').length).toBe(5))
     expect(overviewRoot.querySelector('.service-proxy-box select')).toBeNull()
   })
 

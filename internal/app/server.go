@@ -18,6 +18,7 @@ import (
 	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
 	"fls-go/internal/chrootenv"
+	"fls-go/internal/cleanup"
 	"fls-go/internal/dependencies"
 	"fls-go/internal/envmanage"
 	"fls-go/internal/files"
@@ -291,6 +292,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	}
 	defer logService.Close()
 	logService.Start(ctx)
+	cleanupService := cleanup.New(database, logService)
+	cleanupService.Start(ctx)
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -415,12 +418,13 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	defer backupService.Close()
+	backupService.AttachWebDAV(database, proxyMgr)
 	currentExecutable, _ := os.Executable()
 	updateMgr := panelupdate.New(cfg.DataDir, currentExecutable)
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
 	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr))
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Webhooks: webhookService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, ServiceControl: serviceControl, TrustedProxies: cfg.TrustedProxies, APITokens: apiTokens}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Webhooks: webhookService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, Cleanup: cleanupService, ServiceControl: serviceControl, TrustedProxies: cfg.TrustedProxies, APITokens: apiTokens}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

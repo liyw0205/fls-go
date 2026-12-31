@@ -29,6 +29,8 @@ type Service struct {
 	mu          sync.Mutex
 	closing     bool
 	wg          sync.WaitGroup
+	webdavMu    sync.Mutex
+	webdav      *WebDAVService
 }
 
 type Preview struct {

@@ -21,7 +21,11 @@ const storedBackupTimeout = 10 * time.Minute
 
 func longBackupRequest(r *http.Request) bool {
 	const base = "/api/v1/backups"
-	if r.Method == http.MethodPost && (r.URL.Path == base || r.URL.Path == base+"/preview" || r.URL.Path == base+"/restore") {
+	if r.Method == http.MethodPost && (r.URL.Path == base || r.URL.Path == base+"/preview" || r.URL.Path == base+"/restore" ||
+		r.URL.Path == base+"/webdav/test" || r.URL.Path == base+"/webdav/push" || r.URL.Path == base+"/webdav/restore") {
+		return true
+	}
+	if r.Method == http.MethodGet && r.URL.Path == base+"/webdav/files" {
 		return true
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, base+"/")
@@ -317,4 +321,7 @@ func registerBackup(router chi.Router, service *backupweb.Service) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})
 	})
+	if dav := service.WebDAV(); dav != nil {
+		RegisterWebDAVBackups(router, dav)
+	}
 }

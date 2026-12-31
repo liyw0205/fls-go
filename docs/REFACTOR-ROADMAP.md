@@ -80,6 +80,8 @@
 - [x] Linux x86_64/ARM64 与实验性 Termux ARM64 发行链路（Windows 发行链路已随平台收缩取消）。
 - [x] schema 升级前的数据库一致性检查点，以及停止状态下恢复到全新运行根的管理器入口；不等于完整业务备份恢复。
 - [x] D05 业务备份与恢复：打包数据库、匹配实例密钥、脚本、日志和业务数据；清单摘要、SQLite/schema/密钥校验及新运行根暂存发布均已接通，归档本身不加密。
+- [x] **WebDAV 远端备份**：`/backups` 页新增「WebDAV 远程备份」卡片，支持配置（端点/目录/用户名/密码只写不读，revision 乐观锁）、连接测试（PROPFIND+MKCOL+64 字节探针读写删，结果持久化，失败分类）、远端列表（只列合法归档名）、从本地新建或已有备份推送（HEAD 核对大小）、删除远端文件、以及从 WebDAV 下载归档走与本地归档恢复完全相同的 `backups.restore` 暂存+重启激活闭环（临时文件必删、同一时间一个备份/恢复操作）。网络默认直连，可在功能代理绑定 `backup` scope。HTTP 契约见 `docs/webdav-cleanup-openapi.json`；Go/HTTP/前端单测与 360px 浏览器场景通过，真实公网 WebDAV 服务未验。
+- [x] **运行历史与后台作业自动清理**：schema 44 `cleanup_settings`；面板设置页可设保留天数（0..3650，0 为关闭）并一键立即清理（0 时 400 `cleanup_disabled`）；每小时检查一次。仅删除超期的终态 runs（`success/failed/timeout/stopped/start_failed` 且 `slot_released=1`、非 legacy）与终态 jobs（`succeeded/failed/cancelled/partial`）及其附属明细（`run_submissions`/`run_schedules`/`run_notification_policies`/`job_submissions`/`proxy_checks`/`preflights`/`restores`/`deliveries`/`backups`），以及不再被引用的非 legacy 日志行和磁盘文件（复用 logmanage `DeleteExpired` 的文件身份校验）；`unknown`、未释放、未终态、legacy 迁移记录与 `operations` 回执、`tasks` 任务定义永不删除。删除在 100 条/批的小事务中进行，事务内暂停并重建保护性触发器，`PRAGMA foreign_key_check` 为 0。
 - [x] 测试集中在仓库根目录 `tests/`，Go 包内测试通过 `scripts/go-tests.mjs` overlay 运行。
 
 ### 账户与认证

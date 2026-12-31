@@ -18,6 +18,7 @@ const bindingLabels: Record<string, string> = {
   online_scripts: '在线脚本',
   bots: '机器人',
   auth_telegram: '账号安全 Telegram 验证',
+  backup: 'WebDAV 备份',
 }
 
 const builtinNames: Record<string, string> = {

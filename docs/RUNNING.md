@@ -115,6 +115,8 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 认证页面 `/logs` 按当前账户列出可访问的运行和安装日志，支持搜索、尾读、删除及保留策略设置。契约见[日志管理 OpenAPI 3.1](logs-openapi.json)。保留天数默认0（关闭），范围0..3650；清理器在服务启动时执行一轮，之后每小时检查一次。自动清理只删除过期的已结束非迁移日志，保留占位未释放的 Run、`running/unknown` 等未终态 Job，以及旧版迁移日志。删除只解除日志关联，不删除 Run 或 Job 历史。
 
+运行历史与后台作业记录另有一份按天数的自动清理（面板设置页「运行历史与作业清理」，接口 `GET/PUT /api/v1/cleanup` 与 `POST /api/v1/cleanup/run`，契约见[WebDAV 备份与清理 OpenAPI](webdav-cleanup-openapi.json)）。`history_days` 默认 0 表示关闭，范围 0..3650；保存后后台清理每小时检查一次，也可手动「立即清理一次」（`history_days=0` 时返回 400 `cleanup_disabled`）。清理对象是超过保留天数的**终态运行记录**（`success/failed/timeout/stopped/start_failed`）与**终态后台作业**（`succeeded/failed/cancelled/partial`）及其关联日志；`slot_released=0`、`status='unknown'`、未终态、旧版迁移账本（`legacy_run_owners`）中的记录一律跳过，**任务定义（tasks）不在清理范围内**。清理在事务内按批逐条执行，每轮都会记录上次结果（`runs_deleted/jobs_deleted/logs_deleted/duration_ms`）并持久化。
+
 | 方法/路径 | 输入与行为 |
 | --- | --- |
 | GET `/api/v1/logs` | `page/page_size/q`；仅返回当前账户所属日志，默认20项；搜索日志 ID、来源、任务名称或作业类型 |
@@ -915,6 +917,18 @@ schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schem
 `preview` 会校验归档内所有文件摘要，不写入运行根。恢复目标的父目录必须已存在，目标本身必须不存在；完整运行根先写入同父目录的私有暂存目录，再无覆盖发布。校验或写入失败时不会发布目标；如果清理暂存失败，保留该私有暂存目录以供检查，不要手工复用它。恢复实例使用源实例的凭证和密钥，不要同时启用源与恢复实例。
 
 创建/恢复若在发布后遇到目录同步错误，JSON 回执状态为 `unknown`，归档或目标可能已经存在。先检查回执中给出的路径和实际目录，再决定后续操作；命令不会覆盖已有路径。备份受数据库镜像 2 GiB、归档业务数据 8 GiB 和可用空间限制。
+
+### WebDAV 备份（上传与恢复）
+
+认证页面 `/backups` 的「WebDAV 远程备份」卡片可把本地备份上传到 WebDAV 网盘长期保存，或直接从网盘下载恢复；本地最多保留最近 5 份副本的规则不变，上传不影响本地副本。接口见[WebDAV 备份与清理 OpenAPI](webdav-cleanup-openapi.json)。
+
+- 配置：`GET/PUT /api/v1/backups/webdav`。`endpoint` 必须是 `http://` 或 `https://` 开头的绝对地址，且不能带 userinfo、查询参数或片段；`directory` 追加在 endpoint 路径之后（自动 MKCOL 创建，禁 `..`/反斜杠/控制字符，最长 1024 字节）；`username` 最长 200 字节。密码只写不读：响应只返回 `password_set`；保存时 `password` 为 `null` 或空字符串表示保持原密码，非空表示替换，`clear_password=true` 才清空。写入使用乐观锁 `revision`，冲突返回 409 `stale_revision`。
+- 连接测试：`POST /api/v1/backups/webdav/test` 对给定配置（或 `{}` 表示已保存配置）执行 PROPFIND → MKCOL → 写 64 字节探针 → 读回比对 → 删除探针，并把结果写入 `last_test`。测试失败仍是 HTTP 200，`data.ok=false` 并给出 `code`（`auth_failed`/`unreachable`/`unsupported`/`not_found`/`too_large`/`invalid_request`）；错误消息与任何回执都不含密码。测试用的临时输入不会落库。
+- 远端列表：`GET /api/v1/backups/webdav/files` 只返回通过归档命名规则（`backup-YYYYMMDD-HHMMSS-xxxxxxxx.zip`）的普通文件，目录和其它文件不展示。
+- 上传：`POST /api/v1/backups/webdav/push`，`{"create":true,"contents":[...]}` 会先创建一份本地备份再上传；`{"name":"backup-...zip"}` 上传本地已有归档。上传后用 HEAD 核对远端大小与本地一致。删除远端：`POST /api/v1/backups/webdav/delete`。本地副本不受影响。
+- 恢复：`POST /api/v1/backups/webdav/restore`（`{"name":"backup-...zip","contents":[...]}`）。服务从 WebDAV 下载归档到私有临时文件（上限 64 MiB），校验摘要后走与本地归档恢复完全相同的 `backups.restore` 流水线：暂存到用户确认的内容、写入待重启标记、自动重启后应用并完成原 Operation 回执（`restore_restart` → `succeeded`）。下载的临时文件无论成功失败都会删除；正在运行的恢复不会被后续请求并发覆盖（同一时间只允许一个备份/恢复操作，忙时 429 `backup_preview_busy`）。
+- 网络：WebDAV 请求默认直连；如需代理，在 `/proxies` 的「功能模块代理总览」里为「WebDAV 备份」（scope `backup`）绑定网络代理，不绑定或代理不可用时直连。
+- 密码与归档都在本机加密/私有权限保护；WebDAV 服务器端存储的是未加密的 ZIP（含实例密钥和业务数据），请使用受信任且有访问控制的 WebDAV 账号。
 
 ### 在线预览与隔离恢复
 

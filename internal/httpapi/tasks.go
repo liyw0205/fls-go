@@ -16,6 +16,7 @@ import (
 	"fls-go/internal/backupweb"
 	"fls-go/internal/bots"
 	"fls-go/internal/chrootenv"
+	"fls-go/internal/cleanup"
 	"fls-go/internal/dependencies"
 	"fls-go/internal/envmanage"
 	"fls-go/internal/files"
@@ -60,6 +61,7 @@ type Services struct {
 	Environment    *envmanage.Service
 	PanelSettings  *panelsettings.Service
 	Backup         *backupweb.Service
+	Cleanup        *cleanup.Service
 	ServiceControl *servicecontrol.Controller
 	PanelUpdate    *panelupdate.Manager
 	ServiceProxies *serviceproxy.Manager

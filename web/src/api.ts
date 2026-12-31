@@ -182,8 +182,12 @@ export class ApiClient {
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !write && options.body !== undefined || options.reference && !isRef(options.reference)) throw new ApiError('invalid_request')
     if (options.signal?.aborted) throw new ApiError('cancelled', undefined, options.reference)
     const timeout = options.timeout ?? 8000
-    const onlineBackup = method === 'POST' && (path === 'backups' || storedBackupPath.test(path) && path.endsWith('/restore'))
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > (onlineBackup ? 600000 : 120000)) throw new ApiError('invalid_request')
+    // Backup operations (local create/restore, WebDAV push/test/restore and the
+    // upload preview) legitimately run for minutes; other requests stay short.
+    const longBackup = method === 'POST' && (path === 'backups' || path === 'backups/webdav/push' || path === 'backups/webdav/test' || path === 'backups/webdav/restore' || storedBackupPath.test(path) && path.endsWith('/restore'))
+    const longCleanup = method === 'POST' && path === 'cleanup/run'
+    const maxTimeout = longBackup || longCleanup ? 600000 : 120000
+    if (!Number.isInteger(timeout) || timeout < 1 || timeout > maxTimeout) throw new ApiError('invalid_request')
     const headers = new Headers({ Accept: 'application/json' })
     let body: BodyInit | undefined
     if (options.body !== undefined) {

@@ -12,6 +12,7 @@ import { readPanelAccess, type PanelAccess } from '../panel-access'
 import { readProxyTrust, type ProxyTrust } from '../proxy-trust'
 import PanelUpdateCard from '../components/PanelUpdateCard.vue'
 import AboutCard from '../components/AboutCard.vue'
+import HistoryCleanupCard from '../components/HistoryCleanupCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
 
@@ -333,6 +334,7 @@ onBeforeUnmount(() => {
         </div>
       </fieldset>
     </form>
+      <HistoryCleanupCard />
       </div>
     <div v-if="pageTab === 'update'"><PanelUpdateCard /></div>
     <div v-if="pageTab === 'about'"><AboutCard /></div>

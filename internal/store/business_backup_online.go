@@ -38,6 +38,11 @@ func validBackupName(name string) bool {
 	return backupNamePattern.MatchString(name)
 }
 
+// ValidStoredBackupName reports whether name looks like a stored backup archive.
+// WebDAV listings use it to hide unrelated files that happen to live in the
+// same directory.
+func ValidStoredBackupName(name string) bool { return validBackupName(name) }
+
 func BackupSelection(contents []string) ([]string, error) {
 	if len(contents) == 0 {
 		return nil, ErrBusinessBackupContents

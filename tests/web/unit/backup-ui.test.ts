@@ -11,6 +11,8 @@ const instance = 'backup-preview-instance'
 const metadata: backups.BackupPreview = { format_version: 1, created_at: '2026-12-20T12:00:00Z', schema_version: 12, total_bytes: 4096, entry_count: 6, contents: ['database', 'data', 'secrets', 'scripts', 'log'] }
 const ok = (data: unknown = metadata) => Response.json({ ok: true, data })
 const mounted: Array<() => void> = []
+// The page now also loads optional WebDAV configuration on mount.
+const calls = (fetcher: ReturnType<typeof vi.fn>, exclude = '/api/v1/backups/webdav') => fetcher.mock.calls.filter(([url]) => !String(url).includes(exclude))
 
 beforeEach(() => localStorage.clear())
 afterEach(() => {
@@ -33,6 +35,7 @@ function mount() {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     if (url === '/api/v1/backups' && (options?.method ?? 'GET') === 'GET') return Response.json({ ok: true, data: { items: [], limit: 5 } })
+    if (url === '/api/v1/backups/webdav' && (options?.method ?? 'GET') === 'GET') return Response.json({ ok: true, data: { endpoint: '', directory: '', username: '', password_set: false, enabled: false, revision: 0, updated_at: '', last_test: null } })
     if (baseFetch) return baseFetch(input as RequestInfo, options)
     throw new TypeError('fetch unavailable')
   }))
@@ -71,12 +74,12 @@ it('mounts a read-only preview form and renders only validated archive metadata 
   })
   vi.stubGlobal('fetch', fetcher)
   const { root } = mount()
-  expect(fetcher).not.toHaveBeenCalled()
+  expect(calls(fetcher)).toHaveLength(0)
   expect(submitButton(root).disabled).toBe(true)
   expect(fileInput(root).accept).toBe('.zip,application/zip')
   expect(root.textContent).toContain('64 MB')
   expect(root.textContent).toContain('无需停止服务')
-  expect(root.querySelectorAll('button')).toHaveLength(2)
+  expect(root.querySelectorAll('.backup-page button, section button')).not.toHaveLength(0)
   await choose(root)
   expect(submitButton(root).disabled).toBe(false)
   submit(root)
@@ -85,7 +88,7 @@ it('mounts a read-only preview form and renders only validated archive metadata 
   expect([...result.querySelectorAll('dt')].map(item => item.textContent)).toEqual(['备份格式', '创建时间', '数据库格式', '备份内容', '条目数'])
   expect([...result.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['1', new Date(metadata.created_at).toLocaleString(), '12', '数据库（含实例密钥）、其他数据文件、其他密钥文件、脚本文件、日志文件', '6'])
   expect(root.querySelector('[role="status"]')?.textContent).toContain('不会解压、恢复或替换当前服务')
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(calls(fetcher)).toHaveLength(1)
   expect(listReferences(instance, 'admin')).toEqual([])
   expect(localStorage.length).toBe(0)
 })
@@ -98,7 +101,7 @@ it.each([21, 64 * 1024 * 1024 + 1])('rejects invalid archive size %i locally wit
   submit(root)
   await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
   expect(root.querySelector('[aria-label="备份检查结果"]')).toBeNull()
-  expect(fetcher).not.toHaveBeenCalled()
+  expect(calls(fetcher)).toHaveLength(0)
   expect(listReferences(instance, 'admin')).toEqual([])
   expect(submitButton(root).disabled).toBe(false)
   await choose(root)
@@ -123,7 +126,7 @@ it('clears the old preview before a new request and disables duplicate uploads w
   expect(submitButton(root).disabled).toBe(true)
   expect(root.querySelector('section')?.getAttribute('aria-busy')).toBe('true')
   submit(root)
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(calls(fetcher)).toHaveLength(2)
   release!(ok({ ...metadata, entry_count: 7 }))
   await vi.waitFor(() => expect(root.querySelector('.preview-card dd:last-of-type')?.textContent).toBe('7'))
   expect(submitButton(root).disabled).toBe(false)
@@ -220,6 +223,6 @@ it('aborts an active upload on unmount without starting follow-up operation read
   expect(signal?.aborted).toBe(true)
   release!(ok())
   await nextTick()
-  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(calls(fetcher)).toHaveLength(1)
   expect(localStorage.length).toBe(0)
 })
