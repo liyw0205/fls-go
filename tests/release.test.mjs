@@ -47,7 +47,7 @@ test('synthetic release is strictly newer than the pinned schema baseline',t=>{
 });
 
 test('update-version-json regenerates the committed manifest for the live tag', () => {
-  const tag=process.env.FLS_LIVE_RELEASE_TAG??'v0.1.8';
+  const tag=process.env.FLS_LIVE_RELEASE_TAG??'v0.1.9';
   const commit=command('git',['rev-parse',tag+'^{commit}'],{cwd:ROOT}).trim();
   const expected=renderVersionJson(ROOT,tag,commit);
   const committed=jsonFile(join(ROOT,'version.json'));
