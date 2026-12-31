@@ -1,23 +1,22 @@
-本版给在线脚本目录加上「分类」：脚本源 fls-scripts 的 `category` 字段现在会进入面板，并能按分类筛选。
+本版新增「WebDAV 远程备份」与「运行历史自动清理」，数据库 schema 升级到 44。
 
 ### 本版变化
 
-- 目录条目带分类：`GET /api/v1/online-scripts` 的每个脚本始终返回 `category`，空字符串表示源没有给出分类；响应新增 `categories` 汇总（当前搜索词下出现的分类与计数，按名称排序，未分类排在最后，计数不受已选分类影响）。
-- 筛选能力：`q` 现在也会匹配分类名（搜「网盘」能出全部网盘脚本）；新增 `category` 查询参数做精确筛选，大小写不敏感、不做前缀匹配，`category=未分类` 或 `none` 命中源里没有给分类的脚本，空值等于不过滤；参数校验与 `q` 同规则（≤200 字节、拒绝控制字符），非法值返回 400。
-- `/online-scripts` 页面在搜索框下方新增分类 chip 一排（全部 / 各分类 / 未分类，带计数），点选写入地址栏并回到第 1 页，翻页保留所选分类；脚本卡片与详情弹窗显示分类，未分类不显示徽标。
-- 兼容与降级：分类属于可选展示元数据，源缺字段、超长（>40 字符）或含控制字符时按空分类处理，不会让整份目录刷新失败；发布快照的 `metadata` 仅在脚本真有分类时才多出该键，因此旧条目的版本哈希保持不变，已绑定的安装/导入快照不会被无谓地判为过期。注意源本身内容变化会改变目录版本，需要刷新后重新选择，这是数据变化而非本次改动引入的行为。
-- 契约同步：`docs/online-scripts-openapi.json` 的 `Script`、新增 `ScriptCategory`、`Catalog` 与 GET 参数已同步；运行说明写明筛选与降级语义。
+- **WebDAV 远程备份**：`/backups` 页新增「WebDAV 远程备份」卡片。可以配置 WebDAV 地址、目录、用户名与密码（密码只写不回显，`password` 传空保持、非空替换、`clear_password` 清空，revision 乐观锁冲突返回 409）；「测试连接」对目标执行 PROPFIND → MKCOL → 写入 64 字节探针 → 读回比对 → 删除探针，结果持久化并给出失败分类；远端列表只展示符合归档命名规则的文件；支持把本地已有备份或新建备份推送到网盘（上传后 HEAD 核对大小），也支持删除远端文件。从网盘恢复时先把归档下载到私有临时文件、校验摘要，再走与本地归档完全相同的暂存 + 重启激活流水线，临时文件无论成功失败都会删除。
+- **运行历史与后台作业自动清理**：面板设置页新增「运行历史与作业清理」，可设置保留天数（0..3650，0 为关闭，默认关闭），后台每小时检查一次，也能手动「立即清理一次」。只删除超过保留天数且已进入终态的 runs（`success/failed/timeout/stopped/start_failed` 且 `slot_released=1`、非旧版迁移账本）与 jobs（`succeeded/failed/cancelled/partial`）及其附属明细与不再被引用的日志行/磁盘文件；`unknown`、未释放、未终态、旧版迁移记录、`operations` 回执与 `tasks` 任务定义一律保留。删除按 100 条一批在小事务中完成，事务内暂停并重建保护性触发器，外键完整性校验结果为 0。
+- **schema 升级**：数据库 schema 42 → 44，新增 `webdav_backups` 与 `cleanup_settings` 两张表，升级自动迁移，不破坏既有数据。升级后请使用新包内、安装根之外的管理器启动跨 schema 更新。
+- **代理与契约**：功能模块代理新增 `backup` scope（WebDAV 默认直连，可在代理总览中单独为该模块绑定）；新增 `docs/webdav-cleanup-openapi.json` 契约，`docs/RUNNING.md` 与 `README.md` 同步说明语义。
 
 ### 下载 / Downloads
 
-- 标准包：`fls-go_0.1.8_linux_amd64.tar.gz`、`fls-go_0.1.8_linux_arm64.tar.gz`、`fls-go_0.1.8_termux_arm64.tar.gz`、`fls-go_0.1.8_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
+- 标准包：`fls-go_0.1.9_linux_amd64.tar.gz`、`fls-go_0.1.9_linux_arm64.tar.gz`、`fls-go_0.1.9_termux_arm64.tar.gz`、`fls-go_0.1.9_android_module_arm64.zip`，配 `SHA256SUMS` 校验。
 - 精简包（3 个裸程序）：配 `SHA256SUMS-lite` 成套校验。
-- 完整清单与逐目标验证记录见 `release-manifest.json`；容器归档仍使用独立的 `runtime-v1` 发布。数据库仍为 schema 42，升级不涉及迁移。
+- 完整清单与逐目标验证记录见 `release-manifest.json`；容器归档仍使用独立的 `runtime-v1` 发布。
 
 ### 验证范围（诚实说明）
 
-本正式版基于本机全量验证：Go 单元/契约/集成（含新增分类透传、筛选、降级、旧缓存快照可核验用例）、前端 60 文件 705 项单测与构建、49 项 Playwright 端到端全部通过。另用真实 fls-scripts 目录（22 条，含 5 个分类）在 360px Chromium 验证 chip 渲染、点选筛选与搜索联动后确认；该联网用例依赖外部源，未纳入常驻门禁。四个目标在干净原生主机上的生命周期烟测仍未执行，`release-manifest.json` 中 `native_smoke` 一律为 false。请先在隔离目录试用再用于重要工作负载。
+本正式版基于本机全量验证：`scripts/check-local.sh` EXIT=0（Go 全部包单元/契约/集成、前端 61 文件 711 项单测与构建）、Playwright 50 项端到端全部通过。WebDAV 只在本地内存 fake server 上验证过，未连接真实公网 WebDAV；备份恢复的真实重启激活未在 e2e 中跑通，Go 测试覆盖了待重启标记。四个目标在干净原生主机上的生命周期烟测未执行，请先在隔离目录试用再用于重要工作负载。
 
 ### English summary
 
-The online script catalog now carries the source's optional `category`: every item always exposes it (empty = none), the response adds a `categories` summary, `q` also matches category names, and a new `category` query parameter filters by exact, case-insensitive name (`未分类`/`none` selects uncategorized items). The `/online-scripts` page gains a category chip row that stays in the URL and resets paging, and cards show the category badge. Malformed source values degrade to empty instead of failing the whole refresh, and published snapshots only change bytes for scripts that actually gained a category, so old version hashes keep verifying. Verified by full local gates plus a live-CDN browser check; clean-host native smoke reports remain pending.
+This release adds WebDAV remote backups and automatic history cleanup. The `/backups` page can save a WebDAV destination (write-only password, revision lock), test it with a probe write/read/delete, list valid remote archives, push local or newly created backups, delete remote files, and restore from WebDAV through the same staged-restore-and-restart pipeline as local archives (download goes to a private temp file that is always removed). The panel settings page adds a retention policy for terminal runs and jobs (0–3650 days, 0 disables, hourly check plus manual run now) that never deletes task definitions, operation receipts, unreleased, unknown or legacy records. Schema moves 42 → 44 with automatic migration. Verified by full local gates: check-local EXIT=0, 711 web unit tests, 50 Playwright e2e tests. Real public WebDAV servers and a live restart activation were not exercised; clean-host native smoke reports remain pending.
