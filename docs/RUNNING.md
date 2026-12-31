@@ -140,11 +140,11 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 在线脚本 API
 
-认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。页面另显示按类型分页的刷新/安装 Job 历史，及浏览器已保存的刷新、导入、安装原请求引用。选择引用只查询主体隔离的原 Operation/Job；未知状态不会重发。Job 历史由 `/api/v1/jobs?kind=...` 提供，仍按主体隔离，不发起操作；导入任务通过本地原请求记录查回其 Operation。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
+认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称/分类搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。脚本条目始终带 `category`（源没给则为空字符串），`GET /api/v1/online-scripts` 另返回当前搜索词下的 `categories` 分类汇总（`name` 为空即未分类，按名称排序且未分类在最后，计数不随已选分类变化），页面在搜索框旁提供「全部/各分类/未分类」筛选按钮；分类筛选是大小写不敏感的精确匹配，不做前缀匹配，`category=未分类` 或 `none` 命中源里没给分类的脚本。分类是可选展示元数据：源里缺失、超长（>40 字符）或含控制字符时按空分类处理，不会让整个目录刷新失败，也不会拒绝保存。页面另显示按类型分页的刷新/安装 Job 历史，及浏览器已保存的刷新、导入、安装原请求引用。选择引用只查询主体隔离的原 Operation/Job；未知状态不会重发。Job 历史由 `/api/v1/jobs?kind=...` 提供，仍按主体隔离，不发起操作；导入任务通过本地原请求记录查回其 Operation。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
-| GET `/api/v1/online-scripts` | `page/page_size/q`；按 ID/名称搜索当前目录，返回内置源版本和模板摘要 |
+| GET `/api/v1/online-scripts` | `page/page_size/q/category`；按 ID/名称/分类搜索当前目录，返回内置源版本、模板摘要与分类汇总 |
 | POST `/api/v1/online-scripts/refresh` | 空 JSON、原请求身份；202 表示刷新 Job 已受理，不代表目录已发布 |
 | POST `/api/v1/online-scripts/tasks/import` | `script_id/expected_version/task_indexes/enabled`；选取1..100个唯一的一基模板序号 |
 | POST `/api/v1/online-scripts/install` | `script_id/catalog_version`；202 表示安装 Job 已受理 |

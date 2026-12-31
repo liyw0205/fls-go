@@ -7,6 +7,9 @@ const date = (value: unknown): boolean => value === null || typeof value === 'st
 const safeText = (value: unknown, max: number, required = false): value is string => typeof value === 'string'
   && value.length <= max && (!required || value.length > 0) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 const envKey = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,199}$/.test(value)
+// 分类名与后端 cleanCategory 同规则：允许中文，按码点计数上限 40，拒绝控制字符。
+const categoryText = (value: unknown): value is string => typeof value === 'string'
+  && [...value].length <= 40 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)
 
 export interface OnlineTaskSummary {
   name: string
@@ -21,6 +24,8 @@ export interface OnlineScript {
   id: string
   name: string
   type: 'raw' | 'repo'
+  // 空字符串表示脚本源没有给出分类（界面显示为「未分类」）。
+  category: string
   link_name: string
   install: string
   doc_link: string
@@ -28,9 +33,13 @@ export interface OnlineScript {
   tasks: OnlineTaskSummary[]
 }
 
+export interface OnlineCategory { name: string; count: number }
+
 export interface OnlineCatalog {
   source: { id: string; url: string; version: string; sync_status: string; sync_message: string; last_synced_at: string | null; presets?: { id: string; name: string; url: string }[] }
   items: OnlineScript[]
+  // 当前搜索条件下目录里的分类汇总；name 为空表示未分类。
+  categories: OnlineCategory[]
   page: number
   page_size: number
   total: number
@@ -51,6 +60,7 @@ const isScript = (value: unknown): value is OnlineScript => isObject(value)
   && /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(String(value.id)) && safeText(value.name, 200, true)
   && (value.type === 'raw' || value.type === 'repo') && safeText(value.link_name, 1000, true)
   && safeText(value.install, 65536)
+  && categoryText(value.category)
   && safeText(value.doc_link, 2048) && Number.isSafeInteger(value.task_count) && Number(value.task_count) >= 0
   && Array.isArray(value.tasks) && value.tasks.length === value.task_count && value.tasks.every(isTask)
 
@@ -62,6 +72,10 @@ const isCatalog = (value: unknown, page: number, pageSize: number): value is Onl
   && Number.isSafeInteger(value.total) && Number(value.total) >= 0 && Number(value.total) <= 1000
   && Array.isArray(value.items) && value.items.length === Math.min(pageSize, Math.max(0, Number(value.total) - (page - 1) * pageSize))
   && value.items.every(isScript)
+  && Array.isArray(value.categories) && value.categories.length <= 1001
+  && value.categories.every((entry, index, list): boolean => isObject(entry) && categoryText(entry.name)
+    && Number.isSafeInteger(entry.count) && Number(entry.count) > 0
+    && list.findIndex(other => isObject(other) && other.name === entry.name) === index)
 
 const isRefreshSubmission = (value: unknown, status: number, reference: RequestRef): value is OnlineRefreshSubmission => {
   if (status !== 202 || !isObject(value) || Object.keys(value).length !== 2 || !isOperation(value.operation) || !isJob(value.job)) return false
@@ -73,11 +87,12 @@ const isRefreshSubmission = (value: unknown, status: number, reference: RequestR
     && operation.request_id === reference.request_id && operation.id === job.operation_id && stateMatches
 }
 
-export async function listOnlineScripts(page: number, pageSize: number, query: string, signal?: AbortSignal): Promise<OnlineCatalog> {
+export async function listOnlineScripts(page: number, pageSize: number, query: string, category = '', signal?: AbortSignal): Promise<OnlineCatalog> {
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000000 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100
-    || new TextEncoder().encode(query).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(query)) throw new ApiError('invalid_request')
+    || new TextEncoder().encode(query).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(query)
+    || new TextEncoder().encode(category).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(category)) throw new ApiError('invalid_request')
   return api.request('online-scripts', (value, status): value is OnlineCatalog => status === 200 && isCatalog(value, page, pageSize), {
-    query: { page, page_size: pageSize, q: query }, signal,
+    query: { page, page_size: pageSize, q: query, ...(category ? { category } : {}) }, signal,
   })
 }
 

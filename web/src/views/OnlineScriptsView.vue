@@ -52,7 +52,10 @@ const installConfirm = ref<OnlineScript | null>(null)
 const selectedTasks = ref<Record<string, number[]>>({})
 const enableTasks = ref<Record<string, boolean>>({})
 const lastImport = ref('')
-const selection = ref({ page: 1, q: '' })
+const selection = ref({ page: 1, q: '', category: '' })
+const uncategorizedLabel = '未分类'
+// 分类 chip 来自目录汇总（后端 name 为空表示未分类，已排在最后）。
+const categoryChips = computed(() => (catalog.value?.categories ?? []).map(entry => ({ value: entry.name || uncategorizedLabel, count: entry.count })))
 const pages = computed(() => Math.max(1, Math.ceil((catalog.value?.total ?? 0) / 20)))
 const historyPage = ref(1)
 const selectedHistoryOperation = ref('')
@@ -143,7 +146,17 @@ async function applySource(url: string) {
   }
 }
 
-function target(page = 1, q = '') { return { path: '/online-scripts', query: { ...(page > 1 ? { page: String(page) } : {}), ...(q ? { q } : {}) } } }
+function target(page = 1, q = selection.value.q, category = selection.value.category) {
+  return { path: '/online-scripts', query: {
+    ...(page > 1 ? { page: String(page) } : {}),
+    ...(q ? { q } : {}),
+    ...(category ? { category } : {}),
+  } }
+}
+function chooseCategory(value: string) {
+  if (value === selection.value.category) return
+  void router.replace(target(1, selection.value.q, value))
+}
 function openScript(script: OnlineScript) {
   expandedScript.value = script.id
   onlineModalTab.value = 'install'
@@ -164,18 +177,22 @@ async function load() {
   error.value = ''
   let page = 1
   let q = ''
+  let category = ''
   try {
     const url = new URL(route.fullPath, 'http://panel.invalid')
     const entries = [...url.searchParams.entries()]
-    if (new Set(entries.map(([key]) => key)).size !== entries.length || entries.some(([key]) => key !== 'page' && key !== 'q')) throw new Error('query')
+    if (new Set(entries.map(([key]) => key)).size !== entries.length || entries.some(([key]) => key !== 'page' && key !== 'q' && key !== 'category')) throw new Error('query')
     q = url.searchParams.get('q') ?? ''
+    category = url.searchParams.get('category') ?? ''
+    if (new TextEncoder().encode(q).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(q)) throw new Error('q')
+    if (new TextEncoder().encode(category).byteLength > 200 || /[\u0000-\u001f\u007f]/u.test(category)) throw new Error('category')
     const rawPage = url.searchParams.get('page')
     if (rawPage !== null) {
       if (!/^[1-9]\d{0,6}$/.test(rawPage) || Number(rawPage) > 1000000) throw new Error('page')
       page = Number(rawPage)
     }
   } catch { error.value = '在线脚本的筛选条件无效。'; return }
-  selection.value = { page, q }
+  selection.value = { page, q, category }
   search.value = q
   if (!session.authenticated) { refreshing.value = false; return }
   const instance = session.instanceId
@@ -188,14 +205,14 @@ async function load() {
   loading.value = catalog.value === null
   void loadHistory()
   try {
-    const value = await listOnlineScripts(page, 20, q, signal)
+    const value = await listOnlineScripts(page, 20, q, category, signal)
     if (!valid()) return
     catalog.value = value
     for (const script of value.items) {
       selectedTasks.value[script.id] ??= []
       enableTasks.value[script.id] ??= false
     }
-    if (page > pages.value) void router.replace(target(pages.value, q))
+    if (page > pages.value) void router.replace(target(pages.value, q, category))
   } catch (cause) { if (valid()) error.value = message(cause) }
   finally { if (valid()) loading.value = false }
 }
@@ -371,7 +388,7 @@ async function submitRefresh() {
   }
 }
 
-function searchCatalog() { void router.replace(target(1, search.value.trim())) }
+function searchCatalog() { void router.replace(target(1, search.value.trim(), selection.value.category)) }
 watch(() => route.fullPath, () => { void load() })
 watch([() => session.instanceId, () => session.session], () => {
   controller?.abort()
@@ -485,18 +502,22 @@ defineExpose({ refresh: load })
     </div>
     <div class="tab-panel" v-show="activeTab === 'catalog'">
     <template v-if="catalog && !error">
-      <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q ? '没有符合条件的在线脚本' : '目录为空' }}</p>
+      <nav v-if="categoryChips.length" class="category-chips" aria-label="按分类筛选">
+        <button type="button" class="category-chip" :class="{ active: !selection.category }" :aria-pressed="!selection.category" @click="chooseCategory('')">全部</button>
+        <button v-for="chip in categoryChips" :key="chip.value" type="button" class="category-chip" :class="{ active: selection.category === chip.value }" :aria-pressed="selection.category === chip.value" @click="chooseCategory(chip.value)">{{ chip.value }} <span class="category-count">{{ chip.count }}</span></button>
+      </nav>
+      <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q || selection.category ? '没有符合条件的在线脚本' : '目录为空' }}</p>
       <ul class="online-list" aria-label="在线脚本列表">
         <li v-for="script in catalog.items" :key="script.id" class="online-card">
           <div class="online-card-main">
-            <div class="script-heading"><h2 class="title-3">{{ script.name }}</h2><span class="script-type caption-2">{{ script.type === 'raw' ? '单文件' : 'Git 仓库' }}</span></div>
+            <div class="script-heading"><h2 class="title-3">{{ script.name }}</h2><span v-if="script.category" class="script-category caption-2">{{ script.category }}</span><span class="script-type caption-2">{{ script.type === 'raw' ? '单文件' : 'Git 仓库' }}</span></div>
             <p class="body-6 online-card-meta">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p>
           </div>
           <button class="button-sm" type="button" @click="openScript(script)">查看详情与安装</button>
             <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
             <section class="online-modal" role="dialog" aria-modal="true" :aria-label="`${script.name}安装与导入`">
               <header class="online-modal-heading">
-                <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p></div>
+                <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.category ? `${script.category} · ` : '' }}{{ script.link_name }} · {{ script.task_count }} 个任务模板</p></div>
                 <button class="icon-button" type="button" aria-label="关闭脚本详情" @click="expandedScript = null">×</button>
               </header>
               <nav class="online-modal-tabs" role="tablist" aria-label="脚本详情导航">
@@ -535,8 +556,8 @@ defineExpose({ refresh: load })
       </ul>
       <nav v-if="catalog.total" class="catalog-pagination body-6" aria-label="在线脚本分页">
         <span>{{ selection.page }} / {{ pages }}</span>
-        <button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.page - 1, selection.q))"><ChevronLeft :size="18" aria-hidden="true" /></button>
-        <button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.page + 1, selection.q))"><ChevronRight :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.page - 1, selection.q, selection.category))"><ChevronLeft :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.page + 1, selection.q, selection.category))"><ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
     </div>
@@ -554,6 +575,12 @@ defineExpose({ refresh: load })
 .source-dialog-field label { font-weight: 600; }
 .source-select-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .source-select-row select { flex: 1 1 220px; min-width: 0; min-height: 40px; }
+.category-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 2px 0; }
+.category-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font-size: 13px; line-height: 18px; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; }
+.category-chip:hover:not(:disabled) { border-color: #aeb9d4; background: #fafbff; }
+.category-chip.active { border-color: var(--primary); background: var(--primary-wash); color: var(--primary-deep); font-weight: 600; }
+.category-count { color: var(--muted); font-size: 12px; }
+.category-chip.active .category-count { color: var(--primary-deep); }
 .online-list, .task-list { margin: 0; padding: 0; list-style: none; }
 .online-list { display: grid; gap: 10px; }
 .online-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px rgba(24, 32, 45, .04); }
@@ -578,7 +605,8 @@ defineExpose({ refresh: load })
 .history-entry { border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
 .script-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
 .script-heading h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.script-type { color: #60646c; }
+.script-type, .script-category { color: #60646c; }
+.script-category { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: #f7f8fc; }
 .doc-link { display: inline-flex; align-items: center; gap: 6px; }
 .task-list { margin-top: 14px; }
 .task-list > li { border-top: 1px solid #eceef1; padding: 12px 0; }

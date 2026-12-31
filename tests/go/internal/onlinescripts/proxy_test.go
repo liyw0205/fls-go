@@ -124,7 +124,7 @@ func TestUnavailableNetworkProxyRefreshesDirectAndRecordsWarning(t *testing.T) {
 	if err != nil || change.State != "succeeded" || proxyCalls != 1 {
 		t.Fatalf("direct fallback: %+v %v proxyCalls=%d", change, err, proxyCalls)
 	}
-	catalog, err := s.List(ctx, 1, 20, "")
+	catalog, err := s.List(ctx, 1, 20, "", "")
 	if err != nil || !strings.Contains(catalog.Source.SyncMessage, "直连") {
 		t.Fatalf("fallback warning not in visible sync state: %+v %v", catalog.Source, err)
 	}

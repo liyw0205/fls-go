@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -35,6 +36,10 @@ const (
 	defaultSourceURL = "https://cdn.jsdelivr.net/gh/liyw0205/fls-scripts@main/index.json"
 	maxSourceBytes   = 4 << 20
 	maxSourceItems   = 1000
+	// uncategorizedFilter 是「未分类」chip 传给 category 的查询值。
+	uncategorizedFilter = "未分类"
+	// maxCategoryRunes 与脚本源 README 约定的分类长度一致，超长视为源数据异常。
+	maxCategoryRunes = 40
 )
 
 var (
@@ -103,8 +108,8 @@ VALUES(?,?,?,'{}','{}',?,?) ON CONFLICT(id) DO NOTHING`, defaultSourceID, defaul
 	return err
 }
 
-func (s *Service) List(ctx context.Context, page, pageSize int, query string) (Catalog, error) {
-	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 || len(query) > 200 || !utf8.ValidString(query) || strings.ContainsAny(query, "\x00\r\n\t") {
+func (s *Service) List(ctx context.Context, page, pageSize int, query, category string) (Catalog, error) {
+	if page < 1 || page > 1000000 || pageSize < 1 || pageSize > 100 || !validFilterText(query) || !validFilterText(category) {
 		return Catalog{}, ErrInvalid
 	}
 	var source Source
@@ -144,15 +149,33 @@ func (s *Service) List(ctx context.Context, page, pageSize int, query string) (C
 	}
 	items := make([]Script, 0, len(envelope.Items))
 	needle := strings.ToLower(query)
+	// 分类计数只跟随搜索词收窄，不受当前选中的分类影响，这样切换分类时
+	// 其他 chip 的数量和存在性保持稳定。
+	counts := make(map[string]int, len(envelope.Items))
+	wanted := strings.ToLower(strings.TrimSpace(category))
 	for _, item := range envelope.Items {
 		if !validSourceItem(item) {
 			return Catalog{}, ErrCorrupt
 		}
-		if needle == "" || strings.Contains(strings.ToLower(item.Name), needle) || strings.Contains(strings.ToLower(item.ID), needle) {
+		if needle != "" && !strings.Contains(strings.ToLower(item.Name), needle) && !strings.Contains(strings.ToLower(item.ID), needle) && !strings.Contains(strings.ToLower(item.Category), needle) {
+			continue
+		}
+		counts[item.Category]++
+		if matchesCategory(item.Category, wanted) {
 			items = append(items, item.public())
 		}
 	}
-	result := Catalog{Source: source, Page: page, PageSize: pageSize, Total: len(items), Items: make([]Script, 0)}
+	categories := make([]ScriptCategory, 0, len(counts))
+	for name, count := range counts {
+		categories = append(categories, ScriptCategory{Name: name, Count: count})
+	}
+	sort.Slice(categories, func(i, j int) bool {
+		if (categories[i].Name == "") != (categories[j].Name == "") {
+			return categories[j].Name == ""
+		}
+		return categories[i].Name < categories[j].Name
+	})
+	result := Catalog{Source: source, Page: page, PageSize: pageSize, Total: len(items), Items: make([]Script, 0), Categories: categories}
 	start := (page - 1) * pageSize
 	if start < len(items) {
 		end := start + pageSize
@@ -162,6 +185,23 @@ func (s *Service) List(ctx context.Context, page, pageSize int, query string) (C
 		result.Items = items[start:end]
 	}
 	return result, nil
+}
+
+// validFilterText 用于 q 与 category 两个查询参数：允许中文，拒绝控制字符与超长值。
+func validFilterText(value string) bool {
+	return len(value) <= 200 && utf8.ValidString(value) && !strings.ContainsAny(value, "\x00\r\n\t")
+}
+
+// matchesCategory 精确匹配分类名（大小写不敏感，不做前缀）；空值表示不按分类过滤。
+// 「未分类」/none 命中源里没有给出分类的脚本，同时保留同名真实分类可被匹配。
+func matchesCategory(have, want string) bool {
+	if want == "" {
+		return true
+	}
+	if have == "" && (want == uncategorizedFilter || want == "none") {
+		return true
+	}
+	return strings.EqualFold(have, want)
 }
 
 func (s *Service) Submit(ctx context.Context, queue *jobs.Service, request operations.Request) (jobs.Submission, error) {
@@ -313,12 +353,13 @@ func (s *Service) publish(ctx context.Context, sourceID, sourceURL string, paylo
 			ID       string `json:"id"`
 			Name     string `json:"name"`
 			Type     string `json:"type"`
+			Category string `json:"category,omitempty"`
 			Link     string `json:"link"`
 			LinkName string `json:"link_name"`
 			Install  string `json:"install"`
 			DocLink  string `json:"doc_link"`
 			TaskLink string `json:"task_link"`
-		}{item.ID, item.Name, item.Type, item.Link, item.LinkName, item.Install, item.DocLink, item.TaskLink})
+		}{item.ID, item.Name, item.Type, item.Category, item.Link, item.LinkName, item.Install, item.DocLink, item.TaskLink})
 		if err != nil {
 			return err
 		}
@@ -385,7 +426,7 @@ func decodeIndex(payload []byte) ([]sourceItem, error) {
 		if err != nil {
 			return nil, ErrInvalid
 		}
-		item := sourceItem{ID: wire.ID, Name: wire.Name, Type: wire.Type, Link: wire.Link, LinkName: wire.LinkName, Install: wire.Install, DocLink: wire.DocLink, TaskLink: wire.TaskLink, Tasks: tasks, CreatedAt: wire.CreatedAt, UpdatedAt: wire.UpdatedAt}
+		item := sourceItem{ID: wire.ID, Name: wire.Name, Type: wire.Type, Category: wire.Category, Link: wire.Link, LinkName: wire.LinkName, Install: wire.Install, DocLink: wire.DocLink, TaskLink: wire.TaskLink, Tasks: tasks, CreatedAt: wire.CreatedAt, UpdatedAt: wire.UpdatedAt}
 		if normalizeItem(&item) != nil {
 			return nil, ErrInvalid
 		}
@@ -398,8 +439,24 @@ func decodeIndex(payload []byte) ([]sourceItem, error) {
 	return items, nil
 }
 
+// cleanCategory 归一化脚本源给出的分类：去首尾空白，超长按空处理。
+// 分类只是展示与筛选用的可空元数据，脏值不应让整个目录刷新失败。
+func cleanCategory(value string) string {
+	category := strings.TrimSpace(value)
+	if category == "" || utf8.RuneCountInString(category) > maxCategoryRunes {
+		return ""
+	}
+	for _, r := range category {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return category
+}
+
 func normalizeItem(item *sourceItem) error {
 	item.ID, item.Name, item.Type = strings.TrimSpace(item.ID), strings.TrimSpace(item.Name), strings.ToLower(strings.TrimSpace(item.Type))
+	item.Category = cleanCategory(item.Category)
 	item.Link, item.LinkName = strings.TrimSpace(item.Link), strings.Trim(strings.TrimSpace(item.LinkName), "/")
 	item.Install, item.DocLink, item.TaskLink = strings.TrimSpace(item.Install), strings.TrimSpace(item.DocLink), strings.TrimSpace(item.TaskLink)
 	if !sourceIDPattern.MatchString(item.ID) || !text(item.Name, 200, true) || item.Type != "raw" && item.Type != "repo" || validHTTPS(item.Link) != nil {

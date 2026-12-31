@@ -15,8 +15,9 @@ const jobID = `job_${'3'.repeat(32)}`
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status })
 const catalog = {
   source: { id: 'default', url: 'https://example.test/scripts.json', version: 'a'.repeat(64), sync_status: 'succeeded', sync_message: '', last_synced_at: null },
-  items: [{ id: 'demo', name: 'Demo script', type: 'raw', link_name: 'demo.sh', install: '', doc_link: '', task_count: 1,
+  items: [{ id: 'demo', name: 'Demo script', type: 'raw', category: '签到', link_name: 'demo.sh', install: '', doc_link: '', task_count: 1,
     tasks: [{ name: 'Demo task', cron: '', command: 'sh demo.sh', remark: '', config_path: '', variable_keys: [] }] }],
+  categories: [{ name: '签到', count: 1 }],
   page: 1, page_size: 20, total: 1,
 }
 const installJob = jobFixture({ id: jobID, operation_id: operationID, kind: 'scripts.online_install', resource_type: 'online_script', resource_id: 'demo' })

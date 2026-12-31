@@ -66,7 +66,7 @@ export function safeReturnPath(value: unknown): string {
   if (url.pathname === '/online-scripts') {
     const entries = Array.from(url.searchParams.entries())
     if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
-      key === 'q' && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000')
+      (key === 'q' || key === 'category') && new TextEncoder().encode(item).byteLength <= 200 && !item.includes('\u0000')
       || key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000)) return value
     return '/online-scripts'
   }

@@ -26,7 +26,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 	}
 	router.Get("/api/v1/online-scripts", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		page, size, ok := queryPage(w, r, "q")
+		page, size, ok := queryPage(w, r, "q", "category")
 		if !ok {
 			return
 		}
@@ -46,7 +46,8 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 				}()
 			})
 		}
-		result, err := service.List(r.Context(), page, size, r.URL.Query().Get("q"))
+		query := r.URL.Query()
+		result, err := service.List(r.Context(), page, size, query.Get("q"), query.Get("category"))
 		if err != nil {
 			onlineScriptError(w, err)
 			return

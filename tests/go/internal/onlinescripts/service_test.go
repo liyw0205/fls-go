@@ -88,7 +88,7 @@ func TestRefreshPublishesCatalogAtomicallyAndHidesVariableValues(t *testing.T) {
 	if first.Status != "succeeded" {
 		t.Fatalf("valid source was not published: %+v", first)
 	}
-	catalog, err := service.List(ctx, 1, 20, "")
+	catalog, err := service.List(ctx, 1, 20, "", "")
 	if err != nil || catalog.Source.SyncStatus != "succeeded" || catalog.Total != 1 || len(catalog.Items[0].Tasks) != 1 {
 		t.Fatalf("unexpected published catalog: %+v, %v", catalog, err)
 	}
@@ -102,7 +102,7 @@ func TestRefreshPublishesCatalogAtomicallyAndHidesVariableValues(t *testing.T) {
 	if failed.Status != "failed" || failed.Code != "source_fetch_failed" {
 		t.Fatalf("invalid source did not fail: %+v", failed)
 	}
-	catalog, err = service.List(ctx, 1, 20, "")
+	catalog, err = service.List(ctx, 1, 20, "", "")
 	if err != nil || catalog.Source.SyncStatus != "failed" || catalog.Source.Version != previousVersion || catalog.Total != 1 || catalog.Items[0].ID != "sample" {
 		t.Fatalf("failed refresh did not retain the previous catalog: %+v, %v", catalog, err)
 	}

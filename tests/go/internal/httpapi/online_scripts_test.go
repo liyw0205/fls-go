@@ -205,3 +205,96 @@ func TestOnlineInstallHTTPRequiresSessionAndReturnsRecoverableJobLog(t *testing.
 		t.Fatal("confirmed command did not execute", err)
 	}
 }
+
+func TestOnlineCatalogHTTPFiltersByCategory(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	database, err := store.Open(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	account, err := auth.New(ctx, database, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := account.SetupAccount(ctx, "admin", apiCredential); err != nil {
+		t.Fatal(err)
+	}
+	receipts := operations.New(database)
+	onlineService, err := onlinescripts.New(database, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := onlineService.EnsureDefault(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items := []string{
+		`{"id":"checkin","name":"每日签到","type":"raw","category":"签到","link":"https://example.test/checkin.py","link_name":"checkin.py","install":"","doc_link":"","task_link":""}`,
+		`{"id":"cloud","name":"网盘转存","type":"raw","category":"网盘","link":"https://example.test/cloud.py","link_name":"cloud.py","install":"","doc_link":"","task_link":""}`,
+		`{"id":"plain","name":"无分类","type":"raw","link":"https://example.test/plain.py","link_name":"plain.py","install":"","doc_link":"","task_link":""}`,
+	}
+	cache := `{"items":[` + strings.Join(items, ",") + `]}`
+	hash := sha256.Sum256([]byte(cache))
+	version := hex.EncodeToString(hash[:])
+	if _, err := database.DB.Exec(`UPDATE online_sources SET version=?,cache_json=?,sync_result_json=?,last_synced_at=?,updated_at=? WHERE id='default'`,
+		version, cache, `{"status":"succeeded","message":"Catalog refreshed"}`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	queue, err := jobs.New(database, receipts, jobs.Options{Workers: 1, Queue: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewRouter("online-category-test", time.Now(), account, receipts, Services{OnlineScripts: onlineService, Jobs: queue})
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	const base = "http://example.test/api/v1/online-scripts"
+
+	var catalog struct {
+		Data struct {
+			Items      []struct{ ID, Category string } `json:"items"`
+			Categories []struct {
+				Name  string
+				Count int
+			} `json:"categories"`
+			Total int `json:"total"`
+		} `json:"data"`
+	}
+	// category 是放行的查询参数，空值等价于不过滤。
+	for _, query := range []string{"", "?category=", "?category=%20%E7%BD%91%E7%9B%98%20"} {
+		response := authRequest(t, handler, "GET", base+query, "", writeHeaders(token, 940+len(query)))
+		assertAuthCode(t, response, http.StatusOK, "")
+		if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil {
+			t.Fatal(err)
+		}
+		want := 3
+		if strings.Contains(query, "%E7%BD%91%E7%9B%98") {
+			want = 1
+			if catalog.Data.Total != 1 || catalog.Data.Items[0].ID != "cloud" || catalog.Data.Items[0].Category != "网盘" {
+				t.Fatalf("category filter returned %+v", catalog.Data.Items)
+			}
+		} else if catalog.Data.Total != 3 {
+			t.Fatalf("empty category must not filter: %+v", catalog.Data.Items)
+		}
+		if want == 3 && len(catalog.Data.Categories) != 3 {
+			t.Fatalf("category summary missing: %+v", catalog.Data.Categories)
+		}
+	}
+
+	// 「未分类」chip 走同一个参数。
+	response := authRequest(t, handler, "GET", base+"?category=%E6%9C%AA%E5%88%86%E7%B1%BB", "", writeHeaders(token, 941))
+	assertAuthCode(t, response, http.StatusOK, "")
+	if err := json.Unmarshal(response.Body.Bytes(), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.Data.Total != 1 || catalog.Data.Items[0].ID != "plain" || catalog.Data.Items[0].Category != "" {
+		t.Fatalf("uncategorized filter returned %+v", catalog.Data.Items)
+	}
+
+	// 非法值与未知参数一样被拒绝，不静默忽略。
+	for _, query := range []string{"?category=%E5%88%86%E7%B1%BB%0A", "?category=a&category=b", "?unknown=1"} {
+		rejected := authRequest(t, handler, "GET", base+query, "", writeHeaders(token, 942+len(query)))
+		if rejected.Code != http.StatusBadRequest {
+			t.Fatalf("invalid query accepted: %s -> %d", query, rejected.Code)
+		}
+	}
+}
