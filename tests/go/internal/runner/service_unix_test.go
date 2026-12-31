@@ -369,7 +369,7 @@ func TestSelectedProxyActuallyCarriesAuthenticatedTaskTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitFile(t, filepath.Join(root, "scripts", "proxy-ready"))
-	environment := map[string]string{"NO_PROXY": "*", "no_proxy": "*", "http_proxy": "http://127.0.0.1:1"}
+	environment := map[string]*string{"NO_PROXY": envValue("*"), "no_proxy": envValue("*"), "http_proxy": envValue("http://127.0.0.1:1")}
 	task := runTask(t, taskService, 871, tasks.Input{Name: "Proxy execution", Command: "task proxy.sh", ProxyID: &result.Proxy.ID, Env: &environment})
 	submission, err := s.Submit(context.Background(), runRequest(872), task.ID, task.Revision)
 	if err != nil {
@@ -445,7 +445,7 @@ func TestGitHubPrefixRewritesActualGitTaskWithoutReplacingExistingConfig(t *test
 		t.Fatal(err)
 	}
 	writeScript(t, root, "git-proxy.sh", "#!/bin/sh\n[ \"$GIT_CONFIG_COUNT\" = 2 ] && [ \"$GIT_CONFIG_KEY_0\" = credential.helper ] || exit 9\n\""+git+"\" ls-remote https://github.com/owner/repo.git\n")
-	environment := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "", "HTTP_PROXY": "", "http_proxy": "", "ALL_PROXY": "", "all_proxy": ""}
+	environment := map[string]*string{"GIT_CONFIG_COUNT": envValue("1"), "GIT_CONFIG_KEY_0": envValue("credential.helper"), "GIT_CONFIG_VALUE_0": envValue(""), "HTTP_PROXY": envValue(""), "http_proxy": envValue(""), "ALL_PROXY": envValue(""), "all_proxy": envValue("")}
 	task := runTask(t, taskService, 891, tasks.Input{Name: "Git prefix", Command: "task git-proxy.sh", ProxyID: &result.Proxy.ID, Env: &environment})
 	submission, err := s.Submit(context.Background(), runRequest(892), task.ID, task.Revision)
 	if err != nil {
@@ -653,7 +653,8 @@ func TestRunServiceRealExecutionSecretsSnapshotsAndReplay(t *testing.T) {
 	if _, err := db.DB.Exec("INSERT INTO environment(key,value_cipher,updated_at) VALUES('GLOBAL',?,'2026-12-12T00:00:00Z')", global); err != nil {
 		t.Fatal(err)
 	}
-	values := map[string]string{"TOKEN": "synthetic-private-value"}
+	secret := "synthetic-private-value"
+	values := map[string]*string{"TOKEN": &secret}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Snapshot task", Command: `task 'jobs/hello world.sh' 'two words' '' 'a\q'`, Env: &values})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, task.Revision)
 	if err != nil || first.Operation.State != "accepted" || first.Run.Status != "starting" {
@@ -681,7 +682,7 @@ func TestRunServiceRealExecutionSecretsSnapshotsAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.State != "failed" || strings.Contains(string(receipt.Result), values["TOKEN"]) {
+	if receipt.State != "failed" || strings.Contains(string(receipt.Result), *values["TOKEN"]) {
 		t.Fatalf("receipt: %#v", receipt)
 	}
 	current, err := taskService.Get(context.Background(), task.ID)
@@ -721,7 +722,7 @@ func TestRunServiceConcurrentAdmissionHasOneExecution(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 2)
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.02; done\n")
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-	values := map[string]string{"READY": ready, "RELEASE": release}
+	values := map[string]*string{"READY": &ready, "RELEASE": &release}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Busy", Command: "task wait.sh", Env: &values})
 	var wg sync.WaitGroup
 	results := make(chan Submission, 8)
@@ -779,7 +780,7 @@ func TestRunServiceLimitsAndShutdownUseOnlyOwnedHandles(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 1)
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 1; done\n")
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Active", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Other", Command: "echo other"})
 	first, err := s.Submit(context.Background(), runRequest(3), a.ID, 1)
@@ -812,7 +813,7 @@ func TestRunServiceStopIsScopedIdempotentAndWaitsForTreeRelease(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 4)
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 1; done\n")
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Stop target", Command: "task wait.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
@@ -853,7 +854,7 @@ func TestRunServiceGracefulStopCanExitSuccessfully(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 4)
 	ready, stopped := filepath.Join(root, "ready"), filepath.Join(root, "stopped")
 	writeScript(t, root, "grace.sh", "trap 'echo stopped > \"$STOPPED\"; exit 0' TERM\necho ready > \"$READY\"\nwhile :; do sleep 1; done\n")
-	env := map[string]string{"READY": ready, "STOPPED": stopped}
+	env := map[string]*string{"READY": &ready, "STOPPED": &stopped}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Graceful stop", Command: "task grace.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
@@ -1018,7 +1019,7 @@ func TestRunServiceCancelledShutdownStillPersistsStopIntent(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 4)
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 1; done\n")
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Cancelled shutdown", Command: "task wait.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {
@@ -1096,7 +1097,7 @@ func TestRunFinalCommitFailureKeepsClaimAndPreventsReplay(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 4)
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.02; done\n")
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Commit fault", Command: "task wait.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
 	if err != nil {

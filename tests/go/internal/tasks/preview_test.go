@@ -37,12 +37,12 @@ func TestTaskPreviewMatchesAllActualDatabaseActions(t *testing.T) {
 			var task Task
 			if kind != "create" {
 				base := input()
-				secret := map[string]string{"TOKEN": "synthetic-preview-private-value"}
+				secret := map[string]*string{"TOKEN": envValue("synthetic-preview-private-value")}
 				base.Env = &secret
 				task, _ = created(t, s, 1, base)
 			}
 			in := input()
-			private := map[string]string{"TOKEN": "synthetic-preview-private-value"}
+			private := map[string]*string{"TOKEN": envValue("synthetic-preview-private-value")}
 			in.Env = &private
 			var options any = in
 			switch kind {
@@ -57,7 +57,7 @@ func TestTaskPreviewMatchesAllActualDatabaseActions(t *testing.T) {
 			}
 			p := previewTest(t, s, "tasks."+kind, task.ID, task.Revision, options)
 			data, _ := json.Marshal(p)
-			if strings.Contains(string(data), private["TOKEN"]) || len(p.Items) != 1 || !p.Items[0].CanApply {
+			if strings.Contains(string(data), *private["TOKEN"]) || len(p.Items) != 1 || !p.Items[0].CanApply {
 				t.Fatal(string(data))
 			}
 			if (kind == "create" || kind == "update" || kind == "copy") && (!strings.Contains(string(data), `"command":"printf test"`) || !strings.Contains(string(data), `"keys":["TOKEN"]`)) {

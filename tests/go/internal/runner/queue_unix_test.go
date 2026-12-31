@@ -19,7 +19,7 @@ import (
 func TestRunQueueIsBoundedPersistentAndCancellable(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 1; done\n")
 	activeTask := runTask(t, taskService, 1, tasks.Input{Name: "Active", Command: "task wait.sh", Env: &env})
 	queuedTask := runTask(t, taskService, 2, tasks.Input{Name: "Queued", Command: "echo should-not-run"})
@@ -96,7 +96,7 @@ func TestRunQueueStartsInOrderOnlyAfterReleasedCommit(t *testing.T) {
 	var submissions []Submission
 	var created []tasks.Task
 	for i := 0; i < 3; i++ {
-		env := map[string]string{"READY": filepath.Join(root, string(rune('a'+i))+".ready"), "RELEASE": filepath.Join(root, string(rune('a'+i))+".release")}
+		env := map[string]*string{"READY": envValue(filepath.Join(root, string(rune('a'+i))+".ready")), "RELEASE": envValue(filepath.Join(root, string(rune('a'+i))+".release"))}
 		task := runTask(t, taskService, i+1, tasks.Input{Name: "Snapshot", Command: "task wait.sh", Env: &env})
 		created = append(created, task)
 		run, err := s.Submit(context.Background(), runRequest(10+i), task.ID, 1)
@@ -136,7 +136,7 @@ func TestRunQueueCapacityChangesPreserveExistingClaims(t *testing.T) {
 	makeTask := func(id int, name string) (tasks.Task, map[string]string) {
 		ready := filepath.Join(root, name+".ready")
 		release := filepath.Join(root, name+".release")
-		env := map[string]string{"READY": ready, "RELEASE": release}
+		env := map[string]*string{"READY": &ready, "RELEASE": &release}
 		return runTask(t, taskService, id, tasks.Input{Name: name, Command: "task wait.sh", Env: &env}), map[string]string{"ready": ready, "release": release}
 	}
 	activeA, filesA := makeTask(1, "active-a")
@@ -217,7 +217,7 @@ func TestRunQueueDoesNotStartAfterCompletionCommitFails(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Commit fault", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Queued", Command: "echo must-not-run"})
 	first, err := s.Submit(context.Background(), runRequest(3), a.ID, 1)
@@ -378,7 +378,7 @@ func TestRunQueueCancellationCompetesWithDequeueWithoutDoubleStart(t *testing.T)
 	s, _, taskService, root := serviceFixtureLimits(t, 1, 2)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Predecessor", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Cancel race", Command: "while :; do sleep 1; done"})
 	c := runTask(t, taskService, 3, tasks.Input{Name: "Following", Command: "echo following"})
@@ -441,7 +441,7 @@ func TestRunQueueDequeueFailureRollsBackRunAndReceipt(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Predecessor", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Dequeue fault", Command: "echo must-not-run"})
 	first, err := s.Submit(context.Background(), runRequest(3), a.ID, 1)
@@ -494,7 +494,7 @@ func TestRunQueueStopAfterDequeueBeforeStartDoesNotSpawn(t *testing.T) {
 	s, _, taskService, root := serviceFixtureLimits(t, 1, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Predecessor", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Dequeue stop", Command: "printf should-not-run"})
 	first, err := s.Submit(context.Background(), runRequest(3), a.ID, 1)

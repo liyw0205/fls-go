@@ -105,7 +105,7 @@ func TestRunDelayEndsBeforeExecutionTimeoutStarts(t *testing.T) {
 func TestRunDelayCountsFromDequeueNotAdmission(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	writeScript(t, root, "hold.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Active", Command: "task hold.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Delayed queued", Command: "echo delayed", RandomDelay: tasks.Delay{Mode: "custom", Seconds: 1}})
@@ -260,7 +260,7 @@ func TestRunDelayTaskCancellationRollsBackOnWriteOrEventFailure(t *testing.T) {
 func TestRunDelayDisableDoesNotStopStartedProcess(t *testing.T) {
 	s, _, taskService, root := serviceFixture(t, 1)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	writeScript(t, root, "hold.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Do not kill", Command: "task hold.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)

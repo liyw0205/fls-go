@@ -90,7 +90,7 @@ func TestCollectionMembersAreAtomicAndPreserveOtherOwnershipSecretsAndRuns(t *te
 	collection, _ := createdCollection(t, s, 1)
 	other, _ := createdCollection(t, s, 2)
 	in := input()
-	secret := map[string]string{"TOKEN": "synthetic private environment"}
+	secret := map[string]*string{"TOKEN": envValue("synthetic private environment")}
 	in.Env = &secret
 	a, _ := created(t, s, 3, in)
 	b, _ := created(t, s, 4, input())
@@ -113,7 +113,7 @@ func TestCollectionMembersAreAtomicAndPreserveOtherOwnershipSecretsAndRuns(t *te
 		t.Fatal("failed membership partially applied", current, err)
 	}
 	receipt, err := s.ChangeCollectionMembers(t.Context(), request(6), collection.ID, 1, members(b, a), true)
-	if err != nil || receipt.State != "succeeded" || bytes.Contains(receipt.Result, []byte(secret["TOKEN"])) || bytes.Contains(receipt.Result, []byte(a.Command)) {
+	if err != nil || receipt.State != "succeeded" || bytes.Contains(receipt.Result, []byte(*secret["TOKEN"])) || bytes.Contains(receipt.Result, []byte(a.Command)) {
 		t.Fatal("member transaction failed or leaked task content", receipt, err)
 	}
 	currentCollection, err := s.GetCollection(t.Context(), collection.ID)
@@ -320,7 +320,7 @@ func TestCollectionPreviewBindsExactMemberIntentAndCurrentMembershipRevision(t *
 }
 
 func inputTaskForCollectionPreview() Input {
-	values := map[string]string{"TOKEN": "synthetic-preview-secret"}
+	values := map[string]*string{"TOKEN": envValue("synthetic-preview-secret")}
 	return Input{Name: "Preview task", Command: "echo private-preview-command", Env: &values}
 }
 

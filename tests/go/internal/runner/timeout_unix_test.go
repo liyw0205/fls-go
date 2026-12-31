@@ -26,7 +26,7 @@ func TestRunTimeoutPersistsBeforeSignalAndReleasesBeforeDispatch(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	ready, term, release := filepath.Join(root, "ready"), filepath.Join(root, "term"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "TERM": term, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "TERM": &term, "RELEASE": &release}
 	writeScript(t, root, "timeout.sh", "trap 'echo term > \"$TERM\"; while [ ! -f \"$RELEASE\" ]; do sleep 0.01; done; exit 0' TERM\necho ready > \"$READY\"\nwhile :; do sleep 0.01; done\n")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0600) })
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Timeout", Command: "task timeout.sh", Env: &env})
@@ -77,7 +77,7 @@ func TestRunTimeoutExcludesQueueWait(t *testing.T) {
 	s, db, taskService, root := serviceFixtureLimits(t, 1, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":0}`)
 	ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release}
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n")
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Unbounded", Command: "task wait.sh", Env: &env})
 	b := runTask(t, taskService, 2, tasks.Input{Name: "Queued timeout", Command: "trap 'exit 0' TERM; while :; do sleep 0.01; done"})
@@ -112,7 +112,7 @@ func TestRunTimeoutDoesNotReplaceEarlierManualStop(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	ready, term, release := filepath.Join(root, "ready"), filepath.Join(root, "term"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "TERM": term, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "TERM": &term, "RELEASE": &release}
 	writeScript(t, root, "stop.sh", "trap 'echo term > \"$TERM\"; while [ ! -f \"$RELEASE\" ]; do sleep 0.01; done; exit 0' TERM\necho ready > \"$READY\"\nwhile :; do sleep 0.01; done\n")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0600) })
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Manual first", Command: "task stop.sh", Env: &env})
@@ -152,7 +152,7 @@ func TestRunTimeoutReasonSurvivesServiceShutdown(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	ready, term, release := filepath.Join(root, "ready"), filepath.Join(root, "term"), filepath.Join(root, "release")
-	env := map[string]string{"READY": ready, "TERM": term, "RELEASE": release}
+	env := map[string]*string{"READY": &ready, "TERM": &term, "RELEASE": &release}
 	writeScript(t, root, "stop.sh", "trap 'echo term > \"$TERM\"; while [ ! -f \"$RELEASE\" ]; do sleep 0.01; done; exit 0' TERM\necho ready > \"$READY\"\nwhile :; do sleep 0.01; done\n")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0600) })
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Timeout first", Command: "task stop.sh", Env: &env})
@@ -184,7 +184,7 @@ func TestRunTimeoutRequestCommitFailurePreservesClaim(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	writeScript(t, root, "wait.sh", "echo ready > \"$READY\"\nwhile :; do sleep 0.01; done\n")
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Timeout fault", Command: "task wait.sh", Env: &env})
 	if _, err := db.DB.Exec("CREATE TRIGGER reject_timeout BEFORE INSERT ON operation_events WHEN NEW.phase='timeout' BEGIN SELECT RAISE(ABORT,'injected'); END"); err != nil {
@@ -264,7 +264,7 @@ func TestRunTimeoutEscalatesIgnoringProcessTree(t *testing.T) {
 	s, db, taskService, root := serviceFixture(t, 1)
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	ready := filepath.Join(root, "ready")
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	writeScript(t, root, "ignore.sh", "trap '' TERM\nsleep 30 &\necho ready > \"$READY\"\nwhile :; do sleep 0.01; done\n")
 	a := runTask(t, taskService, 1, tasks.Input{Name: "Ignored timeout", Command: "task ignore.sh", Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), a.ID, 1)

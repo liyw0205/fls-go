@@ -34,6 +34,11 @@ func request(n int) operations.Request {
 	return operations.Request{Principal: "admin", RequestID: key, Key: key}
 }
 func input() Input { return Input{Name: "Synthetic task", Command: "printf test"} }
+
+// envValue wraps an environment variable value for the patch-shaped Input.Env map;
+// a nil entry deletes that key while omitted keys keep their stored ciphertext.
+func envValue(text string) *string { return &text }
+
 func created(t *testing.T, s *Service, n int, in Input) (Task, operations.Receipt) {
 	t.Helper()
 	receipt, err := s.Create(context.Background(), request(n), in)
@@ -52,18 +57,18 @@ func created(t *testing.T, s *Service, n int, in Input) (Task, operations.Receip
 func TestCRUDReplayRevisionAndSecretRedaction(t *testing.T) {
 	s, db := fixture(t)
 	in := input()
-	env := map[string]string{"TOKEN": "synthetic-private-value", "EMPTY": ""}
+	env := map[string]*string{"TOKEN": envValue("synthetic-private-value"), "EMPTY": envValue("")}
 	in.Env = &env
 	task, first := created(t, s, 1, in)
 	data, _ := json.Marshal(task)
-	if strings.Contains(string(data), env["TOKEN"]) || !task.EnvSet["TOKEN"] || !task.Enabled || task.Revision != 1 {
+	if strings.Contains(string(data), *env["TOKEN"]) || !task.EnvSet["TOKEN"] || !task.Enabled || task.Revision != 1 {
 		t.Fatal(task)
 	}
-	if bytes.Contains(first.Result, []byte(env["TOKEN"])) {
+	if bytes.Contains(first.Result, []byte(*env["TOKEN"])) {
 		t.Fatal("receipt exposed environment")
 	}
 	var cipher []byte
-	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", task.ID).Scan(&cipher); err != nil || bytes.Contains(cipher, []byte(env["TOKEN"])) {
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='TOKEN'", task.ID).Scan(&cipher); err != nil || bytes.Contains(cipher, []byte(*env["TOKEN"])) {
 		t.Fatal("plaintext stored", err)
 	}
 	flag, err := s.Flag(context.Background(), request(2), task.ID, 1, "enabled", false)
@@ -95,14 +100,78 @@ func TestCRUDReplayRevisionAndSecretRedaction(t *testing.T) {
 	if err != nil || !current.EnvSet["TOKEN"] || current.Revision != 3 || current.Name != "Changed" {
 		t.Fatal(current, err)
 	}
-	empty := map[string]string{}
+	// 空补丁不再清空既有变量：一次无关保存不会把读不回来的秘密抹掉。
+	empty := map[string]*string{}
 	in.Env = &empty
 	if _, err = s.Update(context.Background(), request(5), task.ID, 3, in); err != nil {
 		t.Fatal(err)
 	}
 	current, err = s.Get(context.Background(), task.ID)
-	if err != nil || len(current.EnvSet) != 0 {
+	if err != nil || !current.EnvSet["TOKEN"] || !current.EnvSet["EMPTY"] || len(current.EnvSet) != 2 {
 		t.Fatal(current, err)
+	}
+	// 显式 null 才删除指定键，未提及的键保持不变。
+	patch := map[string]*string{"EMPTY": nil}
+	in.Env = &patch
+	if _, err = s.Update(context.Background(), request(6), task.ID, 4, in); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.Get(context.Background(), task.ID)
+	if err != nil || len(current.EnvSet) != 1 || !current.EnvSet["TOKEN"] {
+		t.Fatal(current, err)
+	}
+}
+
+func TestEnvironmentPatchKeepsUntouchedCiphertext(t *testing.T) {
+	s, db := fixture(t)
+	in := input()
+	env := map[string]*string{"KEPT": envValue("synthetic-kept-value"), "CHANGED": envValue("synthetic-old-value")}
+	in.Env = &env
+	task, _ := created(t, s, 1, in)
+	var kept []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='KEPT'", task.ID).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	patch := map[string]*string{"CHANGED": envValue("synthetic-new-value"), "ADDED": envValue("synthetic-added-value")}
+	updated := input()
+	updated.Env = &patch
+	if _, err := s.Update(context.Background(), request(2), task.ID, 1, updated); err != nil {
+		t.Fatal(err)
+	}
+	var after []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='KEPT'", task.ID).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(kept, after) {
+		t.Fatal("untouched variable was rewritten")
+	}
+	current, err := s.Get(context.Background(), task.ID)
+	if err != nil || len(current.EnvSet) != 3 || !current.EnvSet["KEPT"] || !current.EnvSet["CHANGED"] || !current.EnvSet["ADDED"] {
+		t.Fatal(current, err)
+	}
+	var changed []byte
+	if err := db.DB.QueryRow("SELECT value_cipher FROM task_env WHERE task_id=? AND key='CHANGED'", task.ID).Scan(&changed); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := db.OpenSecret("task_env", task.ID, "CHANGED", changed)
+	if err != nil || string(plain) != "synthetic-new-value" {
+		t.Fatal("overwrite did not take effect", err)
+	}
+	overflow := map[string]*string{}
+	for index := 0; index < 197; index++ {
+		key := fmt.Sprintf("FILL_%d", index)
+		overflow[key] = envValue("x")
+	}
+	filled := input()
+	filled.Env = &overflow
+	if _, err := s.Update(context.Background(), request(3), task.ID, 2, filled); err != nil {
+		t.Fatal(err)
+	}
+	tooMany := map[string]*string{"OVER_LIMIT": envValue("x")}
+	limited := input()
+	limited.Env = &tooMany
+	if _, err := s.Update(context.Background(), request(4), task.ID, 3, limited); !errors.Is(err, ErrInvalid) {
+		t.Fatal("capacity beyond 200 accepted", err)
 	}
 }
 
@@ -227,8 +296,8 @@ func TestInputReferencesAndPoliciesRollBackEvidence(t *testing.T) {
 				value := "../private"
 				in.ConfigPath = &value
 			case "env":
-				value := map[string]string{"BAD=KEY": "v"}
-				in.Env = &value
+				bad := map[string]*string{"BAD=KEY": envValue("v")}
+				in.Env = &bad
 			case "collection":
 				value := "missing"
 				in.CollectionID = &value
@@ -325,7 +394,7 @@ func TestConfigPathUsesScriptFilePathRules(t *testing.T) {
 func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {
 	s, db := fixture(t)
 	in := input()
-	env := map[string]string{"TOKEN": "copy-private-value"}
+	env := map[string]*string{"TOKEN": envValue("copy-private-value")}
 	in.Env = &env
 	source, _ := created(t, s, 1, in)
 	for _, query := range []string{
@@ -350,7 +419,7 @@ func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	copy := result.Task
-	if copy.ID == source.ID || copy.Name != "Copied" || copy.RunCount != 0 || copy.LastRunAt != nil || copy.Revision != 1 || !copy.EnvSet["TOKEN"] || bytes.Contains(receipt.Result, []byte(env["TOKEN"])) {
+	if copy.ID == source.ID || copy.Name != "Copied" || copy.RunCount != 0 || copy.LastRunAt != nil || copy.Revision != 1 || !copy.EnvSet["TOKEN"] || bytes.Contains(receipt.Result, []byte(*env["TOKEN"])) {
 		t.Fatal(copy)
 	}
 	var oldCipher, newCipher []byte
@@ -361,7 +430,7 @@ func TestCopyRebindsSecretsAndDoesNotCopyHistoryOrOnlineIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain, err := db.OpenSecret("task_env", copy.ID, "TOKEN", newCipher)
-	if err != nil || string(plain) != env["TOKEN"] || bytes.Equal(oldCipher, newCipher) {
+	if err != nil || string(plain) != *env["TOKEN"] || bytes.Equal(oldCipher, newCipher) {
 		t.Fatal("copy did not rebind secret", err)
 	}
 	if _, err = db.OpenSecret("task_env", source.ID, "TOKEN", newCipher); err == nil {
@@ -420,7 +489,7 @@ func TestListFilteringPagingAndAtomicFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := input()
-	env := map[string]string{"TOKEN": "v"}
+	env := map[string]*string{"TOKEN": envValue("v")}
 	in.Env = &env
 	if _, err = s.Create(context.Background(), request(4), in); err == nil {
 		t.Fatal("storage failure accepted")

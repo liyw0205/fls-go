@@ -25,19 +25,19 @@ type Retry struct {
 	IntervalSeconds int `json:"interval_seconds"`
 }
 type Input struct {
-	Name         string             `json:"name"`
-	Remark       string             `json:"remark"`
-	Command      string             `json:"command"`
-	Cron         string             `json:"cron"`
-	ConfigPath   *string            `json:"config_path"`
-	CollectionID *string            `json:"collection_id"`
-	ProxyID      *string            `json:"proxy_id"`
-	Enabled      *bool              `json:"enabled"`
-	Pinned       *bool              `json:"pinned"`
-	Env          *map[string]string `json:"env,omitempty"`
-	Notify       Notify             `json:"notify"`
-	RandomDelay  Delay              `json:"random_delay"`
-	Retry        Retry              `json:"retry"`
+	Name         string              `json:"name"`
+	Remark       string              `json:"remark"`
+	Command      string              `json:"command"`
+	Cron         string              `json:"cron"`
+	ConfigPath   *string             `json:"config_path"`
+	CollectionID *string             `json:"collection_id"`
+	ProxyID      *string             `json:"proxy_id"`
+	Enabled      *bool               `json:"enabled"`
+	Pinned       *bool               `json:"pinned"`
+	Env          *map[string]*string `json:"env,omitempty"`
+	Notify       Notify              `json:"notify"`
+	RandomDelay  Delay               `json:"random_delay"`
+	Retry        Retry               `json:"retry"`
 }
 type Task struct {
 	ID            string          `json:"id"`

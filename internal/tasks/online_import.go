@@ -85,7 +85,12 @@ func (s *Service) ImportOnline(ctx context.Context, request operations.Request, 
 				active := enabled
 				input.Enabled = &active
 				if len(definition.Variables) > 0 {
-					input.Env = &definition.Variables
+					patch := make(map[string]*string, len(definition.Variables))
+					for key, value := range definition.Variables {
+						stored := value
+						patch[key] = &stored
+					}
+					input.Env = &patch
 				}
 				input, err = normalize(input)
 				if err != nil {

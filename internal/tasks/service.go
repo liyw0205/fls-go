@@ -102,7 +102,10 @@ func normalize(input Input) (Input, error) {
 			return Input{}, ErrInvalid
 		}
 		for key, value := range *input.Env {
-			if len(key) > 200 || !envName.MatchString(key) || !text(value, 16384, true) {
+			if len(key) > 200 || !envName.MatchString(key) {
+				return Input{}, ErrInvalid
+			}
+			if value != nil && !text(*value, 16384, true) {
 				return Input{}, ErrInvalid
 			}
 		}
@@ -288,21 +291,33 @@ func (s *Service) SchedulerTasks(ctx context.Context) ([]scheduler.Task, error) 
 	return items, tx.Commit()
 }
 
-func (s *Service) env(ctx context.Context, tx *sql.Tx, id string, values *map[string]string) error {
-	if values == nil {
+// env applies a variable patch: a string value upserts that key, a null value
+// deletes it, and keys absent from the patch keep their stored ciphertext.
+func (s *Service) env(ctx context.Context, tx *sql.Tx, id string, patch *map[string]*string) error {
+	if patch == nil {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM task_env WHERE task_id=?", id); err != nil {
-		return err
-	}
-	for key, value := range *values {
-		cipher, err := s.database.SealSecret("task_env", id, key, []byte(value))
+	for key, value := range *patch {
+		if value == nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM task_env WHERE task_id=? AND key=?", id, key); err != nil {
+				return err
+			}
+			continue
+		}
+		cipher, err := s.database.SealSecret("task_env", id, key, []byte(*value))
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO task_env VALUES(?,?,?)", id, key, cipher); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO task_env VALUES(?,?,?) ON CONFLICT(task_id,key) DO UPDATE SET value_cipher=excluded.value_cipher", id, key, cipher); err != nil {
 			return err
 		}
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM task_env WHERE task_id=?", id).Scan(&count); err != nil {
+		return err
+	}
+	if count > 200 {
+		return ErrInvalid
 	}
 	return nil
 }
@@ -489,7 +504,7 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 		if err != nil {
 			return operations.Change{}, err
 		}
-		values := make(map[string]string)
+		values := make(map[string]*string)
 		for rows.Next() {
 			var key string
 			var cipher []byte
@@ -502,7 +517,8 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 				rows.Close()
 				return operations.Change{}, operations.ErrCorrupt
 			}
-			values[key] = string(plain)
+			value := string(plain)
+			values[key] = &value
 		}
 		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 			return operations.Change{}, err

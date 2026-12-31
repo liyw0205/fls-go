@@ -92,7 +92,7 @@ func TestBulkMembershipMovesAcrossCollectionsAndRetainsTaskSecretsAndRuns(t *tes
 	target, _ := createdCollection(t, s, 2)
 	in := input()
 	in.CollectionID = &source.ID
-	secret := map[string]string{"TOKEN": "synthetic-membership-secret"}
+	secret := map[string]*string{"TOKEN": envValue("synthetic-membership-secret")}
 	in.Env = &secret
 	task, _ := created(t, s, 3, in)
 	var cipher []byte
@@ -111,7 +111,7 @@ func TestBulkMembershipMovesAcrossCollectionsAndRetainsTaskSecretsAndRuns(t *tes
 		t.Fatal(change, reloads.count, err)
 	}
 	receipt, err := s.ops.ByRequest(t.Context(), "admin", result.Items[0].RequestID)
-	if err != nil || receipt.Kind != "tasks.collection" || !validMembershipReceipt(receipt.Result, BulkItem{ID: task.ID, Revision: 1}, "move", target.ID) || bytes.Contains(receipt.Result, []byte(secret["TOKEN"])) || bytes.Contains(receipt.Result, []byte(task.Command)) {
+	if err != nil || receipt.Kind != "tasks.collection" || !validMembershipReceipt(receipt.Result, BulkItem{ID: task.ID, Revision: 1}, "move", target.ID) || bytes.Contains(receipt.Result, []byte(*secret["TOKEN"])) || bytes.Contains(receipt.Result, []byte(task.Command)) {
 		t.Fatal("bad or leaking membership receipt", receipt, err)
 	}
 	current, err := s.Get(t.Context(), task.ID)

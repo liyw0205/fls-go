@@ -64,7 +64,7 @@ func TestRunEnabledTypesQueuedAndDebugRetainAdmissionPolicy(t *testing.T) {
 			enabledTypesFakeRunner(t, s)
 			ctx := context.Background()
 			ready, release := filepath.Join(root, "ready"), filepath.Join(root, "release")
-			env := map[string]string{"READY": ready, "RELEASE": release}
+			env := map[string]*string{"READY": &ready, "RELEASE": &release}
 			writeScript(t, root, "hold."+alias.suffix, "echo ready > \"$READY\"\nwhile [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\nprintf POLICY_EXECUTED\n")
 			writeScript(t, root, "policy."+alias.suffix, "printf POLICY_EXECUTED\n")
 			t.Cleanup(func() { _ = os.WriteFile(release, nil, 0600) })
@@ -149,7 +149,7 @@ func TestRunEnabledTypesRetryRetainsOriginalAdmissionPolicy(t *testing.T) {
 	enabledTypesFakeRunner(t, s)
 	s.retryWait = func(int) time.Duration { return 5 * time.Millisecond }
 	ready, release, once := filepath.Join(root, "ready"), filepath.Join(root, "release"), filepath.Join(root, "once")
-	env := map[string]string{"READY": ready, "RELEASE": release, "ONCE": once}
+	env := map[string]*string{"READY": &ready, "RELEASE": &release, "ONCE": &once}
 	writeScript(t, root, "retry.bash", "if [ ! -f \"$ONCE\" ]; then\n  echo first > \"$ONCE\"\n  echo ready > \"$READY\"\n  while [ ! -f \"$RELEASE\" ]; do sleep 0.01; done\n  exit 7\nfi\nprintf POLICY_EXECUTED\n")
 	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0600) })
 	task := runTask(t, taskService, 1, tasks.Input{Name: "Retry allowed alias", Command: "task retry.bash", Env: &env, Retry: tasks.Retry{Attempts: 1, IntervalSeconds: 5}})

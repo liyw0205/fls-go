@@ -114,7 +114,7 @@ func previewInputEffects(input Input, current *Task, creating bool) map[string]a
 		pinned = *input.Pinned
 	}
 	if input.Env != nil {
-		mode = "replace"
+		mode = "merge"
 		keys = keys[:0]
 		for key := range *input.Env {
 			keys = append(keys, key)

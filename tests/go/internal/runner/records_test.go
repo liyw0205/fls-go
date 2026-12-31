@@ -35,7 +35,7 @@ func TestEnvironmentReadsBothGlobalFormatsAndRejectsMisboundCiphertext(t *testin
 	ctx := context.Background()
 	t.Setenv("FLS_TEST_LAYER", "host")
 	ops := operations.New(database)
-	env := map[string]string{"FLS_TEST_LAYER": "task"}
+	env := map[string]*string{"FLS_TEST_LAYER": envValue("task")}
 	task, err := tasks.New(database, ops).Create(ctx, operations.Request{Principal: "admin", RequestID: strings.Repeat("1", 32), Key: strings.Repeat("2", 32)}, tasks.Input{Name: "environment fixture", Command: "true", Env: &env})
 	if err != nil {
 		t.Fatal(err)

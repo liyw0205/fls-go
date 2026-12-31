@@ -75,7 +75,7 @@ func TestRunRetryRealIntervalAndIndependentEvidence(t *testing.T) {
 	}
 	s, db, service, root := serviceFixture(t, 1)
 	marker := filepath.Join(root, "once")
-	env := map[string]string{"MARKER": marker, "TOKEN": "retry-private-fixture", "FLS_TASK_ID": "task-value", "FLS_TASK_NAME": "task-value", "FLS_TASK_PROCESS_NAME": "task-value", "PYTHONUNBUFFERED": "0"}
+	env := map[string]*string{"MARKER": &marker, "TOKEN": envValue("retry-private-fixture"), "FLS_TASK_ID": envValue("task-value"), "FLS_TASK_NAME": envValue("task-value"), "FLS_TASK_PROCESS_NAME": envValue("task-value"), "PYTHONUNBUFFERED": envValue("0")}
 	writeScript(t, root, "once.sh", "printf 'task-id=%s\\ntask-name=%s\\nprocess-name=%s\\nunbuffered=%s\\n' \"$FLS_TASK_ID\" \"$FLS_TASK_NAME\" \"$FLS_TASK_PROCESS_NAME\" \"$PYTHONUNBUFFERED\"\nif [ ! -f \"$MARKER\" ]; then echo first > \"$MARKER\"; exit 7; fi\nprintf retry-success\n")
 	task := runTask(t, service, 1, tasks.Input{Name: "Real//retry::name", Command: "task once.sh", Retry: tasks.Retry{Attempts: 2, IntervalSeconds: 5}, Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)
@@ -95,7 +95,7 @@ func TestRunRetryRealIntervalAndIndependentEvidence(t *testing.T) {
 		t.Fatal("retry crossed principal boundary", err)
 	}
 	// A committed retry retains its accepted command/environment/policy snapshot.
-	changed := map[string]string{"MARKER": "wrong", "TOKEN": "changed"}
+	changed := map[string]*string{"MARKER": envValue("wrong"), "TOKEN": envValue("changed")}
 	if _, err := service.Update(context.Background(), runRequest(3), task.ID, 1, tasks.Input{Name: "Edited", Command: "exit 9", Retry: tasks.Retry{Attempts: 0}, Env: &changed}); err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +477,7 @@ func TestRunRetryTimeoutCanRetryButManualStopCancelsStartedAttempt(t *testing.T)
 	s.retryWait = func(int) time.Duration { return 5 * time.Millisecond }
 	setTimeoutPolicy(t, db, `{"task_timeout_seconds":1}`)
 	marker, ready := filepath.Join(root, "once"), filepath.Join(root, "ready")
-	env := map[string]string{"MARKER": marker, "READY": ready}
+	env := map[string]*string{"MARKER": &marker, "READY": &ready}
 	writeScript(t, root, "timeout.sh", "trap 'exit 0' TERM\nif [ -f \"$MARKER\" ]; then echo ready > \"$READY\"; else echo first > \"$MARKER\"; fi\nwhile :; do sleep 0.01; done\n")
 	task := runTask(t, service, 1, tasks.Input{Name: "Timeout retry", Command: "task timeout.sh", Retry: tasks.Retry{Attempts: 2, IntervalSeconds: 5}, Env: &env})
 	first, err := s.Submit(context.Background(), runRequest(2), task.ID, 1)

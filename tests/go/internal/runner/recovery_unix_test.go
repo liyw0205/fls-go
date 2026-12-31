@@ -92,7 +92,7 @@ func (p *retainedProcess) RetryRelease(ctx context.Context) (platform.ProcessExi
 func retainedRunFixture(t *testing.T, s *Service, taskService *tasks.Service, root string, n int) (Submission, *activeRun, *retainedProcess) {
 	t.Helper()
 	ready := filepath.Join(root, fmt.Sprintf("recovery-ready-%d", n))
-	env := map[string]string{"READY": ready}
+	env := map[string]*string{"READY": &ready}
 	task := runTask(t, taskService, n, tasks.Input{Name: fmt.Sprintf("Recovery %d", n), Command: `trap 'printf stopped; exit 0' TERM; printf ready > "$READY"; while :; do sleep 0.01; done`, Env: &env})
 	for i := 0; i < s.maxActive; i++ {
 		if _, err := s.database.DB.Exec("INSERT INTO runs(id,task_name,command,source,status,created_at) VALUES(?,'capacity','fixture','manual','starting',?)", fmt.Sprintf("guard-%d-%d", n, i), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
