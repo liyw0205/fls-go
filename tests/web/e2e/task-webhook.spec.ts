@@ -14,6 +14,7 @@ test('issues a webhook from the task editor, triggers it over HTTP and revokes i
 
   const card = page.getByRole('region', { name: /Webhook/ }).or(page.locator('.task-webhook'))
   await expect(card).toContainText('当前未配置')
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), { message: 'Task editor must fit the phone viewport before issuing a webhook' }).toBe(true)
   const session = await request.get('/api/v1/auth/session')
   expect(session.status()).toBe(200)
 
@@ -31,6 +32,8 @@ test('issues a webhook from the task editor, triggers it over HTTP and revokes i
   await expect(urlInput).toBeVisible()
   const triggerURL = await urlInput.inputValue()
   expect(triggerURL).toMatch(/\/api\/v1\/webhooks\/[0-9a-f]{64}$/)
+  // The long URL and action buttons must stay inside the phone viewport.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), { message: 'Task editor with a webhook URL must not overflow horizontally' }).toBe(true)
 
   // External trigger without any session cookie.
   const anonymous = await playwrightRequest.newContext()

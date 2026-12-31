@@ -106,11 +106,14 @@ void load()
 </template>
 
 <style scoped>
-.task-webhook { display: grid; gap: 10px; margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.task-webhook h3 { display: flex; align-items: center; gap: 6px; margin: 0; }
-.task-webhook p { margin: 0; color: var(--muted); }
-.task-webhook-token { display: flex; gap: 8px; align-items: center; }
-.task-webhook-token input { flex: 1; min-width: 0; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
-.task-webhook-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.task-webhook { display: grid; gap: 10px; min-width: 0; max-width: 100%; margin: 16px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.task-webhook h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; overflow-wrap: anywhere; }
+.task-webhook p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.task-webhook code { overflow-wrap: anywhere; word-break: break-word; }
+.task-webhook-token { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; max-width: 100%; }
+.task-webhook-token input { flex: 1 1 200px; min-width: 0; width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); }
+.task-webhook-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
 .task-webhook-actions input { flex: 1 1 180px; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.task-webhook-actions button { flex: 0 1 auto; }
+@media (max-width: 480px) { .task-webhook-actions button { flex: 1 1 auto; justify-content: center; } .task-webhook-token button { flex: 1 1 auto; justify-content: center; } }
 </style>
