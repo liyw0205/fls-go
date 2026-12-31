@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { AlertTriangle, ArrowLeft, Plus, RefreshCw, ShieldAlert } from '@lucide/vue'
+import { AlertTriangle, ArrowLeft, RefreshCw, ShieldAlert } from '@lucide/vue'
 import TaskWebhookCard from '../components/TaskWebhookCard.vue'
+import TaskEnvEditor from '../components/TaskEnvEditor.vue'
 import FormActions from '../components/FormActions.vue'
 import { focusSafe } from '../focus'
 import { formatDateTime } from '../datetime'
@@ -47,6 +48,24 @@ const commandBlocked = computed(() => !!unsupportedRuntime.value && (!source.val
 const selectedProxy = ref('')
 const selectedNotify = ref(defaultTaskInput().notify)
 const notificationPicker = ref<InstanceType<typeof NotificationPicker> | null>(null)
+const envEditor = ref<InstanceType<typeof TaskEnvEditor> | null>(null)
+const envPanel = ref<HTMLElement | null>(null)
+// env 只在用户改动环境变量时出现；省略的键由后端保留原密文。
+const envPatch = ref<Record<string, string | null> | undefined>(undefined)
+const envKeys = computed(() => Object.keys(source.value?.env_set ?? {}))
+const activeSection = ref('basic')
+const sections = computed(() => {
+  const list = [
+    { id: 'basic', label: '基本信息' },
+    { id: 'command', label: '命令与配置' },
+    { id: 'schedule', label: '定时规则' },
+    { id: 'runtime', label: '代理与环境变量' },
+    { id: 'notify', label: '通知' },
+  ]
+  if (editing.value && source.value) list.push({ id: 'advanced', label: '其他设置' })
+  if (editing.value && server.value) list.push({ id: 'webhook', label: 'Webhook' })
+  return list
+})
 const checkingNotify = ref(false)
 const loading = ref(false)
 const readError = ref('')
@@ -95,6 +114,7 @@ const formInput = computed<TaskInput>(() => ({
   pinned: fields.pinned,
   proxy_id: selectedProxy.value || null,
   notify: { mode: selectedNotify.value.mode, ids: [...selectedNotify.value.ids] },
+  ...(envPatch.value ? { env: envPatch.value } : {}),
 }))
 const locked = computed(() => busy.value || checkingNotify.value || loading.value || scheduleLoading.value || saved.value && !editing.value)
 const allowedDraft = computed(() => ({ name: fields.name.trim(), remark: fields.remark, cron: fields.cron, config_path: fields.config_path.trim() || null, enabled: fields.enabled, pinned: fields.pinned }))
@@ -143,6 +163,7 @@ function resetForm(): void {
   fields.pinned = false
   selectedProxy.value = ''
   selectedNotify.value = defaultTaskInput().notify
+  envPatch.value = undefined
   dirty.value = false
   stale.value = false
   operationReference.value = null
@@ -219,6 +240,11 @@ function validate(): boolean {
       field?.scrollIntoView?.({ block: 'center' })
       focusSafe(field)
     })
+    return false
+  }
+  if (envEditor.value && !envEditor.value.validate()) {
+    jumpTo('runtime')
+    void nextTick(() => focusSafe(envPanel.value?.querySelector<HTMLElement>('input:not([disabled])') ?? null))
     return false
   }
   return true
@@ -417,6 +443,32 @@ function markDirty(): void {
   saveDraft()
 }
 
+// 环境变量只在内存：值不回显也不进草稿，因此仅当编辑器真正改动时才置脏。
+function onEnvChange(patch: Record<string, string | null> | undefined): void {
+  envPatch.value = patch
+  if (patch !== undefined) markDirty()
+}
+
+function jumpTo(id: string): void {
+  const el = page.value?.querySelector<HTMLElement>(`[data-section="${id}"]`)
+  el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  activeSection.value = id
+}
+
+let sectionObserver: IntersectionObserver | null = null
+function observeSections(): void {
+  sectionObserver?.disconnect()
+  sectionObserver = null
+  const nodes = page.value?.querySelectorAll<HTMLElement>('[data-section]') ?? []
+  if (!nodes.length || typeof IntersectionObserver === 'undefined') return
+  sectionObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) activeSection.value = (entry.target as HTMLElement).dataset.section ?? activeSection.value
+    }
+  }, { rootMargin: '-132px 0px -60% 0px', threshold: 0 })
+  nodes.forEach(node => sectionObserver?.observe(node))
+}
+
 function createReference(): StoredReference | null {
   const current = scope.value
   if (!current) return null
@@ -604,15 +656,19 @@ watch(() => fields.cron, () => {
 })
 watch(() => contextKey.value, () => { if (session.authenticated && isEditTarget.value) void refresh() })
 watch(() => [route.name, route.query.saved], () => { if (session.authenticated && isEditTarget.value) void refresh() })
+watch(() => [isEditTarget.value, loading.value, source.value?.id, server.value?.id, editing.value], () => void nextTick(observeSections))
 
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
   document.addEventListener('visibilitychange', foreground)
   window.addEventListener('pageshow', foreground)
   if (isEditTarget.value) void refresh()
+  void nextTick(observeSections)
 })
 onBeforeUnmount(() => {
   if (dirty.value) saveDraft()
+  sectionObserver?.disconnect()
+  sectionObserver = null
   disposed = true
   writeGeneration++
   stopRead()
@@ -634,7 +690,6 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
       <h1 id="task-form-title" class="heading-6">{{ editing ? '编辑任务' : '新建任务' }}</h1>
       <div class="heading-toolbar heading-actions">
         <button class="icon-button" type="button" aria-label="刷新任务配置" title="刷新任务配置" :disabled="loading || busy" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
-        <RouterLink v-if="editing" to="/tasks/new" class="button-sm"><Plus :size="18" aria-hidden="true" />新建任务</RouterLink>
       </div>
     </div>
     <p v-if="!isEditTarget" class="error body-6" role="alert">任务编号无效。</p>
@@ -657,33 +712,49 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
         <p class="body-6">任务 <span class="mono">{{ target }}</span></p>
               </section>
       <form v-if="!readError" ref="form" novalidate @input="markDirty" @submit.prevent="save">
-        <div class="field-group">
+        <nav class="form-nav" aria-label="表单分区导航">
+          <button v-for="section in sections" :key="section.id" type="button" class="form-nav-chip body-6" :class="{ active: activeSection === section.id }" :aria-current="activeSection === section.id ? 'true' : undefined" @click="jumpTo(section.id)">{{ section.label }}</button>
+        </nav>
+        <section id="task-section-basic" data-section="basic" class="form-section">
+          <h2 class="title-3">基本信息</h2>
+          <div class="field-group">
           <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
           <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
+          </div>
+        <div class="toggle-fields">
+          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
+          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="locked" /><span>置顶任务</span></label>
         </div>
+        </section>
+        <section id="task-section-command" data-section="command" class="form-section">
+          <h2 class="title-3">命令与配置</h2>
         <div class="field" data-field="command" tabindex="-1">
           <label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label>
           <textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command) || commandBlocked" :aria-describedby="[fieldErrors.command && 'task-command-error', commandIssue && 'task-command-compatibility'].filter(Boolean).join(' ') || undefined"></textarea>
           <p v-if="commandIssue" id="task-command-compatibility" class="body-6" role="status">{{ commandIssue }}{{ unsupportedRuntime && !commandBlocked ? ' 你仍可以修改任务的其他设置。' : '' }}</p>
           <p v-if="fieldErrors.command" id="task-command-error" class="field-error" role="alert">{{ fieldErrors.command }}</p>
         </div>
-        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><div class="cron-row"><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron) || Boolean(scheduleError)" :aria-describedby="[fieldErrors.cron && 'task-cron-error', scheduleError && 'task-cron-preview-error'].filter(Boolean).join(' ') || undefined" /><button id="task-cron-preview" type="button" class="button-sm" :disabled="locked || !canPreviewSchedule" @click="previewCron">{{ scheduleLoading ? '正在计算' : '预览下次执行' }}</button></div><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else-if="scheduleError" id="task-cron-preview-error" class="field-error" role="alert">{{ scheduleError }}</p><div v-else-if="schedulePreview && schedulePreview.cron === fields.cron.trim()" class="cron-preview" aria-live="polite"><p class="body-6">按面板时间（UTC{{ schedulePreview.timezone_offset_hours >= 0 ? '+' : '' }}{{ schedulePreview.timezone_offset_hours }}）接下来的执行时间：</p><ol><li v-for="run in schedulePreview.next" :key="run.virtual_at">{{ formatDateTime(run.virtual_at) }}</li></ol></div><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
         <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
-        <div class="toggle-fields">
-          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
-          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="locked" /><span>置顶任务</span></label>
-        </div>
+        </section>
+        <section id="task-section-schedule" data-section="schedule" class="form-section">
+          <h2 class="title-3">定时规则</h2>
+        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><div class="cron-row"><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron) || Boolean(scheduleError)" :aria-describedby="[fieldErrors.cron && 'task-cron-error', scheduleError && 'task-cron-preview-error'].filter(Boolean).join(' ') || undefined" /><button id="task-cron-preview" type="button" class="button-sm" :disabled="locked || !canPreviewSchedule" @click="previewCron">{{ scheduleLoading ? '正在计算' : '预览下次执行' }}</button></div><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else-if="scheduleError" id="task-cron-preview-error" class="field-error" role="alert">{{ scheduleError }}</p><div v-else-if="schedulePreview && schedulePreview.cron === fields.cron.trim()" class="cron-preview" aria-live="polite"><p class="body-6">按面板时间（UTC{{ schedulePreview.timezone_offset_hours >= 0 ? '+' : '' }}{{ schedulePreview.timezone_offset_hours }}）接下来的执行时间：</p><ol><li v-for="run in schedulePreview.next" :key="run.virtual_at">{{ formatDateTime(run.virtual_at) }}</li></ol></div><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
+        </section>
+        <section ref="envPanel" id="task-section-runtime" data-section="runtime" class="form-section">
+          <h2 class="title-3">代理与环境变量</h2>
         <ProxyPicker v-model="selectedProxy" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
+          <TaskEnvEditor ref="envEditor" :keys="envKeys" :disabled="locked || stale || operationUncertain" @change="onEnvChange" />
+        </section>
+        <section id="task-section-notify" data-section="notify" class="form-section">
         <NotificationPicker :key="contextKey" ref="notificationPicker" v-model="selectedNotify" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
-        <section v-if="editing && source" class="read-only-settings" aria-labelledby="advanced-title">
-          <h2 id="advanced-title" class="title-3">保留的高级设置</h2>
+        </section>
+        <section v-if="editing && source" id="task-section-advanced" data-section="advanced" class="form-section form-advanced" aria-labelledby="advanced-title">
+          <h2 id="advanced-title" class="title-3">其他高级设置</h2>
+          <p class="body-6">本页不修改以下设置，保存后任务保持原值。</p>
           <dl>
             <div><dt>合集</dt><dd>{{ source.collection_id ?? '未设置' }}</dd></div>
-            <div><dt>代理</dt><dd>{{ source.proxy_id ?? '未设置' }}</dd></div>
             <div><dt>随机延迟</dt><dd>{{ source.random_delay.mode === 'none' ? '未启用' : source.random_delay.mode === 'default' ? '默认延迟' : `${source.random_delay.seconds} 秒` }}</dd></div>
             <div><dt>重试</dt><dd>{{ source.retry.attempts }} 次，间隔 {{ source.retry.interval_seconds }} 秒</dd></div>
-            <div><dt>环境变量</dt><dd>{{ Object.keys(source.env_set).length }} 项保留</dd></div>
-            <div><dt>定时规则</dt><dd>{{ source.cron || '手动任务' }}；尚未应用</dd></div>
           </dl>
         </section>
         <section v-if="stale" class="conflict" role="alert" aria-labelledby="conflict-title">
@@ -693,7 +764,9 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
         </section>
         <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，定时计划尚未生效' : ''" @save="save" @cancel="cancel" />
       </form>
-        <TaskWebhookCard v-if="editing && server" :task-id="target" />
+      <section v-if="editing && server" id="task-section-webhook" data-section="webhook" class="form-webhook">
+        <TaskWebhookCard :task-id="target" />
+      </section>
     </template>
     <Teleport to="body">
       <section v-if="confirm" class="confirm-layer" role="presentation" @click.self="answer(false)">
@@ -730,9 +803,16 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 .required { color: #a0263b; }
 .toggle-fields { display: flex; flex-wrap: wrap; gap: 18px; margin: 0; padding: 10px 14px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
 .toggle-fields .checkbox-field { margin: 0; }
-.read-only-settings { padding: 14px 16px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
-.read-only-settings h2 { margin: 0 0 12px; }
-.read-only-settings p { margin: 0; color: #60646c; }
+.form-nav { position: sticky; top: 68px; z-index: 12; display: flex; gap: 8px; margin: -4px -4px 0; padding: 6px 4px; overflow-x: auto; overscroll-behavior: contain; background: var(--surface); scrollbar-width: thin; }
+.form-nav-chip { flex: 0 0 auto; min-height: 34px; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--muted); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.form-nav-chip:hover { border-color: #aeb9d4; background: #fafbff; }
+.form-nav-chip.active { border-color: var(--primary); background: var(--primary-wash); color: var(--primary-deep); }
+.form-section { display: grid; gap: 16px; min-width: 0; padding-top: 16px; border-top: 1px solid var(--line); scroll-margin-top: 128px; overflow-wrap: anywhere; }
+.form-section > h2 { margin: 0; }
+.form-section .field:last-child, .form-section .toggle-fields:last-child { margin-bottom: 0; }
+.form-advanced { padding: 14px 16px; border: 1px solid #edf0f7; border-radius: 10px; background: #fafbfe; }
+.form-advanced p { margin: 0; color: #60646c; }
+.form-webhook { scroll-margin-top: 128px; }
 .task-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafbfe; color: #60646c; }
 .task-context p { margin: 0; overflow-wrap: anywhere; }
 .read-error { display: grid; justify-items: start; gap: 12px; }
@@ -760,7 +840,9 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
 .danger-secondary { color: #8a1f33; border-color: #d9aeb7; }
 .danger-secondary:hover:not(:disabled) { background: #fff0f2; }
+.form-nav + .form-section { border-top: 0; padding-top: 8px; }
 @media (max-width: 640px) {
+  .form-nav { top: 60px; }
   .field-group { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .field-group > .field { margin-bottom: 24px; }
   .conflict-actions { display: grid; }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import PickerDialog from './PickerDialog.vue'
 import { ApiError } from '../api'
 import { getCollection, listCollections, type CollectionPage } from '../collections'
 import { useSessionStore } from '../session'
@@ -9,7 +10,7 @@ const props = withDefaults(defineProps<{ modelValue: string; label?: string; dis
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const session = useSessionStore()
 const id = useId()
-const opened = ref(false)
+const dialog = ref<InstanceType<typeof PickerDialog> | null>(null)
 const q = ref('')
 const page = ref(1)
 const result = ref<CollectionPage | null>(null)
@@ -44,14 +45,11 @@ async function load(next = 1) {
 }
 function select(value: string, name = '') {
   selectedName.value = name
-  opened.value = false
+  dialog.value?.close()
   emit('update:modelValue', value)
 }
-function toggle(event: Event) {
-  opened.value = (event.target as HTMLDetailsElement).open
-  if (opened.value) void load()
-  else { controller?.abort(); generation++; loading.value = false }
-}
+function onOpen() { void load() }
+function onClose() { controller?.abort(); generation++; loading.value = false; q.value = '' }
 watch([() => props.modelValue, () => session.instanceId, () => session.session], async () => {
   stop()
   selectedName.value = ''
@@ -66,41 +64,40 @@ watch([() => props.modelValue, () => session.instanceId, () => session.session],
     if (!request.signal.aborted && props.modelValue === value) selectedName.value = collection.name
   } catch { /* Keep the selected ID visible even when its collection was deleted. */ }
 }, { immediate: true, flush: 'sync' })
-watch(() => props.disabled, value => { if (value) { stop(); opened.value = false } })
+watch(() => props.disabled, value => { if (value) stop() })
 onBeforeUnmount(stop)
 </script>
 
 <template>
-  <details class="collection-picker" :open="opened" @toggle="toggle">
-    <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">{{ label }}：{{ selectedName || modelValue || '未选择' }}</summary>
-    <fieldset :disabled="disabled" class="picker-content">
-      <div class="picker-search field"><label :for="`${id}-search`">搜索合集</label><div><input :id="`${id}-search`" v-model="q" type="search" autocomplete="off" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索合集" aria-label="搜索合集" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-      <p v-if="loading" class="body-6" role="status">正在加载合集</p>
-      <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-      <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
-      <ul v-if="result" class="picker-list" :aria-label="label">
-        <li v-for="collection in result.items" :key="collection.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === collection.id" @change="select(collection.id, collection.name)" /><span>{{ collection.name }}</span><span>{{ collection.task_count }} 项</span></label></li>
-      </ul>
-      <p v-if="result && !result.total" class="body-6">没有符合条件的合集</p>
-      <div v-if="result" class="picker-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页合集" aria-label="上一页合集" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页合集" aria-label="下一页合集" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
-      <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除合集</button>
-    </fieldset>
-  </details>
+  <div class="collection-picker">
+    <PickerDialog ref="dialog" :label="label" :summary="selectedName || modelValue || '未选择'" :title="label" :selected="Boolean(modelValue)" :disabled="disabled" @open="onOpen" @close="onClose">
+      <fieldset :disabled="disabled" class="picker-content">
+        <div class="picker-search field"><label :for="`${id}-search`">搜索合集</label><div><input :id="`${id}-search`" v-model="q" type="search" autocomplete="off" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索合集" aria-label="搜索合集" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
+        <p v-if="loading" class="body-6" role="status">正在加载合集</p>
+        <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+        <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
+        <ul v-if="result" class="picker-list" :aria-label="label">
+          <li v-for="collection in result.items" :key="collection.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === collection.id" @change="select(collection.id, collection.name)" /><span>{{ collection.name }}</span><span>{{ collection.task_count }} 项</span></label></li>
+        </ul>
+        <p v-if="result && !result.total" class="body-6">没有符合条件的合集</p>
+        <div v-if="result" class="picker-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页合集" aria-label="上一页合集" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页合集" aria-label="下一页合集" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+        <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除合集</button>
+      </fieldset>
+    </PickerDialog>
+  </div>
 </template>
 
 <style scoped>
 .collection-picker { min-width: 0; flex: 1 1 240px; max-width: 100%; }
-summary { min-height: 44px; padding: 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 4px; background: #fff; overflow-wrap: anywhere; }
-summary[aria-disabled="true"] { opacity: .6; cursor: default; }
-.picker-content { min-width: 0; margin: 8px 0 0; padding: 12px; border: 1px solid #dfe2e7; border-radius: 4px; }
+.picker-content { min-width: 0; margin: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
 .picker-search { margin-bottom: 12px; }
-.picker-search > div, .picker-pagination { display: flex; align-items: center; gap: 8px; }
-.picker-search input { flex: 1; width: 0; }
+.picker-search > div, .picker-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.picker-search input { flex: 1; min-width: 0; }
+.picker-pagination > span { min-width: 0; flex: 1; }
 .picker-list { list-style: none; margin: 0; padding: 0; }
 .picker-list label { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
 .picker-list label span:first-of-type { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .picker-list label span:last-child { flex-shrink: 0; color: #60646c; }
 .picker-pagination { flex-wrap: wrap; margin: 12px 0; }
-.picker-pagination > span { min-width: 0; flex: 1; }
 input[type="radio"] { accent-color: #057a65; }
 </style>

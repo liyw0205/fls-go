@@ -159,3 +159,38 @@ it('keeps a saved cron expression when building an edit form input', () => {
   const task = taskFixture({ cron: '15 30 6 * * 0' })
   expect(taskInputFrom(task).cron).toBe(task.cron)
 })
+
+it('sends the environment patch only when the caller provides one', async () => {
+  const ref = reference()
+  const task = taskFixture({ revision: 4, env_set: { KEEP: true, DROP: true } })
+  const receipt = receiptFixture(ref, task, { kind: 'tasks.update', resource_id: task.id })
+  const fetcher = vi.fn().mockResolvedValue(ok(receipt, 200, ref.request_id))
+  vi.stubGlobal('fetch', fetcher)
+  const value: TaskInput = { ...input(), env: { KEEP: null, DROP: 'synthetic-rotated', EXTRA: 'v' } }
+  await updateTask(taskId, 4, value, ref)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).env).toEqual({ KEEP: null, DROP: 'synthetic-rotated', EXTRA: 'v' })
+
+  // 未改动环境变量时整个字段不出现，服务端保留原密文。
+  fetcher.mockResolvedValueOnce(ok(receipt, 200, ref.request_id))
+  await updateTask(taskId, 4, input(), ref)
+  expect(JSON.parse(fetcher.mock.calls[1]![1].body as string)).not.toHaveProperty('env')
+})
+
+it('rejects an environment patch that cannot reach the server intact', async () => {
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(updateTask(taskId, 4, input({ env: { 'BAD-KEY': 'v' } }), reference())).rejects.toBeInstanceOf(ApiError)
+  await expect(updateTask(taskId, 4, input({ env: { OK: 'x'.repeat(16385) } }), reference())).rejects.toBeInstanceOf(ApiError)
+  await expect(updateTask(taskId, 4, input({ env: { '1NUM': 'v' } }), reference())).rejects.toBeInstanceOf(ApiError)
+  await expect(updateTask(taskId, 4, input({ env: { OK: '\u0000' } }), reference())).rejects.toBeInstanceOf(ApiError)
+  const oversized = Object.fromEntries(Array.from({ length: 201 }, (_, index) => [`KEY_${index}`, 'v']))
+  await expect(updateTask(taskId, 4, input({ env: oversized }), reference())).rejects.toBeInstanceOf(ApiError)
+  expect(fetcher).not.toHaveBeenCalled()
+
+  // 空字符串表示写入空值，null 表示删除该键，两者都是合法补丁。
+  const ref = reference()
+  const receipt = receiptFixture(ref, taskFixture({ revision: 5 }), { kind: 'tasks.update', resource_id: taskId })
+  fetcher.mockResolvedValue(ok(receipt, 200, ref.request_id))
+  await updateTask(taskId, 4, input({ env: { EMPTY: '', GONE: null } }), ref)
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).env).toEqual({ EMPTY: '', GONE: null })
+})

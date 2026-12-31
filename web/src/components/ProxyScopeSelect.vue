@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import PickerDialog from './PickerDialog.vue'
 import { cachedProxyBindings, cachedProxyId, cachedProxyItemsRef, ensureProxyCache, saveCachedBinding } from '../service-proxy-cache'
 import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
 import { useSessionStore } from '../session'
@@ -11,11 +12,11 @@ function runLatency(proxy: Parameters<typeof testProxyLatency>[0], event: Event)
   void testProxyLatency(proxy, session)
 }
 
-const props = defineProps<{ scope: string; label?: string; hint?: string; modal?: boolean; modelValue?: string }>()
+const props = defineProps<{ scope: string; label?: string; hint?: string; modelValue?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string]; saved: [value: string] }>()
 const controlled = computed(() => props.modelValue !== undefined)
 const uid = useId()
-const opened = ref(false)
+const dialog = ref<InstanceType<typeof PickerDialog> | null>(null)
 const loaded = ref(false)
 const selected = ref(props.modelValue ?? cachedProxyId(props.scope))
 const q = ref('')
@@ -56,25 +57,7 @@ async function refreshData() {
   }
 }
 
-async function toggleOpen(e: Event) {
-  const el = e.target as HTMLDetailsElement
-  opened.value = el.open
-  if (opened.value) {
-    loading.value = true
-    try {
-      await ensureProxyCache()
-      if (!controlled.value) selected.value = cachedProxyId(props.scope)
-      loaded.value = true
-    } catch (err) {
-      error.value = err instanceof Error ? err.message : '加载代理失败'
-    } finally {
-      loading.value = false
-    }
-  }
-}
-
-async function openModal() {
-  opened.value = true
+async function onOpen() {
   loading.value = true
   error.value = ''
   try {
@@ -87,13 +70,13 @@ async function openModal() {
     loading.value = false
   }
 }
-function closeModal() { opened.value = false }
+function onClose() { q.value = ''; page.value = 1 }
 
 async function choose(id: string) {
   const scope = props.scope
   const previous = selected.value
   selected.value = id
-  opened.value = false
+  dialog.value?.close()
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   if (controlled.value) {
     error.value = ''
@@ -119,56 +102,7 @@ async function choose(id: string) {
 
 <template>
   <div class="proxy-scope-wrap">
-    <template v-if="modal">
-      <button type="button" class="proxy-modal-trigger body-6" aria-haspopup="dialog" :aria-label="`${label || '使用代理'}：${summary}`" @click="openModal">{{ label || '使用代理' }}：{{ summary }}</button>
-      <Teleport to="body">
-        <div v-if="opened" class="dialog-overlay" style="z-index: 200" @click.self="closeModal">
-          <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="proxy-dialog-title">
-            <header class="dialog-heading">
-              <div><p class="dialog-kicker">{{ label || '使用代理' }}</p><h2 id="proxy-dialog-title" class="title-2">选择代理</h2></div>
-              <button class="icon-button" type="button" aria-label="关闭代理选择" title="关闭代理选择" @click="closeModal"><X :size="18" aria-hidden="true" /></button>
-            </header>
-            <div class="dialog-body">
-              <fieldset class="picker-content modal-content" :disabled="saving">
-                <div class="field">
-                  <label :for="`${uid}-search`">搜索代理</label>
-                  <div class="picker-row">
-                    <input :id="`${uid}-search`" v-model="q" type="search" placeholder="名称或类型" @input="page = 1" @keydown.enter.prevent />
-                    <button type="button" class="icon-button" title="清空搜索" aria-label="清空搜索" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
-                  </div>
-                </div>
-                <p v-if="loading || !loaded" class="body-6" role="status">正在加载代理列表…</p>
-                <template v-if="loaded">
-                  <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
-                  <ul class="picker-list">
-                    <li v-for="proxy in visibleItems" :key="proxy.id" class="proxy-option-row">
-                      <label class="body-6 proxy-option-label">
-                        <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
-                        <span class="p-name">{{ proxy.name }}</span>
-                        <span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
-                      </label>
-                      <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
-                      <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
-                        <Activity :size="16" :class="{ spin: proxyLatencyState(proxy.id).status === 'running' }" aria-hidden="true" />
-                      </button>
-                    </li>
-                  </ul>
-                  <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
-                  <div class="picker-row body-6"><span>共 {{ filtered.length }} 项，第 {{ page }} / {{ pages }} 页</span>
-                    <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
-                    <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
-                  </div>
-                  <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />清除代理</button>
-                </template>
-              </fieldset>
-            </div>
-            <div class="dialog-actions"><button class="button-sm" type="button" @click="closeModal">关闭</button></div>
-          </section>
-        </div>
-      </Teleport>
-    </template>
-    <details v-else class="proxy-picker" :open="opened" @toggle="toggleOpen">
-      <summary class="body-6">{{ label || '使用代理' }}：{{ summary }}</summary>
+    <PickerDialog ref="dialog" :label="label || '使用代理'" :summary="summary" title="选择代理" :disabled="saving" @open="onOpen" @close="onClose">
       <fieldset class="picker-content" :disabled="saving">
         <div class="field">
           <label :for="`${uid}-search`">搜索代理</label>
@@ -201,7 +135,7 @@ async function choose(id: string) {
           <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />清除代理</button>
         </template>
       </fieldset>
-    </details>
+    </PickerDialog>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-else-if="status" class="success body-6" role="status">{{ status }}</p>
     <p v-if="hint" class="caption-2 proxy-scope-hint">{{ hint }}</p>
@@ -209,15 +143,11 @@ async function choose(id: string) {
 </template>
 
 <style scoped>
-.proxy-scope-wrap { min-width: 0; margin: 8px 0; max-width: 560px; }
-.proxy-modal-trigger { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 42px; padding: 9px 12px; text-align: left; cursor: pointer; border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; box-shadow: none; }
-.proxy-modal-trigger:hover:not(:disabled) { border-color: #aeb9d4; background: #fafbff; }
-.proxy-modal-trigger::after { content: '›'; color: var(--muted); font-size: 18px; line-height: 1; margin-left: 8px; }
-.modal-content { margin: 0; border: 0; padding: 0; }
-.proxy-picker summary { min-height: 40px; padding: 9px 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 6px; background: #fff; overflow-wrap: anywhere; }
-.picker-content { min-width: 0; padding: 12px; margin: 6px 0 0; border: 1px solid #dfe2e7; border-radius: 8px; background: #fff; }
+.proxy-scope-wrap { min-width: 0; max-width: 100%; margin: 8px 0; }
+.picker-content { min-width: 0; margin: 0; padding: 0; border: 0; overflow-wrap: anywhere; }
 .picker-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .picker-row input { flex: 1; min-width: 0; }
+.picker-row > span { min-width: 0; flex: 1; }
 .direct-option { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; font-weight: 600; }
 .picker-list { list-style: none; padding: 0; margin: 0 0 10px; }
 .proxy-option-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid #f1f3f6; }
@@ -230,5 +160,5 @@ async function choose(id: string) {
 @keyframes spin { to { transform: rotate(360deg); } }
 .p-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .p-type { color: #6b7280; font-size: 12px; }
-.proxy-scope-hint { margin: 4px 0 0; color: #6b7280; }
+.proxy-scope-hint { margin: 4px 0 0; color: #6b7280; overflow-wrap: anywhere; }
 </style>

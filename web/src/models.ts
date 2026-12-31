@@ -210,7 +210,9 @@ export interface TaskInput {
   proxy_id: string | null
   enabled: boolean
   pinned: boolean
-  env?: Record<string, string>
+  // 任务级环境变量补丁：字符串写入/覆盖该键，null 删除该键，
+  // 未出现的键保持原密文不变；整个字段省略时完全不改动环境变量。
+  env?: Record<string, string | null>
   notify: TaskNotify
   random_delay: TaskDelay
   retry: TaskRetry
@@ -375,16 +377,26 @@ export interface TaskDraftFields {
   pinned: boolean
 }
 
+const envName = /^[A-Za-z_][A-Za-z0-9_]{0,199}$/
+
+// isEnvPatch mirrors the server-side task environment patch limits so a bad
+// draft fails locally instead of round-tripping a rejected write.
+export function isEnvPatch(value: unknown): value is Record<string, string | null> {
+  if (!isObject(value)) return false
+  const entries = Object.entries(value)
+  if (entries.length > 200) return false
+  return entries.every(([key, item]) => envName.test(key)
+    && (item === null || typeof item === 'string' && utf8Length(item) <= 16384 && !item.includes('\u0000')))
+}
+
 export function isWriteInput(value: TaskInput): value is TaskInput {
-  if (!isTaskFields(value as unknown as Record<string, unknown>) || !allowedKeys(value as unknown as Record<string, unknown>, ['name', 'remark', 'command', 'cron', 'config_path', 'collection_id', 'proxy_id', 'enabled', 'pinned', 'notify', 'random_delay', 'retry'])) return false
+  if (!isTaskFields(value as unknown as Record<string, unknown>) || !allowedKeys(value as unknown as Record<string, unknown>, ['name', 'remark', 'command', 'cron', 'config_path', 'collection_id', 'proxy_id', 'enabled', 'pinned', 'env', 'notify', 'random_delay', 'retry'])) return false
+  if (value.env !== undefined && !isEnvPatch(value.env)) return false
   return true
 }
 
 function bodyOf(value: TaskInput): object {
-  if (value.env !== undefined) throw new ApiError('invalid_request')
-  const body: Record<string, unknown> = { ...value }
-  delete body.env
-  return body
+  return { ...value }
 }
 
 export function createRequestReference(): RequestRef {

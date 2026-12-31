@@ -251,7 +251,7 @@ describe('mobile navigation drawer gestures and proxy pickers', () => {
     document.body.append(overviewRoot)
     overviewApp.mount(overviewRoot)
     apps.push(overviewApp)
-    await vi.waitFor(() => expect(overviewRoot.querySelectorAll('.service-proxy-box .proxy-modal-trigger').length).toBe(4))
+    await vi.waitFor(() => expect(overviewRoot.querySelectorAll('.service-proxy-box .picker-trigger').length).toBe(4))
     expect(overviewRoot.querySelector('.service-proxy-box select')).toBeNull()
   })
 
@@ -287,8 +287,8 @@ describe('mobile navigation drawer gestures and proxy pickers', () => {
     const app = createApp(GithubAccelSelect, { scope: 'panel_update', label: '面板更新' }).use(pinia)
     app.mount(root)
     apps.push(app)
-    await vi.waitFor(() => expect(root.querySelector('.proxy-modal-trigger')?.textContent).toContain('直连'))
-    root.querySelector<HTMLButtonElement>('.proxy-modal-trigger')!.click()
+    await vi.waitFor(() => expect(root.querySelector('.picker-trigger')?.textContent).toContain('直连'))
+    root.querySelector<HTMLButtonElement>('.picker-trigger')!.click()
     await vi.waitFor(() => expect(document.body.textContent).toContain('代理共 21 项，第 1 / 3 页'))
     document.body.querySelector<HTMLButtonElement>('button[aria-label="下一页代理"]')!.click()
     await nextTick()
@@ -297,7 +297,7 @@ describe('mobile navigation drawer gestures and proxy pickers', () => {
     node20.click()
     await vi.waitFor(() => expect(root.textContent).toContain('节点 20'))
     failNextSave = true
-    root.querySelector<HTMLButtonElement>('.proxy-modal-trigger')!.click()
+    root.querySelector<HTMLButtonElement>('.picker-trigger')!.click()
     await vi.waitFor(() => expect(document.body.textContent).toContain('节点 20'))
     const direct = [...document.body.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(input => input.parentElement?.textContent?.includes('直连'))!
     direct.click()

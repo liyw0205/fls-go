@@ -36,15 +36,15 @@ describe('PanelUpdateCard', () => {
     expect(root.textContent).toContain('更新日志（v0.1.0-dev.27）')
     expect(root.textContent).toContain('面板更新源/代理')
     expect(root.textContent).not.toContain('GitHub 下载加速源')
-    expect(root.querySelector('.proxy-modal-trigger')).not.toBeNull()
+    expect(root.querySelector('.picker-trigger')).not.toBeNull()
     // Dedicated accelerator dialog exposes built-in sources, direct connection and network proxies.
-    root.querySelector<HTMLButtonElement>('.proxy-modal-trigger')!.click()
+    root.querySelector<HTMLButtonElement>('.picker-trigger')!.click()
     await nextTick()
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!
     expect(dialog.textContent).toContain('内置 GitHub 加速源')
     expect(dialog.textContent).toContain('直连（不使用代理或加速源）')
     expect(dialog.textContent).toContain('gh-proxy.com 加速')
-    document.body.querySelector<HTMLButtonElement>('button[aria-label="关闭加速源选择"]')!.click()
+    document.body.querySelector<HTMLButtonElement>('button[aria-label="关闭选择加速源或代理"]')!.click()
     await nextTick()
     const startButton = [...root.querySelectorAll('button')].find(b => b.textContent?.includes('立即更新并重启'))!
     const viewBtn = root.querySelector<HTMLButtonElement>('button[aria-label="查看完整更新日志"]')!

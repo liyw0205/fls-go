@@ -284,7 +284,7 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
         <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的用户 ID（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的群/会话 ID（c2c:/group:）' : selected === 'onebot-v11' ? '允许的群/会话 ID（private:/group:）' : '允许的聊天 ID（群组 / 频道）' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
         <div class="field"><label for="bot-admins">管理员 ID</label><textarea id="bot-admins" v-model="form.admins" rows="3" spellcheck="false" placeholder="留空则允许所有已绑定用户" /><p class="caption-2">与允许的用户 ID 分开填写。Telegram / OneBot 使用数字用户 ID，QQ 使用 c2c:/group: 前缀；只有已绑定且是管理员的用户才能使用指令和 AI 对话，留空时所有已绑定用户可用。</p></div>
         <div v-if="selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
-          <ProxyScopeSelect modal scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
+          <ProxyScopeSelect scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
         </div>
         <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
       </fieldset>

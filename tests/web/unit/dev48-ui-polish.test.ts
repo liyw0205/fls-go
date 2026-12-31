@@ -86,7 +86,7 @@ it('shows Telegram proxy selector inside its config card as a modal trigger and 
   })
   try {
     await vi.waitFor(() => expect(view.root.querySelector('.bots-page > form .bot-proxy-config')).not.toBeNull())
-    const trigger = view.root.querySelector<HTMLButtonElement>('.bots-page > form .bot-proxy-config button.proxy-modal-trigger')!
+    const trigger = view.root.querySelector<HTMLButtonElement>('.bots-page > form .bot-proxy-config button.picker-trigger')!
     expect(trigger.textContent).toContain('机器人连接代理')
     expect(view.root.querySelector('.bots-page > .bot-proxy-config')).toBeNull()
     trigger.click()

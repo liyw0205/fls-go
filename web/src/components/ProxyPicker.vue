@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
-import { listProxies, type ProxyPage } from '../proxies'
+import PickerDialog from './PickerDialog.vue'
+import { getProxy, listProxies, type ProxyPage } from '../proxies'
 import { useSessionStore } from '../session'
 import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
 
@@ -9,15 +10,18 @@ const props = withDefaults(defineProps<{ modelValue: string; disabled?: boolean;
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const session = useSessionStore()
 const id = useId()
-const opened = ref(false)
+const dialog = ref<InstanceType<typeof PickerDialog> | null>(null)
 const q = ref('')
 const page = ref(1)
 const result = ref<ProxyPage | null>(null)
+const selectedName = ref('')
 const loading = ref(false)
 const error = ref('')
 let controller: AbortController | null = null
+let nameController: AbortController | null = null
 let generation = 0
 const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / 20)))
+const summary = computed(() => props.modelValue ? selectedName.value || props.modelValue : '未设置（直连）')
 function stop() { generation++; controller?.abort(); loading.value = false }
 async function load(next = 1) {
   if (props.disabled || !session.authenticated) return
@@ -38,42 +42,54 @@ async function load(next = 1) {
   } catch (cause) { if (epoch === generation && !signal.aborted) error.value = cause instanceof Error ? cause.message : '无法加载代理。' }
   finally { if (epoch === generation) loading.value = false }
 }
-function select(value: string) { opened.value = false; emit('update:modelValue', value) }
-function toggle(event: Event) { opened.value = (event.target as HTMLDetailsElement).open; if (opened.value) void load(); else stop() }
-watch([() => session.instanceId, () => session.session], () => { stop(); opened.value = false; result.value = null; q.value = ''; error.value = '' })
-watch(() => props.disabled, value => { if (value) { stop(); opened.value = false } })
-onBeforeUnmount(stop)
+function loadName() {
+  nameController?.abort()
+  selectedName.value = ''
+  if (!props.modelValue || !session.authenticated) return
+  const request = new AbortController()
+  nameController = request
+  getProxy(props.modelValue, request.signal).then(proxy => {
+    if (!request.signal.aborted && props.modelValue === proxy.id) selectedName.value = proxy.name
+  }).catch(() => { /* 名称只影响摘要显示，读不到时退回展示编号。 */ })
+}
+function select(value: string) { dialog.value?.close(); emit('update:modelValue', value) }
+function onOpen() { void loadName(); void load() }
+function onClose() { stop(); q.value = ''; error.value = '' }
+watch(() => [session.instanceId, session.session], () => { stop(); nameController?.abort(); selectedName.value = ''; result.value = null; q.value = ''; error.value = '' })
+watch(() => props.modelValue, loadName, { immediate: true })
+watch(() => props.disabled, value => { if (value) stop() })
+onBeforeUnmount(() => { stop(); nameController?.abort() })
 </script>
 
 <template>
-  <details class="proxy-picker" :open="opened" @toggle="toggle">
-    <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">{{ label }}：{{ modelValue || '未设置' }}</summary>
-    <fieldset class="picker-content" :disabled="disabled">
-      <div class="field"><label :for="`${id}-search`">搜索代理</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索代理" aria-label="搜索代理" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-      <p v-if="loading" class="body-6" role="status">正在加载代理</p>
-      <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-      <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
-      <ul v-if="result" class="picker-list">
-        <li v-for="proxy in result.items" :key="proxy.id" class="proxy-option-row">
-          <label class="body-6 proxy-option-label"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span class="p-name">{{ proxy.name }}</span><span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label>
-          <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
-          <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click.prevent.stop="testProxyLatency(proxy, session)"><Activity :size="16" aria-hidden="true" /></button>
-        </li>
-      </ul>
-      <p v-if="result && !result.total" class="body-6">没有符合条件的代理</p>
-      <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
-      <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除代理</button>
-    </fieldset>
-  </details>
+  <div class="proxy-picker">
+    <PickerDialog ref="dialog" :label="label" :summary="summary" title="选择代理" :disabled="disabled" @open="onOpen" @close="onClose">
+      <fieldset class="picker-content" :disabled="disabled">
+        <div class="field"><label :for="`${id}-search`">搜索代理</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索代理" aria-label="搜索代理" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
+        <p v-if="loading" class="body-6" role="status">正在加载代理</p>
+        <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+        <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
+        <ul v-if="result" class="picker-list">
+          <li v-for="proxy in result.items" :key="proxy.id" class="proxy-option-row">
+            <label class="body-6 proxy-option-label"><input type="radio" :name="id" :checked="modelValue === proxy.id" :disabled="!proxy.enabled" @change="select(proxy.id)" /><span class="p-name">{{ proxy.name }}</span><span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span></label>
+            <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
+            <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click.prevent.stop="testProxyLatency(proxy, session)"><Activity :size="16" aria-hidden="true" /></button>
+          </li>
+        </ul>
+        <p v-if="result && !result.total" class="body-6">没有符合条件的代理</p>
+        <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+        <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除代理</button>
+      </fieldset>
+    </PickerDialog>
+  </div>
 </template>
 
 <style scoped>
-.proxy-picker { min-width: 0; margin-bottom: 24px; }
-summary { min-height: 44px; padding: 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 4px; overflow-wrap: anywhere; }
-summary[aria-disabled="true"] { opacity: .6; cursor: default; }
-.picker-content { min-width: 0; padding: 12px; margin: 8px 0 0; border: 1px solid #dfe2e7; border-radius: 4px; }
+.proxy-picker { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.picker-content { min-width: 0; padding: 0; margin: 0; border: 0; }
 .picker-row, .picker-list label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.picker-row input { flex: 1; width: 0; }
+.picker-row > input { flex: 1; min-width: 0; }
+.picker-row > span { flex: 1; min-width: 0; }
 .picker-list { list-style: none; padding: 0; margin: 0 0 12px; }
 .picker-list label { min-height: 44px; }
 .picker-list label span { min-width: 0; overflow-wrap: anywhere; }

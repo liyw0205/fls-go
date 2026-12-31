@@ -56,7 +56,7 @@ onMounted(load)
       </div>
       <div v-for="f in networkFields" :key="f.key" class="field binding-item">
         <label>{{ f.label }}</label>
-        <ProxyScopeSelect modal :scope="f.key" :label="f.label" hint="" @saved="(v: string) => syncLocal(f.key, v)" />
+        <ProxyScopeSelect :scope="f.key" :label="f.label" hint="" @saved="(v: string) => syncLocal(f.key, v)" />
         <small v-if="!compact" class="caption-2">{{ f.hint }}</small>
       </div>
     </div>

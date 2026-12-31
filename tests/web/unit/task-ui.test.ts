@@ -107,15 +107,15 @@ it('selects a real paginated proxy without changing other task policies or cachi
     return ok(task)
   })
   const view = await mount(`/tasks/${taskId}/edit`, { fetcher })
-  await vi.waitFor(() => expect(view.root.querySelector('.proxy-picker')).not.toBeNull())
-  const picker = view.root.querySelector<HTMLDetailsElement>('.proxy-picker')!
-  picker.open = true
-  picker.dispatchEvent(new Event('toggle'))
-  await vi.waitFor(() => expect(picker.textContent).toContain(proxy.name))
-  const radio = picker.querySelector<HTMLInputElement>('input[type="radio"]')!
+  await vi.waitFor(() => expect(view.root.querySelector<HTMLButtonElement>('.proxy-picker .picker-trigger')!.disabled).toBe(false))
+  view.root.querySelector<HTMLButtonElement>('.proxy-picker .picker-trigger')!.click()
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+  await vi.waitFor(() => expect(dialog().textContent).toContain(proxy.name))
+  const radio = dialog().querySelector<HTMLInputElement>('input[type="radio"]')!
   radio.checked = true
   radio.dispatchEvent(new Event('change', { bubbles: true }))
   await nextTick()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
   submit(view.root)
   await vi.waitFor(() => expect(body).not.toBeNull())
   expect(body).toMatchObject({ proxy_id: proxy.id, collection_id: task.collection_id, notify: task.notify, retry: task.retry })
@@ -158,18 +158,19 @@ it('edits notification modes with paginated channels, fresh revisions, privacy a
     await tick()
     await vi.waitFor(() => expect(picker().textContent).not.toContain('正在加载通知配置'))
   }
-  const open = async () => { const details = picker().querySelector<HTMLDetailsElement>('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await tick(); await vi.waitFor(() => expect(details.textContent).toContain('共 21 项')) }
-  const choose = async (name: string) => { const checkbox = picker().querySelector<HTMLInputElement>(`[aria-label="选择通知渠道 ${name}"]`)!; checkbox.checked = true; checkbox.dispatchEvent(new Event('change', { bubbles: true })); await tick() }
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+  const open = async () => { picker().querySelector<HTMLButtonElement>('.channel-choice .picker-trigger')!.click(); await tick(); await vi.waitFor(() => expect(dialog().textContent).toContain('共 21 项')) }
+  const choose = async (name: string) => { const checkbox = dialog().querySelector<HTMLInputElement>(`[aria-label="选择通知渠道 ${name}"]`)!; checkbox.checked = true; checkbox.dispatchEvent(new Event('change', { bubbles: true })); await tick() }
   await vi.waitFor(() => expect(picker().textContent).toContain(first.name))
   await open()
-  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 停用渠道"]')!.disabled).toBe(true)
-  expect(picker().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 身份验证渠道"]')!.disabled).toBe(true)
-  input(picker(), 'input[type="search"]', '通知')
-  picker().querySelector<HTMLButtonElement>('[aria-label="搜索通知渠道"]')!.click()
+  expect(dialog().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 停用渠道"]')!.disabled).toBe(true)
+  expect(dialog().querySelector<HTMLInputElement>('[aria-label="选择通知渠道 身份验证渠道"]')!.disabled).toBe(true)
+  input(dialog(), 'input[type="search"]', '通知')
+  dialog().querySelector<HTMLButtonElement>('[aria-label="搜索通知渠道"]')!.click()
   await vi.waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).includes('q=%E9%80%9A%E7%9F%A5'))).toBe(true))
-  await vi.waitFor(() => expect(picker().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.disabled).toBe(false))
-  picker().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.click()
-  await vi.waitFor(() => expect(picker().textContent).toContain(second.name))
+  await vi.waitFor(() => expect(dialog().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.disabled).toBe(false))
+  dialog().querySelector<HTMLButtonElement>('[aria-label="下一页通知渠道"]')!.click()
+  await vi.waitFor(() => expect(dialog().textContent).toContain(second.name))
   await choose(second.name)
   await vi.waitFor(() => expect(picker().textContent).toContain('已选 2 / 100 项'))
   input(view.root, '#task-name', '通知编辑')

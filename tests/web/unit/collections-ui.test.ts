@@ -186,14 +186,13 @@ it('paginates a collection selector instead of pretending the first page is comp
   })
   vi.stubGlobal('fetch', fetcher)
   const view = await mount(CollectionPicker, { modelValue: '', 'onUpdate:modelValue': selected })
-  const details = view.root.querySelector('details')!
-  details.open = true
-  details.dispatchEvent(new Event('toggle'))
-  await vi.waitFor(() => expect(view.root.textContent).toContain('Page 1'))
-  view.root.querySelector<HTMLButtonElement>('[aria-label="下一页合集"]')!.click()
-  await vi.waitFor(() => expect(view.root.textContent).toContain('Page 2'))
-  expect(view.root.textContent).toContain('共 21 项，第 2 / 2 页')
-  const radio = view.root.querySelector<HTMLInputElement>('input[type="radio"]')!
+  view.root.querySelector<HTMLButtonElement>('.picker-trigger')!.click()
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+  await vi.waitFor(() => expect(dialog().textContent).toContain('Page 1'))
+  dialog().querySelector<HTMLButtonElement>('[aria-label="下一页合集"]')!.click()
+  await vi.waitFor(() => expect(dialog().textContent).toContain('Page 2'))
+  expect(dialog().textContent).toContain('共 21 项，第 2 / 2 页')
+  const radio = dialog().querySelector<HTMLInputElement>('input[type="radio"]')!
   radio.click()
   await nextTick()
   expect(selected).toHaveBeenCalledWith(collection.id)

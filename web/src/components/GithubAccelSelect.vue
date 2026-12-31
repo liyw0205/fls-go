@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
+import PickerDialog from './PickerDialog.vue'
 import { cachedProxyBindings, cachedProxyId, cachedProxyItemsRef, ensureProxyCache, saveCachedBinding } from '../service-proxy-cache'
 import { proxyLatencyState, testProxyLatency } from '../proxy-latency'
 import { testUpdateSource } from '../panel-update'
@@ -21,7 +22,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string]; saved: [value: 
 const session = useSessionStore()
 const controlled = computed(() => props.modelValue !== undefined)
 const uid = useId()
-const opened = ref(false)
+const dialog = ref<InstanceType<typeof PickerDialog> | null>(null)
 const loaded = ref(false)
 const selected = ref(props.modelValue ?? cachedProxyId(props.scope))
 const q = ref('')
@@ -64,14 +65,13 @@ async function refreshData() {
     loading.value = false
   }
 }
-function openModal() { opened.value = true; void refreshData() }
-function closeModal() { opened.value = false }
+function onOpen() { void refreshData() }
 
 async function choose(id: string) {
   const scope = props.scope
   const previous = selected.value
   selected.value = id
-  opened.value = false
+  dialog.value?.close()
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   if (controlled.value) {
     error.value = ''
@@ -116,17 +116,8 @@ function measureProxy(proxy: ProxyConfig, event: Event) {
 
 <template>
   <div class="proxy-scope-wrap accel-select-wrap">
-    <button type="button" class="proxy-modal-trigger body-6" aria-haspopup="dialog" :aria-label="`${label || '下载源/代理'}：${summary}`" @click="openModal">{{ label || '下载源/代理' }}：{{ summary }}</button>
-    <p v-if="hint" class="caption-2 accel-hint">{{ hint }}</p>
-    <Teleport to="body">
-      <div v-if="opened" class="dialog-overlay accel-overlay" @click.self="closeModal">
-        <section class="dialog-card accel-dialog" role="dialog" aria-modal="true" :aria-label="label || '选择加速源或代理'">
-          <header class="dialog-heading">
-            <div><p class="dialog-kicker">{{ label || '下载源/代理' }}</p><h2 class="title-2">选择加速源或代理</h2></div>
-            <button class="icon-button" type="button" aria-label="关闭加速源选择" title="关闭" @click="closeModal"><X :size="18" aria-hidden="true" /></button>
-          </header>
-          <div class="dialog-body">
-            <fieldset class="accel-content" :disabled="saving">
+    <PickerDialog ref="dialog" :label="label || '下载源/代理'" :summary="summary" title="选择加速源或代理" wide @open="onOpen">
+      <fieldset class="accel-content" :disabled="saving">
               <div class="field">
                 <label :for="`${uid}-search`">搜索加速源或代理</label>
                 <div class="picker-row">
@@ -170,13 +161,10 @@ function measureProxy(proxy: ProxyConfig, event: Event) {
                 <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
                 <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
               </div>
-              <button v-if="selected" type="button" class="button-sm clear-btn" @click="choose('')"><X :size="15" aria-hidden="true" />清除选择（直连）</button>
-            </fieldset>
-          </div>
-          <div class="dialog-actions"><button class="button-sm" type="button" @click="closeModal">关闭</button></div>
-        </section>
-      </div>
-    </Teleport>
+        <button v-if="selected" type="button" class="button-sm clear-btn" @click="choose('')"><X :size="15" aria-hidden="true" />清除选择（直连）</button>
+      </fieldset>
+    </PickerDialog>
+    <p v-if="hint" class="caption-2 accel-hint">{{ hint }}</p>
     <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
     <p v-else-if="status" class="success body-6" role="status">{{ status }}</p>
   </div>
@@ -184,9 +172,7 @@ function measureProxy(proxy: ProxyConfig, event: Event) {
 
 <style scoped>
 .proxy-scope-wrap { min-width: 0; margin: 8px 0; max-width: 560px; }
-.proxy-modal-trigger { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 42px; padding: 9px 12px; text-align: left; cursor: pointer; border: 1px solid var(--line-strong); border-radius: 9px; background: #fff; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; box-shadow: none; }
-.proxy-modal-trigger:hover:not(:disabled) { border-color: #aeb9d4; background: #fafbff; }
-.proxy-modal-trigger::after { content: '›'; color: var(--muted); font-size: 18px; line-height: 1; margin-left: 8px; }
+.accel-content { min-width: 0; overflow-wrap: anywhere; }
 .accel-hint { margin: 4px 0 0; color: #6b7280; }
 .accel-content { min-width: 0; border: 0; padding: 0; margin: 0; }
 .accel-group-title { margin: 14px 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-soft); }

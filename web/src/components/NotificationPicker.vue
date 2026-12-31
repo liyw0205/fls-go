@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, RefreshCw, Search, X } from '@lucide/vue'
+import PickerDialog from './PickerDialog.vue'
 import { ApiError } from '../api'
 import type { TaskNotify } from '../models'
 import { getChannel, getDefaults, listChannels, notificationChannelLabel, type Channel, type ChannelPage, type NotifyDefaults } from '../notifications'
@@ -14,7 +15,7 @@ const metadata = ref<Record<string, Channel>>({})
 const defaults = ref<NotifyDefaults | null>(null)
 const selectedLoading = ref(false)
 const selectionError = ref('')
-const opened = ref(false)
+const dialog = ref<InstanceType<typeof PickerDialog> | null>(null)
 const q = ref('')
 const page = ref(1)
 const result = ref<ChannelPage | null>(null)
@@ -109,11 +110,8 @@ function select(channel: Channel, checked: boolean) {
 function remove(value: string) {
   if (!props.disabled) emit('update:modelValue', { mode: 'custom', ids: props.modelValue.ids.filter(item => item !== value) })
 }
-function toggle(event: Event) {
-  opened.value = (event.target as HTMLDetailsElement).open
-  if (opened.value) void load()
-  else stopBrowse()
-}
+function onOpen() { void load() }
+function onClose() { stopBrowse() }
 
 async function validate(): Promise<boolean> {
   stopValidation()
@@ -148,13 +146,13 @@ async function validate(): Promise<boolean> {
   }
 }
 
-watch(() => signature(), () => { stopValidation(); selectionError.value = ''; if (props.modelValue.mode !== 'custom') { opened.value = false; stopBrowse() } void readSelected() }, { immediate: true })
+watch(() => signature(), () => { stopValidation(); selectionError.value = ''; if (props.modelValue.mode !== 'custom') { dialog.value?.close(); stopBrowse() } void readSelected() }, { immediate: true })
 watch([() => session.instanceId, () => session.session], () => {
   stopSelected(); stopBrowse(); stopValidation()
-  metadata.value = {}; defaults.value = null; result.value = null; opened.value = false; q.value = ''; selectionError.value = ''; browseError.value = ''
+  metadata.value = {}; defaults.value = null; result.value = null; dialog.value?.close(); q.value = ''; selectionError.value = ''; browseError.value = ''
   void readSelected()
 })
-watch(() => props.disabled, value => { if (value) { stopBrowse(); opened.value = false } })
+watch(() => props.disabled, value => { if (value) { stopBrowse(); dialog.value?.close() } })
 onBeforeUnmount(() => { stopSelected(); stopBrowse(); stopValidation() })
 defineExpose({ validate })
 </script>
@@ -174,8 +172,7 @@ defineExpose({ validate })
         <li v-for="value in selectedIDs" :key="value" class="body-6"><span>{{ metadata[value]?.name ?? value }}<small v-if="metadata[value]">{{ notificationChannelLabel(metadata[value]!.channel) }}<template v-if="unavailable(metadata[value]!)"> · {{ unavailable(metadata[value]!) }}</template></small></span><button v-if="modelValue.mode === 'custom'" type="button" class="icon-button" :title="`移除通知渠道 ${metadata[value]?.name ?? value}`" :aria-label="`移除通知渠道 ${metadata[value]?.name ?? value}`" :disabled="disabled" @click="remove(value)"><X aria-hidden="true" /></button></li>
       </ul>
       <p v-if="modelValue.mode === 'default' && defaults && !selectedIDs.length" class="body-6">默认策略未选择渠道</p>
-      <details v-if="modelValue.mode === 'custom'" class="channel-choice" :open="opened" @toggle="toggle">
-        <summary class="body-6" :aria-disabled="disabled" @click="disabled && $event.preventDefault()">选择通知渠道</summary>
+      <PickerDialog v-if="modelValue.mode === 'custom'" ref="dialog" class="channel-choice" label="自定义渠道" :summary="`已选 ${modelValue.ids.length} / 100 项`" title="选择通知渠道" :disabled="disabled" wide @open="onOpen" @close="onClose">
         <fieldset class="picker-content" :disabled="disabled">
           <div class="field"><label :for="`${id}-search`">搜索通知渠道</label><div class="picker-row"><input :id="`${id}-search`" v-model="q" type="search" @input.stop @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索通知渠道" aria-label="搜索通知渠道" :disabled="browseLoading" @click="load()"><Search aria-hidden="true" /></button></div></div>
           <p v-if="browseLoading" class="body-6" role="status">正在加载通知渠道</p>
@@ -185,7 +182,7 @@ defineExpose({ validate })
           <p v-if="result && !result.total" class="body-6">没有符合条件的通知渠道</p>
           <div v-if="result" class="picker-row body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页通知渠道" aria-label="上一页通知渠道" :disabled="browseLoading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页通知渠道" aria-label="下一页通知渠道" :disabled="browseLoading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
         </fieldset>
-      </details>
+      </PickerDialog>
     </template>
   </section>
 </template>
@@ -204,8 +201,8 @@ defineExpose({ validate })
 .selected-channels li, .picker-list label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; }
 .selected-channels li > span, .picker-list label > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 small { display: block; font-size: 12px; line-height: 16px; color: #60646c; }
-.channel-choice summary { min-height: 44px; padding: 12px; cursor: pointer; border: 1px solid #cfd2d8; border-radius: 4px; }
-summary[aria-disabled="true"] { opacity: .6; cursor: default; }
+
+.picker-content { overflow-wrap: anywhere; }
 .icon-button { flex: 0 0 44px; width: 44px; height: 44px; }
 .error { color: #a0263b; overflow-wrap: anywhere; }
 </style>

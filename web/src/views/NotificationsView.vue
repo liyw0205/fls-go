@@ -407,7 +407,7 @@ defineExpose({ refresh })
                 </div>
               </template>
               <div class="fields"><label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用渠道</span></label><div class="field"><label for="notify-log-mode">日志模式</label><select id="notify-log-mode" v-model="form.log_mode"><option value="full">完整</option><option value="trimmed">精简</option></select></div></div>
-              <ProxyScopeSelect v-if="supportsProxy" modal v-model="proxyId" scope="notify" label="连接代理" hint="仅用于这个通知渠道；不设置时直连。选择 http/socks5 类型代理，保存渠道后生效。" />
+              <ProxyScopeSelect v-if="supportsProxy" v-model="proxyId" scope="notify" label="连接代理" hint="仅用于这个通知渠道；不设置时直连。选择 http/socks5 类型代理，保存渠道后生效。" />
             </fieldset>
           </div>
           <footer class="notify-dialog-footer">
