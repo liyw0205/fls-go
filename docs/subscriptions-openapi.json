@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Subscriptions API",
-    "version": "1.0.0",
-    "description": "Authenticated subscription management: pull a Git repository on a cron schedule or on demand into scripts/, filter discovered tasks by extensions and whitelist/blacklist, and reconcile managed tasks from tasks.json or a directory scan. Sync runs as a subscriptions.sync Job with an idempotent original Operation; deleting a subscription keeps its tasks."
+    "version": "1.1.0",
+    "description": "Authenticated subscription management: pull a Git repository on a cron schedule or on demand into scripts/, filter discovered tasks by extensions and whitelist/blacklist, and reconcile managed tasks from tasks.json or a directory scan. Sync runs as a subscriptions.sync Job with an idempotent original Operation; deleting a subscription keeps its tasks. Repository task declarations (tasks.json, Qinglong sample task arrays and script header name/cron comments) are accepted, Qinglong/Quartz cron noise is normalized, and a dependence pattern copies files without scheduling them."
   },
   "servers": [
     {
@@ -502,6 +502,7 @@
           "cron",
           "whitelist",
           "blacklist",
+          "dependence",
           "extensions",
           "use_task_json",
           "auto_add",
@@ -543,6 +544,11 @@
           "blacklist": {
             "type": "string",
             "maxLength": 2000
+          },
+          "dependence": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "青龙 ql repo 第 4 参数：命中的文件随订阅复制但不生成任务（正则，可空）。"
           },
           "extensions": {
             "type": "string",
@@ -624,6 +630,7 @@
           "cron",
           "whitelist",
           "blacklist",
+          "dependence",
           "extensions",
           "use_task_json",
           "auto_add",
@@ -665,6 +672,9 @@
             "type": "string"
           },
           "blacklist": {
+            "type": "string"
+          },
+          "dependence": {
             "type": "string"
           },
           "extensions": {

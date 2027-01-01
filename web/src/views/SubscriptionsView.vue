@@ -132,7 +132,7 @@ onBeforeUnmount(() => {
 function inputOf(item: Subscription): SubscriptionInput {
   return {
     name: item.name, repository_url: item.repository_url, ref: item.ref, target_dir: item.target_dir, cron: item.cron,
-    whitelist: item.whitelist, blacklist: item.blacklist, extensions: item.extensions, use_task_json: item.use_task_json,
+    whitelist: item.whitelist, blacklist: item.blacklist, dependence: item.dependence, extensions: item.extensions, use_task_json: item.use_task_json,
     auto_add: item.auto_add, auto_remove: item.auto_remove, enabled: item.enabled, task_enabled: item.task_enabled,
     collection_id: item.collection_id, proxy_id: item.proxy_id, remark: item.remark,
   }
@@ -358,10 +358,12 @@ function statusLabel(value: string) {
               <label class="field"><span>定时规则（cron）</span><input v-model="form.cron" type="text" maxlength="100" placeholder="例如：0 8 * * *，留空仅手动同步" /></label>
               <label class="field"><span>脚本扩展名</span><input v-model="form.extensions" type="text" maxlength="2000" placeholder="例如：py,js,sh" /></label>
             </div>
+            <p class="body-6 form-hint">这里的星期按面板规则：0 为周一；仓库脚本声明的青龙定时（0/7 为周日、带 <code>?</code>）会自动换算。</p>
             <div class="form-row">
               <label class="field"><span>白名单（正则，可空）</span><input v-model="form.whitelist" type="text" maxlength="2000" placeholder="任务名匹配才纳入" /></label>
               <label class="field"><span>黑名单（正则，可空）</span><input v-model="form.blacklist" type="text" maxlength="2000" placeholder="任务名匹配则排除" /></label>
             </div>
+            <label class="field"><span>依赖文件（正则，可空）</span><input v-model="form.dependence" type="text" maxlength="2000" placeholder="命中的文件照常复制但不生成任务，对应青龙 ql repo 的依赖文件参数" /></label>
             <label class="field"><span>备注</span><textarea v-model="form.remark" rows="2" maxlength="2000" /></label>
             <div class="form-checks">
               <label><input v-model="form.use_task_json" type="checkbox" />优先读取 tasks.json</label>
@@ -428,6 +430,7 @@ function statusLabel(value: string) {
 .field { display: grid; gap: 4px; }
 .field span { font-size: 12px; color: #60646c; }
 .field input, .field textarea { min-width: 0; width: 100%; padding: 8px 10px; border: 1px solid #dfe2e7; border-radius: 6px; font: inherit; }
+.form-hint { margin: 4px 0 0; color: #60646c; }
 .form-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px 12px; }
 .form-checks label { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .subscription-form footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 8px; }

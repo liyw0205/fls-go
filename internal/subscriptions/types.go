@@ -47,6 +47,7 @@ type Input struct {
 	Cron          string  `json:"cron"`
 	Whitelist     string  `json:"whitelist"`
 	Blacklist     string  `json:"blacklist"`
+	Dependence    string  `json:"dependence"`
 	Extensions    string  `json:"extensions"`
 	UseTaskJSON   bool    `json:"use_task_json"`
 	AutoAdd       bool    `json:"auto_add"`
@@ -90,6 +91,7 @@ type SyncResult struct {
 	Updated        int      `json:"updated"`
 	Deleted        int      `json:"deleted"`
 	Skipped        int      `json:"skipped"` // filtered out by whitelist/blacklist
+	Dependence     int      `json:"dependence,omitempty"`
 	Unchanged      int      `json:"unchanged"`
 	BusySkipped    int      `json:"busy_skipped"` // removals skipped because task is running
 	FilteredNames  []string `json:"filtered_names,omitempty"`
@@ -199,6 +201,7 @@ func normalizeInput(input Input) (Input, error) {
 	input.TargetDir = strings.Trim(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(input.TargetDir), "\\", "/")), "/")
 	input.Whitelist = strings.TrimSpace(input.Whitelist)
 	input.Blacklist = strings.TrimSpace(input.Blacklist)
+	input.Dependence = strings.TrimSpace(input.Dependence)
 	input.Remark = strings.TrimSpace(input.Remark)
 	if !text(input.Name, 200, false) || !validRepoURL(input.RepositoryURL) || !validRef(input.Ref) || !files.ValidPath(input.TargetDir) || strings.HasPrefix(input.TargetDir, ".") {
 		return input, ErrInvalid
@@ -207,10 +210,13 @@ func normalizeInput(input Input) (Input, error) {
 	if input.TargetDir == "." || strings.HasPrefix(input.TargetDir, "notify-compat") {
 		return input, ErrInvalid
 	}
+	// The subscription's own pull schedule keeps the panel's weekday convention;
+	// only Qinglong syntax noise (Quartz year and "?") is removed here.
+	input.Cron = sanitizePanelCron(input.Cron)
 	if input.Cron != "" && scheduler.Validate(input.Cron, time.UTC) != nil {
 		return input, ErrInvalid
 	}
-	for _, pattern := range []string{input.Whitelist, input.Blacklist} {
+	for _, pattern := range []string{input.Whitelist, input.Blacklist, input.Dependence} {
 		if len(pattern) > 2000 {
 			return input, ErrInvalid
 		}
@@ -237,7 +243,7 @@ func normalizeInput(input Input) (Input, error) {
 }
 
 func (s *Service) loadTx(ctx context.Context, tx *sql.Tx, id string) (Subscription, error) {
-	item, err := scanSub(tx.QueryRowContext(ctx, `SELECT id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,revision,last_synced_at,last_status,last_message,next_run_at,created_at,updated_at,(SELECT count(*) FROM subscription_tasks st WHERE st.subscription_id=s.id) FROM subscriptions s WHERE id=?`, id))
+	item, err := scanSub(tx.QueryRowContext(ctx, `SELECT id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,dependence,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,revision,last_synced_at,last_status,last_message,next_run_at,created_at,updated_at,(SELECT count(*) FROM subscription_tasks st WHERE st.subscription_id=s.id) FROM subscriptions s WHERE id=?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return item, operations.ErrNotFound
@@ -255,7 +261,7 @@ type rowScanner interface{ Scan(...any) error }
 func scanSub(row rowScanner) (Subscription, error) {
 	var item Subscription
 	var collection, proxy, synced, next sql.NullString
-	err := row.Scan(&item.ID, &item.Name, &item.RepositoryURL, &item.Ref, &item.TargetDir, &item.Cron, &item.Whitelist, &item.Blacklist, &item.Extensions, &item.UseTaskJSON, &item.AutoAdd, &item.AutoRemove, &item.Enabled, &item.TaskEnabled, &collection, &proxy, &item.Remark, &item.Revision, &synced, &item.LastStatus, &item.LastMessage, &next, &item.CreatedAt, &item.UpdatedAt, &item.TaskCount)
+	err := row.Scan(&item.ID, &item.Name, &item.RepositoryURL, &item.Ref, &item.TargetDir, &item.Cron, &item.Whitelist, &item.Blacklist, &item.Dependence, &item.Extensions, &item.UseTaskJSON, &item.AutoAdd, &item.AutoRemove, &item.Enabled, &item.TaskEnabled, &collection, &proxy, &item.Remark, &item.Revision, &synced, &item.LastStatus, &item.LastMessage, &next, &item.CreatedAt, &item.UpdatedAt, &item.TaskCount)
 	if err != nil {
 		return item, err
 	}

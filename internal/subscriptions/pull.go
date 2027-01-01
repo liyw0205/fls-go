@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -317,6 +318,7 @@ func parseTasksJSON(data []byte, baseRel, scriptsAbs string) ([]discoveredTask, 
 		if cron == "" {
 			cron = strings.TrimSpace(wire.Schedule)
 		}
+		cron = normalizeRepositoryCron(cron)
 		if wire.Name == "" || wire.Command == "" || len(wire.Name) > 200 || len(wire.Command) > 65536 {
 			continue
 		}
@@ -370,7 +372,7 @@ func prefixTaskPaths(command, baseRel string) string {
 
 var scanScriptExts = map[string]bool{"py": true, "sh": true, "js": true}
 
-func scanRepository(repoScriptsDir, baseRel, extensions string) ([]discoveredTask, error) {
+func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[string]bool) ([]discoveredTask, error) {
 	extSet := map[string]bool{}
 	for _, part := range strings.Split(extensions, ",") {
 		extSet[strings.ToLower(strings.TrimSpace(part))] = true
@@ -400,14 +402,29 @@ func scanRepository(repoScriptsDir, baseRel, extensions string) ([]discoveredTas
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
+		if exclude[relSlash] {
+			return nil
+		}
 		scriptRel := relSlash
 		if baseRel != "" {
 			scriptRel = strings.Trim(baseRel, "/") + "/" + relSlash
 		}
-		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		out = append(out, discoveredTask{
-			Name: name, Command: "task " + scriptRel, SourceFile: scriptRel,
-		})
+		task := discoveredTask{
+			Name:       strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
+			Command:    "task " + scriptRel,
+			SourceFile: scriptRel,
+		}
+		// Qinglong reads name/cron from the leading comment block of each script.
+		if head, ok := readScriptHead(current); ok {
+			declaredName, declaredCron := parseScriptHeader(head)
+			if declaredName != "" && len(declaredName) <= 200 {
+				task.Name = declaredName
+			}
+			if cron := normalizeRepositoryCron(declaredCron); cron != "" {
+				task.Cron = cron
+			}
+		}
+		out = append(out, task)
 		return nil
 	})
 	if err != nil {
@@ -438,4 +455,144 @@ func openRootSafe(root, rel string) (string, error) {
 
 func shellQuotePath(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+// readScriptHead returns the leading bytes of a script file so declarations can
+// be read without loading a large script into memory.
+func readScriptHead(path string) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
+		return nil, false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	buffer := make([]byte, 8192)
+	size, err := file.Read(buffer)
+	if err != nil && size == 0 {
+		return nil, false
+	}
+	return buffer[:size], true
+}
+
+var (
+	declarationMarker  = regexp.MustCompile(`(?i)task[_-]?(cron|name|command)\s*(=|:)`)
+	declarationReadMax = 128 << 10
+)
+
+// discoverDeclarations reads the parallel taskname/taskcron/taskcommand lists
+// Qinglong repositories ship next to their scripts. The declaring file itself is
+// reported so the caller does not also create a task for it.
+func discoverDeclarations(repoScriptsDir, baseRel, scriptsAbs string) ([]discoveredTask, map[string]bool, error) {
+	declared := []discoveredTask{}
+	handled := map[string]bool{}
+	err := filepath.WalkDir(repoScriptsDir, func(current string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if entry.Name() == ".git" || strings.HasPrefix(entry.Name(), ".fls") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || len(declared) >= 200 {
+			return nil
+		}
+		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(entry.Name()), "."))
+		switch ext {
+		case "py", "js", "mjs", "cjs", "ts", "sh":
+		default:
+			return nil
+		}
+		rel, err := filepath.Rel(repoScriptsDir, current)
+		if err != nil || rel == "." {
+			return nil
+		}
+		info, statErr := os.Stat(current)
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() > int64(declarationReadMax) {
+			return nil
+		}
+		// Only files that look like Qinglong declarations are read in full; the
+		// rest are rejected from their first block.
+		named := declarationFile.MatchString(entry.Name())
+		if !named {
+			head, ok := readScriptHead(current)
+			if !ok || !declarationMarker.Match(head) {
+				return nil
+			}
+		}
+		data, readErr := os.ReadFile(current)
+		if readErr != nil {
+			return nil
+		}
+		tasks := parseQinglongDeclarations(data, filepath.ToSlash(rel))
+		if len(tasks) == 0 {
+			return nil
+		}
+		handled[filepath.ToSlash(rel)] = true
+		for _, task := range tasks {
+			command := declaredCommand(task.Command, baseRel, scriptsAbs)
+			if command == "" {
+				continue
+			}
+			task.Command = command
+			task.Cron = normalizeRepositoryCron(task.Cron)
+			declared = append(declared, task)
+			// A declared script must not also be turned into a plain scan task.
+			if rel := declaredScriptRel(command, baseRel); rel != "" {
+				handled[rel] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Slice(declared, func(i, j int) bool {
+		if declared[i].Name == declared[j].Name {
+			return declared[i].Command < declared[j].Command
+		}
+		return declared[i].Name < declared[j].Name
+	})
+	return declared, handled, nil
+}
+
+// declaredCommand turns a Qinglong command line into a panel command. A bare
+// script name becomes "task <target>/<name>"; anything with arguments keeps the
+// original line but is anchored in the subscription target directory.
+func declaredCommand(raw, baseRel, scriptsAbs string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if raw == "" {
+		return ""
+	}
+	if !strings.ContainsAny(raw, " \t") {
+		path := strings.TrimPrefix(strings.TrimPrefix(raw, "./"), "/")
+		if baseRel != "" {
+			path = strings.Trim(baseRel, "/") + "/" + path
+		}
+		return "task " + path
+	}
+	command := prefixTaskPaths(raw, baseRel)
+	return "cd " + shellQuotePath(filepath.Join(scriptsAbs, filepath.FromSlash(baseRel))) + " || exit 1\n" + command
+}
+
+// declaredScriptRel resolves the script a Qinglong command runs back to a path
+// relative to the scanned directory so the scan can skip it.
+func declaredScriptRel(command, baseRel string) string {
+	fields := strings.Fields(command)
+	for index, field := range fields {
+		if field != "task" || index+1 >= len(fields) {
+			continue
+		}
+		target := fields[index+1]
+		prefix := strings.Trim(baseRel, "/") + "/"
+		if strings.HasPrefix(target, prefix) {
+			return strings.TrimPrefix(target, prefix)
+		}
+		return target
+	}
+	return ""
 }

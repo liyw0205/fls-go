@@ -34,7 +34,7 @@ func (s *Service) List(ctx context.Context, page, size int) (Page, error) {
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM subscriptions").Scan(&result.Total); err != nil {
 		return result, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,revision,last_synced_at,last_status,last_message,next_run_at,created_at,updated_at,(SELECT count(*) FROM subscription_tasks st WHERE st.subscription_id=s.id) FROM subscriptions s ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, size, (page-1)*size)
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,dependence,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,revision,last_synced_at,last_status,last_message,next_run_at,created_at,updated_at,(SELECT count(*) FROM subscription_tasks st WHERE st.subscription_id=s.id) FROM subscriptions s ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, size, (page-1)*size)
 	if err != nil {
 		return result, err
 	}
@@ -102,7 +102,7 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 			return operations.Change{}, err
 		}
 		now := s.now().UTC().Format(timeFormat)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO subscriptions(id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,next_run_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.RepositoryURL, input.Ref, input.TargetDir, input.Cron, input.Whitelist, input.Blacklist, input.Extensions, input.UseTaskJSON, input.AutoAdd, input.AutoRemove, input.Enabled, input.TaskEnabled, input.CollectionID, input.ProxyID, input.Remark, next, now, now); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO subscriptions(id,name,repository_url,ref,target_dir,cron,whitelist,blacklist,dependence,extensions,use_task_json,auto_add,auto_remove,enabled,task_enabled,collection_id,proxy_id,remark,next_run_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.RepositoryURL, input.Ref, input.TargetDir, input.Cron, input.Whitelist, input.Blacklist, input.Dependence, input.Extensions, input.UseTaskJSON, input.AutoAdd, input.AutoRemove, input.Enabled, input.TaskEnabled, input.CollectionID, input.ProxyID, input.Remark, next, now, now); err != nil {
 			return operations.Change{}, err
 		}
 		item, err := s.loadTx(ctx, tx, id)
@@ -149,7 +149,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 			return operations.Change{}, err
 		}
 		now := s.now().UTC().Format(timeFormat)
-		_, err = tx.ExecContext(ctx, `UPDATE subscriptions SET name=?,repository_url=?,ref=?,target_dir=?,cron=?,whitelist=?,blacklist=?,extensions=?,use_task_json=?,auto_add=?,auto_remove=?,enabled=?,task_enabled=?,collection_id=?,proxy_id=?,remark=?,next_run_at=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.RepositoryURL, input.Ref, input.TargetDir, input.Cron, input.Whitelist, input.Blacklist, input.Extensions, input.UseTaskJSON, input.AutoAdd, input.AutoRemove, input.Enabled, input.TaskEnabled, input.CollectionID, input.ProxyID, input.Remark, next, now, id, revision)
+		_, err = tx.ExecContext(ctx, `UPDATE subscriptions SET name=?,repository_url=?,ref=?,target_dir=?,cron=?,whitelist=?,blacklist=?,dependence=?,extensions=?,use_task_json=?,auto_add=?,auto_remove=?,enabled=?,task_enabled=?,collection_id=?,proxy_id=?,remark=?,next_run_at=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.RepositoryURL, input.Ref, input.TargetDir, input.Cron, input.Whitelist, input.Blacklist, input.Dependence, input.Extensions, input.UseTaskJSON, input.AutoAdd, input.AutoRemove, input.Enabled, input.TaskEnabled, input.CollectionID, input.ProxyID, input.Remark, next, now, id, revision)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -215,18 +215,27 @@ func (s *Service) ListManagedTasks(ctx context.Context, id string) ([]ManagedTas
 	return items, rows.Err()
 }
 
-func matchesFilter(name, command, whitelist, blacklist string) bool {
-	if whitelist != "" {
-		re, err := regexp.Compile(whitelist)
-		if err != nil || !re.MatchString(name) && !re.MatchString(command) {
-			return false
+// matchesPattern reports whether any filter label of a task matches a single
+// regular expression, the rule Qinglong applies to its dependence keywords.
+func matchesPattern(targets []string, pattern string) bool {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return false
+	}
+	for _, target := range targets {
+		if re.MatchString(target) {
+			return true
 		}
 	}
-	if blacklist != "" {
-		re, err := regexp.Compile(blacklist)
-		if err != nil || re.MatchString(name) || re.MatchString(command) {
-			return false
-		}
+	return false
+}
+
+func matchesFilter(targets []string, whitelist, blacklist string) bool {
+	if whitelist != "" && !matchesPattern(targets, whitelist) {
+		return false
+	}
+	if blacklist != "" && matchesPattern(targets, blacklist) {
+		return false
 	}
 	return true
 }

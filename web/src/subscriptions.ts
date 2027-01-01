@@ -17,6 +17,7 @@ export interface SubscriptionInput {
   cron: string
   whitelist: string
   blacklist: string
+  dependence: string
   extensions: string
   use_task_json: boolean
   auto_add: boolean
@@ -75,7 +76,7 @@ export interface SyncSubmission { operation: Operation; job: Job }
 export interface SubscriptionDeleteResult { id: string; deleted: boolean; tasks_retained: boolean }
 
 export const emptySubscriptionInput = (): SubscriptionInput => ({
-  name: '', repository_url: '', ref: '', target_dir: '', cron: '', whitelist: '', blacklist: '', extensions: 'py,js,ts,sh',
+  name: '', repository_url: '', ref: '', target_dir: '', cron: '', whitelist: '', blacklist: '', dependence: '', extensions: 'py,js,ts,sh',
   use_task_json: false, auto_add: true, auto_remove: false, enabled: true, task_enabled: true,
   collection_id: null, proxy_id: null, remark: '',
 })
@@ -83,7 +84,7 @@ export const emptySubscriptionInput = (): SubscriptionInput => ({
 const isSubscription = (value: unknown): value is Subscription => isObject(value)
   && subscriptionID(value.id) && readable(value.name, 200, false) && readable(value.repository_url, 4096, false)
   && readable(value.ref, 200) && readable(value.target_dir, 1000, false) && readable(value.cron, 100)
-  && readable(value.whitelist, 2000) && readable(value.blacklist, 2000) && readable(value.extensions, 2000)
+  && readable(value.whitelist, 2000) && readable(value.blacklist, 2000) && readable(value.dependence, 2000) && readable(value.extensions, 2000)
   && typeof value.use_task_json === 'boolean' && typeof value.auto_add === 'boolean' && typeof value.auto_remove === 'boolean'
   && typeof value.enabled === 'boolean' && typeof value.task_enabled === 'boolean'
   && nullable(value.collection_id, item => item.length > 0 && item.length <= 200)

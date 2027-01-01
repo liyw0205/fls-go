@@ -176,7 +176,7 @@ raw 下载先写入 `.online-install-<job-id>.part` 保留暂存路径，完整�
 
 ## 订阅管理 API
 
-schema45 新增 `subscriptions` 与 `subscription_tasks`，支持定时（cron）或手动把 Git 仓库拉取到 `scripts/` 下的目标目录，按扩展名、白名单/黑名单筛选脚本，并依据 `tasks.json`（`use_task_json`）或目录扫描自动新增、更新和删除任务。转换结果记在托管任务表中，删除订阅只解除托管关系，已创建的任务保留（回执 `tasks_retained:true`）。同步是 `subscriptions.sync` 异步 Job：`cron` 到点或手动触发后提交作业，同一订阅同时只允许一个排队/运行中的同步；运行中的任务不会被自动删除，计入 `busy_skipped`。`auto_add`/`auto_remove` 分别控制是否新增和删除已消失任务，`enabled` 控制定时是否生效，`task_enabled` 控制新建任务默认启用状态。Web `/subscriptions` 提供分页列表、新建/编辑（按 revision 冲突检测）、立即同步、托管任务列表与删除确认。
+schema45 新增 `subscriptions` 与 `subscription_tasks`（schema47 追加 `dependence` 列），支持定时（cron）或手动把 Git 仓库拉取到 `scripts/` 下的目标目录，按扩展名、白名单/黑名单筛选脚本，并依据仓库里的任务声明或目录扫描自动新增、更新和删除任务。转换结果记在托管任务表中，删除订阅只解除托管关系，已创建的任务保留（回执 `tasks_retained:true`）。同步是 `subscriptions.sync` 异步 Job：`cron` 到点或手动触发后提交作业，同一订阅同时只允许一个排队/运行中的同步；运行中的任务不会被自动删除，计入 `busy_skipped`。`auto_add`/`auto_remove` 分别控制是否新增和删除已消失任务，`enabled` 控制定时是否生效，`task_enabled` 控制新建任务默认启用状态。Web `/subscriptions` 提供分页列表、新建/编辑（按 revision 冲突检测）、立即同步、托管任务列表与删除确认。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -189,6 +189,20 @@ schema45 新增 `subscriptions` 与 `subscription_tasks`，支持定时（cron�
 | POST `/api/v1/subscriptions/{id}/sync` | 空 JSON、原请求幂等；202 回执 data 为 `{operation,job}`，同一订阅正在同步返回 409 |
 
 所有写请求要求 Bearer 或 Cookie+CSRF 会话，回显 `X-Request-ID`；GET 响应带 `Cache-Control: no-store`。目标目录在面板脚本根下按 `files.ValidPath` 规范化，不覆盖同一目录已被其他订阅占用的情况（409 `target_exists`）。接口契约见[订阅管理 OpenAPI 3.1](subscriptions-openapi.json)。
+
+### 青龙仓库兼容
+
+订阅按青龙（`ql repo`）的使用习惯读取仓库，任务来源按优先级依次尝试：
+
+1. **`tasks.json`**：在仓库根、`scripts/` 或 `scripts/<子目录>/` 下查找，接受数组本体或 `tasks`/`task_cron`/`taskCron`/`items` 键；每项读 `name`、`command`（或 `script`）、`cron`（或 `schedule`）、`remark`、`config_path`、`enabled`，`task_cron` 写成单个字符串或「名字→定时」映射也可解析。
+2. **青龙声明**：没有 `tasks.json` 时读取仓库自带的任务声明——`sample_task.py`/`sample.js` 之类的并列数组 `task_name`/`taskname`、`task_cron`/`taskcron`、`task_command`、`task_category`（Python 赋值或 JS `const` 均可，按下标对齐），以及每个脚本头部注释里的 `name:`/`cron:`（含 `任务名称:`/`定时规则:`，注释块结束即停止查找，代码里出现的 `cron:` 不会被当成声明）。声明文件本身以及它指向的脚本不会再额外生成一条扫描任务。
+3. **目录扫描**：以上都没有命中时按文件后缀收集脚本，任务名取文件名，命令为 `task <目标目录>/<相对路径>`。
+
+`dependence`（对应 `ql repo` 的第 4 个参数）是正则：命中的文件照常随仓库复制进目标目录，但永不生成任务，同步结果里以 `dependence` 计数并写进 `last_message`。白名单/黑名单/依赖三个正则会同时比对任务名、完整命令，以及脚本在仓库内的相对路径和文件名，因此青龙的关键词写法（`a|b`）和锚定到路径的写法（`^(GLaDOS/GLaDOS|V2EX/V2EX)\.py$`、`^notify\.py$`）都能直接沿用。
+
+定时规则会做归一化后再交给面板调度器：`?` 视为 `*`，Quartz 的第 7 段年份（`*`）会被丢弃，来自仓库表达式的数字星期按青龙/Quartz 的「0 与 7 都是周日」重映射到面板沿用旧版的「Monday=0」约定（`0 0 8 * * 1` 落到周一，`1-5` 落到周一至五，名字写法与范围步长同样处理）；无法安全重写的写法原样保留，仍不合法时任务照旧创建为手动触发并在同步结果里给出告警。**注意**：订阅自身的拉库定时只做 `?` 与年份处理，数字星期仍按面板语义（`1` 为周二）解释，避免已保存的订阅被悄悄挪时间。青龙「靠脚本调面板 API 建任务」的仓库不在此机制内，这类仓库需要自带 `tasks.json` 或写头部注释。
+
+以下青龙特性没有对应面板概念，不参与转换：定时类型为「间隔」的声明（面板只有 cron，需要写成 cron 表达式）、`task_private`/多用户白名单（面板是单账户）、以及脚本自带的 `task_env` 变量列表（面板的环境变量在全局/任务级管理里维护，订阅不会覆盖任务上的环境变量）。要按仓库同步环境变量时，请改用面板的导入功能。
 
 ## 脚本文件 API
 

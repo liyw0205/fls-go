@@ -74,7 +74,7 @@ func TestSubscriptionsHTTPCRUDRevisionAndSync(t *testing.T) {
 	request := func(method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 		return authRequest(t, handler, method, target, body, headers)
 	}
-	createBody := `{"name":"HTTP Sub","repository_url":"file:///tmp/repo","target_dir":"demo","extensions":"py","auto_add":true,"auto_remove":true,"enabled":true,"task_enabled":true}`
+	createBody := `{"name":"HTTP Sub","repository_url":"file:///tmp/repo","target_dir":"demo","extensions":"py","dependence":"utils[.]py|notify","auto_add":true,"auto_remove":true,"enabled":true,"task_enabled":true}`
 	created := request("POST", base, createBody, writeHeaders(token, 1))
 	assertAuthCode(t, created, http.StatusCreated, "")
 	if created.Header().Get("X-Request-ID") != "00000000000000000000000000000001" {
@@ -95,6 +95,12 @@ func TestSubscriptionsHTTPCRUDRevisionAndSync(t *testing.T) {
 	}
 	if err := json.Unmarshal(createdResponse.Data.Result, &createdResult); err != nil || createdResult.Subscription.ID == "" {
 		t.Fatalf("decode created subscription: %v %s", err, createdResponse.Data.Result)
+	}
+	if createdResult.Subscription.Dependence != "utils[.]py|notify" {
+		t.Fatalf("dependence was not stored: %s", created.Body.String())
+	}
+	if bad := request("POST", base, `{"name":"Bad Dependence","repository_url":"file:///tmp/repo","target_dir":"bad","dependence":"([unclosed"}`, writeHeaders(token, 2)); bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid dependence pattern accepted: %d %s", bad.Code, bad.Body.String())
 	}
 	item := createdResult.Subscription
 

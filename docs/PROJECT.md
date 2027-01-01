@@ -35,7 +35,7 @@ schema37 保留全局环境变量既有密文字节，新增已删除变量的�
 
 schema46 新增 `environment_groups`，全局环境变量上限提升到 2000，变量可归属分组（删除分组仅清空 `group_id`）。`environment.import` 支持 `.env` 文本与结构化条目的 skip/overwrite 批量导入，`environment.export` 回执只记录键名，明文由只读 GET 接口按需流式下载；所有写入继续使用实例密钥加密，回执与浏览器持久化不保存明文。契约见[环境变量 OpenAPI](environment-openapi.json)。
 
-schema45 新增 `subscriptions` 与 `subscription_tasks`，接通订阅管理：按 cron 或手动异步拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名及白/黑名单筛选，依据 `tasks.json` 或扫描结果自动增改删托管任务。同步使用 `subscriptions.sync` Job 与原 Operation 幂等回执，同订阅并发同步受限；运行中任务不被自动删除；删除订阅保留已创建任务。HTTP API 与 Web `/subscriptions` 提供分页、新建/编辑（revision 冲突检测）、立即同步、托管任务查看和删除确认，行为见[运行说明](RUNNING.md#订阅管理-api)。
+schema45 新增 `subscriptions` 与 `subscription_tasks`，接通订阅管理：按 cron 或手动异步拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名及白/黑名单筛选，依据 `tasks.json` 或扫描结果自动增改删托管任务。同步使用 `subscriptions.sync` Job 与原 Operation 幂等回执，同订阅并发同步受限；运行中任务不被自动删除；删除订阅保留已创建任务。任务来源按 `tasks.json` → 青龙声明（`sample_task.py` 并列数组与脚本头部 `name`/`cron` 注释）→ 目录扫描依次尝试，`dependence` 正则命中的文件只复制不建任务，仓库表达式的星期数字按青龙「0/7=周日」重映射为面板 Monday=0（schema47 增加 `subscriptions.dependence`）。HTTP API 与 Web `/subscriptions` 提供分页、新建/编辑（revision 冲突检测）、立即同步、托管任务查看和删除确认，行为见[运行说明](RUNNING.md#订阅管理-api)。
 
 schema12 新增不可变的原操作与 Run 绑定，旧执行不猜测主体归属。手动执行使用同一认领事务、单任务唯一占位和默认4个全局占位；终态与原 Operation 同事务提交。启动恢复只将未释放执行记为 unknown，不按旧 PID 接管、杀进程或重跑。任务名称/命令快照保留，环境秘密只传入进程、不进入回执。日志下载核对原文件身份；关闭等待本次会话的受管进程与日志资源回收。停止请求按 Run ID 幂等保存，只向本进程持有的句柄发送信号；202 代表请求已保存，不代表停止完成。接口与限制见 [运行说明](RUNNING.md) 和 [执行 API](runs-openapi.json)。
 

@@ -128,3 +128,16 @@ it('persists the original request before writes and blocks resubmission until re
     expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')?.disabled).toBe(true)
   } finally { app.unmount(); root.remove(); session.clear(); localStorage.clear() }
 })
+
+it('carries the dependence pattern and rejects rows missing it', async () => {
+  let body = ''
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
+    body = options.body as string
+    return ok(operationFixture({ request_id: reference.request_id, kind: 'subscriptions.create', resource_type: 'subscription', resource_id: subscription.id, result: { subscription: { ...subscription, dependence: 'notify|utils' } } }), 201)
+  }))
+  const input = { ...emptySubscriptionInput(), name: 'sub', repository_url: 'https://example.com/r.git', target_dir: 'demo', dependence: 'notify|utils' }
+  await expect(createSubscription(input, reference)).resolves.toMatchObject({ dependence: 'notify|utils' })
+  expect(JSON.parse(body)).toMatchObject({ dependence: 'notify|utils' })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok({ items: [{ ...subscription, dependence: undefined }], page: 1, page_size: 20, total: 1 })))
+  await expect(listSubscriptions(1, 20)).rejects.toMatchObject({ kind: 'read_error' })
+})

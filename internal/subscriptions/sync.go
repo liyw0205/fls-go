@@ -214,11 +214,21 @@ func (s *Service) runSync(ctx context.Context, item Subscription, jobID string, 
 		}
 	}
 	if len(discovered) == 0 {
-		scanned, scanErr := scanRepository(scanDir, baseRel, item.Extensions)
+		// Qinglong repositories declare tasks either as parallel arrays in a
+		// sample/task file or as name/cron comments inside each script.
+		declared, handled, declareErr := discoverDeclarations(scanDir, baseRel, scriptsRoot)
+		if declareErr != nil {
+			return result, declareErr
+		}
+		if len(declared) > 0 {
+			discovered = declared
+			result.Source = "qinglong"
+		}
+		scanned, scanErr := scanRepository(scanDir, baseRel, item.Extensions, handled)
 		if scanErr != nil {
 			return result, scanErr
 		}
-		discovered = scanned
+		discovered = append(discovered, scanned...)
 		if result.Source == "" {
 			result.Source = "scan"
 		}
@@ -230,7 +240,14 @@ func (s *Service) runSync(ctx context.Context, item Subscription, jobID string, 
 	keys := make([]string, 0, len(discovered))
 	warnings := []string{}
 	for _, task := range discovered {
-		if !matchesFilter(task.Name, task.Command, item.Whitelist, item.Blacklist) {
+		targets := filterLabels(task, baseRel)
+		if item.Dependence != "" && matchesPattern(targets, item.Dependence) {
+			// Qinglong copies dependency files without scheduling them; the panel
+			// still copies them with the repository, it just never tasks them.
+			result.Dependence++
+			continue
+		}
+		if !matchesFilter(targets, item.Whitelist, item.Blacklist) {
 			result.Skipped++
 			if len(result.FilteredNames) < 50 {
 				result.FilteredNames = append(result.FilteredNames, task.Name)
@@ -272,6 +289,9 @@ func (s *Service) runSync(ctx context.Context, item Subscription, jobID string, 
 	result.Warnings = warnings
 	status := "success"
 	message := fmt.Sprintf("新增 %d，更新 %d，删除 %d，未变 %d，过滤 %d", result.Created, result.Updated, result.Deleted, result.Unchanged, result.Skipped)
+	if result.Dependence > 0 {
+		message += fmt.Sprintf("，依赖文件 %d", result.Dependence)
+	}
 	if result.BusySkipped > 0 {
 		status = "partial"
 		message += fmt.Sprintf("，占用跳过 %d", result.BusySkipped)
@@ -459,4 +479,39 @@ func samePtr(a, b *string) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+// filterLabels lists the strings a whitelist/blacklist/dependence pattern is
+// matched against. Qinglong patterns are written against the script path inside
+// the repository (for example "GLaDOS/GLaDOS.py" or "notify.py"), while the panel
+// also knows the task name and the full command, so all of them are offered.
+func filterLabels(task discoveredTask, baseRel string) []string {
+	labels := []string{task.Name, task.Command}
+	prefix := strings.Trim(baseRel, "/") + "/"
+	appendPath := func(value string) {
+		value = filepath.ToSlash(strings.TrimSpace(value))
+		if value == "" {
+			return
+		}
+		if strings.HasPrefix(value, prefix) {
+			value = strings.TrimPrefix(value, prefix)
+		}
+		for _, candidate := range labels {
+			if candidate == value {
+				return
+			}
+		}
+		labels = append(labels, value)
+		if base := filepath.Base(value); base != value {
+			labels = append(labels, base)
+		}
+	}
+	appendPath(task.SourceFile)
+	appendPath(declaredScriptRel(task.Command, ""))
+	if target := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.Command), "task ")); target != "" {
+		if fields := strings.Fields(target); len(fields) > 0 {
+			appendPath(fields[0])
+		}
+	}
+	return labels
 }

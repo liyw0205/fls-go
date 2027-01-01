@@ -601,3 +601,48 @@ func TestSubmitSyncIdempotencyActiveGuardAndSchedulerDispatch(t *testing.T) {
 		t.Fatalf("next_run_at was not advanced past the dispatch time: %s (%v)", *after.NextRunAt, parseErr)
 	}
 }
+
+func TestSyncReadsQinglongDeclarationsAndDependence(t *testing.T) {
+	f := newFixture(t)
+	repo := newRepo(t)
+	sample := "taskname = ['签到 A']\ntaskcron = ['0 0 8 * * 1']\ntaskcommand = ['checkin_a.py']\n"
+	checkinB := "# 任务名称: 每日签到\n# 定时规则: 0 0 9 * * 0\nprint('b')\n"
+	commitRepo(t, repo, "qinglong layout", map[string]string{
+		"scripts/sample_task.py": sample,
+		"scripts/checkin_a.py":   "print('a')\n",
+		"scripts/checkin_b.py":   checkinB,
+		"scripts/notify.py":      "def send():\n    pass\n",
+	})
+	input := f.input(fileURL(repo))
+	input.Dependence = "notify"
+	item := f.create(input)
+	if item.Dependence != "notify" {
+		t.Fatalf("dependence was not persisted: %+v", item)
+	}
+	f.start()
+
+	result := f.syncNow(item.ID)
+	if result.Source != "qinglong" || result.Created != 2 || result.Dependence != 1 || result.Found != 3 || result.Matched != 2 {
+		t.Fatalf("sync result: %+v", result)
+	}
+	first := f.taskByName("签到 A")
+	if first.Cron != "0 0 8 * * 0" || first.Command != "task demo/scripts/checkin_a.py" {
+		t.Fatalf("declared task: %+v", first)
+	}
+	second := f.taskByName("每日签到")
+	if second.Cron != "0 0 9 * * 6" || second.Command != "task demo/scripts/checkin_b.py" {
+		t.Fatalf("header declared task: %+v", second)
+	}
+	page, err := f.tasks.List(f.ctx, 1, 100, "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range page.Items {
+		if strings.Contains(task.Name, "notify") || strings.Contains(task.Command, "notify") {
+			t.Fatalf("dependency file became a task: %+v", task)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.dataDir, "scripts", "demo", "scripts", "notify.py")); err != nil {
+		t.Fatalf("dependency file was not copied: %v", err)
+	}
+}
