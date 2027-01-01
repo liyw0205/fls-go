@@ -118,3 +118,46 @@ func TestHostBehaviourUnchangedWithoutChroot(t *testing.T) {
 		t.Fatalf("host lookups must stay untouched without a chroot: %v", command.Args)
 	}
 }
+
+type envStubEnvironment struct {
+	stubEnvironment
+	cwd string
+	env []string
+}
+
+func (s *envStubEnvironment) WrapCommandEnv(cwd string, env []string, args ...string) ([]string, error) {
+	s.cwd, s.env = cwd, append([]string(nil), env...)
+	return append([]string{"CHROOT-ENV", "CWD=" + cwd}, args...), nil
+}
+
+func TestChrootReceivesTaskEnvironmentWhenSupported(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "job.py")
+	if err := os.WriteFile(script, []byte("print(1)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := &envStubEnvironment{stubEnvironment: stubEnvironment{paths: map[string]string{"python3": "/usr/bin/python3"}}}
+	builder, err := New(Config{ScriptRoot: root, GOOS: "linux", Chroot: func() ChrootEnvironment { return env }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := builder.BuildWithEnvironment("task "+script, nil, []string{"MY_TASK_VAR=value", "FLS_NOTIFY_TOKEN=token-value", "FLS_NOTIFY_URL=http://127.0.0.1/run-notify"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.Args[0] != "CHROOT-ENV" {
+		t.Fatalf("environment-aware wrapper not used: %v", command.Args)
+	}
+	if env.cwd != root || len(env.env) != 3 || env.env[0] != "MY_TASK_VAR=value" {
+		t.Fatal("chroot did not receive the run environment", env.cwd, env.env)
+	}
+	// The non-extension stub still works unchanged.
+	plain := &stubEnvironment{paths: map[string]string{"python3": "/usr/bin/python3"}}
+	builder, err = New(Config{ScriptRoot: root, GOOS: "linux", Chroot: func() ChrootEnvironment { return plain }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command, err := builder.BuildWithEnvironment("task "+script, nil, []string{"MY_TASK_VAR=value"}); err != nil || command.Args[0] != "CHROOT" {
+		t.Fatalf("legacy chroot wrapper broken: %v %v", command, err)
+	}
+}

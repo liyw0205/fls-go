@@ -106,7 +106,7 @@ func loadSecrets(ctx context.Context, runtimeRoot string, db *sql.DB) (cipher.AE
 			}
 			if hasInput != 0 {
 				var drafts int
-				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE kind IN ('proxies.check','notifications.event') AND json_type(input_json,'$.cipher') IS NOT NULL").Scan(&drafts); err != nil {
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE kind IN ('proxies.check','notifications.event','notifications.script') AND json_type(input_json,'$.cipher') IS NOT NULL").Scan(&drafts); err != nil {
 					return nil, err
 				}
 				encrypted += drafts

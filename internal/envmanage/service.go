@@ -27,11 +27,14 @@ type Variable struct {
 	ValueSet  bool      `json:"value_set"`
 	Revision  int64     `json:"revision"`
 	UpdatedAt time.Time `json:"updated_at"`
+	GroupID   *string   `json:"group_id"`
 }
 
 type Input struct {
 	Value    string `json:"value"`
 	Revision int64  `json:"revision"`
+	SetGroup bool   `json:"-"`
+	GroupID  string `json:"-"`
 }
 
 type Service struct {
@@ -54,7 +57,8 @@ func validValue(value string) bool {
 func load(ctx context.Context, tx *sql.Tx, key string) (Variable, error) {
 	var result Variable
 	var updated string
-	err := tx.QueryRowContext(ctx, "SELECT key,revision,updated_at FROM environment WHERE key=?", key).Scan(&result.Key, &result.Revision, &updated)
+	var group sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT key,revision,updated_at,group_id FROM environment WHERE key=?", key).Scan(&result.Key, &result.Revision, &updated, &group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Variable{}, operations.ErrNotFound
 	}
@@ -65,6 +69,10 @@ func load(ctx context.Context, tx *sql.Tx, key string) (Variable, error) {
 		return Variable{}, operations.ErrCorrupt
 	}
 	result.ValueSet = true
+	if group.Valid && group.String != "" {
+		value := group.String
+		result.GroupID = &value
+	}
 	result.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
 	if err != nil {
 		return Variable{}, operations.ErrCorrupt
@@ -78,7 +86,7 @@ func (s *Service) List(ctx context.Context) ([]Variable, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT key,revision,updated_at FROM environment ORDER BY key LIMIT 201")
+	rows, err := tx.QueryContext(ctx, "SELECT key,revision,updated_at,group_id FROM environment ORDER BY key LIMIT 2001")
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +94,8 @@ func (s *Service) List(ctx context.Context) ([]Variable, error) {
 	for rows.Next() {
 		var item Variable
 		var updated string
-		if err := rows.Scan(&item.Key, &item.Revision, &updated); err != nil {
+		var group sql.NullString
+		if err := rows.Scan(&item.Key, &item.Revision, &updated, &group); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -95,6 +104,10 @@ func (s *Service) List(ctx context.Context) ([]Variable, error) {
 			return nil, operations.ErrCorrupt
 		}
 		item.ValueSet = true
+		if group.Valid && group.String != "" {
+			value := group.String
+			item.GroupID = &value
+		}
 		item.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
 		if err != nil {
 			rows.Close()
@@ -105,7 +118,7 @@ func (s *Service) List(ctx context.Context) ([]Variable, error) {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if len(items) > 200 {
+	if len(items) > 2000 {
 		return nil, operations.ErrCapacity
 	}
 	return items, tx.Commit()
@@ -135,7 +148,7 @@ func (s *Service) Write(ctx context.Context, request operations.Request, key str
 			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM environment").Scan(&count); err != nil {
 				return operations.Change{}, err
 			}
-			if count >= 200 {
+			if count >= 2000 {
 				return operations.Change{}, operations.ErrCapacity
 			}
 		} else {
@@ -146,13 +159,24 @@ func (s *Service) Write(ctx context.Context, request operations.Request, key str
 				return operations.Change{}, ErrStale
 			}
 		}
+		var groupValue any
+		if input.SetGroup && input.GroupID != "" {
+			if err := requireGroup(ctx, tx, input.GroupID); err != nil {
+				return operations.Change{}, err
+			}
+			groupValue = input.GroupID
+		}
 		ciphertext, err := s.database.SealSecret("environment", key, "value", []byte(input.Value))
 		if err != nil {
 			return operations.Change{}, err
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if input.Revision == 0 {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO environment(key,value_cipher,revision,updated_at) VALUES(?,?,coalesce((SELECT revision FROM environment_retired_revisions WHERE key=?),0)+1,?)", key, ciphertext, key, now); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO environment(key,value_cipher,revision,updated_at,group_id) VALUES(?,?,coalesce((SELECT revision FROM environment_retired_revisions WHERE key=?),0)+1,?,?)", key, ciphertext, key, now, groupValue); err != nil {
+				return operations.Change{}, err
+			}
+		} else if input.SetGroup {
+			if _, err = tx.ExecContext(ctx, "UPDATE environment SET value_cipher=?,revision=revision+1,updated_at=?,group_id=? WHERE key=? AND revision=?", ciphertext, now, groupValue, key, input.Revision); err != nil {
 				return operations.Change{}, err
 			}
 		} else if _, err = tx.ExecContext(ctx, "UPDATE environment SET value_cipher=?,revision=revision+1,updated_at=? WHERE key=? AND revision=?", ciphertext, now, key, input.Revision); err != nil {

@@ -27,6 +27,9 @@ func (m *Manager) LookPathIn(string) (string, error) { return "", errUnsupported
 func (m *Manager) WrapCommand(string, ...string) ([]string, error) {
 	return nil, errUnsupported
 }
+func (m *Manager) WrapCommandEnv(string, []string, ...string) ([]string, error) {
+	return nil, errUnsupported
+}
 func (m *Manager) Run(context.Context, string, ...string) ([]byte, error) { return nil, errUnsupported }
 func (m *Manager) EnsureMounts() []string                                 { return nil }
 func (m *Manager) RecordRuntime(string) error                             { return errUnsupported }

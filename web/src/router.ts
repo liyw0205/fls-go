@@ -63,6 +63,12 @@ export function safeReturnPath(value: unknown): string {
   if (url.pathname === '/scripts') {
     try { parseScriptsSearch(url.search); return value } catch { return '/scripts' }
   }
+  if (url.pathname === '/subscriptions') {
+    const entries = Array.from(url.searchParams.entries())
+    if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
+      key === 'page' && /^[1-9]\d{0,6}$/.test(item) && Number(item) <= 1000000)) return value
+    return '/subscriptions'
+  }
   if (url.pathname === '/online-scripts') {
     const entries = Array.from(url.searchParams.entries())
     if (new Set(entries.map(([key]) => key)).size === entries.length && entries.every(([key, item]) =>
@@ -110,6 +116,7 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/runs': () => import('./views/RunsView.vue'),
   '/scripts': () => import('./views/ScriptsView.vue'),
   '/online-scripts': () => import('./views/OnlineScriptsView.vue'),
+  '/subscriptions': () => import('./views/SubscriptionsView.vue'),
   '/dependencies': () => import('./views/DependenciesView.vue'),
   '/settings': () => import('./views/PanelSettingsView.vue'),
   '/security': () => import('./views/AccountSecurityView.vue'),
@@ -138,6 +145,7 @@ export function createPanelRouter(pinia: Pinia, history: RouterHistory = createW
       { path: '/tasks/:id(task_[a-f0-9]{32}|[a-f0-9]{32})/config', name: 'task-config', component: () => import('./views/TaskConfigView.vue'), meta: { title: '任务配置', requiresAuth: true } },
       { path: '/scripts', name: 'scripts', component: () => import('./views/ScriptsView.vue'), meta: { title: '脚本文件', requiresAuth: true } },
       { path: '/online-scripts', name: 'online-scripts', component: () => import('./views/OnlineScriptsView.vue'), meta: { title: '在线脚本', requiresAuth: true } },
+      { path: '/subscriptions', name: 'subscriptions', component: () => import('./views/SubscriptionsView.vue'), meta: { title: '订阅管理', requiresAuth: true } },
       { path: '/dependencies', name: 'dependencies', component: () => import('./views/DependenciesView.vue'), meta: { title: '运行环境', requiresAuth: true } },
       { path: '/logs', name: 'logs', component: () => import('./views/LogsView.vue'), meta: { title: '日志管理', requiresAuth: true } },
       { path: '/backups', name: 'backups', component: () => import('./views/BackupView.vue'), meta: { title: '备份与恢复', requiresAuth: true } },

@@ -442,6 +442,7 @@ defineExpose({ refresh })
                 <h3 class="title-3">{{ delivery.snapshot.name }}</h3>
                 <p class="body-6">{{ labels[delivery.job.status] ?? delivery.job.status }} · {{ notificationChannelLabel(delivery.snapshot.channel) }}</p>
                 <p v-if="delivery.system_event" class="body-6">{{ systemEventLabel(delivery.system_event) }}</p>
+                <p v-else-if="delivery.script" class="body-6">脚本主动通知 · 来自任务运行</p>
                 <p class="body-6">{{ codes[delivery.job.code] ?? delivery.job.code }}</p>
               </div>
             </li>
@@ -488,7 +489,8 @@ defineExpose({ refresh })
         </header>
         <div class="notify-dialog-body">
           <p class="mono caption-2">任务编号：{{ selected.job.id }}</p>
-          <p v-if="selected.event"><strong>关联运行：</strong><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p>
+          <p v-if="selected.script"><strong>脚本主动通知 · 关联运行：</strong><RouterLink :to="`/runs/${selected.script.run_id}`">{{ selected.script.run_id }}</RouterLink></p>
+          <p v-else-if="selected.event"><strong>关联运行：</strong><RouterLink :to="`/runs/${selected.event.run_id}`">{{ selected.event.run_id }}</RouterLink> · {{ selected.event.status }} · 重试 {{ selected.event.retry_attempt }}</p>
           <p v-else-if="selected.system_event"><strong>触发来源：</strong>{{ systemEventLabel(selected.system_event) }}</p>
           <p v-else><strong>发送类型：</strong>手动测试发送</p>
           <p v-if="selected.job.code && codes[selected.job.code]"><strong>结果说明：</strong>{{ codes[selected.job.code] }}</p>

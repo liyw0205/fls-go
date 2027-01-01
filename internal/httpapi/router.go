@@ -77,6 +77,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		registerScriptImport(router, services[0].Import, services[0].Jobs)
 		registerScriptRepoPull(router, services[0].Repo, services[0].Jobs)
 		registerOnlineScripts(router, services[0].OnlineScripts, services[0].Tasks, services[0].Jobs)
+		registerSubscriptions(router, services[0].Subscriptions, services[0].Jobs)
 		registerDependencies(router, services[0].Dependencies, services[0].Jobs)
 		registerChrootEnv(router, services[0].Chroot, services[0].Jobs)
 		registerRuns(router, services[0].Runner)
@@ -126,7 +127,7 @@ func NewRouter(instanceID string, started time.Time, authenticationService *auth
 		w.Header().Set("Cache-Control", "no-cache")
 		files.ServeHTTP(w, r)
 	}
-	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups"} {
+	for _, path := range []string{"/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/operations/{id}", "/tasks", "/tasks/new", "/tasks/{id}/edit", "/tasks/{id}/config", "/scripts", "/online-scripts", "/subscriptions", "/dependencies", "/collections", "/collections/{id}", "/runs", "/runs/{id}", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups"} {
 		router.Get(path, static)
 		router.Head(path, static)
 	}
@@ -222,7 +223,7 @@ func rawQuerySuffix(r *http.Request) string {
 
 func isSPAPath(path string) bool {
 	switch path {
-	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups":
+	case "/", "/setup", "/login", "/verify", "/onboarding", "/service", "/operations", "/tasks", "/tasks/new", "/scripts", "/online-scripts", "/subscriptions", "/dependencies", "/collections", "/runs", "/logs", "/environment", "/settings", "/security", "/proxies", "/notifications", "/bots", "/backups":
 		return true
 	}
 	if strings.HasPrefix(path, "/tasks/") && strings.HasSuffix(path, "/edit") {

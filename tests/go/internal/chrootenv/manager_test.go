@@ -329,3 +329,64 @@ func TestPrepareHandlerAndReconcile(t *testing.T) {
 		t.Fatalf("reconcile must refuse when the environment is not ready: %v", err)
 	}
 }
+
+func TestWrapCommandEnvForwardsOnlySafeGuestVariables(t *testing.T) {
+	manager, rootfs := newTestManager(t)
+	buildLayer(t, manager.ModuleDir, "trixie-slim")
+	if err := manager.Prepare(context.Background(), "install", nil); err != nil {
+		t.Fatal(err)
+	}
+	manager.lookPath = func(name string) (string, error) {
+		if name == "chroot" {
+			return "/system/bin/chroot", nil
+		}
+		return "", os.ErrNotExist
+	}
+	wrapped, err := manager.WrapCommandEnv("/opt/scripts", []string{
+		"FLS_NOTIFY_URL=http://127.0.0.1:1/run-notify",
+		"FLS_NOTIFY_TOKEN=super-secret-token",
+		"MY_TASK_VAR=value with spaces",
+		"PATH=/host/bin",
+		"HOME=/host/home",
+		"LD_PRELOAD=/host/lib.so",
+		"FLS_GO_CHROOT=/host/rootfs",
+		"BAD-NAME=skip",
+		"=\x00skip",
+	}, "/usr/bin/python3", "task.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(wrapped, " ")
+	// Forwarded variable values never appear on the command line; only their
+	// names are expanded by the wrapper shell from the inherited environment.
+	for _, secret := range []string{"super-secret-token", "value with spaces", "/host/bin", "/host/home", "/host/lib.so", "/host/rootfs"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("forwarded value %q leaked into argv: %v", secret, wrapped)
+		}
+	}
+	for _, name := range []string{"FLS_NOTIFY_URL", "FLS_NOTIFY_TOKEN", "MY_TASK_VAR"} {
+		if !strings.Contains(joined, ` `+name+`="$`+name+`"`) {
+			t.Fatalf("variable %s was not forwarded by name: %s", name, joined)
+		}
+	}
+	for _, denied := range []string{` PATH="$PATH"`, ` HOME="$HOME"`, ` LD_PRELOAD="$LD_PRELOAD"`, ` FLS_GO_CHROOT="$FLS_GO_CHROOT"`, ` BAD-NAME=`} {
+		if strings.Contains(joined, denied) {
+			t.Fatalf("host or invalid variable was forwarded: %s", denied)
+		}
+	}
+	if wrapped[len(wrapped)-2] != "/usr/bin/python3" || wrapped[len(wrapped)-1] != "task.py" {
+		t.Fatalf("caller argv order changed: %v", wrapped)
+	}
+	if wrapped[0] != "/system/bin/chroot" || wrapped[1] != rootfs {
+		t.Fatalf("chroot prefix changed: %v", wrapped)
+	}
+	// Without forwarded variables the wrapper keeps the fixed base environment.
+	plain, err := manager.WrapCommandEnv("/opt/scripts", nil, "/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainJoined := strings.Join(plain, " ")
+	if !strings.Contains(plainJoined, "PATH="+StandardPath) || !strings.Contains(plainJoined, "FLS_CHROOT_CWD=/opt/scripts") || strings.Contains(plainJoined, `PATH="$PATH"`) {
+		t.Fatalf("base environment changed: %s", plainJoined)
+	}
+}

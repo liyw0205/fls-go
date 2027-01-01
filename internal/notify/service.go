@@ -65,15 +65,20 @@ type Defaults struct {
 	Revision int64    `json:"revision"`
 }
 type Service struct {
-	database *store.Store
-	ops      *operations.Service
-	sender   *ChannelSender
-	bots     BotSender
-	now      func() time.Time
+	database  *store.Store
+	ops       *operations.Service
+	sender    *ChannelSender
+	bots      BotSender
+	now       func() time.Time
+	runSecret []byte
 }
 
 func New(database *store.Store, ops *operations.Service) *Service {
-	return &Service{database: database, ops: ops, sender: NewChannelSender(), now: time.Now}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		panic("notify: cannot initialize run token secret")
+	}
+	return &Service{database: database, ops: ops, sender: NewChannelSender(), now: time.Now, runSecret: secret}
 }
 
 func normalize(input Input) (Input, error) {

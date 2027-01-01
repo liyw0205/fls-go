@@ -128,7 +128,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 全局环境变量管理
 
-认证页面 `/environment` 管理实例级全局变量。API 契约见[环境变量 OpenAPI 3.1](environment-openapi.json)。列表只返回键名、是否已设置、revision 和更新时间，不提供读取变量值的接口；变量值使用实例密钥加密保存。创建/替换值请求的 `value` 最多16 KiB UTF-8、可为空、不得含 NUL。键名限 ASCII 字母、数字和下划线并以字母或下划线开头，最多200字节；最多保存200项。
+认证页面 `/environment` 管理实例级全局变量。API 契约见[环境变量 OpenAPI 3.1](environment-openapi.json)。元数据列表只返回键名、是否已设置、revision、更新时间和分组；明文值只能通过下方显式的导出接口按需下载，变量值使用实例密钥加密保存。创建/替换值请求的 `value` 最多16 KiB UTF-8、可为空、不得含 NUL。键名限 ASCII 字母、数字和下划线并以字母或下划线开头，最多200字节；最多保存2000项。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -139,6 +139,22 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 所有写入需要原请求 ID 和幂等键；Cookie 写入另需同源 Origin 与 CSRF。回执摘要绑定写入意图，但回执结果、原请求查询与浏览器持久化仅保留键名/版本或原请求标识，不存变量值。响应丢失后查询原请求，不自动重发；版本过期时刷新并显式重新操作。新建后替换生成新 revision，删除并重建同名键继续使用更高 revision。执行时环境覆盖顺序为操作系统环境、全局变量、任务变量，再由代理注入项覆盖。
 
 旧导入数据使用 `environment/global/<key>` 密文上下文。执行器兼容读取该旧格式，并优先尝试当前 `environment/<key>/value` 上下文；新写入始终使用当前格式，绑定不匹配或认证失败仍拒绝执行。
+
+schema46 新增 `environment_groups`，全局环境变量上限由 200 提高到 2000（任务级 `task_env` 仍为 200）。每个变量可归属一个分组（`group_id`），删除分组只清空引用的 `group_id`，变量本身保留。Web `/environment` 提供分组筛选、分组管理、`.env` 批量导入（跳过/覆盖同名变量、可选目标分组）和导出（含值或仅模板、可选分组），导出文件通过只读接口流式下载，明文不写入 Operation 回执或 `result_json`。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/environment` | 返回最多 2000 个键名、revision、更新时间和 `group_id`，不含值 |
+| PUT `/api/v1/environment/{key}` | 扁平 `{value,revision}`，可选 `group_id`（null 清除分组），原请求幂等 |
+| GET `/api/v1/environment-groups` | 分组列表，按名称排序 |
+| POST `/api/v1/environment-groups` | `{name,prefix,remark,revision:0}`，原请求幂等 |
+| PUT `/api/v1/environment-groups/{id}` | `{name,prefix,remark,revision}`，revision 过期返回 409 `stale_revision` |
+| DELETE `/api/v1/environment-groups/{id}` | `{revision}`，分组删除后变量保留并转为未分组 |
+| POST `/api/v1/environment-import` | `{text}` 或 `{items}`、`conflict: skip\|overwrite`、可选 `group_id`；逐键回执只含键名/状态/revision |
+| POST `/api/v1/environment-export` | `{group_id?,include_values?}`；记录只含键名与参数的导出回执 |
+| GET `/api/v1/environment-export?group_id=&include_values=` | 流式 `text/plain; charset=utf-8` `.env` 下载；`include_values=false` 仅输出 `KEY=` 模板 |
+
+`.env` 文本支持 `KEY=VALUE` 与 `export KEY=VALUE`、单引号原样值、双引号 `\n`/`\t`/`\r`/`\"`/`\\` 转义与多行引号值、`#` 整行注释及空白后 `#` 行尾注释；`@` 与换行按原字符保留。解析错误带行号。导入与单键写入都使用实例密钥加密，执行器读取的仍是 `environment/<key>/value` 密文上下文。契约见[环境变量 OpenAPI](environment-openapi.json)。
 
 ## 在线脚本 API
 
@@ -157,6 +173,22 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 raw 下载先写入 `.online-install-<job-id>.part` 保留暂存路径，完整下载、大小检查和文件同步后才无覆盖发布；脚本文件 API 会隐藏并拒绝访问这类暂存路径。正常返回时会移除暂存文件；进程突然退出或清理失败留下的文件保留为 unknown 作业证据，不会作为脚本展示或自动安装。
 
 安装日志只归属作业提交主体，进程输出限制为约256 KiB；终态和重启后的 `unknown` 均可读取已登记日志。启动恢复不会重新下载、克隆或执行命令；刷新页面或重启后从原请求回执找回 Job，再读取该日志并人工检查目标。不存在安装日志不代表安装未发生，也不能据此自动换请求重试。真实浏览器联验和平台原生验收仍另列待验收。
+
+## 订阅管理 API
+
+schema45 新增 `subscriptions` 与 `subscription_tasks`，支持定时（cron）或手动把 Git 仓库拉取到 `scripts/` 下的目标目录，按扩展名、白名单/黑名单筛选脚本，并依据 `tasks.json`（`use_task_json`）或目录扫描自动新增、更新和删除任务。转换结果记在托管任务表中，删除订阅只解除托管关系，已创建的任务保留（回执 `tasks_retained:true`）。同步是 `subscriptions.sync` 异步 Job：`cron` 到点或手动触发后提交作业，同一订阅同时只允许一个排队/运行中的同步；运行中的任务不会被自动删除，计入 `busy_skipped`。`auto_add`/`auto_remove` 分别控制是否新增和删除已消失任务，`enabled` 控制定时是否生效，`task_enabled` 控制新建任务默认启用状态。Web `/subscriptions` 提供分页列表、新建/编辑（按 revision 冲突检测）、立即同步、托管任务列表与删除确认。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/subscriptions?page=&page_size=` | 分页列表（`page`≥1，`page_size` 1..100），返回 `items/page/page_size/total` |
+| POST `/api/v1/subscriptions` | 扁平订阅输入，原请求幂等；201 回执 Result 含 `subscription` |
+| GET `/api/v1/subscriptions/{id}` | 单个订阅详情，拒绝查询参数 |
+| PUT `/api/v1/subscriptions/{id}` | 扁平订阅输入 + `revision`；revision 过期返回 409 `stale_revision` |
+| DELETE `/api/v1/subscriptions/{id}` | 请求体 `{revision}`；回执 Result 为 `{id,deleted,tasks_retained}`，任务保留 |
+| GET `/api/v1/subscriptions/{id}/tasks` | 托管任务列表 `{items,total}` |
+| POST `/api/v1/subscriptions/{id}/sync` | 空 JSON、原请求幂等；202 回执 data 为 `{operation,job}`，同一订阅正在同步返回 409 |
+
+所有写请求要求 Bearer 或 Cookie+CSRF 会话，回显 `X-Request-ID`；GET 响应带 `Cache-Control: no-store`。目标目录在面板脚本根下按 `files.ValidPath` 规范化，不覆盖同一目录已被其他订阅占用的情况（409 `target_exists`）。接口契约见[订阅管理 OpenAPI 3.1](subscriptions-openapi.json)。
 
 ## 脚本文件 API
 
@@ -298,7 +330,7 @@ schema23 在运行认领事务中捕获 `none/default/custom` 策略、默认策
 
 HTTP 发送最多15秒，响应最多16 KiB，不使用环境代理、不跟随重定向、不自动重发；Telegram 复用认证 transport 的3秒上限和确认规则。只在对应渠道明确接受后成功；缺少或类型错误的确认、超限和无法确认的网络结果为 unknown，不表示用户已阅读。SMTP 使用标准客户端、证书校验和有界连接；非 SSL 连接要求 STARTTLS，只有数字 loopback 地址允许无 TLS 的本机协议联验，登录凭据不发送到其他明文服务器。Webhook JSON 模板先结构化解析再替换字符串值，保留大整数；URL 模板按查询编码替换 `$title/$content`，不允许 Host、连接控制或幂等重试类自定义请求头。
 
-测试与业务投递唯一状态来自 `jobs`，不另维护 `deliveries` 状态。业务事件只有不可变证据和一次性 Job 关联；独立派发器每秒最多认领20项，事件关联与 Job 创建同事务，网络发送在 SQLite 事务外。容量不足时事件保持未认领，通过 `pending_count` 可见；未认领事件重启后可继续认领，已关联 Job 不再自动提交。业务类 `notifications.event` 上限4096，其他类默认100，均仍受全局 Operation 容量4096及共享等待队列限制，不自动清理旧证据。
+测试与业务投递唯一状态来自 `jobs`，不另维护 `deliveries` 状态。业务事件只有不可变证据和一次性 Job 关联；独立派发器每秒最多认领20项，事件关联与 Job 创建同事务，网络发送在 SQLite 事务外。容量不足时事件保持未认领，通过 `pending_count` 可见；未认领事件重启后可继续认领，已关联 Job 不再自动提交。业务类 `notifications.event` 与脚本通知 `notifications.script` 上限4096，其他类默认100，均仍受全局 Operation 容量4096及共享等待队列限制，不自动清理旧证据。
 
 提交捕获非秘密快照，发送前复核渠道修订并解密；修改、删除或停用不会偷偷发送其他版本，修订变化记为 `failed/channel_changed`。重启未完成投递记为 unknown，不自动重发；显式重试核对原 Job version 和明确提供的当前渠道 revision，新建作业并保留原结果。业务重试保留原事件与 `retry_of`，正文重新绑定新 Job 加密，不读取当前 Run 来重写旧消息。取消通过原回执的通用作业入口，发送后无法证明结果时仍是 unknown，取消请求不等于撤回已发消息。服务级实际发送/恢复及 schema22 到23的独立程序联验已通过，真实浏览器和平台原生验收仍待完成。
 
@@ -307,6 +339,27 @@ schema24 保留旧任务事件的 ID、密文和 Job 关联，允许系统事件
 `page` 白名单为 `dashboard/onboarding/service/operations/operation/tasks/task-new/task-edit/task-config/scripts/collections/collection/runs/run/proxies/notifications`；不接受 URL、任务 ID、IP/UA 或额外字段/查询参数。真实前端入口在认证路径变化时 POST；首次进入认证页面会记录，查询参数变化、局部刷新和 GET 不产生投递。发请求前保存原请求引用，存储失败不发送；未知页面请求保留并阻止该页面事件自动重发，但不锁住渠道编辑。会话/实例变化取消旧请求，只能从原请求回执核对结果，不自动换键。
 
 HTTP 登录按实际来源持久记录凭证比较失败，3次后锁定300秒且只创建一次告警；计数/锁定与事件同事务提交，成功登录或锁定到期清除。来源键仅保存摘要，IP/UA 仅在加密正文；不信任转发头。来源状态最多256条，先清除到期锁，再淘汰最早的未锁定记录；不淘汰活动锁，全部锁定时拒绝新增来源记录。输入不合法、版本变化、MFA 配置/发送错误和尝试限流不算密码失败；MFA 验证码仍属于认证链路。锁定返回429 `login_locked` 与实际剩余秒数 `Retry-After`，页面显示等待时间；容量不足或事务失败不提交部分计数/事件。独立程序已验证 schema23 到24升级、真实页面/阈值投递、锁定跨重启、unknown 不自动重发和原正文显式重试；真实浏览器及平台验收仍待完成。
+
+### 脚本主动发通知（青龙 notify.py / sendNotify.js 兼容）
+
+任务运行期间，面板给任务环境注入一个只对本 Run 有效的发通知能力，脚本可以直接调用青龙习惯的入口而不用改脚本：
+
+```python
+from notify import send
+send("标题", "正文")
+```
+
+```javascript
+const { sendNotify } = require('./sendNotify')
+sendNotify('标题', '正文')
+```
+
+- 生效方式：启动时在数据目录生成私有兼容目录 `notify-compat/`（目录 0700、文件 0600，防符号链接），通过 `PYTHONPATH`、`NODE_PATH` 和 `NODE_OPTIONS --require="…/notify-bootstrap.cjs"` 注入；用户自己脚本仓库里已有的 `notify.py` / `sendNotify.js` 优先，bootstrap 只在 `require` 解析不到时才回退到内置兼容文件。
+- 变量：`FLS_NOTIFY_URL`（只监听 `127.0.0.1` 的随机端口，路径 `/run-notify`）与 `FLS_NOTIFY_TOKEN`。重启面板后 token 立即失效；Run 释放执行槽位（结束/停止/超时）后 token 也失效，重试的新 Run 会重新签发并替换变量。debug 运行同样有该能力。token 不写入数据库、操作回执或运行结果。
+- 发送：每个脚本消息按当前通知渠道扇出，一个渠道一条 `notifications.script` 投递作业（上限与 `notifications.event` 一样为 4096），正文按作业身份加密，公开记录只含 `script:{run_id}` 与渠道快照。渠道范围：面板配置了默认通知渠道时用默认渠道里启用且非认证绑定的那些，没配置默认渠道时用全部启用普通渠道；没有可用渠道时返回 503 `no_channel`，不会假装成功。
+- 入口限制：仅内网 loopback，单 Run 每分钟 30 次，超出返回 429；请求体上限 32 KiB；空正文跳过并打印提示（与青龙一致），空标题回落为 `FLS 脚本通知`，标题最多 200 字节、正文最多 12000 字节。`Authorization: Bearer <token>` 是唯一凭据。
+- 重发/失败：与测试、系统通知复用同一投递状态机，可在 `/notifications` 发送记录里看到「脚本主动通知」并跳到关联 Run；显式重试保留 `script.run_id`，正文重新加密绑定新作业。
+- chroot 运行环境：rootfs 内的任务同样拿到上述变量和兼容目录。包装器固定 `PATH/HOME/TMPDIR/LANG`，只把任务侧变量名传给 guest 并通过环境展开取值，所以 token 不会出现在命令行参数里；宿主自身的 `LD_*`、`PROOT_*`、`FLS_GO_*` 等 loader/面板变量不进入 rootfs。面板数据目录已按原有机制绑定进 rootfs，兼容目录因此路径一致。
 
 ## Telegram Bot 基础接入
 

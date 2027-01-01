@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"fls-go/internal/envmanage"
@@ -11,6 +12,7 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 	if service == nil {
 		return
 	}
+	registerEnvironmentBatch(router, service)
 	router.Get("/api/v1/environment", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
 			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
@@ -34,8 +36,9 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 			return
 		}
 		var input struct {
-			Value    *string `json:"value"`
-			Revision *int64  `json:"revision"`
+			Value    *string         `json:"value"`
+			Revision *int64          `json:"revision"`
+			GroupID  json.RawMessage `json:"group_id"`
 		}
 		if !decodeBusiness(w, r, &input) {
 			return
@@ -44,7 +47,19 @@ func registerEnvironment(router chi.Router, service *envmanage.Service) {
 			apiError(w, http.StatusBadRequest, "invalid_request", "Value and revision are required")
 			return
 		}
-		receipt, err := service.Write(r.Context(), request, chi.URLParam(r, "key"), envmanage.Input{Value: *input.Value, Revision: *input.Revision})
+		writeInput := envmanage.Input{Value: *input.Value, Revision: *input.Revision}
+		if len(input.GroupID) > 0 {
+			var groupID *string
+			if err := json.Unmarshal(input.GroupID, &groupID); err != nil {
+				apiError(w, http.StatusBadRequest, "invalid_request", "Invalid group_id")
+				return
+			}
+			writeInput.SetGroup = true
+			if groupID != nil {
+				writeInput.GroupID = *groupID
+			}
+		}
+		receipt, err := service.Write(r.Context(), request, chi.URLParam(r, "key"), writeInput)
 		if err != nil {
 			businessError(w, err)
 			return

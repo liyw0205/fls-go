@@ -114,6 +114,16 @@ it('manages defaults, sends and binds explicit retries, never caches secrets, an
   expect(isDelivery({ job: eventJob, snapshot, retry_of: '', event })).toBe(true)
   expect(isDelivery({ job: { ...eventJob, result: { snapshot, retry_of: '', event, cipher: 'secret' } }, snapshot, retry_of: '', event })).toBe(false)
   expect(isDelivery({ job: eventJob, snapshot, retry_of: '', event: { ...event, run_id: 'bad' } })).toBe(false)
+  const scriptJob = jobFixture({ ...job, kind: 'notifications.script', resource_type: 'notification_delivery', resource_id: channel.id, result: { snapshot, retry_of: '', script: { run_id: event.run_id } } })
+  const script = { run_id: event.run_id }
+  expect(isDelivery({ job: scriptJob, snapshot, retry_of: '', script })).toBe(true)
+  expect(isDelivery({ job: scriptJob, snapshot, retry_of: '', script, event })).toBe(false)
+  expect(isDelivery({ job: scriptJob, snapshot, retry_of: '', script, system_event })).toBe(false)
+  expect(isDelivery({ job: { ...scriptJob, kind: 'notifications.event' }, snapshot, retry_of: '', script })).toBe(false)
+  expect(isDelivery({ job: scriptJob, snapshot, retry_of: '', script: { run_id: 'bad' } })).toBe(false)
+  expect(isDelivery({ job: scriptJob, snapshot, retry_of: '', script: { run_id: event.run_id, extra: true } })).toBe(false)
+  expect(isDelivery({ job: { ...scriptJob, result: { snapshot, retry_of: '', script, cipher: 'secret' } }, snapshot, retry_of: '', script })).toBe(false)
+  expect(isDelivery({ job: { ...scriptJob, result: { snapshot, retry_of: '', script: { run_id: `run_${'d'.repeat(32)}` } } }, snapshot, retry_of: '', script })).toBe(false)
   let created = false, submitted = false, defaults: string[] = [], writes = 0
   const bodies: Record<string, unknown>[] = []
   const ok = (data: unknown, status = 200, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) }, { status })

@@ -33,6 +33,14 @@ type ChrootEnvironment interface {
 	WrapCommand(cwd string, args ...string) ([]string, error)
 }
 
+// ChrootEnvironmentWithEnv is the optional extension used when a Run has
+// environment variables that must reach the rootfs. The chroot wrapper builds
+// its own minimal host environment, so without this the panel-level variables
+// (including the per-Run notification capability) would vanish inside it.
+type ChrootEnvironmentWithEnv interface {
+	WrapCommandEnv(cwd string, env []string, args ...string) ([]string, error)
+}
+
 type Diagnostic struct {
 	Code    string
 	Message string
@@ -62,6 +70,9 @@ type Builder struct {
 	goos       string
 	lookPath   func(string) (string, error)
 	chroot     func() ChrootEnvironment
+	// env carries the Run's forwarded environment into a chroot wrapper. It is
+	// only set on the immutable copy built for one execution.
+	env []string
 }
 
 // activeChroot returns the environment only while it is provisioned and ready.
@@ -122,8 +133,23 @@ func (b *Builder) Build(raw string) (Command, error) {
 // BuildWithEnabledTypes applies an immutable policy snapshot without mutating
 // the shared Builder. The worker uses the policy captured at Run admission.
 func (b *Builder) BuildWithEnabledTypes(raw string, enabled map[string]bool) (Command, error) {
-	copyBuilder := &Builder{root: b.root, enabled: maps.Clone(enabled), runners: b.runners, killCompat: b.killCompat, goos: b.goos, lookPath: b.lookPath, chroot: b.chroot}
+	return b.BuildWithEnvironment(raw, enabled, nil)
+}
+
+// BuildWithEnvironment is BuildWithEnabledTypes plus the Run environment that
+// must cross into a chroot rootfs. It never mutates the shared Builder.
+func (b *Builder) BuildWithEnvironment(raw string, enabled map[string]bool, env []string) (Command, error) {
+	copyBuilder := &Builder{root: b.root, enabled: maps.Clone(enabled), runners: b.runners, killCompat: b.killCompat, goos: b.goos, lookPath: b.lookPath, chroot: b.chroot, env: env}
 	return copyBuilder.Build(raw)
+}
+
+// wrapChroot forwards the Run environment when the active environment supports
+// it, so panel variables keep working inside the rootfs.
+func (b *Builder) wrapChroot(env ChrootEnvironment, cwd string, args ...string) ([]string, error) {
+	if withEnv, ok := env.(ChrootEnvironmentWithEnv); ok && len(b.env) > 0 {
+		return withEnv.WrapCommandEnv(cwd, chrootForwarded(b.env), args...)
+	}
+	return env.WrapCommand(cwd, args...)
 }
 
 // buildTask resolves one task line. topLevel wraps the command for chroot
@@ -162,7 +188,7 @@ func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
 		if env == nil {
 			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "Linux 运行环境状态刚刚变化，请重试本次执行"}
 		}
-		wrapped, wrapErr := env.WrapCommand(workingDir, args...)
+		wrapped, wrapErr := b.wrapChroot(env, workingDir, args...)
 		if wrapErr != nil {
 			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "无法在 Linux 运行环境内启动解释器：" + wrapErr.Error()}
 		}
@@ -215,7 +241,7 @@ func (b *Builder) buildMixed(raw string) (Command, error) {
 		if env == nil {
 			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "Linux 运行环境状态刚刚变化，请重试本次执行"}
 		}
-		wrapped, wrapErr := env.WrapCommand(b.root, args...)
+		wrapped, wrapErr := b.wrapChroot(env, b.root, args...)
 		if wrapErr != nil {
 			return Command{}, &BuildError{Code: "runner_environment_changed", Message: "无法在 Linux 运行环境内启动 shell：" + wrapErr.Error()}
 		}

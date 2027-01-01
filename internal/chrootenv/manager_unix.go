@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -208,6 +209,38 @@ func (m *Manager) Invalidate() {
 // fixed shell preamble only consumes positional values; no caller text is
 // interpolated into the script body.
 func (m *Manager) WrapCommand(cwd string, args ...string) ([]string, error) {
+	return m.WrapCommandEnv(cwd, nil, args...)
+}
+
+// chrootForwardName keeps ordinary task variables while excluding the
+// wrapper-owned base variables and the host toolchain (Termux/Android dynamic
+// loader and panel-only configuration) that must not decide how guest
+// binaries start.
+var chrootForwardName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func chrootForwardAllowed(name string) bool {
+	switch name {
+	case "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "DEBIAN_FRONTEND", "FLS_CHROOT_CWD":
+		return false
+	}
+	for _, prefix := range []string{"LD_", "PROOT_", "FLS_GO_"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// WrapCommandEnv wraps a command inside the rootfs and forwards caller
+// environment entries into the otherwise fixed minimal guest environment.
+// The wrapper-owned base variables always keep their fixed values so host
+// paths never leak into the guest; dynamic-loader and panel-only variables are
+// dropped because they belong to the host process, not to the guest.
+//
+// Forwarded values are expanded by the wrapper shell from the inherited
+// environment rather than placed on the process command line, so secrets never
+// appear in argv.
+func (m *Manager) WrapCommandEnv(cwd string, env []string, args ...string) ([]string, error) {
 	if !m.Active() {
 		return nil, ErrNotConfigured
 	}
@@ -219,11 +252,18 @@ func (m *Manager) WrapCommand(cwd string, args ...string) ([]string, error) {
 		return nil, errors.New("包裹命令缺少可执行参数")
 	}
 	cwd = cleanDir(cwd)
-	wrapped := []string{bin, m.RootfsDir, "/usr/bin/env", "-i",
-		"PATH=" + StandardPath, "HOME=/root", "TMPDIR=/tmp", "LANG=C.UTF-8", "DEBIAN_FRONTEND=noninteractive",
-		"FLS_CHROOT_CWD=" + cwd, "/bin/sh", "-c",
-		`cd "${FLS_CHROOT_CWD:-/}" 2>/dev/null || true; exec "$@"`, "fls-go-chroot",
+	script := `exec /usr/bin/env -i PATH=` + StandardPath + ` HOME=/root TMPDIR=/tmp LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive FLS_CHROOT_CWD="$FLS_CHROOT_CWD"`
+	seen := map[string]bool{}
+	for _, entry := range env {
+		name, value, ok := strings.Cut(entry, "=")
+		if !ok || !chrootForwardName.MatchString(name) || !chrootForwardAllowed(name) || strings.ContainsAny(value, "\x00") || seen[name] {
+			continue
+		}
+		seen[name] = true
+		script += ` ` + name + `="$` + name + `"`
 	}
+	script += ` /bin/sh -c 'cd "${FLS_CHROOT_CWD:-/}" 2>/dev/null || true; exec "$@"' fls-go-chroot "$@"`
+	wrapped := []string{bin, m.RootfsDir, "/usr/bin/env", "FLS_CHROOT_CWD=" + cwd, "/bin/sh", "-c", script, "fls-go-chroot"}
 	return append(wrapped, args...), nil
 }
 

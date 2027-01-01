@@ -96,7 +96,7 @@ it('shows Telegram proxy selector inside its config card as a modal trigger and 
   } finally { view.close() }
 
   const env = await mountAt('/environment', async url => {
-    if (url === '/api/v1/environment') return ok({ items: [{ key: 'FOO_KEY', value_set: true, revision: 1, updated_at: new Date().toISOString() }] })
+    if (url === '/api/v1/environment') return ok({ items: [{ key: 'FOO_KEY', value_set: true, revision: 1, updated_at: new Date().toISOString(), group_id: null }] })
     return null
   })
   try {

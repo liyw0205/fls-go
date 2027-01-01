@@ -39,6 +39,7 @@ import (
 	"fls-go/internal/servicecontrol"
 	"fls-go/internal/serviceproxy"
 	"fls-go/internal/store"
+	"fls-go/internal/subscriptions"
 	"fls-go/internal/tasks"
 	"fls-go/internal/webhooks"
 
@@ -132,7 +133,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	llmService := bots.NewLLMService(database)
 	botService.SetLLMService(llmService)
 	notifyService.SetBotSender(botService)
-	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations}})
+	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, notify.ScriptKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations, subscriptions.SyncKind: operations.MaxOperations}})
 	if err != nil {
 		return err
 	}
@@ -198,6 +199,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if err = jobService.Register(notify.EventKind, notifyService.DeliveryHandler); err != nil {
 		return err
 	}
+	if err = jobService.Register(notify.ScriptKind, notifyService.DeliveryHandler); err != nil {
+		return err
+	}
 	if err = jobService.Register(bots.TestKind, botService.TestHandler); err != nil {
 		return err
 	}
@@ -250,6 +254,15 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if err = jobService.RegisterReconciler(files.RepoKind, repoService.Reconcile); err != nil {
 		return err
 	}
+	subscriptionService, err := subscriptions.New(database, receipts, cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	subscriptionService.SetTaskService(taskService)
+	subscriptionService.SetQueue(jobService)
+	if err = jobService.Register(subscriptions.SyncKind, subscriptionService.Handler); err != nil {
+		return err
+	}
 	schedulerRuntime, err := scheduler.NewRuntime(taskService.SchedulerTasks, time.Local, 0)
 	if err != nil {
 		return err
@@ -258,6 +271,10 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	taskService.SetScheduler(schedulerRuntime)
+	subscriptionScheduler, err := subscriptionService.NewRuntime(taskService)
+	if err != nil {
+		return err
+	}
 	if err = jobService.Register("scheduler.reload", httpapi.SchedulerReloadHandler(schedulerRuntime)); err != nil {
 		return err
 	}
@@ -271,6 +288,34 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		logger.Info("backup restore activation completed", "restore_id", appliedRestore.Pending.RestoreID, "failed", appliedRestore.ApplyErr != "")
 	}
 	webhookService := webhooks.New(database)
+	// Script-initiated notifications need the delivery queue workers, the
+	// generated compatibility files and the loopback endpoint ready before the
+	// first Run can start. Start jobs first, then the endpoint, then the runner:
+	// defer order then closes the runner before the endpoint and the queue, so
+	// scripts shutting down can still send.
+	if err = jobService.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		stopErr := jobService.Stop(shutdown)
+		if stopErr != nil {
+			logger.Error("job shutdown incomplete", "code", "workers_pending")
+		}
+		// Never release the database or instance lock while an executor still runs.
+		jobService.Wait()
+		runErr = errors.Join(runErr, stopErr)
+	}()
+	shimDir, err := notify.EnsureShimFiles(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	runServer, err := notifyService.StartRunServer(jobService)
+	if err != nil {
+		return err
+	}
+	defer func() { runErr = errors.Join(runErr, runServer.Close()) }()
 	runnerService, err := runner.NewService(database, receipts, runner.Options{RuntimeRoot: cfg.DataDir, Notifications: notifyService, Builder: runner.Config{
 		Chroot: func() runner.ChrootEnvironment {
 			if chrootManager == nil || !chrootManager.Configured() {
@@ -282,6 +327,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	if err != nil {
 		return err
 	}
+	runnerService.SetNotifyCompat(runServer.URL(), shimDir)
 	panelSettingsService := panelsettings.New(database, receipts, runnerService, schedulerRuntime)
 	if err := panelSettingsService.Initialize(ctx); err != nil {
 		return err
@@ -382,19 +428,13 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		cancelScheduler()
 		schedulerRuntime.Wait()
 	}()
-	if err = jobService.Start(); err != nil {
+	subscriptionSchedulerCtx, cancelSubscriptionScheduler := context.WithCancel(ctx)
+	if err := subscriptionScheduler.Start(subscriptionSchedulerCtx, time.Minute); err != nil {
 		return err
 	}
 	defer func() {
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		stopErr := jobService.Stop(shutdown)
-		if stopErr != nil {
-			logger.Error("job shutdown incomplete", "code", "workers_pending")
-		}
-		// Never release the database or instance lock while an executor still runs.
-		jobService.Wait()
-		runErr = errors.Join(runErr, stopErr)
+		cancelSubscriptionScheduler()
+		subscriptionScheduler.Wait()
 	}()
 	dispatchCtx, cancelDispatch := context.WithCancel(ctx)
 	dispatchDone := make(chan struct{})
@@ -424,7 +464,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	updateMgr.SetProxyManager(proxyMgr)
 	updateMgr.SetListenAddr(listener.Addr().String())
 	access := httpapi.ActivePanelAccess(listener.Addr().(*net.TCPAddr))
-	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Webhooks: webhookService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, Cleanup: cleanupService, ServiceControl: serviceControl, TrustedProxies: cfg.TrustedProxies, APITokens: apiTokens}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Handler: httpapi.NewRouter(instanceID, time.Now(), authentication, receipts, httpapi.Services{PanelUpdate: updateMgr, ServiceProxies: proxyMgr, DataDir: cfg.DataDir, PanelAccess: access, Files: fileService, Writer: fileWriter, Import: importService, Repo: repoService, Tasks: taskService, Runner: runnerService, Webhooks: webhookService, Jobs: jobService, Scheduler: schedulerRuntime, Onboarding: onboarding.New(database, receipts, notifyService, jobService, botService), Proxies: proxyService, Notify: notifyService, Bots: botService, BotLLM: llmService, OnlineScripts: onlineScriptService, Subscriptions: subscriptionService, Dependencies: dependencyService, Chroot: chrootManager, Logs: logService, Environment: envmanage.New(database, receipts), PanelSettings: panelSettingsService, Backup: backupService, Cleanup: cleanupService, ServiceControl: serviceControl, TrustedProxies: cfg.TrustedProxies, APITokens: apiTokens}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	defer server.Close()
 	server.BaseContext = func(listener net.Listener) context.Context {
 		return httpapi.WithSetupListener(context.Background(), listener.Addr())

@@ -116,3 +116,66 @@ func TestEnvironmentRejectsMalformedWritesWithoutCreatingVariables(t *testing.T)
 	longKey := strings.Repeat("K", 200)
 	assertAuthCode(t, authRequest(t, handler, "PUT", "http://example.test/api/v1/environment/"+longKey, `{"value":"","revision":0}`, writeHeaders(token, 950)), 200, "")
 }
+
+func TestEnvironmentBatchGroupsImportExport(t *testing.T) {
+	handler, _ := environmentRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	authHeaders := map[string]string{"Authorization": "Bearer " + token}
+	assertAuthCode(t, authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment-groups", "", authHeaders), 200, "")
+	response := authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/environment-groups", `{"name":"core","prefix":"APP_","remark":"main","revision":0}`, writeHeaders(token, 1001))
+	assertAuthCode(t, response, 200, "")
+	var groupOp struct {
+		Data struct {
+			Result struct {
+				Group struct {
+					ID       string `json:"id"`
+					Name     string `json:"name"`
+					Revision int64  `json:"revision"`
+				} `json:"group"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &groupOp); err != nil || !strings.HasPrefix(groupOp.Data.Result.Group.ID, "envgrp_") {
+		t.Fatal("group creation receipt invalid", response.Body.String(), err)
+	}
+	groupID := groupOp.Data.Result.Group.ID
+	assertAuthCode(t, authRequest(t, handler, http.MethodPut, "http://example.test/api/v1/environment-groups/"+groupID, `{"name":"core2","prefix":"APP_","remark":"","revision":1}`, writeHeaders(token, 1002)), 200, "")
+	assertAuthCode(t, authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/environment-import", `{"text":"APP_SECRET = s3cr3t # note\nAPP_EMPTY=\n","group_id":"`+groupID+`"}`, writeHeaders(token, 1003)), 200, "")
+
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", authHeaders)
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "s3cr3t") || !strings.Contains(response.Body.String(), `"group_id":"`+groupID+`"`) {
+		t.Fatal("environment list leaked value or omitted group", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/environment-import", `{"text":"APP_SECRET=other\nNEW=1\n","conflict":"skip","group_id":"`+groupID+`"}`, writeHeaders(token, 1004))
+	assertAuthCode(t, response, 200, "")
+	if !strings.Contains(response.Body.String(), `"skipped":1`) || !strings.Contains(response.Body.String(), `"created":1`) || strings.Contains(response.Body.String(), "s3cr3t") || strings.Contains(response.Body.String(), "other") {
+		t.Fatal("skip import receipt invalid", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/environment-import", `{"items":[{"key":"APP_SECRET","value":"updated-value"}],"conflict":"overwrite"}`, writeHeaders(token, 1005))
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "updated-value") {
+		t.Fatal("overwrite import receipt leaked value", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodPost, "http://example.test/api/v1/environment-export", `{"group_id":"`+groupID+`","include_values":true}`, writeHeaders(token, 1006))
+	assertAuthCode(t, response, 200, "")
+	if strings.Contains(response.Body.String(), "updated-value") {
+		t.Fatal("export receipt leaked plaintext", response.Body.String())
+	}
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment-export?group_id="+groupID+"&include_values=true", "", authHeaders)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "APP_SECRET=updated-value") {
+		t.Fatal("export did not return decrypted value", response.Code, response.Body.String())
+	}
+	if response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Header().Get("Content-Type"), "text/plain") {
+		t.Fatal("export headers invalid", response.Header())
+	}
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment-export?include_values=false", "", authHeaders)
+	if response.Code != 200 || strings.Contains(response.Body.String(), "updated") || !strings.Contains(response.Body.String(), "APP_SECRET=\n") {
+		t.Fatal("template export leaked values", response.Body.String())
+	}
+	assertAuthCode(t, authRequest(t, handler, http.MethodDelete, "http://example.test/api/v1/environment-groups/"+groupID, `{"revision":2}`, writeHeaders(token, 1007)), 200, "")
+	response = authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", authHeaders)
+	if strings.Contains(response.Body.String(), groupID) || !strings.Contains(response.Body.String(), "APP_SECRET") {
+		t.Fatal("deleting group should clear group_id and retain variables", response.Body.String())
+	}
+}

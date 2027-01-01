@@ -33,6 +33,10 @@ schema10 曾新增 `video_favorites`（唯一键按认证主体、源和页面 U
 
 schema37 保留全局环境变量既有密文字节，新增已删除变量的修订代数记录。`/environment` 仅公开键名和 revision，可新建、替换或按版本删除；值用现有实例密钥加密，不经 API、Operation 回执或浏览器持久化读取。执行器同时读取导入器的旧密文上下文和当前上下文。契约见[环境变量 OpenAPI](environment-openapi.json)。
 
+schema46 新增 `environment_groups`，全局环境变量上限提升到 2000，变量可归属分组（删除分组仅清空 `group_id`）。`environment.import` 支持 `.env` 文本与结构化条目的 skip/overwrite 批量导入，`environment.export` 回执只记录键名，明文由只读 GET 接口按需流式下载；所有写入继续使用实例密钥加密，回执与浏览器持久化不保存明文。契约见[环境变量 OpenAPI](environment-openapi.json)。
+
+schema45 新增 `subscriptions` 与 `subscription_tasks`，接通订阅管理：按 cron 或手动异步拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名及白/黑名单筛选，依据 `tasks.json` 或扫描结果自动增改删托管任务。同步使用 `subscriptions.sync` Job 与原 Operation 幂等回执，同订阅并发同步受限；运行中任务不被自动删除；删除订阅保留已创建任务。HTTP API 与 Web `/subscriptions` 提供分页、新建/编辑（revision 冲突检测）、立即同步、托管任务查看和删除确认，行为见[运行说明](RUNNING.md#订阅管理-api)。
+
 schema12 新增不可变的原操作与 Run 绑定，旧执行不猜测主体归属。手动执行使用同一认领事务、单任务唯一占位和默认4个全局占位；终态与原 Operation 同事务提交。启动恢复只将未释放执行记为 unknown，不按旧 PID 接管、杀进程或重跑。任务名称/命令快照保留，环境秘密只传入进程、不进入回执。日志下载核对原文件身份；关闭等待本次会话的受管进程与日志资源回收。停止请求按 Run ID 幂等保存，只向本进程持有的句柄发送信号；202 代表请求已保存，不代表停止完成。接口与限制见 [运行说明](RUNNING.md) 和 [执行 API](runs-openapi.json)。
 
 已有 schema 升级前生成 SQLite 一致性检查点。独立管理器可在源实例停止时校验并恢复到全新运行根，保持旧 schema、不覆盖原库、不自动启动；这不是完整在线回滚或可移植业务备份。具体限制见运行说明。
@@ -78,6 +82,8 @@ D03.2 的重命名/删除、任务配置引用显式映射及账本生命周期�
 13种渠道的配置、分页搜索、默认策略、测试投递和记录/详情已接入 API 与 Web `/notifications`；秘密按字段保留/替换/清除并加密，响应仅返回设置标记，浏览器只持久保存原请求标识。更换渠道必须显式清空旧字段；认证绑定渠道不能通过普通 CRUD、测试或默认策略绕过 MFA 流程，任务/默认策略引用保护渠道删除。兼容旧导入的大写密文配置，认证 Telegram 仍复用已有 transport。
 
 测试发送复用有界作业与原回执，全部渠道均有实际 HTTP/SMTP 协议实现；钉钉/飞书签名和结构化 Webhook 模板已验证。非秘密快照、发送前修订检查、主体隔离和版本绑定显式重试均已接通，唯一状态来自 `jobs`，不另维护 `deliveries` 表。响应不明或重启未完成为 unknown，不自动重发；202 只表示认领，成功只表示接收端确认接受，不表示用户已阅读。schema22 默认策略修订与成员变更同事务更新。详细接口、容量及 SMTP TLS 边界见[运行说明](RUNNING.md)。
+
+schema 无变更的脚本主动通知已接通：Runner 为每个 Run 注入只对该 Run 有效的 loopback 通知入口和 `FLS_NOTIFY_URL`/`FLS_NOTIFY_TOKEN`，启动时在数据目录生成私有 `notify-compat/` 并通过 Python/Node 路径注入兼容 `notify.py`/`sendNotify.js`（仓库已有文件优先）。脚本调用按当前默认策略或全部启用普通渠道扇出为 `notifications.script` 作业，正文按作业身份加密，公开记录只含 `script:{run_id}` 与渠道快照；仅 loopback、token 不持久化、单 Run 每分钟 30 次、无可用渠道拒绝、空正文跳过。可在 `/notifications` 发送记录查看并显式重试。行为见[运行说明](RUNNING.md#脚本主动发通知青龙-notifypy--sendnotifyjs-兼容)。
 
 schema23 增加不可变运行策略快照和加密事件证据，认领时绑定默认策略及渠道版本，排队和失败重试沿用原快照。应用注入通知服务，接通任务终态、启动恢复 unknown、业务正文和有界 full/trimmed 日志；仍有下一次失败重试时不发送中间失败。终态与事件同事务，事务外认领 `notifications.event` 作业；未认领事件可在重启后继续认领，已关联 Job 不自动重发。正文绑定事件/作业身份加密，不进入公开回执或浏览器存储，但不自动识别脚本日志中的秘密。既有 API/Web 支持混合投递历史、Run 关联、待认领数量及版本绑定显式重试，唯一投递状态仍来自 `jobs`。
 

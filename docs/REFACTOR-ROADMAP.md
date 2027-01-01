@@ -8,7 +8,7 @@
 
 ## 状态口径
 
-- 核对日期：2026-12-19；D03.2 的重命名/删除、任务配置引用显式映射及账本生命周期、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D08 全局环境变量、D09 面板设置和 D10 账户安全界面已有定向实现和验证。D03.2 的重命名/删除、丢响应恢复、任务配置路径映射与窄/宽视口，以及 D03.4 本机 HTTP Git 仓库拉取、进度、丢响应恢复、目标发布和 URL 不落本地存储，已完成 Termux Chromium 真实浏览器联验；其余浏览器流程及平台核验仍按待验收边界记录。未知结果通过原请求核验，不重发、不重新发布、不自动回滚。平台原生验收与发布门禁仍未通过。
+- 核对日期：2027-01-01；D03.2 的重命名/删除、任务配置引用显式映射及账本生命周期、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D08 全局环境变量、D09 面板设置和 D10 账户安全界面已有定向实现和验证。D03.2 的重命名/删除、丢响应恢复、任务配置路径映射与窄/宽视口，以及 D03.4 本机 HTTP Git 仓库拉取、进度、丢响应恢复、目标发布和 URL 不落本地存储，已完成 Termux Chromium 真实浏览器联验；其余浏览器流程及平台核验仍按待验收边界记录。未知结果通过原请求核验，不重发、不重新发布、不自动回滚。平台原生验收与发布门禁仍未通过。
 - `[x]` 为源码已实现且有针对性验证证据的能力；“待开发”中的 `[ ]` 为尚未实现的能力或部分实现模块的剩余缺口。已有实现但尚缺的端到端或发布验收单列“待验收”，不重复列成开发任务。
 - 部分实现的模块拆开记录：已经可用的能力保留在“已实现”，剩余能力只列入“待开发”，不把整个模块提前标为完成。
 - 只有实际代码开发已开始才标注“开发中”，调查或设计不算实现。“开发中”仍归入待开发，已有但未验证的代码不能标记 `[x]`；源码完成、验收、提交和发行状态分别记录。
@@ -19,11 +19,11 @@
 
 | 分类 | 清单项数 | 内容与下一步 |
 | --- | --- | --- |
-| 已实现 `[x]` | 69 | 基础工程、认证与通知/Bot 向导、任务与合集、执行与历史、代理、日志管理、脚本读写、D03.1 文本创建、D03.2 预览/目录创建/重命名删除/引用映射及变更账本生命周期、D03.3 通用文件导入、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D06 依赖与运行器、D08 全局环境变量、D09 面板配置、D10 账户安全界面、D11 系统安装与服务控制、D12 更新流程、通知、旧数据导入、三适配器 Bot 接入与通知目标 |
+| 已实现 `[x]` | 72 | 基础工程、认证与通知/Bot 向导、任务与合集、执行与历史、代理、日志管理、脚本读写、D03.1 文本创建、D03.2 预览/目录创建/重命名删除/引用映射及变更账本生命周期、D03.3 通用文件导入、D03.4 仓库拉取、D03.5 脚本调试、D04 在线脚本、D05 业务备份与恢复、D06 依赖与运行器、D08 全局环境变量、D09 面板配置、D10 账户安全界面、D11 系统安装与服务控制、D12 更新流程、通知、旧数据导入、三适配器 Bot 接入与通知目标 |
 | 待开发 P2 `[ ]` | 1 个可交付子项 | D13：Android 旧部署链路 |
 | 待验收 `[ ]` | 2 | D03.2、D08 及代理/通知流程的真实浏览器联验，以及平台原生验收；已通过阶段核验的 Bot 流程不重复列入 |
 
-共69项已实现、1个可交付开发子项待完成（P2 1项）、2项待验收。待开发只按可交付子项统计；D03 无剩余开发子项，D04–D12 源码已实现，D13 剩余1项。D11 已有源码和定向证据，原生主机核验移到待验收；D12 补齐 Windows helper 及原结果查询后移到已实现。曾经实现的视频源收藏能力已于 2026-12-20 整体移除（见阶段表），不计入当前已实现项。这不是完成百分比，也不是发行包功能统计。
+共72项已实现、1个可交付开发子项待完成（P2 1项）、2项待验收。待开发只按可交付子项统计；D03 无剩余开发子项，D04–D12 源码已实现，D13 剩余1项。D11 已有源码和定向证据，原生主机核验移到待验收；D12 补齐 Windows helper 及原结果查询后移到已实现。曾经实现的视频源收藏能力已于 2026-12-20 整体移除（见阶段表），不计入当前已实现项。这不是完成百分比，也不是发行包功能统计。
 
 此前“11项待开发”统计的是 D03–D13 共11个模块，已实现却按更细的能力项累计，粒度不一致。统一为可交付子项后，D03 内完成子项会减少待开发总数，不再停留在11。按当前子项口径回看，D03.3 完成前剩余13项、完成后剩余12项；D03.4 完成后剩余11项；D03.5 完成后剩余10项；D04 完成后剩余9项；D05 完成后剩余8项；D06 完成后剩余7项；D07 完成后剩余6项；D08 完成后剩余5项；D09 完成后当时剩余4项。统计变化来自已实现子项转移，未新增开发范围。
 
@@ -180,7 +180,10 @@
 
 ### 新增能力
 
-无当前有效条目。原第三方视频站点页面入口及按账户隔离的面板本地收藏能力已于 2026-12-20 移除；其能力计数同步从已实现项转出。
+- [x] **脚本主动发通知（青龙 notify.py / sendNotify.js 兼容）**：Runner 为每个任务运行注入只对该 Run 有效的 loopback 通知入口和 `FLS_NOTIFY_URL`/`FLS_NOTIFY_TOKEN`；启动时在数据目录生成私有 `notify-compat/`（0700/0600，防符号链接）并通过 `PYTHONPATH`/`NODE_PATH`/`NODE_OPTIONS --require` 注入，仓库已有 `notify.py`/`sendNotify.js` 优先。每个脚本消息按当前默认策略或全部启用普通渠道扇出为 `notifications.script` 作业，正文按作业身份加密，公开记录只含 `script:{run_id}` 与渠道快照；无可用渠道返回 503 `no_channel`、单 Run 每分钟 30 次、超限 429。仅 loopback、Bearer token 为唯一凭据；token 不写入数据库、回执或运行结果。已在 `/notifications` 发送记录展示并支持显式重试。定向 Go/HTTP/runner 用例与类型检查、构建通过；真实浏览器和平台原生验收另列。
+- [x] **订阅管理（schema45）**：cron 或手动 `subscriptions.sync` 异步 Job 拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名与白/黑名单筛选，依据 `tasks.json` 或目录扫描自动新增/更新/删除托管任务；运行中任务不删除（`busy_skipped`），同一订阅同时只允许一个同步。删除订阅保留已创建任务（`tasks_retained:true`）。Web `/subscriptions` 提供分页列表、新建/编辑（revision 冲突检测）、立即同步、托管任务查看、删除确认及原请求持久化与未知结果恢复。接口契约见[订阅管理 OpenAPI 3.1](subscriptions-openapi.json)；定向 Go/前端用例与全量门禁通过，真实浏览器和平台原生验收另列。
+- [x] **环境变量批量导入导出与分组（schema46）**：全局环境变量上限提升到 2000（任务级仍为 200）；新增 `environment_groups`，变量可归属分组且删除分组只清空 `group_id`。`.env` 解析支持 `export`、单/双引号、转义、多行引号值、行尾注释与带行号错误；导入支持文本/结构化条目与 `skip`/`overwrite`，回执只含键名/状态/revision；导出回执只记键名，明文由只读 GET 接口按需流式下载，不进 Operation 回执或浏览器存储。Web `/environment` 提供分组筛选/管理、导入与导出对话框，接口契约见[环境变量 OpenAPI](environment-openapi.json)；定向 Go/前端用例与全量门禁通过，真实浏览器和平台原生验收另列。
+- 原第三方视频站点页面入口及按账户隔离的面板本地收藏能力已于 2026-12-20 移除；其能力计数同步从已实现项转出。
 
 ## 待开发
 
@@ -272,6 +275,8 @@ D03.5 脚本调试的已实现范围与验证边界：
 | D04 在线脚本已实现 | `internal/onlinescripts/`、`internal/tasks/online_import.go`、`internal/httpapi/online_scripts.go`、`web/src/views/OnlineScriptsView.vue`、`docs/online-scripts-openapi.json`；目录刷新/安装 HTTP 流程、任务导入、raw 与仓库安装、分类字段透传与筛选、主体日志读取有真实服务/HTTP 定向覆盖；新增暂存文件隐藏、非零退出日志排空回归验证。受影响 Go overlay 测试与 vet、Web 类型检查/构建、OpenAPI JSON/引用检查通过；真实浏览器与平台原生验收另列 |
 | D05 业务备份与恢复已实现 | `internal/store/business_backup.go`、`cmd/fls-goctl/backup.go`、`tests/go/internal/store/business_backup_test.go`、`tests/go/cmd/fls-goctl/main_test.go`；有效用例覆盖密钥绑定密文、脚本/日志往返、损坏摘要拒绝、已有目标不覆盖和发布前故障清理。Termux 独立二进制完成活动锁拒绝、创建/预览/恢复、源数据不变和恢复服务健康联验；受影响 overlay 测试/vet 与 Windows x86_64 交叉构建通过，不代表 Windows 原生验收。归档包含实例密钥但未加密。 |
 | D07 日志管理已实现 | `internal/logmanage/`、`internal/httpapi/logs.go`、`internal/store/migrations/036_log_retention.sql`、`web/src/views/LogsView.vue`、`docs/logs-openapi.json`；定向 HTTP 用例覆盖搜索/尾读、删除回执重放及运行中保护，保留策略行为用例确认只删除过期成功作业日志并保留 running/unknown 历史关联；Web 类型检查和契约字段检查通过。真实浏览器及平台原生验收另列。 |
+| 脚本主动通知已实现 | `internal/notify/runcompat.go`、`runserver.go`、`shimfiles.go`、`shims.go`、`internal/runner/notify_env.go`、`internal/store/secret.go`、`docs/RUNNING.md`；定向 Go/HTTP/runner 用例与全量门禁通过，`tests/go/internal/app/server_script_notify_test.go`、`tests/go/internal/notify/runcompat_test.go`、`tests/go/internal/runner/notify_env_unix_test.go` 覆盖兼容入口、仅 loopback token、扇出渠道、空正文跳过、429 与重启/运行结束后 token 失效。真实浏览器和平台原生验收另列。 |
+| 订阅管理与环境变量批量导入导出已实现 | `internal/subscriptions/`、`internal/tasks/subscription_sync.go`、`internal/httpapi/subscriptions.go`、`internal/store/migrations/045_subscriptions.sql`、`internal/envmanage/{groups,parse,batch}.go`、`internal/httpapi/environment_batch.go`、`internal/store/migrations/046_environment_groups.sql`、`docs/subscriptions-openapi.json`、`docs/environment-openapi.json`、`web/src/views/{SubscriptionsView,EnvironmentView}.vue`；定向 Go/HTTP/前端用例与全量 `scripts/check-local.sh` 通过，覆盖订阅 CRUD/同步/托管任务、`.env` 解析、导入 skip/overwrite、导出明文不入回执、分组 CRUD 与 2000 上限。真实浏览器和平台原生验收另列。 |
 | D08 全局环境变量管理已实现 | `internal/envmanage/service.go`、`internal/httpapi/environment.go`、`internal/store/migrations/037_environment_revisions.sql`、`web/src/environment.ts`、`web/src/views/EnvironmentView.vue`、`docs/environment-openapi.json`；定向用例覆盖值不回显、实例密钥加密、创建/更新/删除修订保护、原请求重放、删除后重建代数、旧密文迁移及 OpenAPI 路由；Web 类型检查和构建通过。真实浏览器及平台原生验收另列。 |
 | D09 面板配置已实现 | `internal/panelsettings/service.go`、`internal/httpapi/panel_settings.go`、Runner 容量和设置读取、`web/src/panel-settings.ts`、`web/src/views/PanelSettingsView.vue`、`docs/scheduler-openapi.json`；`TestPanelSettingsWritePersistsWithCASAndReappliesLatestRuntimeValues` 验证默认值、同事务修订、原回执重放和运行时设置重放，`TestRunQueueCapacityChangesPreserveExistingClaims` 验证容量下调不清除旧队列、FIFO 派发及新 admission 上限；旧时间/超时/延迟专项、HTTP/OpenAPI/SPA 路由和 Web 原请求恢复用例通过。类型检查、前端定向用例与构建通过；真实浏览器和平台原生验收另列。 |
 | D10 账户安全设置界面已实现 | `web/src/account-security.ts`、`web/src/views/AccountSecurityView.vue`、`web/src/router.ts`、`internal/httpapi/router.go`；密码轮换成功撤销会话并跳转登录、响应丢失保持锁定且不重发的有效 Web 用例通过；SPA `/security` GET/HEAD 与方法边界 Go overlay 测试、Web 类型检查/定向用例和构建通过。真实浏览器和平台原生验收另列。 |

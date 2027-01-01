@@ -34,6 +34,7 @@ import (
 	"fls-go/internal/scheduler"
 	"fls-go/internal/servicecontrol"
 	"fls-go/internal/serviceproxy"
+	"fls-go/internal/subscriptions"
 	"fls-go/internal/tasks"
 	"fls-go/internal/webhooks"
 	"github.com/go-chi/chi/v5"
@@ -55,6 +56,7 @@ type Services struct {
 	Bots           *bots.Service
 	BotLLM         *bots.LLMService
 	OnlineScripts  *onlinescripts.Service
+	Subscriptions  *subscriptions.Service
 	Dependencies   *dependencies.Service
 	Chroot         *chrootenv.Manager
 	Logs           *logmanage.Service
@@ -173,6 +175,12 @@ func businessError(w http.ResponseWriter, err error) {
 		apiError(w, 409, "stale_revision", "Environment variable revision changed")
 	case errors.Is(err, envmanage.ErrExists):
 		apiError(w, 409, "variable_exists", "Environment variable already exists")
+	case errors.Is(err, envmanage.ErrGroupInvalid):
+		apiError(w, 400, "invalid_request", "Invalid environment group")
+	case errors.Is(err, envmanage.ErrGroupStale):
+		apiError(w, 409, "stale_revision", "Environment group revision changed")
+	case errors.Is(err, envmanage.ErrGroupExists):
+		apiError(w, 409, "group_exists", "Environment group already exists")
 	case errors.Is(err, panelsettings.ErrInvalid):
 		apiError(w, 400, "invalid_request", "Invalid panel settings")
 	case errors.Is(err, panelsettings.ErrStale):

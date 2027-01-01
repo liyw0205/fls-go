@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bell, Bot, Boxes, DatabaseBackup, FileCode, FolderKanban, History, LayoutDashboard, ListTodo, LogOut, Menu, MonitorCheck, ScrollText, Server, Settings2, ShieldCheck, Workflow, Globe, Cpu, X } from '@lucide/vue'
+import { Bell, Bot, Boxes, DatabaseBackup, FileCode, FolderKanban, History, LayoutDashboard, ListTodo, LogOut, Menu, MonitorCheck, ScrollText, Server, Settings2, ShieldCheck, Workflow, Globe, Cpu, RefreshCw, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '../session'
 import { msg } from '../i18n'
@@ -26,7 +26,7 @@ const exactActive = computed(() => {
     tasks: 'tasks', 'task-new': 'tasks', 'task-edit': 'tasks', 'task-config': 'tasks',
     collections: 'collections', collection: 'collections',
     runs: 'runs', run: 'runs',
-    scripts: 'scripts', 'online-scripts': 'online-scripts', dependencies: 'dependencies',
+    scripts: 'scripts', 'online-scripts': 'online-scripts', subscriptions: 'subscriptions', dependencies: 'dependencies',
     logs: 'logs', environment: 'environment', backups: 'backups',
     notifications: 'notifications', bots: 'bots',
     proxies: 'proxies',
@@ -239,6 +239,7 @@ async function logout() {
           <h2 id="nav-scripts-title" class="nav-group-title">{{ msg('脚本与运行环境') }}</h2>
           <RouterLink to="/scripts" :class="{ 'router-link-active': exactActive === 'scripts' }" :aria-current="exactActive === 'scripts' ? 'page' : undefined"><FileCode :size="19" aria-hidden="true" /><span>{{ msg('脚本文件') }}</span></RouterLink>
           <RouterLink to="/online-scripts" :class="{ 'router-link-active': exactActive === 'online-scripts' }" :aria-current="exactActive === 'online-scripts' ? 'page' : undefined"><Globe :size="19" aria-hidden="true" /><span>{{ msg('在线脚本') }}</span></RouterLink>
+          <RouterLink to="/subscriptions" :class="{ 'router-link-active': exactActive === 'subscriptions' }" :aria-current="exactActive === 'subscriptions' ? 'page' : undefined"><RefreshCw :size="19" aria-hidden="true" /><span>{{ msg('订阅管理') }}</span></RouterLink>
           <RouterLink to="/dependencies" :class="{ 'router-link-active': exactActive === 'dependencies' }" :aria-current="exactActive === 'dependencies' ? 'page' : undefined"><Cpu :size="19" aria-hidden="true" /><span>{{ msg('运行环境') }}</span></RouterLink>
         </section>
         <section class="nav-group" aria-labelledby="nav-ops-title">

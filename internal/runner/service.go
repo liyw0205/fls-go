@@ -28,6 +28,7 @@ type Service struct {
 	builder          *Builder
 	logs             *os.Root
 	notifications    *notify.Service
+	notifyCompat     notifyCompat
 	session          string
 	maxActive        int
 	maxQueued        int
@@ -409,6 +410,10 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		return Submission{}, ErrQueue
 	}
 	id, err := randomID("run_")
+	if err != nil {
+		return Submission{}, err
+	}
+	env, err = s.withRunNotification(env, request.Principal, id)
 	if err != nil {
 		return Submission{}, err
 	}

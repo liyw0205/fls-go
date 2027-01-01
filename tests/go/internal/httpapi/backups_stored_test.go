@@ -360,12 +360,17 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// schema 43/44 tables are also newer than 38.
-	for _, table := range []string{"webdav_backups", "cleanup_settings"} {
+	for _, table := range []string{"webdav_backups", "cleanup_settings", "subscription_tasks", "subscriptions", "environment_groups"} {
 		if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS " + table); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := oldDB.DB.Exec("ALTER TABLE notification_channels DROP COLUMN proxy_id"); err != nil {
+	}
+	if _, err := oldDB.DB.Exec("DROP INDEX IF EXISTS environment_group"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.DB.Exec("ALTER TABLE environment DROP COLUMN group_id"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := oldDB.DB.Exec("DELETE FROM schema_migrations WHERE version > 38"); err != nil {

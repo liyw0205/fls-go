@@ -80,6 +80,7 @@ type deliverySpec struct {
 	RetryOf     string       `json:"retry_of"`
 	Event       *RunEvent    `json:"event,omitempty"`
 	SystemEvent *SystemEvent `json:"system_event,omitempty"`
+	Script      *ScriptEvent `json:"script,omitempty"`
 	Cipher      []byte       `json:"cipher,omitempty"`
 }
 type Delivery struct {
@@ -88,6 +89,7 @@ type Delivery struct {
 	RetryOf     string       `json:"retry_of"`
 	Event       *RunEvent    `json:"event,omitempty"`
 	SystemEvent *SystemEvent `json:"system_event,omitempty"`
+	Script      *ScriptEvent `json:"script,omitempty"`
 }
 type DeliveryPage struct {
 	Items    []Delivery `json:"items"`
@@ -104,11 +106,20 @@ func validSnapshot(snapshot Snapshot) bool {
 }
 
 func validEventSpec(spec deliverySpec) bool {
-	if (spec.Event == nil) == (spec.SystemEvent == nil) {
+	kinds := 0
+	for _, present := range []bool{spec.Event != nil, spec.SystemEvent != nil, spec.Script != nil} {
+		if present {
+			kinds++
+		}
+	}
+	if kinds != 1 {
 		return false
 	}
 	if spec.SystemEvent != nil {
 		return validSystemEvent(spec.SystemEvent)
+	}
+	if spec.Script != nil {
+		return validScriptEvent(spec.Script)
 	}
 	event := spec.Event
 	return runID.MatchString(event.RunID) && event.RetryAttempt >= 0 && event.RetryAttempt <= 5 &&
@@ -117,10 +128,11 @@ func validEventSpec(spec deliverySpec) bool {
 
 func decodeDelivery(job jobs.Job) (deliverySpec, error) {
 	var spec deliverySpec
-	if job.Kind != DeliveryKind && job.Kind != EventKind || job.ResourceType != "notification_delivery" || json.Unmarshal(job.Input, &spec) != nil || !validSnapshot(spec.Snapshot) || job.ResourceID == nil || *job.ResourceID != spec.Snapshot.ID || spec.RetryOf != "" && !deliveryID.MatchString(spec.RetryOf) {
+	if job.Kind != DeliveryKind && job.Kind != EventKind && job.Kind != ScriptKind || job.ResourceType != "notification_delivery" || json.Unmarshal(job.Input, &spec) != nil || !validSnapshot(spec.Snapshot) || job.ResourceID == nil || *job.ResourceID != spec.Snapshot.ID || spec.RetryOf != "" && !deliveryID.MatchString(spec.RetryOf) {
 		return spec, operations.ErrCorrupt
 	}
-	if job.Kind == DeliveryKind && (spec.Event != nil || spec.SystemEvent != nil || len(spec.Cipher) != 0) || job.Kind == EventKind && (!validEventSpec(spec) || len(spec.Cipher) < 29) {
+	if job.Kind == DeliveryKind && (spec.Event != nil || spec.SystemEvent != nil || spec.Script != nil || len(spec.Cipher) != 0) ||
+		(job.Kind == EventKind || job.Kind == ScriptKind) && (!validEventSpec(spec) || len(spec.Cipher) < 29) {
 		return spec, operations.ErrCorrupt
 	}
 	return spec, nil
@@ -164,7 +176,7 @@ func (s *Service) GetDelivery(ctx context.Context, queue *jobs.Service, principa
 	if err != nil {
 		return Delivery{}, err
 	}
-	return Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event, spec.SystemEvent}, nil
+	return Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event, spec.SystemEvent, spec.Script}, nil
 }
 func (s *Service) ListDeliveries(ctx context.Context, queue *jobs.Service, principal string, page, size int) (DeliveryPage, error) {
 	if page < 1 || page > 1000000 || size < 1 || size > 100 {
@@ -179,11 +191,11 @@ func (s *Service) ListDeliveries(ctx context.Context, queue *jobs.Service, princ
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM notification_events WHERE principal=? AND job_id IS NULL", principal).Scan(&response.Pending); err != nil {
 		return DeliveryPage{}, err
 	}
-	where := "principal=? AND kind IN (?,?)"
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE "+where, principal, DeliveryKind, EventKind).Scan(&response.Total); err != nil {
+	where := "principal=? AND kind IN (?,?,?)"
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE "+where, principal, DeliveryKind, EventKind, ScriptKind).Scan(&response.Total); err != nil {
 		return DeliveryPage{}, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM jobs WHERE "+where+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", principal, DeliveryKind, EventKind, size, (page-1)*size)
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM jobs WHERE "+where+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", principal, DeliveryKind, EventKind, ScriptKind, size, (page-1)*size)
 	if err != nil {
 		return DeliveryPage{}, err
 	}
@@ -208,7 +220,7 @@ func (s *Service) ListDeliveries(ctx context.Context, queue *jobs.Service, princ
 		if err != nil {
 			return DeliveryPage{}, err
 		}
-		response.Items = append(response.Items, Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event, spec.SystemEvent})
+		response.Items = append(response.Items, Delivery{job, spec.Snapshot, spec.RetryOf, spec.Event, spec.SystemEvent, spec.Script})
 	}
 	return response, tx.Commit()
 }
@@ -256,7 +268,7 @@ func (s *Service) Retry(ctx context.Context, request operations.Request, queue *
 		if err := s.validateBotTx(ctx, tx, request.Principal, c); err != nil {
 			return nil, nil, err
 		}
-		if job.Kind == EventKind {
+		if job.Kind == EventKind || job.Kind == ScriptKind {
 			payload, err := s.readMessage("notification_deliveries", job.ID, spec.Cipher)
 			if err != nil {
 				return nil, nil, err
@@ -323,7 +335,7 @@ func (s *Service) DeliveryHandler(ctx context.Context, job jobs.Job, _ jobs.Prog
 		return finish("cancelled", "delivery_cancelled")
 	}
 	payload := eventMessage{"FLS notification test", "Notification channel verification."}
-	if job.Kind == EventKind {
+	if job.Kind == EventKind || job.Kind == ScriptKind {
 		payload, err = s.readMessage("notification_deliveries", job.ID, spec.Cipher)
 		if err != nil {
 			return operations.Change{}, err

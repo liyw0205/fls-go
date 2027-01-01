@@ -28,7 +28,8 @@ export interface DeliveryEvent { run_id: string; status: string; retry_attempt: 
 export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '操作记录', operation: '操作记录详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理', notifications: '通知', bots: '机器人' } as const
 export type NotificationPage = keyof typeof notificationPages
 export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked'; page?: NotificationPage }
-export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent }
+export interface ScriptDeliveryEvent { run_id: string }
+export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent; script?: ScriptDeliveryEvent }
 export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number; pending_count?: number }
 export interface DeliverySubmission { job: Job; operation: Operation }
 const botFields = (v: Record<string, unknown>) => exact(v, ['BOT_KIND', 'BOT_BINDING_ID', 'BOT_REVISION'])
@@ -55,21 +56,26 @@ export const isSystemEvent = (v: unknown): v is SystemDeliveryEvent => isObject(
 export function systemEventLabel(event: SystemDeliveryEvent): string {
   return event.type === 'page_open' ? `页面打开 · ${notificationPages[event.page!]}` : '登录失败锁定告警'
 }
+const scriptEvent = (v: unknown): v is ScriptDeliveryEvent => isObject(v) && exact(v, ['run_id'])
+  && typeof v.run_id === 'string' && /^run_[a-f0-9]{32}$/.test(v.run_id)
 export function isDelivery(v: unknown): v is Delivery {
   if (!isObject(v)) return false
-  const keys = ['snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event']), ...(v.system_event === undefined ? [] : ['system_event'])]
+  const keys = ['snapshot', 'retry_of', ...(v.event === undefined ? [] : ['event']), ...(v.system_event === undefined ? [] : ['system_event']), ...(v.script === undefined ? [] : ['script'])]
   if (!exact(v, ['job', ...keys]) || !isJob(v.job) || Object.keys(v.job).length !== 14
-    || !['notifications.test', 'notifications.event'].includes(v.job.kind)
-    || (v.job.kind === 'notifications.event' ? !(event(v.event) && v.system_event === undefined || isSystemEvent(v.system_event) && v.event === undefined) : v.event !== undefined || v.system_event !== undefined)
+    || !['notifications.test', 'notifications.event', 'notifications.script'].includes(v.job.kind)
+    || (v.job.kind === 'notifications.event' ? !(event(v.event) && v.system_event === undefined && v.script === undefined || isSystemEvent(v.system_event) && v.event === undefined && v.script === undefined)
+      : v.job.kind === 'notifications.script' ? !(scriptEvent(v.script) && v.event === undefined && v.system_event === undefined) : v.event !== undefined || v.system_event !== undefined || v.script !== undefined)
     || v.job.resource_type !== 'notification_delivery' || !snapshot(v.snapshot)
     || v.job.resource_id !== v.snapshot.id || !(v.retry_of === '' || jobID(v.retry_of))) return false
   const saved = v.snapshot
   const savedEvent = event(v.event) ? v.event : undefined
   const savedSystem = isSystemEvent(v.system_event) ? v.system_event : undefined
+  const savedScript = scriptEvent(v.script) ? v.script : undefined
   return [v.job.result, v.job.progress].every(data => data === null || isObject(data) && (Object.keys(data).length === 0
     || exact(data, keys) && snapshot(data.snapshot) && data.retry_of === v.retry_of
       && (savedEvent === undefined ? data.event === undefined : event(data.event) && data.event.run_id === savedEvent.run_id && data.event.status === savedEvent.status && data.event.retry_attempt === savedEvent.retry_attempt)
       && (savedSystem === undefined ? data.system_event === undefined : isSystemEvent(data.system_event) && data.system_event.event_id === savedSystem.event_id && data.system_event.type === savedSystem.type && data.system_event.page === savedSystem.page)
+      && (savedScript === undefined ? data.script === undefined : scriptEvent(data.script) && data.script.run_id === savedScript.run_id)
       && Object.keys(saved).every(key => saved[key as keyof DeliverySnapshot] === (data.snapshot as DeliverySnapshot)[key as keyof DeliverySnapshot])))
 }
 export function submitPageOpen(page: NotificationPage, reference: RequestRef, signal?: AbortSignal) {

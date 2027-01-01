@@ -195,9 +195,10 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 	for _, source := range []struct {
 		table, query string
 		args         []any
+		limit        int
 	}{
-		{"environment", "SELECT key,value_cipher FROM environment ORDER BY key LIMIT 201", nil},
-		{"task_env", "SELECT key,value_cipher FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", []any{id}},
+		{"environment", "SELECT key,value_cipher FROM environment ORDER BY key LIMIT 2001", nil, 2000},
+		{"task_env", "SELECT key,value_cipher FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", []any{id}, 200},
 	} {
 		rows, err := tx.QueryContext(ctx, source.query, source.args...)
 		if err != nil {
@@ -236,7 +237,7 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return nil, err
 		}
-		if count > 200 {
+		if count > source.limit {
 			return nil, operations.ErrCapacity
 		}
 	}

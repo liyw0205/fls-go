@@ -20,19 +20,23 @@ func TestEnvironmentOpenAPIContractMatchesRoutesAndModels(t *testing.T) {
 		t.Fatal("invalid environment OpenAPI document", err)
 	}
 	paths, ok := document["paths"].(map[string]any)
-	if !ok || len(paths) != 2 {
+	if !ok || len(paths) != 6 {
 		t.Fatal("environment OpenAPI route set drift")
 	}
 	for path, methods := range map[string]map[string]string{
-		"/environment":       {"get": "listGlobalEnvironment"},
-		"/environment/{key}": {"put": "writeGlobalEnvironment", "delete": "deleteGlobalEnvironment"},
+		"/environment":             {"get": "listGlobalEnvironment"},
+		"/environment/{key}":       {"put": "writeGlobalEnvironment", "delete": "deleteGlobalEnvironment"},
+		"/environment-groups":      {"get": "listEnvironmentGroups", "post": "createEnvironmentGroup"},
+		"/environment-groups/{id}": {"put": "updateEnvironmentGroup", "delete": "deleteEnvironmentGroup"},
+		"/environment-import":      {"post": "importEnvironmentVariables"},
+		"/environment-export":      {"post": "recordEnvironmentExport", "get": "downloadEnvironmentExport"},
 	} {
 		route, ok := paths[path].(map[string]any)
 		extra := 0
-		if path == "/environment/{key}" {
+		if path == "/environment/{key}" || path == "/environment-groups/{id}" {
 			extra = 1
 			if _, ok := route["parameters"]; !ok {
-				t.Fatal("environment key parameter missing")
+				t.Fatal("environment path parameter missing", path)
 			}
 		}
 		if !ok || len(route) != len(methods)+extra {
@@ -43,7 +47,7 @@ func TestEnvironmentOpenAPIContractMatchesRoutesAndModels(t *testing.T) {
 			if !ok || operation["operationId"] != id {
 				t.Fatal("environment route contract drift", path, method)
 			}
-			if method == "put" || method == "delete" {
+			if method == "put" || method == "delete" || method == "post" {
 				if operation["requestBody"].(map[string]any)["required"] != true {
 					t.Fatal("environment write body must be required", path)
 				}
@@ -55,7 +59,12 @@ func TestEnvironmentOpenAPIContractMatchesRoutesAndModels(t *testing.T) {
 	}
 	walkDependencyReferences(t, document, document)
 	schemas := document["components"].(map[string]any)["schemas"].(map[string]any)
-	for name, value := range map[string]any{"EnvironmentVariable": envmanage.Variable{}, "Operation": operations.Receipt{}} {
+	for name, value := range map[string]any{
+		"EnvironmentVariable": envmanage.Variable{},
+		"EnvironmentGroup":    envmanage.Group{},
+		"ImportResult":        envmanage.ImportResult{},
+		"Operation":           operations.Receipt{},
+	} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			t.Fatal(err)
