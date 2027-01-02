@@ -16,6 +16,21 @@
 
 补充全量本地门禁证据：`GO_TEST_PARALLEL=2 bash scripts/check-local.sh` 于2027-01-02退出0；包含仓库/缓存测试布局、gofmt、`git diff --check`、Web 类型检查、全部 69 个 Vitest 文件/746 项测试、Vite 构建、17 个 workflow/layout 契约测试，以及 `./cmd/... ./internal/...` 所有 Go 包串行测试。Web bundle 638.96 kB（gzip 202.81 kB）并触发 Vite 大块与 ineffective dynamic import 警告，但构建退出0。之后全包 `node scripts/go-tests.mjs vet -p 1 ./cmd/... ./internal/...` 退出0，`npm audit --audit-level=low` 为0 vulnerabilities，actionlint退出0，govulncheck在升级 `golang.org/x/net` 到 v0.64.0 后报告 `No vulnerabilities found`。当前 Android 用户空间 race 仍不可运行，见上文。最终以显式隔离 E2E 二进制执行的 Chromium 全套 87 项为通过；此前共用临时二进制被 teardown 清理导致的一次全套失败不计入业务失败，后续独立二进制运行退出0。
 
+### 2027-01-02 v0.1.12 本地发布记录
+
+GitHub Actions 仍为 `enabled=false`、三个工作流 `disabled_manually`，tag 不会触发远端流水线，因此本次 `v0.1.12` 由本机按同一套发布脚本构建与校验后手工发布，没有远端 CI、远端 Playwright 或远端发布资产验证。
+
+- 发布提交 `2c3b889bb5181870819c106bcc89fe972b061425`，tag `v0.1.12` 指向该提交（此前一个提交 `8275d97` 的发布说明误留了 v0.1.11 整段旧内容，在无 Release、Actions 关闭的前提下修正说明并强制移动 tag，见下方「发布说明修正」）。
+- 本机用仓库锁定工具链构建：Go 1.26.12（`/usr/local/go/bin`，与 `packaging/toolchains.json` 一致）、Node 24.15.0 与 npm 11.17.0（本机系统 Node 为 24.22.3 / npm 11.19.1，与锁定值不符，另行下载官方 Node 24.15.0 并安装 npm 11.17.0 后才运行发布脚本）。
+- `node packaging/build-web.mjs --tag v0.1.12 --commit 2c3b889...` 生成绑定版本/提交的 `web/dist`（sha256 `95941d67e5d75809421ef3e237aa40230f4ad456c03dc594576115316311907b`）。
+- `node packaging/build-release.mjs` 与 `node packaging/verify-release.mjs` 生成并校验四个目标归档，`publishable: true`、`missing_native_smoke: []`、schema max 52；四个目标均为 `verification.status: build_only`。`node packaging/build-variants.mjs` 生成三个 Lite 裸程序。
+- `node packaging/publish-release.mjs --phase prepare/publish` 创建草稿、上传 11 个资产（4 标准包、3 Lite、`SHA256SUMS`、`SHA256SUMS-lite`、`RELEASES.md`、`release-manifest.json`），逐个回读校验大小与 SHA256 后发布为 latest。
+- 已发布：<https://github.com/liyw0205/fls-go/releases/tag/v0.1.12>，2027-01-02T06:55:17Z，非草稿、非预发布，资产名与本地清单一致。
+- 本次环境访问 Docker registry 失败，Android 模块 ZIP 所需的 rootfs 层取自本机既有副本，先核对与 `debian-rootfs.lock.json` 一致的 sha256 `48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6`，再放入 `dist/cache/module-rootfs/`，由 `ensureModuleRootfs` 再次校验后使用；未走在线拉取路径。
+- 未验证项与本轮前文一致：四个目标的干净原生主机生命周期、Linux systemd、原生 Termux、Magisk/KernelSU 模块与 D13 均未在目标设备执行；`-race` 仍因当前 Android 用户空间 39-bit VA 无法启动。
+
+发布说明修正：`8275d97` 的 `RELEASE_NOTES.md` 在 v0.1.12 段落后残留了 v0.1.11 的整段内容（含「schema 升级到 47」与 `fls-go_0.1.11_*.tar.gz` 下载名），会让 Release 正文和 `RELEASES.md` 资产给出错误的 schema 与文件名。提交 `2c3b889` 只删除这段残留，本地 workflow/layout 契约测试 17 项重跑通过，随后 `main` 与 tag 一并更新并重新构建全部资产；已在发布后确认 `RELEASES.md` 不再包含 `0.1.11`。
+
 可重复的只读查询和本地检查如下。在已安装 Web 锁定依赖的仓库根运行，使用仓库指定的 Go 和 Node。省略集成环境变量时，原生和打包集成用例会按条件跳过。
 
 ```sh
