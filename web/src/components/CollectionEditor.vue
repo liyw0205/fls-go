@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Search } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -153,45 +155,45 @@ onBeforeUnmount(() => { disposed = true; invalidate(); writeGeneration++; clearI
 </script>
 
 <template>
-  <ModalCard v-if="mode" :title="names[mode]" kicker="合集管理" close-label="取消编辑合集" :close-disabled="writing" :z-index="160" @close="emit('cancel')">
-    <section class="collection-editor collection-editor-modal" aria-label="合集管理" :aria-busy="loading || writing">
+  <ModalCard v-if="mode" :title="msg(names[mode])" :kicker="msg('合集管理')" :close-label="msg('取消编辑合集')" :close-disabled="writing" :z-index="160" @close="emit('cancel')">
+    <section class="collection-editor collection-editor-modal" :aria-label="msg('合集管理')" :aria-busy="loading || writing">
     <form @submit.prevent="makePreview">
       <template v-if="mode !== 'delete'">
-        <div class="field"><label :for="`${id}-name`">合集名称</label><input :id="`${id}-name`" v-model="name" :disabled="writing" autocomplete="off" /></div>
-        <div class="field"><label :for="`${id}-remark`">合集备注</label><textarea :id="`${id}-remark`" v-model="remark" rows="3" :disabled="writing" /></div>
+        <div class="field"><label :for="`${id}-name`">{{ msg('合集名称') }}</label><input :id="`${id}-name`" v-model="name" :disabled="writing" autocomplete="off" /></div>
+        <div class="field"><label :for="`${id}-remark`">{{ msg('合集备注') }}</label><textarea :id="`${id}-remark`" v-model="remark" rows="3" :disabled="writing" /></div>
       </template>
-      <p v-else class="body-6">{{ collection?.name }}：删除合集只解除 {{ collection?.task_count }} 项任务的归属，任务与运行记录保留，不停止执行。</p>
-      <button type="submit" class="button-sm" :disabled="previewBlocked"><Search aria-hidden="true" />{{ loading ? '正在预览' : '预览合集变更' }}</button>
+      <p v-else class="body-6">{{ msg('{name}：删除合集只解除 {count} 项任务的归属，任务与运行记录保留，不停止执行。', { name: collection?.name ?? '', count: collection?.task_count ?? 0 }) }}</p>
+      <button type="submit" class="button-sm" :disabled="previewBlocked"><Search aria-hidden="true" />{{ loading ? msg('正在预览') : msg('预览合集变更') }}</button>
     </form>
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
-    <div v-if="stale" class="body-6" role="alert"><p>合集已在别处更新，你的修改已保留。</p><button type="button" class="button-sm" :disabled="writing" @click="emit('reload')">载入最新内容</button></div>
-    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重新加载操作记录</button>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p></ToastStack>
+    <div v-if="stale" class="body-6" role="alert"><p>{{ msg('合集已在别处更新，你的修改已保留。') }}</p><button type="button" class="button-sm" :disabled="writing" @click="emit('reload')">{{ msg('载入最新内容') }}</button></div>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">{{ msg('重新加载操作记录') }}</button>
     <div v-if="preview && snapshot" class="editor-preview">
-      <h3 class="title-3">合集变更预览</h3>
+      <h3 class="title-3">{{ msg('合集变更预览') }}</h3>
       <p class="body-5">{{ snapshot.action === 'delete' ? snapshot.collection?.name : preview.effects.name }}</p>
-      <p v-if="snapshot.action !== 'delete'" class="body-6 collection-remark">{{ preview.effects.remark || '无备注' }}</p>
-      <p v-else class="body-6">将 {{ preview.effects.detached }} 个任务移出合集；任务和运行记录都会保留。</p>
-      <p class="body-6">预览有效至 {{ new Date(preview.expires_at).toLocaleString('zh-CN', { hour12: false }) }}</p>
-      <p v-if="expired" class="error body-6" role="alert">预览已过期，请重新预览。</p>
-      <button type="button" class="button-sm" :disabled="blocked || expired" @click="confirmation = true">{{ names[snapshot.action] }}确认</button>
+      <p v-if="snapshot.action !== 'delete'" class="body-6 collection-remark">{{ preview.effects.remark || msg('无备注') }}</p>
+      <p v-else class="body-6">{{ msg('将 {count} 个任务移出合集；任务和运行记录都会保留。', { count: String(preview.effects.detached) }) }}</p>
+      <p class="body-6">{{ msg('预览有效至 {time}', { time: formatDateTime(preview.expires_at) }) }}</p>
+      <p v-if="expired" class="error body-6" role="alert">{{ msg('预览已过期，请重新预览。') }}</p>
+      <button type="button" class="button-sm" :disabled="blocked || expired" @click="confirmation = true">{{ msg('{action}确认', { action: msg(names[snapshot.action]) }) }}</button>
     </div>
     <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
-      上次合集操作结果尚未确认，请不要重复操作
+      {{ msg('上次合集操作结果尚未确认，请不要重复操作') }}
       <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
     </div>
     </section>
   </ModalCard>
-  <section v-if="!mode && (pending || storageError)" class="collection-editor collection-pending-strip" aria-label="合集管理">
+  <section v-if="!mode && (pending || storageError)" class="collection-editor collection-pending-strip" :aria-label="msg('合集管理')">
     <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
-      上次合集操作结果尚未确认，请不要重复操作
+      {{ msg('上次合集操作结果尚未确认，请不要重复操作') }}
       <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
     </div>
-    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">重新加载操作记录</button>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">{{ msg('重新加载操作记录') }}</button>
   </section>
   <section v-else class="collection-modals-inline">
-    <ConfirmDialog v-if="confirmation && preview && snapshot" :title="names[snapshot.action]" :target="snapshot.action === 'create' ? snapshot.input.name : snapshot.collection?.id ?? ''" target-label="合集" :version="String(snapshot.collection?.revision ?? 0)" :confirm-label="`确认${names[snapshot.action]}`" :disabled="blocked || expired" @cancel="confirmation = false" @confirm="confirm">
-      <p class="body-6">{{ snapshot.action === 'delete' ? `解除 ${preview.effects.detached} 项任务归属，保留任务与运行记录。` : snapshot.input.name }}</p>
-      <p v-if="expired" class="error body-6">预览已过期，请重新预览。</p>
+    <ConfirmDialog v-if="confirmation && preview && snapshot" :title="msg(names[snapshot.action])" :target="snapshot.action === 'create' ? snapshot.input.name : snapshot.collection?.id ?? ''" :target-label="msg('合集')" :version="String(snapshot.collection?.revision ?? 0)" :confirm-label="msg('确认{action}', { action: msg(names[snapshot.action]) })" :disabled="blocked || expired" @cancel="confirmation = false" @confirm="confirm">
+      <p class="body-6">{{ snapshot.action === 'delete' ? msg('解除 {count} 项任务归属，保留任务与运行记录。', { count: String(preview.effects.detached) }) : snapshot.input.name }}</p>
+      <p v-if="expired" class="error body-6">{{ msg('预览已过期，请重新预览。') }}</p>
     </ConfirmDialog>
   </section>
 </template>

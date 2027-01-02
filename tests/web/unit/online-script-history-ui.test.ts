@@ -15,7 +15,7 @@ const jobID = `job_${'3'.repeat(32)}`
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status })
 const catalog = {
   source: { id: 'default', url: 'https://example.test/scripts.json', version: 'a'.repeat(64), sync_status: 'succeeded', sync_message: '', last_synced_at: null },
-  items: [{ id: 'demo', name: 'Demo script', type: 'raw', category: '签到', link_name: 'demo.sh', install: '', doc_link: '', task_count: 1,
+  items: [{ id: 'demo', version: 'b'.repeat(64), name: 'Demo script', type: 'raw', category: '签到', link_name: 'demo.sh', install: '', doc_link: '', task_count: 1,
     tasks: [{ name: 'Demo task', cron: '', command: 'sh demo.sh', remark: '', config_path: '', variable_keys: [] }] }],
   categories: [{ name: '签到', count: 1 }],
   page: 1, page_size: 20, total: 1,
@@ -73,6 +73,117 @@ function fetchReads() {
     throw new Error(`unexpected request ${url.pathname}`)
   })
 }
+
+function refreshReceipt(id: string, state: 'accepted' | 'succeeded') {
+  const job = jobFixture({ kind: 'scripts.online_refresh', resource_type: 'online_source', resource_id: 'default', status: state === 'accepted' ? 'queued' : state })
+  const operation = operationFixture({ id: job.operation_id, request_id: id, kind: job.kind, resource_type: job.resource_type, resource_id: job.id, state, result: { job_id: job.id } })
+  return { job, operation }
+}
+
+it('applies and refreshes the custom source on save and the official source on deletion', async () => {
+  const official = 'https://cdn.jsdelivr.net/gh/liyw0205/fls-scripts@main/index.json'
+  const custom = { name: 'My source', url: 'https://example.test/custom.json' }
+  const writes: unknown[] = []
+  let active = official
+  let published = 'Original script'
+  vi.stubGlobal('fetch', vi.fn(async (input: string, options: RequestInit) => {
+    const { pathname } = new URL(input, 'http://panel.test')
+    const method = options.method ?? 'GET'
+    if (pathname === '/api/v1/online-scripts') return ok({ ...catalog, source: { ...catalog.source, url: active }, items: [{ ...catalog.items[0], name: published }] })
+    if (pathname === '/api/v1/jobs' || pathname === '/api/v1/proxies') return ok(page())
+    if (pathname === '/api/v1/runners') return ok({ items: [] })
+    if (pathname === '/api/v1/service-proxies') return ok({ bindings: {} })
+    if (pathname === '/api/v1/online-scripts/source' && method === 'GET') return ok({ url: active, presets: [], custom: [] })
+    if (pathname === '/api/v1/online-scripts/sources') {
+      writes.push([method, JSON.parse(options.body as string)])
+      return ok(method === 'POST' ? [custom] : [])
+    }
+    if (pathname === '/api/v1/online-scripts/source' && method === 'PUT') {
+      active = JSON.parse(options.body as string).url
+      writes.push([method, active])
+      const headers = new Headers(options.headers)
+      const id = headers.get('X-Request-ID')!
+      expect(listReferences(instance, 'admin')).toContainEqual(expect.objectContaining({
+        request_id: id, idempotency_key: headers.get('Idempotency-Key'), target: 'scripts.online_refresh',
+      }))
+      published = active === official ? 'Official script' : 'Custom script'
+      return ok({ url: active, submission: refreshReceipt(id, 'succeeded') }, 202)
+    }
+    if (method !== 'GET') writes.push([method, pathname])
+    throw new Error(`unexpected request ${pathname}`)
+  }))
+  const { root } = await mount()
+  await vi.waitFor(() => expect(root.textContent).toContain('Original script'))
+  root.querySelector<HTMLButtonElement>('[aria-label="脚本源设置"]')!.click()
+  await nextTick()
+  const dialog = document.querySelector('[role="dialog"][aria-label="脚本源设置"]')!
+  button(dialog, '添加源').click()
+  await nextTick()
+  for (const [label, value] of [['自定义源名称', custom.name], ['自定义源目录地址', custom.url]]) {
+    const input = dialog.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  await nextTick()
+  button(dialog, '保存并使用').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Custom script'))
+  const select = dialog.querySelector<HTMLSelectElement>('#online-source-select')!
+  expect(select.value).toBe(custom.url)
+  button(dialog, '删除').click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Official script'))
+  expect(select.value).toBe(official)
+  expect(dialog.textContent).not.toContain(custom.name)
+  expect(writes).toEqual([
+    ['POST', custom], ['PUT', custom.url], ['DELETE', { url: custom.url }], ['PUT', official],
+  ])
+})
+
+it('reloads the catalog when a queued refresh completes without another write or early lookup', async () => {
+  let resolveSubmit!: (response: Response) => void
+  let submitted = ''
+  let published = false
+  let checks = 0
+  let writes = 0
+  let publishedReads = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: string, options: RequestInit) => {
+    const { pathname } = new URL(input, 'http://panel.test')
+    if (options.method !== 'GET') writes++
+    if (pathname === '/api/v1/online-scripts') {
+      if (published) publishedReads++
+      return ok({ ...catalog, items: [{ ...catalog.items[0], name: published ? 'Published script' : 'Old script' }] })
+    }
+    if (pathname === '/api/v1/runners') return ok({ items: [] })
+    if (pathname === '/api/v1/jobs') return ok(page())
+    if (pathname === '/api/v1/online-scripts/refresh') {
+      submitted = new Headers(options.headers).get('X-Request-ID')!
+      return new Promise<Response>(resolve => { resolveSubmit = resolve })
+    }
+    const result = refreshReceipt(submitted, published ? 'succeeded' : 'accepted')
+    if (pathname === `/api/v1/operations/by-request/${submitted}` || pathname === `/api/v1/operations/${result.operation.id}`) {
+      checks++
+      return ok(result.operation)
+    }
+    if (pathname === `/api/v1/jobs/${result.job.id}`) return ok(result.job)
+    throw new Error(`unexpected request ${pathname}`)
+  }))
+  const { root } = await mount()
+  await vi.waitFor(() => expect(root.textContent).toContain('Old script'))
+  const refresh = root.querySelector<HTMLButtonElement>('[aria-label="更新脚本目录"]')!
+  refresh.click()
+  await nextTick()
+  expect(submitted).toBeTruthy()
+  expect(checks).toBe(0)
+  resolveSubmit(ok(refreshReceipt(submitted, 'accepted'), 202))
+  await vi.waitFor(() => expect(root.querySelector('.operation-panel[aria-busy="false"] .operation-state')?.getAttribute('data-state')).toBe('accepted'))
+  expect(refresh.disabled).toBe(true)
+  published = true
+  root.querySelector<HTMLButtonElement>('.operation-panel button[aria-label="刷新记录"]')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('Published script'))
+  expect(refresh.disabled).toBe(false)
+  expect(writes).toBe(1)
+  expect(publishedReads).toBe(1)
+  expect(listReferences(instance, 'admin')[0]).toMatchObject({ request_id: submitted, status: 'succeeded' })
+})
 
 it('mounts browser references immediately and selects job/request receipts without submitting a write', async () => {
   saveReference(instance, 'admin', { request_id: requestID, idempotency_key: '4'.repeat(32), target: 'scripts.online_tasks_import', status: 'succeeded' })
@@ -192,7 +303,7 @@ it('records a task import immediately and updates local request history from the
     if (url.pathname === '/api/v1/online-scripts/tasks/import') {
       expect(options.method).toBe('POST')
       submittedID = (options.headers as Headers).get('X-Request-ID')!
-      expect(JSON.parse(options.body as string)).toMatchObject({ script_id: 'demo', task_indexes: [1], enabled: false })
+      expect(JSON.parse(options.body as string)).toMatchObject({ script_id: 'demo', expected_version: 'b'.repeat(64), task_indexes: [1], enabled: false })
       return new Promise<Response>(resolve => { release = resolve })
     }
     if (url.pathname.startsWith('/api/v1/operations/by-request/')) return Promise.resolve(Response.json({ ok: false, error: { code: 'not_found', message: '' } }, { status: 404 }))
@@ -208,7 +319,7 @@ it('records a task import immediately and updates local request history from the
   expect(localHistory.textContent).toContain(submittedID)
   expect(listReferences(instance, 'admin')[0]).toMatchObject({ target: 'scripts.online_tasks_import', status: 'unknown' })
   release!(ok(operationFixture({ request_id: submittedID, kind: 'online_scripts.tasks.import', resource_type: 'online_script', resource_id: 'demo', result: {
-    script_id: 'demo', version: catalog.source.version, imported: 1, skipped: 0, enabled: false, tasks: [{ name: 'Demo task', state: 'imported', task_id: `task_${'5'.repeat(32)}` }],
+    script_id: 'demo', version: catalog.items[0]!.version, imported: 1, skipped: 0, enabled: false, tasks: [{ name: 'Demo task', state: 'imported', task_id: `task_${'5'.repeat(32)}` }],
   } })))
   await vi.waitFor(() => expect(root.textContent).toContain('已导入 1 个任务'))
   expect(localHistory.textContent).toContain('已完成')

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Download, RefreshCw, X } from '@lucide/vue'
 import { ApiError } from '../api'
@@ -102,23 +103,23 @@ onBeforeUnmount(() => {
     <section class="dialog-card wide log-dialog" role="dialog" aria-modal="true" aria-labelledby="run-log-title">
       <header class="dialog-heading">
         <div>
-          <p class="dialog-kicker">运行日志</p>
+          <p class="dialog-kicker">{{ msg('运行日志') }}</p>
           <h2 id="run-log-title" class="title-2">{{ title }}</h2>
         </div>
-        <button class="icon-button" type="button" aria-label="关闭日志" title="关闭日志" @click="emit('close')"><X :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :aria-label="msg('关闭日志')" :title="msg('关闭日志')" @click="emit('close')"><X :size="18" aria-hidden="true" /></button>
       </header>
       <div class="dialog-body">
-        <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-        <p v-if="truncated" class="caption-2">日志内容较长，仅显示末尾部分；完整内容可下载查看。</p>
+        <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+        <p v-if="truncated" class="caption-2">{{ msg('日志内容较长，仅显示末尾部分；完整内容可下载查看。') }}</p>
         <pre v-if="text" ref="output" class="run-log-text">{{ text }}</pre>
-        <p v-else-if="loading" class="loading-state body-6" role="status">正在读取日志</p>
-        <p v-else-if="!error" class="caption-2">暂无日志输出。</p>
+        <p v-else-if="loading" class="loading-state body-6" role="status">{{ msg('正在读取日志') }}</p>
+        <p v-else-if="!error" class="caption-2">{{ msg('暂无日志输出。') }}</p>
       </div>
       <div class="dialog-actions">
-        <a v-if="logId && !error" class="button-sm" :href="`/api/v1/logs/${logId}/download`" title="下载运行日志"><Download :size="16" aria-hidden="true" />下载日志</a>
+        <a v-if="logId && !error" class="button-sm" :href="`/api/v1/logs/${logId}/download`" :title="msg('下载运行日志')"><Download :size="16" aria-hidden="true" />{{ msg('下载日志') }}</a>
         <span class="spacer"></span>
-        <button class="button-sm" type="button" :disabled="loading" @click="load()"><RefreshCw :size="16" aria-hidden="true" />刷新</button>
-        <button class="button-sm" type="button" @click="emit('close')">关闭</button>
+        <button class="button-sm" type="button" :disabled="loading" @click="load()"><RefreshCw :size="16" aria-hidden="true" />{{ msg('刷新') }}</button>
+        <button class="button-sm" type="button" @click="emit('close')">{{ msg('关闭') }}</button>
       </div>
     </section>
   </div>

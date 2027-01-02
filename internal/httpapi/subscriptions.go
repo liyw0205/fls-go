@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"fls-go/internal/auth"
 	"fls-go/internal/jobs"
 	"fls-go/internal/operations"
 	"fls-go/internal/subscriptions"
@@ -109,6 +110,20 @@ func registerSubscriptions(router chi.Router, service *subscriptions.Service, qu
 		w.Header().Set("X-Request-ID", request.RequestID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
 	})
+	router.Get("/api/v1/subscriptions/{id}/history", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		page, size, ok := queryPage(w, r)
+		if !ok {
+			return
+		}
+		session := r.Context().Value(sessionKey{}).(auth.Session)
+		result, err := service.History(r.Context(), session.Subject, chi.URLParam(r, "id"), page, size)
+		if err != nil {
+			subscriptionError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})
+	})
 	router.Get("/api/v1/subscriptions/{id}/tasks", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -123,6 +138,32 @@ func registerSubscriptions(router chi.Router, service *subscriptions.Service, qu
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": map[string]any{"items": items, "total": len(items)}})
 	})
 	if queue != nil {
+		router.Get("/api/v1/subscriptions/{id}/manifests", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			session := r.Context().Value(sessionKey{}).(auth.Session)
+			page, err := service.Manifests(r.Context(), session.Subject, chi.URLParam(r, "id"))
+			if err != nil {
+				subscriptionError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": page})
+		})
+		router.Post("/api/v1/subscriptions/{id}/manifests/install", func(w http.ResponseWriter, r *http.Request) {
+			request, ok := businessRequest(w, r)
+			if !ok {
+				return
+			}
+			var input subscriptions.ManifestInput
+			if !decodeBusiness(w, r, &input) {
+				return
+			}
+			submission, err := service.SubmitManifest(r.Context(), request, chi.URLParam(r, "id"), input)
+			if err != nil {
+				subscriptionError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "request_id": request.RequestID, "data": submission})
+		})
 		router.Post("/api/v1/subscriptions/{id}/sync", func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.RawQuery != "" || r.URL.ForceQuery {
 				apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
@@ -149,6 +190,12 @@ func registerSubscriptions(router chi.Router, service *subscriptions.Service, qu
 
 func subscriptionError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, subscriptions.ErrManifestChanged):
+		apiError(w, http.StatusConflict, "manifest_changed", "依赖清单或运行环境已变更，请重新查看")
+	case errors.Is(err, subscriptions.ErrManifestInstalled):
+		apiError(w, http.StatusConflict, "manifest_installed", "当前清单已经安装")
+	case errors.Is(err, subscriptions.ErrInstallActive):
+		apiError(w, http.StatusConflict, "install_active", "已有安装作业正在进行")
 	case errors.Is(err, subscriptions.ErrInvalid), errors.Is(err, operations.ErrInvalid):
 		apiError(w, http.StatusBadRequest, "invalid_request", "订阅配置无效")
 	case errors.Is(err, subscriptions.ErrStale):

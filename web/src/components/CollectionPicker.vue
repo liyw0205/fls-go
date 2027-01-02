@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import PickerDialog from './PickerDialog.vue'
@@ -6,7 +7,8 @@ import { ApiError } from '../api'
 import { getCollection, listCollections, type CollectionPage } from '../collections'
 import { useSessionStore } from '../session'
 
-const props = withDefaults(defineProps<{ modelValue: string; label?: string; disabled?: boolean }>(), { label: '选择合集', disabled: false })
+const props = withDefaults(defineProps<{ modelValue: string; label?: string; disabled?: boolean }>(), { disabled: false })
+const pickerLabel = computed(() => props.label ?? msg('选择合集'))
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const session = useSessionStore()
 const id = useId()
@@ -70,18 +72,18 @@ onBeforeUnmount(stop)
 
 <template>
   <div class="collection-picker">
-    <PickerDialog ref="dialog" :label="label" :summary="selectedName || modelValue || '未选择'" :title="label" :selected="Boolean(modelValue)" :disabled="disabled" @open="onOpen" @close="onClose">
+    <PickerDialog ref="dialog" :label="pickerLabel" :summary="selectedName || modelValue || msg('未选择')" :title="pickerLabel" :selected="Boolean(modelValue)" :disabled="disabled" @open="onOpen" @close="onClose">
       <fieldset :disabled="disabled" class="picker-content">
-        <div class="picker-search field"><label :for="`${id}-search`">搜索合集</label><div><input :id="`${id}-search`" v-model="q" type="search" autocomplete="off" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" title="搜索合集" aria-label="搜索合集" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
-        <p v-if="loading" class="body-6" role="status">正在加载合集</p>
-        <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-        <button v-if="error" type="button" class="button-sm" @click="load(page)">重试</button>
-        <ul v-if="result" class="picker-list" :aria-label="label">
-          <li v-for="collection in result.items" :key="collection.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === collection.id" @change="select(collection.id, collection.name)" /><span>{{ collection.name }}</span><span>{{ collection.task_count }} 项</span></label></li>
+        <div class="picker-search field"><label :for="`${id}-search`">{{ msg('搜索合集') }}</label><div><input :id="`${id}-search`" v-model="q" type="search" autocomplete="off" @keydown.enter.prevent="load()" /><button type="button" class="icon-button" :title="msg('搜索合集')" :aria-label="msg('搜索合集')" :disabled="loading" @click="load()"><Search aria-hidden="true" /></button></div></div>
+        <p v-if="loading" class="body-6" role="status">{{ msg('正在加载合集') }}</p>
+        <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+        <button v-if="error" type="button" class="button-sm" @click="load(page)">{{ msg('重试') }}</button>
+        <ul v-if="result" class="picker-list" :aria-label="pickerLabel">
+          <li v-for="collection in result.items" :key="collection.id"><label class="body-6"><input type="radio" :name="id" :checked="modelValue === collection.id" @change="select(collection.id, collection.name)" /><span>{{ collection.name }}</span><span>{{ msg('{count} 项', { count: collection.task_count }) }}</span></label></li>
         </ul>
-        <p v-if="result && !result.total" class="body-6">没有符合条件的合集</p>
-        <div v-if="result" class="picker-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页合集" aria-label="上一页合集" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页合集" aria-label="下一页合集" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
-        <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />清除合集</button>
+        <p v-if="result && !result.total" class="body-6">{{ msg('没有符合条件的合集') }}</p>
+        <div v-if="result" class="picker-pagination body-6"><span>{{ msg('共 {total} 项，第 {page} / {pages} 页', { total: result.total, page, pages }) }}</span><button type="button" class="icon-button" :title="msg('上一页合集')" :aria-label="msg('上一页合集')" :disabled="loading || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" :title="msg('下一页合集')" :aria-label="msg('下一页合集')" :disabled="loading || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+        <button v-if="modelValue" type="button" class="button-sm" @click="select('')"><X aria-hidden="true" />{{ msg('清除合集') }}</button>
       </fieldset>
     </PickerDialog>
   </div>

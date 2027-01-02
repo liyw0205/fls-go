@@ -16,6 +16,7 @@ import (
 
 	"fls-go/internal/operations"
 	"fls-go/internal/proxies"
+	"fls-go/internal/taskcommand"
 )
 
 const runColumns = `r.id,r.task_id,r.task_name,r.command,r.source,r.status,r.retry_attempt,r.max_retries,r.timeout_seconds,r.delay_seconds,r.retry_interval_seconds,r.retry_of,r.retry_run_id,r.scheduled_at,r.scheduled_virtual_at,r.start_at,r.end_at,r.duration_seconds,r.return_code,coalesce(r.log_id,s.legacy_log_id),r.message,r.stop_requested,r.stop_reason,r.slot_released,r.created_at,s.legacy_source_id`
@@ -184,7 +185,7 @@ func overlayEnvironment(environment []string, overrides map[string]string) []str
 	return result
 }
 
-func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID string) ([]string, error) {
+func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID string, selection *accountSelection) ([]string, error) {
 	values := make(map[string]string)
 	for _, entry := range os.Environ() {
 		key, value, found := strings.Cut(entry, "=")
@@ -192,13 +193,16 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 			values[key] = value
 		}
 	}
+	var previous string
 	for _, source := range []struct {
 		table, query string
 		args         []any
 		limit        int
 	}{
-		{"environment", "SELECT key,value_cipher FROM environment ORDER BY key LIMIT 2001", nil, 2000},
-		{"task_env", "SELECT key,value_cipher FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", []any{id}, 200},
+		{"environment", `SELECT key,id,slot,value_cipher,
+            EXISTS (SELECT 1 FROM environment other WHERE other.key=e.key AND other.slot>0)
+            FROM environment e WHERE enabled=1 ORDER BY key,position,slot,id LIMIT 2001`, nil, 2000},
+		{"task_env", "SELECT key,task_id,0,value_cipher,0 FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", []any{id}, 200},
 	} {
 		rows, err := tx.QueryContext(ctx, source.query, source.args...)
 		if err != nil {
@@ -206,9 +210,11 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 		}
 		count := 0
 		for rows.Next() {
-			var key string
+			var key, resourceID string
+			var slot int
 			var cipher []byte
-			if err := rows.Scan(&key, &cipher); err != nil {
+			var multiAccount bool
+			if err := rows.Scan(&key, &resourceID, &slot, &cipher, &multiAccount); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -216,14 +222,21 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 				rows.Close()
 				return nil, operations.ErrCorrupt
 			}
-			resourceID := id
+			count++
+			selected := selection != nil && selection.task.Key == key
+			if source.table == "environment" && key == previous && !selected {
+				continue
+			}
 			field := key
 			if source.table == "environment" {
-				resourceID = key
+				previous = key
+				if slot == 0 {
+					resourceID = key
+				}
 				field = "value"
 			}
 			plain, err := s.database.OpenSecret(source.table, resourceID, field, cipher)
-			if err != nil && source.table == "environment" {
+			if err != nil && source.table == "environment" && slot == 0 {
 				// Older imports authenticated globals with a shared legacy identity.
 				plain, err = s.database.OpenSecret("environment", "global", key, cipher)
 			}
@@ -231,8 +244,17 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 				rows.Close()
 				return nil, operations.ErrCorrupt
 			}
-			values[key] = string(plain)
-			count++
+			if selected {
+				if source.table == "task_env" {
+					selection.values = nil
+				}
+				selection.values = append(selection.values, string(plain))
+			} else {
+				values[key] = string(plain)
+				if multiAccount && selection != nil {
+					selection.defaults = append(selection.defaults, values[key])
+				}
+			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return nil, err
@@ -240,6 +262,12 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 		if count > source.limit {
 			return nil, operations.ErrCapacity
 		}
+	}
+	if selection != nil && selection.task.Key != "" {
+		if err := selection.resolve(); err != nil {
+			return nil, err
+		}
+		values[selection.task.Key] = selection.firstValue()
 	}
 	if proxyID != "" {
 		if err := proxies.Inject(ctx, tx, s.database, proxyID, values); err != nil {
@@ -256,6 +284,42 @@ func (s *Service) environment(ctx context.Context, tx *sql.Tx, id, proxyID strin
 		result = append(result, key+"="+values[key])
 	}
 	return result, nil
+}
+
+// Only the selected values survive admission. The immutable slice is shared
+// with retries, never marshalled into Run, process identity or receipt data.
+type accountSelection struct {
+	task     taskcommand.Task
+	values   []string
+	defaults []string // first enabled values of other multi-account keys
+}
+
+func (a *accountSelection) resolve() error {
+	numbers, err := a.task.Accounts(len(a.values))
+	if err != nil {
+		return ErrInvalid
+	}
+	chosen := make([]string, len(numbers))
+	for i, n := range numbers {
+		chosen[i] = a.values[n-1]
+	}
+	a.values = chosen
+	return nil
+}
+
+func (a *accountSelection) firstValue() string {
+	if a.task.Mode == "desi" {
+		return strings.Join(a.values, "&")
+	}
+	return a.values[0]
+}
+
+func (a *accountSelection) secrets(index int) []string {
+	values := a.values
+	if a.task.Mode == "conc" {
+		values = values[index : index+1]
+	}
+	return append(values[:len(values):len(values)], a.defaults...)
 }
 
 // OpenLog exposes only an authenticated run's immutable log identity, never a

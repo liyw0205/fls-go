@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { CheckCircle2, Eye, RefreshCw, X } from '@lucide/vue'
 import {
-  getUpdateInfo, getUpdateReleases, getUpdateState, startUpdate, updatePhaseLabels,
+  getUpdateInfo, getUpdateReleases, getUpdateState, startUpdate, updateErrorMessage, updatePhaseLabels,
   type UpdateInfo, type UpdateRelease, type UpdateState,
 } from '../panel-update'
 import { renderMarkdown } from '../markdown'
@@ -88,7 +89,7 @@ function startPolling() {
       } else if (st.phase === 'succeeded') {
         stopPolling()
         reconnecting.value = false
-        notice.value = '面板已更新到 ' + st.version
+        notice.value = msg('面板已更新到 {version}', { version: st.version })
         setTimeout(() => window.location.reload(), 1200)
       } else if (st.phase === 'failed' || st.phase === 'rolled_back') {
         failedStreak++
@@ -124,7 +125,7 @@ function beginReconnect() {
       if (version === state.value.version.replace(/^v/, '')) {
         clearInterval(check)
         reconnecting.value = false
-        notice.value = '已更新到 ' + version + '，正在刷新页面…'
+        notice.value = msg('已更新到 {version}，正在刷新页面…', { version })
         setTimeout(() => window.location.reload(), 800)
       }
     } catch { /* still restarting */ }
@@ -139,67 +140,67 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 </script>
 
 <template>
-  <section class="settings-group" aria-label="面板在线更新">
+  <section class="settings-group" :aria-label="msg('面板在线更新')">
     <div class="section-heading">
-      <h2 class="heading-6">面板更新</h2>
-      <div class="heading-toolbar"><button type="button" class="icon-button" title="刷新版本列表" aria-label="刷新版本列表" :disabled="loading || active" @click="loadAll"><RefreshCw :size="18" aria-hidden="true" /></button></div>
+      <h2 class="heading-6">{{ msg('面板更新') }}</h2>
+      <div class="heading-toolbar"><button type="button" class="icon-button" :title="msg('刷新版本列表')" :aria-label="msg('刷新版本列表')" :disabled="loading || active" @click="loadAll"><RefreshCw :size="18" aria-hidden="true" /></button></div>
     </div>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
+    <p v-if="error" class="error body-6" role="alert">{{ updateErrorMessage(error) }}</p>
+    <p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p>
 
     <dl class="data-list">
-      <div><dt>当前版本</dt><dd>{{ info?.current || '加载中' }}</dd></div>
-      <div><dt>最新版本</dt><dd>{{ info?.latest || releases[0]?.tag_name || '—' }}<span v-if="info?.available" class="caption-2"> · 有新版本可更新</span></dd></div>
+      <div><dt>{{ msg('当前版本') }}</dt><dd>{{ info?.current || msg('加载中') }}</dd></div>
+      <div><dt>{{ msg('最新版本') }}</dt><dd>{{ info?.latest || releases[0]?.tag_name || '—' }}<span v-if="info?.available" class="caption-2"> · {{ msg('有新版本可更新') }}</span></dd></div>
     </dl>
 
     <div class="update-form">
       <div class="field">
-        <label for="update-version">选择版本</label>
+        <label for="update-version">{{ msg('选择版本') }}</label>
         <select id="update-version" v-model="selectedVersion" :disabled="loading || active">
-          <option v-for="r in releases" :key="r.tag_name" :value="r.tag_name">{{ r.tag_name }}{{ r.prerelease ? '（预发布）' : '（正式版）' }}</option>
+          <option v-for="r in releases" :key="r.tag_name" :value="r.tag_name">{{ r.tag_name }}{{ r.prerelease ? msg('（预发布）') : msg('（正式版）') }}</option>
         </select>
       </div>
 
       <div class="proxy-update-field">
-        <label class="proxy-update-label">面板更新下载源 / 代理</label>
-        <GithubAccelSelect scope="panel_update" label="面板更新源/代理" hint="可选直连、内置 GitHub 加速源或代理列表中的 HTTP/SOCKS 网络代理；选择后立即保存生效，失败时自动尝试备用源。" />
+        <label class="proxy-update-label">{{ msg('面板更新下载源 / 代理') }}</label>
+        <GithubAccelSelect scope="panel_update" :label="msg('面板更新源/代理')" :hint="msg('可选直连、内置 GitHub 加速源或代理列表中的 HTTP/SOCKS 网络代理；选择后立即保存生效，失败时自动尝试备用源。')" />
       </div>
 
       <div v-if="selectedRelease" class="field">
         <div class="changelog-header">
-          <label>更新日志（{{ selectedRelease.tag_name }}）</label>
-          <button type="button" class="icon-button changelog-view-btn" title="在新窗口查看完整更新日志" aria-label="查看完整更新日志" @click="showChangelog = true">
+          <label>{{ msg('更新日志（{version}）', { version: selectedRelease.tag_name }) }}</label>
+          <button type="button" class="icon-button changelog-view-btn" :title="msg('在新窗口查看完整更新日志')" :aria-label="msg('查看完整更新日志')" @click="showChangelog = true">
             <Eye :size="17" />
           </button>
         </div>
-        <p class="caption-2 changelog-hint">点击右侧图标可查看排版后的完整 Markdown 更新说明。</p>
+        <p class="caption-2 changelog-hint">{{ msg('点击右侧图标可查看排版后的完整 Markdown 更新说明。') }}</p>
       </div>
 
       <div v-if="showProgress" class="progress-card" role="status">
-        <p>{{ reconnecting ? '正在等待新版本启动并连接…' : updatePhaseLabels[state.phase] || state.phase }}<span v-if="state.version"> · {{ state.version }}</span></p>
-        <progress v-if="state.total > 0" :value="Math.min(state.bytes, state.total)" :max="state.total"></progress>
-        <progress v-else></progress>
+        <p>{{ reconnecting ? msg('正在等待新版本启动并连接…') : msg(updatePhaseLabels[state.phase] || state.phase) }}<span v-if="state.version"> · {{ state.version }}</span></p>
+        <progress :aria-label="msg('更新进度')" v-if="state.total > 0" :value="Math.min(state.bytes, state.total)" :max="state.total"></progress>
+        <progress :aria-label="msg('更新进度')" v-else></progress>
         <p class="caption-2">{{ percent }}% · {{ bytesText }}</p>
-        <p v-if="reconnectFailed" class="error body-6">自动重连超时，请稍后手动刷新页面确认状态。</p>
+        <p v-if="reconnectFailed" class="error body-6">{{ msg('自动重连超时，请稍后手动刷新页面确认状态。') }}</p>
       </div>
 
       <label class="checkbox-field body-6">
         <input type="checkbox" v-model="acknowledged" :disabled="active" />
-        <span>我确认更新后重启服务（更新失败会自动回滚到当前版本）</span>
+        <span>{{ msg('我确认更新后重启服务（更新失败会自动回滚到当前版本）') }}</span>
       </label>
       <button type="button" class="button-sm primary-button" :disabled="!selectedVersion || !acknowledged || active" @click="start">
-        <CheckCircle2 :size="16" aria-hidden="true" />{{ active ? '正在更新…' : '立即更新并重启' }}
+        <CheckCircle2 :size="16" aria-hidden="true" />{{ active ? msg('正在更新…') : msg('立即更新并重启') }}
       </button>
     </div>
 
     <Teleport to="body">
       <div v-if="showChangelog && selectedRelease" class="changelog-backdrop" @click.self="showChangelog = false" @keydown.esc="showChangelog = false">
-        <section class="changelog-dialog" role="dialog" aria-modal="true" :aria-label="'更新日志 ' + selectedRelease.tag_name">
+        <section class="changelog-dialog" role="dialog" aria-modal="true" :aria-label="msg('更新日志 {version}', { version: selectedRelease.tag_name })">
           <header class="changelog-dialog-header">
-            <h3 class="heading-6">更新日志 · {{ selectedRelease.tag_name }}</h3>
-            <button type="button" class="icon-button" aria-label="关闭更新日志" @click="showChangelog = false"><X :size="20" /></button>
+            <h3 class="heading-6">{{ msg('更新日志 · {version}', { version: selectedRelease.tag_name }) }}</h3>
+            <button type="button" class="icon-button" :aria-label="msg('关闭更新日志')" @click="showChangelog = false"><X :size="20" /></button>
           </header>
-          <div class="markdown-body" v-html="renderMarkdown(selectedRelease.body || '该版本暂无更新说明')"></div>
+          <div class="markdown-body" v-html="renderMarkdown(selectedRelease.body || msg('该版本暂无更新说明'))"></div>
         </section>
       </div>
     </Teleport>

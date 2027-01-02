@@ -26,7 +26,11 @@ func (s *Service) waitExecution(active *activeRun) (Result, error) {
 		return result, nil
 	}
 	// Preserve the process start's monotonic clock; queue/build time is excluded.
-	deadline := e.started.Add(time.Duration(*active.run.TimeoutSeconds) * time.Second)
+	timeout := time.Duration(*active.run.TimeoutSeconds) * time.Second
+	if active.commandTimeout > 0 {
+		timeout = active.commandTimeout
+	}
+	deadline := e.started.Add(timeout)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	result, err := e.Wait(ctx)

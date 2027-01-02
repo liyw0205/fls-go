@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Play, RefreshCw, Search, Square } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -205,24 +206,24 @@ onBeforeUnmount(stopReads)
 
 <template>
   <section class="script-debug" aria-labelledby="script-debug-title" :aria-busy="busy || reading">
-    <div class="section-heading"><h2 id="script-debug-title" class="title-2">脚本调试</h2>
+    <div class="section-heading"><h2 id="script-debug-title" class="title-2">{{ msg('脚本调试') }}</h2>
       <div class="debug-actions">
-        <button type="button" class="button-sm" :disabled="!canStart" :aria-describedby="runtimeIssue(runtime) ? 'debug-compatibility' : undefined" @click="start"><Play :size="16" aria-hidden="true" />启动</button>
-        <button v-if="running" type="button" class="button-sm danger-button" :disabled="busy || reading" @click="stop"><Square :size="16" aria-hidden="true" />停止</button>
-        <button type="button" class="icon-button" title="刷新调试状态" aria-label="刷新调试状态" :disabled="busy || reading || !run" @click="refreshRun()"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button type="button" class="button-sm" :disabled="!canStart" :aria-describedby="runtimeIssue(runtime) ? 'debug-compatibility' : undefined" @click="start"><Play :size="16" aria-hidden="true" />{{ msg('启动') }}</button>
+        <button v-if="running" type="button" class="button-sm danger-button" :disabled="busy || reading" @click="stop"><Square :size="16" aria-hidden="true" />{{ msg('停止') }}</button>
+        <button type="button" class="icon-button" :title="msg('刷新调试状态')" :aria-label="msg('刷新调试状态')" :disabled="busy || reading || !run" @click="refreshRun()"><RefreshCw :size="18" aria-hidden="true" /></button>
       </div>
     </div>
     <p class="body-6 mono debug-path">{{ path }}</p>
     <p v-if="runtimeIssue(runtime)" id="debug-compatibility" class="body-6" role="status">{{ runtimeIssue(runtime) }}</p>
-    <p v-if="unresolved.length" class="error body-6" role="status">上次调试结果还没确认，查看操作记录前不会重复启动。</p>
-    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
-    <section v-if="run" class="debug-run" aria-label="调试运行状态">
-      <dl><div><dt>状态</dt><dd>{{ statusLabels[run.status] ?? run.status }}</dd></div><div><dt>程序退出码</dt><dd>{{ run.return_code ?? '未记录' }}</dd></div><div><dt>运行编号</dt><dd class="mono">{{ run.id }}</dd></div></dl>
-      <pre class="debug-log" aria-label="调试日志">{{ log || '暂无日志' }}</pre>
+    <p v-if="unresolved.length" class="error body-6" role="status">{{ msg('上次调试结果还没确认，查看操作记录前不会重复启动。') }}</p>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ msg(error || storageError) }}</p></ToastStack>
+    <section v-if="run" class="debug-run" :aria-label="msg('调试运行状态')">
+      <dl><div><dt>{{ msg('状态') }}</dt><dd>{{ msg(statusLabels[run.status] ?? '未知') }}</dd></div><div><dt>{{ msg('程序退出码') }}</dt><dd>{{ run.return_code ?? msg('未记录') }}</dd></div><div><dt>{{ msg('运行编号') }}</dt><dd class="mono">{{ run.id }}</dd></div></dl>
+      <pre class="debug-log" :aria-label="msg('调试日志')">{{ log || msg('暂无日志') }}</pre>
     </section>
-    <section v-if="references.length" class="debug-references" aria-label="调试操作记录">
-      <h3 class="title-3">调试记录</h3>
-      <ul><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ referenceLabels[reference.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看操作记录" :aria-label="`查看调试记录 ${reference.request_id}`" :disabled="busy || reading" @click="inspect(reference)"><Search :size="16" aria-hidden="true" /></button></li></ul>
+    <section v-if="references.length" class="debug-references" :aria-label="msg('调试操作记录')">
+      <h3 class="title-3">{{ msg('调试记录') }}</h3>
+      <ul><li v-for="reference in references.slice().reverse()" :key="reference.request_id"><span class="mono body-6">{{ reference.request_id }}</span><span class="body-6">{{ msg(referenceLabels[reference.status ?? 'unknown'] ?? '结果待确认') }}</span><button type="button" class="icon-button" :title="msg('查看操作记录')" :aria-label="msg('查看调试记录 {id}', { id: reference.request_id })" :disabled="busy || reading" @click="inspect(reference)"><Search :size="16" aria-hidden="true" /></button></li></ul>
     </section>
   </section>
 </template>

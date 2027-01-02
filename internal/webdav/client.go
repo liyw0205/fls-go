@@ -241,10 +241,19 @@ func (c *Client) EnsureRoot(ctx context.Context) error {
 // Put stores name. size >= 0 sets Content-Length; negative streams chunked.
 // A 409 (missing parent) triggers one EnsureRoot + retry for seekable bodies.
 func (c *Client) Put(ctx context.Context, name string, body io.Reader, size int64) error {
+	return c.upload(ctx, name, body, size, false)
+}
+
+// PutNew asks WebDAV not to overwrite an existing archive on name collision.
+func (c *Client) PutNew(ctx context.Context, name string, body io.Reader, size int64) error {
+	return c.upload(ctx, name, body, size, true)
+}
+
+func (c *Client) upload(ctx context.Context, name string, body io.Reader, size int64, create bool) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
-	err := c.put(ctx, name, body, size)
+	err := c.put(ctx, name, body, size, create)
 	var se *statusErr
 	if errors.As(err, &se) && se.code == http.StatusConflict {
 		if rerr := c.EnsureRoot(ctx); rerr != nil {
@@ -252,20 +261,23 @@ func (c *Client) Put(ctx context.Context, name string, body io.Reader, size int6
 		}
 		if s, ok := body.(io.Seeker); ok {
 			if _, serr := s.Seek(0, io.SeekStart); serr == nil {
-				return c.put(ctx, name, body, size)
+				return c.put(ctx, name, body, size, create)
 			}
 		}
 	}
 	return err
 }
 
-func (c *Client) put(ctx context.Context, name string, body io.Reader, size int64) error {
+func (c *Client) put(ctx context.Context, name string, body io.Reader, size int64, create bool) error {
 	req, err := c.newRequest(ctx, "PUT", c.entryURL(name), body)
 	if err != nil {
 		return err
 	}
 	if size >= 0 {
 		req.ContentLength = size
+	}
+	if create {
+		req.Header.Set("If-None-Match", "*")
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -284,19 +296,28 @@ func (c *Client) put(ctx context.Context, name string, body io.Reader, size int6
 // unknown). A declared length beyond maxBytes aborts before handing out any
 // body. 206 is rejected: this client never sends Range requests.
 func (c *Client) Get(ctx context.Context, name string, maxBytes int64) (io.ReadCloser, int64, error) {
-	if err := ValidateName(name); err != nil {
+	resp, err := c.Download(ctx, name, maxBytes)
+	if err != nil {
 		return nil, 0, err
+	}
+	return resp.Body, resp.ContentLength, nil
+}
+
+// Download also exposes validators returned alongside the exact bytes read.
+func (c *Client) Download(ctx context.Context, name string, maxBytes int64) (*http.Response, error) {
+	if err := ValidateName(name); err != nil {
+		return nil, err
 	}
 	resp, err := c.do(ctx, "GET", c.entryURL(name), nil, nil, map[int]bool{http.StatusOK: true})
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	declared := resp.ContentLength
 	if maxBytes > 0 && declared > maxBytes {
 		resp.Body.Close()
-		return nil, 0, fmt.Errorf("%w: %s: declared %d > limit %d", ErrTooLarge, name, declared, maxBytes)
+		return nil, fmt.Errorf("%w: %s: declared %d > limit %d", ErrTooLarge, name, declared, maxBytes)
 	}
-	return resp.Body, declared, nil
+	return resp, nil
 }
 
 // Head returns metadata for name.
@@ -321,10 +342,22 @@ func (c *Client) Head(ctx context.Context, name string) (Entry, error) {
 
 // Delete removes name.
 func (c *Client) Delete(ctx context.Context, name string) error {
+	return c.DeleteVerified(ctx, name, nil)
+}
+
+// DeleteVerified binds deletion to the just-verified representation whenever
+// the server returns a strong validator or a modification timestamp.
+func (c *Client) DeleteVerified(ctx context.Context, name string, verified http.Header) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
-	resp, err := c.do(ctx, "DELETE", c.entryURL(name), nil, nil, map[int]bool{
+	conditions := map[string]string{}
+	if etag := verified.Get("ETag"); strings.HasPrefix(etag, `"`) && strings.HasSuffix(etag, `"`) {
+		conditions["If-Match"] = etag
+	} else if modified := verified.Get("Last-Modified"); modified != "" {
+		conditions["If-Unmodified-Since"] = modified
+	}
+	resp, err := c.do(ctx, "DELETE", c.entryURL(name), nil, conditions, map[int]bool{
 		http.StatusOK: true, http.StatusNoContent: true, http.StatusResetContent: true,
 	})
 	if err != nil {

@@ -81,21 +81,23 @@ type Page struct {
 
 // SyncResult is stored in the job result and echoed to the UI.
 type SyncResult struct {
-	SubscriptionID string   `json:"subscription_id"`
-	Path           string   `json:"path"`
-	Head           string   `json:"head"`
-	Source         string   `json:"source"` // tasks_json | scan
-	Found          int      `json:"found"`
-	Matched        int      `json:"matched"`
-	Created        int      `json:"created"`
-	Updated        int      `json:"updated"`
-	Deleted        int      `json:"deleted"`
-	Skipped        int      `json:"skipped"` // filtered out by whitelist/blacklist
-	Dependence     int      `json:"dependence,omitempty"`
-	Unchanged      int      `json:"unchanged"`
-	BusySkipped    int      `json:"busy_skipped"` // removals skipped because task is running
-	FilteredNames  []string `json:"filtered_names,omitempty"`
-	Warnings       []string `json:"warnings,omitempty"`
+	SubscriptionID  string   `json:"subscription_id"`
+	Path            string   `json:"path"`
+	Head            string   `json:"head"`
+	Source          string   `json:"source"` // tasks_json | scan
+	Found           int      `json:"found"`
+	Matched         int      `json:"matched"`
+	Created         int      `json:"created"`
+	Updated         int      `json:"updated"`
+	Deleted         int      `json:"deleted"`
+	Skipped         int      `json:"skipped"` // filtered out by whitelist/blacklist
+	Dependence      int      `json:"dependence,omitempty"`
+	Unchanged       int      `json:"unchanged"`
+	BusySkipped     int      `json:"busy_skipped"` // removals skipped because task is running
+	FilteredNames   []string `json:"filtered_names,omitempty"`
+	DependenceFiles []string `json:"dependence_files,omitempty"`
+	BusyNames       []string `json:"busy_names,omitempty"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 type ManagedTask struct {
@@ -109,13 +111,14 @@ type ManagedTask struct {
 }
 
 type Service struct {
-	db      *store.Store
-	ops     *operations.Service
-	dataDir string
-	now     func() time.Time
-	tasks   *tasks.Service
-	queue   *jobs.Service
-	runtime *scheduler.Runtime
+	db        *store.Store
+	ops       *operations.Service
+	dataDir   string
+	now       func() time.Time
+	tasks     *tasks.Service
+	queue     *jobs.Service
+	manifests *manifestInstaller
+	runtime   *scheduler.Runtime
 }
 
 func New(database *store.Store, receipts *operations.Service, dataDir string) (*Service, error) {

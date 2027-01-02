@@ -1,0 +1,33 @@
+import { expect, test } from './fixtures'
+
+test('WebDAV schedule saves, survives reload, and can be disabled in English', async ({ page }) => {
+  await page.goto('/backups')
+  const card = page.locator('.webdav-section')
+  await card.getByRole('button', { name: '设置 WebDAV' }).click()
+  await page.getByLabel('WebDAV 地址', { exact: true }).fill('http://127.0.0.1:1/dav')
+  await page.getByRole('checkbox', { name: '启用 WebDAV 备份' }).check()
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  const schedule = card.getByRole('form')
+  await schedule.getByRole('checkbox', { name: '自动备份' }).check()
+  await schedule.getByLabel(/每日时间/).fill('01:25')
+  await schedule.getByLabel('保留份数').fill('0')
+  await expect(schedule.getByRole('button', { name: '保存计划' })).toBeDisabled()
+  await schedule.getByLabel('保留份数').fill('3')
+  await schedule.getByRole('button', { name: '保存计划' }).click()
+  await expect(page.getByText('自动备份计划已保存。')).toBeVisible()
+  await page.evaluate(() => localStorage.setItem('fls-go.locale', 'en-US'))
+  await page.reload()
+  const enabled = schedule.getByRole('checkbox', { name: 'Automatic backups' })
+  await expect(enabled).toBeChecked()
+  await expect(schedule.getByLabel(/Daily time/)).toHaveValue('01:25')
+  await expect(schedule.getByLabel('Copies to keep')).toHaveValue('3')
+  await enabled.uncheck()
+  await schedule.getByRole('button', { name: 'Save schedule' }).click()
+  await expect(page.getByText('Backup schedule saved.')).toBeVisible()
+  const response = await page.request.get('/api/v1/backups/webdav/schedule')
+  expect((await response.json()).data).toMatchObject({ enabled: false, daily_at: '01:25', keep_count: 3 })
+  for (const width of [320, 360, 1280]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(() => schedule.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+})

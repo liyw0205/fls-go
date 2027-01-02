@@ -16,9 +16,10 @@ type TaskSummary struct {
 }
 
 type Script struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
 	// Category 是脚本源给出的分类名（如「签到」「网盘」），始终输出；
 	// 空字符串表示源没有提供分类，界面归入「未分类」。
 	Category  string        `json:"category"`
@@ -67,6 +68,7 @@ type taskDefinition struct {
 
 type sourceItem struct {
 	ID        string           `json:"id"`
+	Version   string           `json:"-"`
 	Name      string           `json:"name"`
 	Type      string           `json:"type"`
 	Category  string           `json:"category,omitempty"`
@@ -113,5 +115,5 @@ func (item sourceItem) public() Script {
 	if tasks == nil {
 		tasks = []TaskSummary{}
 	}
-	return Script{ID: item.ID, Name: item.Name, Type: item.Type, Category: item.Category, LinkName: item.LinkName, Install: item.Install, DocLink: item.DocLink, TaskCount: len(tasks), Tasks: tasks}
+	return Script{ID: item.ID, Version: item.Version, Name: item.Name, Type: item.Type, Category: item.Category, LinkName: item.LinkName, Install: item.Install, DocLink: item.DocLink, TaskCount: len(tasks), Tasks: tasks}
 }

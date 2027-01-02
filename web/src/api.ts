@@ -1,3 +1,5 @@
+import { msg } from './i18n'
+
 export interface RequestRef {
   request_id: string
   idempotency_key: string
@@ -37,7 +39,7 @@ const actionMessages: Record<string, string> = {
 }
 
 export function actionMessage(code: string): string | undefined {
-  return Object.hasOwn(actionMessages, code) ? actionMessages[code] : undefined
+  return Object.hasOwn(actionMessages, code) ? msg(actionMessages[code]!) : undefined
 }
 
 export class ApiError extends Error {
@@ -49,7 +51,7 @@ export class ApiError extends Error {
     // Only stable error codes needed for recovery are retained; message text stays server-side.
     public readonly code?: string,
   ) {
-    super((code ? actionMessage(code) : undefined) ?? messages[kind])
+    super((code ? actionMessage(code) : undefined) ?? msg(messages[kind]))
     this.name = 'ApiError'
   }
 }
@@ -173,7 +175,8 @@ export class ApiClient {
     const write = method !== 'GET'
     // Token issuance and revocation use password confirmation, not a business receipt.
     const apiTokenWrite = path === 'settings/api-tokens' || /^settings\/api-tokens\/tok_[0-9a-f]{32}$/.test(path)
-    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && !apiTokenWrite && !/^tasks\/(?:task_)?[0-9a-f]{32}\/webhook$/.test(path) && path !== 'operations/preview' && path !== 'backups/preview'
+    const preview = ['operations/preview', 'backups/preview', 'environment-import/preview'].includes(path)
+    const business = write && !path.startsWith('auth/') && !authSettingsWrites.has(path) && !apiTokenWrite && !/^tasks\/(?:task_)?[0-9a-f]{32}\/webhook$/.test(path) && !preview
     const restore = options.backupRestore
     const rawRestore = path === 'backups/restore' && method === 'POST' && !file && restore !== undefined
     if (restore !== undefined && (!rawRestore || options.query !== undefined || !/^[0-9a-f]{64}$/.test(restore.sha256)

@@ -15,9 +15,9 @@ func CheckPlatform(raw string) error {
 		if !IsTaskLine(line) {
 			continue
 		}
-		parts, err := SplitWords(strings.TrimSpace(line))
-		if err == nil && len(parts) > 1 {
-			if err := runtimecap.CheckType(filepath.Ext(parts[1])); err != nil {
+		task, err := Parse(line)
+		if err == nil {
+			if err := runtimecap.CheckType(filepath.Ext(task.Path)); err != nil {
 				return err
 			}
 		}

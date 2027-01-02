@@ -237,8 +237,18 @@ func TestOnlineCatalogHTTPFiltersByCategory(t *testing.T) {
 	cache := `{"items":[` + strings.Join(items, ",") + `]}`
 	hash := sha256.Sum256([]byte(cache))
 	version := hex.EncodeToString(hash[:])
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, metadata := range items {
+		taskJSON := `[]`
+		itemHash := sha256.Sum256([]byte(metadata + taskJSON))
+		itemVersion := hex.EncodeToString(itemHash[:])
+		if _, err := database.DB.Exec(`INSERT INTO online_scripts(id,source_id,version,cache_json,tasks_json,sync_result_json,created_at,updated_at)
+VALUES(json_extract(?,'$.id'),'default',?,?,?,'{}',?,?)`, metadata, itemVersion, metadata, taskJSON, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := database.DB.Exec(`UPDATE online_sources SET version=?,cache_json=?,sync_result_json=?,last_synced_at=?,updated_at=? WHERE id='default'`,
-		version, cache, `{"status":"succeeded","message":"Catalog refreshed"}`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		version, cache, `{"status":"succeeded","message":"Catalog refreshed"}`, now, now); err != nil {
 		t.Fatal(err)
 	}
 	queue, err := jobs.New(database, receipts, jobs.Options{Workers: 1, Queue: 2})

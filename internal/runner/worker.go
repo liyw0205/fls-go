@@ -76,7 +76,23 @@ func (s *Service) execute(active *activeRun) {
 		s.failBeforeStart(active, file, code)
 		return
 	}
-	execution := StartExecution(command, active.env, file)
+	var execution *Execution
+	if active.accounts != nil {
+		started := time.Now()
+		process, startErr := startAccountProcess(command, active.env, file, active.accounts.secrets(0))
+		if startErr != nil {
+			s.mu.Unlock()
+			s.failBeforeStart(active, file, "process_start_failed")
+			return
+		}
+		var managed managedProcess = process
+		if active.accounts.task.Mode == "conc" && len(active.accounts.values) > 1 {
+			managed = s.concurrentAccounts(active, process, file)
+		}
+		execution = trackExecution(managed, started, file)
+	} else {
+		execution = StartExecution(command, active.env, file)
+	}
 	active.execution = execution
 	s.mu.Unlock()
 	if execution.PID() > 0 {
@@ -274,7 +290,7 @@ func (s *Service) finish(active *activeRun, result Result) error {
 	}
 	if run.SlotReleased {
 		delete(s.active, active.run.ID)
-		active.env = nil
+		s.releaseAccounts(active)
 	}
 	if next != nil {
 		s.active[next.run.ID] = next

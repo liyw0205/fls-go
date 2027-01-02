@@ -80,15 +80,17 @@ type webdavStoredConfig struct {
 
 // WebDAVService manages the optional WebDAV destination for local backups.
 type WebDAVService struct {
-	parent *Service
-	db     *store.Store
-	pm     *serviceproxy.Manager
+	parent   *Service
+	db       *store.Store
+	pm       *serviceproxy.Manager
+	now      func() time.Time
+	schedule scheduleRuntime
 }
 
 // NewWebDAV creates a WebDAV service sharing the parent backup service's
 // runtime root, operations receipts and restore staging.
 func NewWebDAV(parent *Service, db *store.Store, pm *serviceproxy.Manager) *WebDAVService {
-	return &WebDAVService{parent: parent, db: db, pm: pm}
+	return &WebDAVService{parent: parent, db: db, pm: pm, now: time.Now}
 }
 
 // AttachWebDAV attaches (once) a WebDAV service to s so HTTP registration can
@@ -225,7 +227,7 @@ func (w *WebDAVService) SaveConfig(ctx context.Context, input WebDAVConfigInput)
 		lastTest = "{}"
 	}
 	revision := stored.Revision + 1
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := w.currentTime().UTC().Format(time.RFC3339Nano)
 	enabled := 0
 	if input.Enabled {
 		enabled = 1
@@ -276,8 +278,8 @@ func (w *WebDAVService) newClient(ctx context.Context, cfg webdav.Config, timeou
 	return webdav.New(cfg, hc)
 }
 
-func webdavTestResult(err error, elapsed time.Duration) WebDAVTest {
-	test := WebDAVTest{At: time.Now().UTC().Format(time.RFC3339Nano), LatencyMS: elapsed.Milliseconds()}
+func webdavTestResult(err error, elapsed time.Duration, now time.Time) WebDAVTest {
+	test := WebDAVTest{At: now.UTC().Format(time.RFC3339Nano), LatencyMS: elapsed.Milliseconds()}
 	switch {
 	case err == nil:
 		test.OK, test.Code, test.Message = true, "ok", "连接测试成功，探针读写正常"
@@ -307,7 +309,7 @@ func (w *WebDAVService) Test(ctx context.Context, input *WebDAVConfigInput) (Web
 	var cfg webdav.Config
 	if input != nil {
 		if err := validateWebDAVInput(*input); err != nil {
-			return webdavTestResult(err, 0), nil
+			return webdavTestResult(err, 0, w.currentTime()), nil
 		}
 		oldPassword, err := w.password(stored)
 		if err != nil {
@@ -315,12 +317,12 @@ func (w *WebDAVService) Test(ctx context.Context, input *WebDAVConfigInput) (Web
 		}
 		password, _, err := resolvePassword(*input, oldPassword)
 		if err != nil {
-			return webdavTestResult(err, 0), nil
+			return webdavTestResult(err, 0, w.currentTime()), nil
 		}
 		cfg = webdav.Config{Endpoint: strings.TrimSpace(input.Endpoint), Directory: strings.TrimSpace(input.Directory), Username: input.Username, Password: password}
 	} else {
 		if stored.Endpoint == "" {
-			return webdavTestResult(ErrWebDAVNotConfigured, 0), nil
+			return webdavTestResult(ErrWebDAVNotConfigured, 0, w.currentTime()), nil
 		}
 		password, err := w.password(stored)
 		if err != nil {
@@ -336,7 +338,7 @@ func (w *WebDAVService) Test(ctx context.Context, input *WebDAVConfigInput) (Web
 	}
 	client, err := w.newClient(ctx, cfg, 2*time.Minute)
 	if err != nil {
-		return webdavTestResult(err, time.Since(start)), nil
+		return webdavTestResult(err, time.Since(start), w.currentTime()), nil
 	}
 	cleanupProbe := func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -368,7 +370,7 @@ func (w *WebDAVService) Test(ctx context.Context, input *WebDAVConfigInput) (Web
 	// Always clean up the probe, even on partial failure.
 	cleanupProbe()
 	elapsed := time.Since(start)
-	test := webdavTestResult(err, elapsed)
+	test := webdavTestResult(err, elapsed, w.currentTime())
 	encoded, _ := json.Marshal(test)
 	if input != nil {
 		// Persist last_test (and bump revision when caller's revision matches).
@@ -553,6 +555,13 @@ func (w *WebDAVService) RestoreFromWebDAV(ctx context.Context, request operation
 		return operations.Receipt{}, err
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
+	// The remote list cannot tell the UI which categories contain files. An
+	// all-checked restore means all available data, including sparse archives.
+	if len(contents) == len(store.BackupContentCategories) {
+		if manifest, err := store.ReadBusinessBackupManifest(tmpName); err == nil {
+			contents = store.BackupContents(manifest)
+		}
+	}
 	// s.parent.restore synchronously stages (copies) the archive into its own
 	// stage directory before returning, so removing tmpFile afterwards is safe.
 	return w.parent.restore(ctx, request, digest, nil, tmpFile, contents...)

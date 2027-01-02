@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setLocale } from '../../../web/src/i18n'
 import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
@@ -10,7 +11,8 @@ import { useSessionStore } from '../../../web/src/session'
 import EnvironmentView from '../../../web/src/views/EnvironmentView.vue'
 import { operationFixture, timestamp } from '../fixtures/operation-fixture'
 
-afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); api.invalidateSession() })
+beforeEach(() => setLocale('zh-CN'))
+afterEach(() => { setLocale('zh-CN'); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); api.invalidateSession() })
 const key = 'K'.repeat(200)
 const variable = { key, value_set: true as const, revision: 1, updated_at: timestamp, group_id: null }
 const ok = (data: unknown, request_id?: string) => Response.json({ ok: true, data, ...(request_id ? { request_id } : {}) })
@@ -57,7 +59,7 @@ it('stores only the original request, clears submitted secrets, and blocks an un
       return ok(operationFixture({ request_id: id, kind: 'environment.create', resource_type: 'environment', resource_id: key, result: { variable } }), id)
     }
     if (url === '/api/v1/environment-groups') return ok({ items: [] })
-    if (url === '/api/v1/environment') return ok({ items: saved ? [variable] : [] })
+    if (url === '/api/v1/environment-accounts') return ok({ items: saved ? [variable] : [] })
     return null
   }))
   const panel = await mount()
@@ -136,7 +138,7 @@ it('sends the selected group when saving an existing variable', async () => {
   let putBody: unknown = null
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/environment-groups') return ok({ items: [group] })
-    if (url === '/api/v1/environment' && (!options.method || options.method === 'GET')) return ok({ items: [{ ...variable, group_id: null }] })
+    if (url === '/api/v1/environment-accounts' && (!options.method || options.method === 'GET')) return ok({ items: [{ ...variable, group_id: null }] })
     if (url === `/api/v1/environment/${key}` && options.method === 'PUT') {
       putBody = JSON.parse(options.body as string)
       const id = (options.headers as Headers).get('X-Request-ID')!
@@ -157,9 +159,14 @@ it('sends the selected group when saving an existing variable', async () => {
 
 it('imports dotenv text from the UI without caching the secret value', async () => {
   let importBody: unknown = null
+  let previews = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/v1/environment-groups') return ok({ items: [] })
-    if (url === '/api/v1/environment' && (!options.method || options.method === 'GET')) return ok({ items: [] })
+    if (url === '/api/v1/environment-accounts' && (!options.method || options.method === 'GET')) return ok({ items: [] })
+    if (url === '/api/v1/environment-import/preview' && options.method === 'POST') {
+      previews++
+      return ok({ created: 1, updated: 0, skipped: 0, preview_hash: 'a'.repeat(64), items: [{ line: 1, key: 'IMPORTED_KEY', state: 'created', revision: 1 }] })
+    }
     if (url === '/api/v1/environment-import' && options.method === 'POST') {
       importBody = JSON.parse(options.body as string)
       const id = (options.headers as Headers).get('X-Request-ID')!
@@ -174,9 +181,91 @@ it('imports dotenv text from the UI without caching the secret value', async () 
     textarea.value = 'IMPORTED_KEY=secret-in-text'; textarea.dispatchEvent(new Event('input', { bubbles: true }))
     const select = document.querySelector<HTMLSelectElement>('#import-conflict')!
     select.value = 'overwrite'; select.dispatchEvent(new Event('change', { bubbles: true }))
-    document.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    panel.submit()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('确认导入'))
+    expect(previews).toBe(1)
+    expect(importBody).toBeNull()
+    expect(listReferences('environment-instance', 'admin')).toHaveLength(0)
+    panel.input('#import-text', 'IMPORTED_KEY=changed')
+    await nextTick()
+    expect(document.body.textContent).not.toContain('确认导入')
+    panel.submit()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('确认导入'))
+    panel.submit()
     await vi.waitFor(() => expect(panel.root.textContent).toContain('导入完成：新增 1，更新 0，跳过 0'))
-    expect(importBody).toEqual({ text: 'IMPORTED_KEY=secret-in-text', conflict: 'overwrite' })
+    expect(importBody).toEqual({ text: 'IMPORTED_KEY=changed', conflict: 'overwrite', preview_hash: 'a'.repeat(64) })
     expect(JSON.stringify({ ...localStorage })).not.toContain('secret-in-text')
+  } finally { panel.close() }
+})
+
+it('uses stable IDs and preserves the existing secret when only changing the group', async () => {
+  const groupId = 'envgrp_' + 'b'.repeat(32)
+  const group = { id: groupId, name: 'core', prefix: '', remark: '', revision: 1, created_at: timestamp, updated_at: timestamp, extra: true }
+  const row = { ...variable, id: `env_${'a'.repeat(32)}`, optional_metadata: 'ok' }
+  const changes: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/environment-groups') return ok({ items: [group] })
+    if (url === '/api/v1/environment-accounts') return ok({ items: [row] })
+    changes.push(JSON.parse(options.body as string))
+    const id = (options.headers as Headers).get('X-Request-ID')!
+    return ok(operationFixture({ request_id: id, kind: 'environment.batch.move', resource_type: 'environment', resource_id: 'batch', result: { count: 1, group_id: groupId, action: 'move' } }), id)
+  }))
+  const panel = await mount('全部分组')
+  try {
+    panel.root.querySelector<HTMLButtonElement>(`[aria-label="替换 ${key} 的值"]`)!.click(); await nextTick()
+    const select = document.querySelector<HTMLSelectElement>('#environment-group')!
+    select.value = groupId; select.dispatchEvent(new Event('change', { bubbles: true }))
+    panel.submit()
+    await vi.waitFor(() => expect(changes).toHaveLength(1))
+    expect(changes[0]).toEqual({ action: 'move', items: [{ id: row.id, revision: 1 }], group_id: groupId })
+    await vi.waitFor(() => expect(document.querySelector('#environment-value')).toBeNull())
+  } finally { panel.close() }
+})
+
+it('does not use a download receipt after changing the export options', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/environment-groups' || url === '/api/v1/environment-accounts') return ok({ items: [] })
+    const id = (options.headers as Headers).get('X-Request-ID')!
+    return ok(operationFixture({ request_id: id, kind: 'environment.export', resource_type: 'environment', resource_id: 'export', result: { keys: [], count: 0, group_id: '', include_values: true, scope_hash: 'a'.repeat(64) } }), id)
+  }))
+  const panel = await mount()
+  try {
+    panel.button('导出环境变量').click(); await nextTick(); panel.submit()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('下载 .env 文件'))
+    const select = document.querySelector<HTMLSelectElement>('#export-values')!
+    select.selectedIndex = 1; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    expect(document.body.textContent).not.toContain('下载 .env 文件')
+    select.selectedIndex = 0; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    expect(document.body.textContent).not.toContain('下载 .env 文件')
+  } finally { panel.close() }
+})
+
+it('distinguishes same-key accounts, switches locale and edits order without sending values', async () => {
+  const row = { ...variable, key: 'APP', id: `env_${'a'.repeat(32)}`, slot: 0, position: 0, enabled: true }
+  const extra = { ...row, id: `env_${'b'.repeat(32)}`, slot: 1, position: 3 }
+  const updates: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/v1/environment-groups') return ok({ items: [] })
+    if (url === '/api/v1/environment-accounts') return ok({ items: [row, extra] })
+    if (url === `/api/v1/environment-accounts/${extra.id}` && options.method === 'PATCH') {
+      const id = (options.headers as Headers).get('X-Request-ID')!
+      updates.push(JSON.parse(options.body as string))
+      return ok(operationFixture({ request_id: id, kind: 'environment.account.update', resource_type: 'environment', resource_id: extra.id, result: { variable: { ...extra, revision: 2, position: 7 } } }), id)
+    }
+    throw new Error('Unexpected account request')
+  }))
+  const panel = await mount('账号 1')
+  try {
+    setLocale('en-US'); await nextTick()
+    expect(panel.root.textContent).toContain('Default account')
+    expect(panel.root.textContent).toContain('Account 1')
+    expect(panel.root.textContent).toContain('Task index 2')
+    panel.root.querySelector<HTMLButtonElement>('[aria-label="Edit value for APP · Account 1"]')!.click(); await nextTick()
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Account order')
+    panel.input('#account-position', '7'); panel.submit()
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('Account saved'))
+    expect(updates).toEqual([{ revision: 1, position: 7, enabled: true, group_id: '' }])
+    setLocale('zh-CN'); await nextTick()
+    expect(panel.root.querySelector('[aria-label="停用 APP · 账号 1"]')).not.toBeNull()
   } finally { panel.close() }
 })

@@ -99,7 +99,7 @@ func (s *Service) cancelPendingTx(ctx context.Context, tx *sql.Tx, active *activ
 		s.cancelDelay(active)
 		if run.SlotReleased {
 			active.externallyCompleted, active.released = true, true
-			active.env = nil
+			s.releaseAccounts(active)
 			if active.queued {
 				s.removeQueued(active)
 				s.wg.Done()

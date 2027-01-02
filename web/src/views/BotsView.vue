@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Bell, Bot, CheckCircle2, Copy, KeyRound, RefreshCw, Save, Send, Sparkles, Trash2 } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
 import { createBotBinding, deleteBotBinding, listBots, recoverBot, testBot, validBotIdentity, validOneBotIdentity, validQQIdentity, writeOneBot, writeQQ, writeTelegram, type AvailableBot, type BotBinding, type BotInput, type BotState } from '../bots'
 import { fetchLLMModels, readLLM, writeLLM, type LLMSettings } from '../bot-llm'
+import { botCodeLabels as codes } from '../bot-records'
 import { listReferences, saveReference, updateReference, type StoredReference } from '../references'
 import { useSessionStore } from '../session'
 import { isObject, type Job, type Operation } from '../models'
@@ -20,7 +22,7 @@ const session = useSessionStore()
 const bots = ref<BotState[]>([]), pending = ref<StoredReference | null>(null)
 const selected = ref<AvailableBot>('telegram'), switching = ref<AvailableBot | null>(null)
 const current = computed(() => bots.value.find(b => b.kind === selected.value))
-const names = { telegram: 'Telegram', qq: 'QQ 官方机器人', 'onebot-v11': 'OneBot v11' }
+const names = computed(() => ({ telegram: 'Telegram', qq: msg('QQ 官方机器人'), 'onebot-v11': 'OneBot v11' }))
 const loading = ref(false), writing = ref(false), error = ref(''), storageError = ref(''), dirty = ref(false)
 const uiSpin = useOperationSpin(loading)
 const form = reactive({ enabled: false, api_base: 'https://api.telegram.org', app_id: '', sandbox: false, self_id: '', sources: '', users: '', chats: '', admins: '', mode: 'keep' as BotInput['bot_token']['mode'], token: '' })
@@ -29,7 +31,7 @@ const llmOpen = ref(false)
 const personaLength = computed(() => llmForm.persona.length)
 const bindingOpen = ref(false)
 const llmForm = reactive({ base_url: '', model: '', mode: 'keep' as BotInput['bot_token']['mode'], key: '', persona: '' })
-const secretLabel = computed(() => selected.value === 'qq' ? 'Client Secret' : selected.value === 'onebot-v11' ? '接入 Token' : '机器人 Token')
+const secretLabel = computed(() => selected.value === 'qq' ? 'Client Secret' : selected.value === 'onebot-v11' ? msg('接入 Token') : msg('机器人 Token'))
 const endpoint = `${window.location.origin.replace(/^http/, 'ws')}/ws`
 const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
 const uncertain = new Set(['pending', 'prepared', 'unknown', 'not_found'])
@@ -55,7 +57,6 @@ function confirmConfiguration() {
 }
 const runtime: Record<string, string> = { disabled: '停用', stopped: '未运行', connecting: '连接中', running: '运行中', reconnecting: '重连中', failed: '失败', unavailable: '待开发' }
 const jobLabels: Record<string, string> = { queued: '排队中', running: '检测中', succeeded: '身份已确认', failed: '失败', cancelled: '已取消', unknown: '结果未知' }
-const codes: Record<string, string> = { bot_unauthorized: 'Token 或密钥无效', bot_forbidden: '连接被拒绝', bot_consumer_conflict: '已有其他程序在接收消息', bot_connection_unavailable: '连接不可用', bot_rate_limited: '请求过于频繁', bot_command_pending: '命令保存失败', bot_changed: '配置已更新', bot_stopped: '已停止接收消息', bot_not_connected: '未连接', bot_identity_mismatch: '机器人身份不匹配', invalid_configuration: '配置无效' }
 let generation = 0, disposed = false, controller: AbortController | null = null
 let llmGeneration = 0, llmController: AbortController | null = null
 const scope = () => session.instanceId && session.session ? { instance: session.instanceId, session: session.session } : null
@@ -203,15 +204,15 @@ function toggleBlocked(bot: BotState): boolean {
     || !bot.available || dirty.value
 }
 function toggleTitle(bot: BotState): string {
-  if (!bot.available) return '该机器人类型当前不可用'
-  if (!bot.configured && !bot.enabled) return '保存 Token 或密钥后可启用'
-  if (dirty.value) return '请先保存或放弃当前修改'
-  if (loading.value || writing.value) return '正在处理，请稍候'
-  return bot.enabled ? `点击停用 ${names[bot.kind]}` : `点击启用 ${names[bot.kind]}`
+  if (!bot.available) return msg('该机器人类型当前不可用')
+  if (!bot.configured && !bot.enabled) return msg('保存 Token 或密钥后可启用')
+  if (dirty.value) return msg('请先保存或放弃当前修改')
+  if (loading.value || writing.value) return msg('正在处理，请稍候')
+  return bot.enabled ? msg('点击停用 {name}', { name: names.value[bot.kind] }) : msg('点击启用 {name}', { name: names.value[bot.kind] })
 }
 async function toggleEnabled(bot: BotState) {
   if (toggleBlocked(bot)) return
-  if (!bot.configured) { error.value = `请先保存 ${names[bot.kind]} 的 Token 或密钥，再启用机器人。`; return }
+  if (!bot.configured) { error.value = msg('请先保存 {name} 的 Token 或密钥，再启用机器人。', { name: names.value[bot.kind] }); return }
   const token = { mode: 'keep' as const }
   const common = { revision: bot.revision, enabled: !bot.enabled, allowed_users: bot.allowed_users, allowed_chats: bot.allowed_chats, admin_users: bot.admin_users ?? [] }
   try {
@@ -245,48 +246,48 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
 <template>
   <section class="bots-page" aria-labelledby="bots-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <component :is="onboarding || embedded ? 'h2' : 'h1'" id="bots-title" :class="embedded ? 'title-2' : 'heading-6'">机器人</component>
+      <component :is="onboarding || embedded ? 'h2' : 'h1'" id="bots-title" :class="embedded ? 'title-2' : 'heading-6'">{{ msg('机器人') }}</component>
       <div class="heading-toolbar heading-actions">
-        <RouterLink v-if="!onboarding && !embedded" to="/notifications" class="icon-button" title="通知目标" aria-label="通知目标"><Bell :size="18" aria-hidden="true" /></RouterLink>
-        <button v-if="!onboarding" type="button" class="icon-button" title="AI 对话" aria-label="AI 对话" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
-        <button type="button" class="icon-button" title="刷新机器人" aria-label="刷新机器人" :disabled="loading || writing" @click="load()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
+        <RouterLink v-if="!onboarding && !embedded" to="/notifications" class="icon-button" :title="msg('通知目标')" :aria-label="msg('通知目标')"><Bell :size="18" aria-hidden="true" /></RouterLink>
+        <button v-if="!onboarding" type="button" class="icon-button" :title="msg('AI 对话')" :aria-label="msg('AI 对话')" :disabled="llmWriting" @click="llmOpen = true"><Sparkles :size="18" aria-hidden="true" /></button>
+        <button type="button" class="icon-button" :title="msg('刷新机器人')" :aria-label="msg('刷新机器人')" :disabled="loading || writing" @click="load()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <nav class="page-tabs bot-tabs" role="tablist" aria-label="机器人类型">
+    <nav class="page-tabs bot-tabs" role="tablist" :aria-label="msg('机器人类型')">
       <button v-for="bot in bots" :key="bot.kind" type="button" role="tab" :aria-selected="selected === bot.kind" :disabled="!bot.available || loading || writing || Boolean(storageError) || Boolean(pending && uncertain.has(pending.status ?? 'unknown'))" @click="selectBot(bot.kind)">
         <Bot :size="16" aria-hidden="true" /><span>{{ names[bot.kind] }}</span>
       </button>
     </nav>
-    <p v-if="loading" class="body-6" role="status">正在加载机器人</p>
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载机器人') }}</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p></ToastStack>
 
-      <div v-if="pending && uncertain.has(pending.status ?? 'unknown')" class="original body-6"><p>上次机器人操作结果尚未确认，请不要重复操作</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />刷新结果</button></div>
+      <div v-if="pending && uncertain.has(pending.status ?? 'unknown')" class="original body-6"><p>{{ msg('上次机器人操作结果尚未确认，请不要重复操作') }}</p><button type="button" class="button-sm" :disabled="loading || writing || Boolean(storageError)" @click="recover"><RefreshCw aria-hidden="true" />{{ msg('刷新结果') }}</button></div>
 
-    <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">刷新操作记录</button>
+    <button v-if="storageError" type="button" class="button-sm" :disabled="writing" @click="sync">{{ msg('刷新操作记录') }}</button>
     <form v-if="current" @submit.prevent="save" @input="dirty = true" @change="dirty = true">
       <fieldset :disabled="blocked">
         <div class="config-heading">
           <div class="config-title-block">
             <h2 class="title-3">{{ names[selected] }}</h2>
             <div class="status-switch-row">
-              <span class="body-6">{{ current.enabled ? runtime[current.runtime_state] : '' }}<span v-if="current.code">{{ current.enabled ? ' · ' : '' }}{{ codes[current.code] ?? '连接异常' }}</span></span>
-              <button type="button" class="runtime-toggle" :class="{ on: current.enabled }" role="switch" :aria-checked="current.enabled" :disabled="toggleBlocked(current)" :title="toggleTitle(current)" :aria-label="current.enabled ? `停用 ${names[current.kind]}` : `启用 ${names[current.kind]}`" @click="toggleEnabled(current)">
+              <span class="body-6">{{ current.enabled ? msg(runtime[current.runtime_state] ?? current.runtime_state) : '' }}<span v-if="current.code">{{ current.enabled ? ' · ' : '' }}{{ msg(codes[current.code] ?? '连接异常') }}</span></span>
+              <button type="button" class="runtime-toggle" :class="{ on: current.enabled }" role="switch" :aria-checked="current.enabled" :disabled="toggleBlocked(current)" :title="toggleTitle(current)" :aria-label="current.enabled ? msg('停用 {name}', { name: names[current.kind] }) : msg('启用 {name}', { name: names[current.kind] })" @click="toggleEnabled(current)">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb" /></span>
-                <span class="switch-label">{{ current.available ? (current.enabled ? '启用' : '停用') : runtime[current.runtime_state] }}</span>
+                <span class="switch-label">{{ current.available ? msg(current.enabled ? '启用' : '停用') : msg(runtime[current.runtime_state] ?? current.runtime_state) }}</span>
               </button>
             </div>
           </div>
-          <button type="button" class="button-sm" @click="bindingOpen = true"><KeyRound aria-hidden="true" />身份绑定</button>
+          <button type="button" class="button-sm" @click="bindingOpen = true"><KeyRound aria-hidden="true" />{{ msg('身份绑定') }}</button>
         </div>
-        <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>沙箱环境</span></label>
-        <div class="fields"><SecretPatchField :key="`bot-token-${selected}-${current.revision}-${current.token_set}`" id="bot-token" v-model="form.token" v-model:mode="form.mode" :label="`${secretLabel}${current.token_set ? '（已设置）' : '（未设置）'}`" :existing="current.token_set" :disabled="blocked" required :allow-empty="false" /><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">API 地址</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else-if="selected === 'qq'" class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div><div v-else class="field"><label for="bot-self-id">机器人 ID</label><input id="bot-self-id" v-model="form.self_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
-        <div v-if="selected === 'onebot-v11'" class="fields"><div class="field"><label for="bot-sources">允许的来源 IP 或网段</label><textarea id="bot-sources" v-model="form.sources" rows="4" spellcheck="false" required /></div><div class="field"><label for="bot-ws-endpoint">反向 WebSocket 地址</label><input id="bot-ws-endpoint" :value="endpoint" type="text" readonly /><button type="button" class="icon-button" title="复制接入地址" aria-label="复制接入地址" @click="copyEndpoint"><Copy aria-hidden="true" /></button></div></div>
-        <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? '允许的用户 ID（c2c:/group:）' : '允许的用户 ID' }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? '允许的群/会话 ID（c2c:/group:）' : selected === 'onebot-v11' ? '允许的群/会话 ID（private:/group:）' : '允许的聊天 ID（群组 / 频道）' }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
-        <div class="field"><label for="bot-admins">管理员 ID</label><textarea id="bot-admins" v-model="form.admins" rows="3" spellcheck="false" placeholder="留空则允许所有已绑定用户" /><p class="caption-2">与允许的用户 ID 分开填写。Telegram / OneBot 使用数字用户 ID，QQ 使用 c2c:/group: 前缀；只有已绑定且是管理员的用户才能使用指令和 AI 对话，留空时所有已绑定用户可用。</p></div>
+        <label v-if="selected === 'qq'" class="checkbox-field body-6"><input id="bot-sandbox" v-model="form.sandbox" type="checkbox" /><span>{{ msg('沙箱环境') }}</span></label>
+        <div class="fields"><SecretPatchField :key="`bot-token-${selected}-${current.revision}-${current.token_set}`" id="bot-token" v-model="form.token" v-model:mode="form.mode" :label="msg(current.token_set ? '{label}（已设置）' : '{label}（未设置）', { label: secretLabel })" :existing="current.token_set" :disabled="blocked" required :allow-empty="false" /><div v-if="selected === 'telegram'" class="field"><label for="bot-api-base">{{ msg('API 地址') }}</label><input id="bot-api-base" v-model="form.api_base" type="url" required maxlength="2048" autocomplete="off" /></div><div v-else-if="selected === 'qq'" class="field"><label for="bot-app-id">App ID</label><input id="bot-app-id" v-model="form.app_id" inputmode="numeric" pattern="[1-9][0-9]{0,19}" maxlength="20" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div><div v-else class="field"><label for="bot-self-id">{{ msg('机器人 ID') }}</label><input id="bot-self-id" v-model="form.self_id" inputmode="numeric" pattern="[1-9][0-9]{0,18}" maxlength="19" autocomplete="off" :required="form.enabled || form.mode === 'replace'" /></div></div>
+        <div v-if="selected === 'onebot-v11'" class="fields"><div class="field"><label for="bot-sources">{{ msg('允许的来源 IP 或网段') }}</label><textarea id="bot-sources" v-model="form.sources" rows="4" spellcheck="false" required /></div><div class="field"><label for="bot-ws-endpoint">{{ msg('反向 WebSocket 地址') }}</label><input id="bot-ws-endpoint" :value="endpoint" type="text" readonly /><button type="button" class="icon-button" :title="msg('复制接入地址')" :aria-label="msg('复制接入地址')" @click="copyEndpoint"><Copy aria-hidden="true" /></button></div></div>
+        <div class="fields"><div class="field"><label for="bot-users">{{ selected === 'qq' ? msg('允许的用户 ID（c2c:/group:）') : msg('允许的用户 ID') }}</label><textarea id="bot-users" v-model="form.users" rows="4" spellcheck="false" /></div><div class="field"><label for="bot-chats">{{ selected === 'qq' ? msg('允许的群/会话 ID（c2c:/group:）') : selected === 'onebot-v11' ? msg('允许的群/会话 ID（private:/group:）') : msg('允许的聊天 ID（群组 / 频道）') }}</label><textarea id="bot-chats" v-model="form.chats" rows="4" spellcheck="false" /></div></div>
+        <div class="field"><label for="bot-admins">{{ msg('管理员 ID') }}</label><textarea id="bot-admins" v-model="form.admins" rows="3" spellcheck="false" :placeholder="msg('留空则允许所有已绑定用户')" /><p class="caption-2">{{ msg('与允许的用户 ID 分开填写。Telegram / OneBot 使用数字用户 ID，QQ 使用 c2c:/group: 前缀；只有已绑定且是管理员的用户才能使用指令和 AI 对话，留空时所有已绑定用户可用。') }}</p></div>
         <div v-if="selected === 'telegram'" class="bot-proxy-config" @change.stop @click.stop>
-          <ProxyScopeSelect scope="bots" label="机器人连接代理" hint="用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）" />
+          <ProxyScopeSelect scope="bots" :label="msg('机器人连接代理')" :hint="msg('用于 Telegram 机器人与平台收发消息（选择 http/socks5 类型代理，切换后立即生效）')" />
         </div>
-        <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存配置</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />检测身份</button></div>
+        <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />{{ msg('保存配置') }}</button><button type="button" class="button-sm" :disabled="dirty || !current.token_set" @click="test"><Send aria-hidden="true" />{{ msg('检测身份') }}</button></div>
       </fieldset>
     </form>
     <Teleport to="body">
@@ -294,16 +295,16 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
         <section class="bot-dialog" role="dialog" aria-modal="true" aria-labelledby="bot-bindings-title">
           <header class="bot-dialog-heading">
             <div>
-              <h2 id="bot-bindings-title" class="title-2">身份绑定</h2>
-              <p class="caption-2">{{ names[selected] }} · 允许用户 {{ current.allowed_users.length }} 个 · 允许会话 {{ current.allowed_chats.length }} 个</p>
+              <h2 id="bot-bindings-title" class="title-2">{{ msg('身份绑定') }}</h2>
+              <p class="caption-2">{{ names[selected] }} · {{ msg('允许用户 {users} 个 · 允许会话 {chats} 个', { users: current.allowed_users.length, chats: current.allowed_chats.length }) }}</p>
             </div>
-            <button class="icon-button" type="button" aria-label="关闭身份绑定" title="关闭身份绑定" @click="bindingOpen = false">×</button>
+            <button class="icon-button" type="button" :aria-label="msg('关闭身份绑定')" :title="msg('关闭身份绑定')" @click="bindingOpen = false">×</button>
           </header>
           <div class="bot-dialog-body">
-            <form @submit.prevent="bind"><fieldset :disabled="blocked || dirty || !current.enabled"><div class="fields"><div class="field"><label for="bot-bind-user">{{ selected === 'qq' ? '发送者' : '用户 ID' }}</label><select id="bot-bind-user" v-model="user" required><option v-for="id in current.allowed_users" :key="id" :value="id">{{ id }}</option></select></div><div class="field"><label for="bot-bind-chat">{{ selected === 'qq' ? '会话' : '聊天 ID' }}</label><select id="bot-bind-chat" v-model="chat" required><option v-for="id in bindingChats" :key="id" :value="id">{{ id }}</option></select></div></div><div class="actions"><button type="submit" class="button-sm"><KeyRound aria-hidden="true" />生成绑定码</button><button type="button" class="button-sm" @click="bindUnknown"><KeyRound aria-hidden="true" />不知道 ID？生成自动识别绑定码</button></div><p class="caption-2">使用自动识别绑定码不需要预先知道 ID。对方在私聊或群里发送 <code>/bind 绑定码</code> 后，系统会把实际用户和会话加入允许列表并完成绑定；绑定码只能使用一次。</p></fieldset></form>
-            <div v-if="bindingCode" class="binding-code body-6"><code>/bind {{ bindingCode }}</code><button type="button" class="icon-button" title="复制绑定命令" aria-label="复制绑定命令" @click="copy"><Copy aria-hidden="true" /></button><p>有效期至 {{ expiry }}</p></div>
-            <ul class="binding-list"><li v-for="binding in current.bindings" :key="binding.id"><span class="body-6">{{ binding.user_id }} · {{ binding.chat_id }}</span><button type="button" class="icon-button" :title="`撤销绑定 ${binding.user_id}`" :aria-label="`撤销绑定 ${binding.user_id}`" :disabled="blocked || dirty" @click="deleting = binding"><Trash2 aria-hidden="true" /></button></li></ul>
-            <p v-if="!current.bindings.length" class="body-6">暂无身份绑定</p>
+            <form @submit.prevent="bind"><fieldset :disabled="blocked || dirty || !current.enabled"><div class="fields"><div class="field"><label for="bot-bind-user">{{ selected === 'qq' ? msg('发送者') : msg('用户 ID') }}</label><select id="bot-bind-user" v-model="user" required><option v-for="id in current.allowed_users" :key="id" :value="id">{{ id }}</option></select></div><div class="field"><label for="bot-bind-chat">{{ selected === 'qq' ? msg('会话') : msg('聊天 ID') }}</label><select id="bot-bind-chat" v-model="chat" required><option v-for="id in bindingChats" :key="id" :value="id">{{ id }}</option></select></div></div><div class="actions"><button type="submit" class="button-sm"><KeyRound aria-hidden="true" />{{ msg('生成绑定码') }}</button><button type="button" class="button-sm" @click="bindUnknown"><KeyRound aria-hidden="true" />{{ msg('不知道 ID？生成自动识别绑定码') }}</button></div><p class="caption-2">{{ msg('使用自动识别绑定码不需要预先知道 ID。对方在私聊或群里发送') }} <code>{{ msg('/bind 绑定码') }}</code> {{ msg('后，系统会把实际用户和会话加入允许列表并完成绑定；绑定码只能使用一次。') }}</p></fieldset></form>
+            <div v-if="bindingCode" class="binding-code body-6"><code>/bind {{ bindingCode }}</code><button type="button" class="icon-button" :title="msg('复制绑定命令')" :aria-label="msg('复制绑定命令')" @click="copy"><Copy aria-hidden="true" /></button><p>{{ msg('有效期至 {time}', { time: expiry ? new Date(expiry).toLocaleString(locale) : '' }) }}</p></div>
+            <ul class="binding-list"><li v-for="binding in current.bindings" :key="binding.id"><span class="body-6">{{ binding.user_id }} · {{ binding.chat_id }}</span><button type="button" class="icon-button" :title="msg('撤销绑定 {id}', { id: binding.user_id })" :aria-label="msg('撤销绑定 {id}', { id: binding.user_id })" :disabled="blocked || dirty" @click="deleting = binding"><Trash2 aria-hidden="true" /></button></li></ul>
+            <p v-if="!current.bindings.length" class="body-6">{{ msg('暂无身份绑定') }}</p>
           </div>
         </section>
       </div>
@@ -313,43 +314,43 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
         <section class="bot-dialog llm-settings" role="dialog" aria-modal="true" aria-labelledby="bot-llm-title">
           <header class="bot-dialog-heading">
             <div>
-              <div class="llm-heading-line"><h2 id="bot-llm-title" class="title-2">AI 对话</h2><span class="caption-2">{{ llm?.configured ? '已配置' : '未配置' }}</span></div>
-              <p class="caption-2">三种机器人共用这一套配置。配置后，已绑定的管理员发送的消息如果不是指令，会交给 AI 处理。</p>
+              <div class="llm-heading-line"><h2 id="bot-llm-title" class="title-2">{{ msg('AI 对话') }}</h2><span class="caption-2">{{ llm?.configured ? msg('已配置') : msg('未配置') }}</span></div>
+              <p class="caption-2">{{ msg('三种机器人共用这一套配置。配置后，已绑定的管理员发送的消息如果不是指令，会交给 AI 处理。') }}</p>
             </div>
-            <button class="icon-button" type="button" aria-label="关闭 AI 对话" title="关闭 AI 对话" @click="llmOpen = false">×</button>
+            <button class="icon-button" type="button" :aria-label="msg('关闭 AI 对话')" :title="msg('关闭 AI 对话')" @click="llmOpen = false">×</button>
           </header>
           <div class="bot-dialog-body">
-            <ToastStack><p v-if="llmError" class="error body-6" role="alert">{{ llmError }}</p></ToastStack>
+            <ToastStack><p v-if="llmError" class="error body-6" role="alert">{{ msg(llmError) }}</p></ToastStack>
             <form v-if="llm" @submit.prevent="saveLLM">
               <fieldset :disabled="llmBlocked">
                 <div class="fields">
-                  <div class="field"><label for="bot-llm-base">API 地址</label><input id="bot-llm-base" v-model="llmForm.base_url" type="text" maxlength="2048" placeholder="api.openai.com 或 https://api.openai.com/v1" autocomplete="off" spellcheck="false" /><p class="caption-2">填写服务地址或域名即可，系统会自动补全 /v1。</p></div>
-                  <div class="field"><label for="bot-llm-model">模型名</label><input id="bot-llm-model" v-model="llmForm.model" type="text" maxlength="300" list="bot-llm-model-list" autocomplete="off" spellcheck="false" /><datalist id="bot-llm-model-list"><option v-for="model in llmModels" :key="model" :value="model" /></datalist><select v-if="llmModels.length" id="bot-llm-model-pick" v-model="llmForm.model" aria-label="从获取到的模型中选择"><option value="">选择模型</option><option v-for="model in llmModels" :key="model" :value="model">{{ model }}</option></select></div>
-                  <SecretPatchField :key="`bot-llm-key-${llm.revision}-${llm.key_set}`" id="bot-llm-key" v-model="llmForm.key" v-model:mode="llmForm.mode" :label="`API 密钥${llm.key_set ? '（已设置）' : '（未设置）'}`" :existing="llm.key_set" :disabled="llmBlocked" required autocomplete="new-password" />
+                  <div class="field"><label for="bot-llm-base">{{ msg('API 地址') }}</label><input id="bot-llm-base" v-model="llmForm.base_url" type="text" maxlength="2048" :placeholder="msg('api.openai.com 或 https://api.openai.com/v1')" autocomplete="off" spellcheck="false" /><p class="caption-2">{{ msg('填写服务地址或域名即可，系统会自动补全 /v1。') }}</p></div>
+                  <div class="field"><label for="bot-llm-model">{{ msg('模型名') }}</label><input id="bot-llm-model" v-model="llmForm.model" type="text" maxlength="300" list="bot-llm-model-list" autocomplete="off" spellcheck="false" /><datalist id="bot-llm-model-list"><option v-for="model in llmModels" :key="model" :value="model" /></datalist><select v-if="llmModels.length" id="bot-llm-model-pick" v-model="llmForm.model" :aria-label="msg('从获取到的模型中选择')"><option value="">{{ msg('选择模型') }}</option><option v-for="model in llmModels" :key="model" :value="model">{{ model }}</option></select></div>
+                  <SecretPatchField :key="`bot-llm-key-${llm.revision}-${llm.key_set}`" id="bot-llm-key" v-model="llmForm.key" v-model:mode="llmForm.mode" :label="msg(llm.key_set ? '{label}（已设置）' : '{label}（未设置）', { label: msg('API 密钥') })" :existing="llm.key_set" :disabled="llmBlocked" required autocomplete="new-password" />
                 </div>
                 <div class="field persona-field">
-                  <label for="bot-llm-persona">AI 说话人设（人格提示词）</label>
-                  <textarea id="bot-llm-persona" v-model="llmForm.persona" class="persona-editor-box" rows="8" maxlength="4000" placeholder="例如：你是一个温柔、活泼、说话简短的猫娘助手，偶尔带一点撒娇语气，但执行任务和回答技术问题时依然准确清晰。" autocomplete="off" spellcheck="false" />
-                  <div class="persona-meta caption-2"><span>用于设定 AI 说话时的性格、语气与身份风格（不影响工具调用的准确性）。</span><span>{{ personaLength }} / 4000 字</span></div>
+                  <label for="bot-llm-persona">{{ msg('AI 说话人设（人格提示词）') }}</label>
+                  <textarea id="bot-llm-persona" v-model="llmForm.persona" class="persona-editor-box" rows="8" maxlength="4000" :placeholder="msg('例如：你是一个温柔、活泼、说话简短的猫娘助手，偶尔带一点撒娇语气，但执行任务和回答技术问题时依然准确清晰。')" autocomplete="off" spellcheck="false" />
+                  <div class="persona-meta caption-2"><span>{{ msg('用于设定 AI 说话时的性格、语气与身份风格（不影响工具调用的准确性）。') }}</span><span>{{ msg('{count} / 4000 字', { count: personaLength }) }}</span></div>
                 </div>
-                <p class="caption-2">只有已绑定且是管理员的用户才能使用 AI 对话。支持 OpenAI 兼容的模型服务。</p>
-                <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />保存 AI 对话配置</button><button type="button" class="button-sm" :disabled="llmBlocked || !llmForm.base_url.trim()" @click="pullModels"><RefreshCw aria-hidden="true" />获取模型列表</button><button type="button" class="button-sm" :disabled="llmBlocked" @click="loadLLM()"><RefreshCw aria-hidden="true" />刷新配置</button></div>
+                <p class="caption-2">{{ msg('只有已绑定且是管理员的用户才能使用 AI 对话。支持 OpenAI 兼容的模型服务。') }}</p>
+                <div class="actions"><button type="submit" class="button-sm"><Save aria-hidden="true" />{{ msg('保存 AI 对话配置') }}</button><button type="button" class="button-sm" :disabled="llmBlocked || !llmForm.base_url.trim()" @click="pullModels"><RefreshCw aria-hidden="true" />{{ msg('获取模型列表') }}</button><button type="button" class="button-sm" :disabled="llmBlocked" @click="loadLLM()"><RefreshCw aria-hidden="true" />{{ msg('刷新配置') }}</button></div>
               </fieldset>
             </form>
-            <p v-else-if="llmLoading" class="body-6" role="status">正在加载 AI 对话配置</p>
-            <p v-else class="body-6">无法加载 AI 对话配置，请点击“刷新配置”重试。</p>
+            <p v-else-if="llmLoading" class="body-6" role="status">{{ msg('正在加载 AI 对话配置') }}</p>
+            <p v-else class="body-6">{{ msg('无法加载 AI 对话配置，请点击“刷新配置”重试。') }}</p>
           </div>
         </section>
       </div>
     </Teleport>
-    <section v-if="testJob" class="test-result body-6" aria-labelledby="bot-test-title"><h2 id="bot-test-title" class="heading-6">身份检测</h2><p>{{ jobLabels[testJob.status] ?? testJob.status }}<span v-if="testJob.code"> · {{ codes[testJob.code] ?? '检测异常' }}</span></p><p class="mono">{{ testJob.id }}</p><button type="button" class="icon-button" title="刷新检测" aria-label="刷新检测" :disabled="loading || writing" @click="recover"><RefreshCw aria-hidden="true" /></button></section>
+    <section v-if="testJob" class="test-result body-6" aria-labelledby="bot-test-title"><h2 id="bot-test-title" class="heading-6">{{ msg('身份检测') }}</h2><p>{{ msg(jobLabels[testJob.status] ?? testJob.status) }}<span v-if="testJob.code"> · {{ msg(codes[testJob.code] ?? '检测异常') }}</span></p><p class="mono">{{ testJob.id }}</p><button type="button" class="icon-button" :title="msg('刷新检测')" :aria-label="msg('刷新检测')" :disabled="loading || writing" @click="recover"><RefreshCw aria-hidden="true" /></button></section>
     <section v-if="onboarding && configurationAvailable && current" class="test-result" aria-labelledby="bot-confirm-title">
-      <h2 id="bot-confirm-title" class="heading-6">确认机器人配置</h2>
-      <div class="field"><label for="bot-confirm-binding">确认身份绑定</label><select id="bot-confirm-binding" v-model="confirmationBinding" :disabled="blocked || dirty"><option value="" disabled>请选择身份绑定</option><option v-for="binding in current.bindings" :key="binding.id" :value="binding.id">{{ binding.user_id }} · {{ binding.chat_id }}</option></select></div>
-      <button type="button" class="button-sm" :disabled="!configuration" @click="confirmConfiguration"><CheckCircle2 aria-hidden="true" />确认配置并完成</button>
+      <h2 id="bot-confirm-title" class="heading-6">{{ msg('确认机器人配置') }}</h2>
+      <div class="field"><label for="bot-confirm-binding">{{ msg('确认身份绑定') }}</label><select id="bot-confirm-binding" v-model="confirmationBinding" :disabled="blocked || dirty"><option value="" disabled>{{ msg('请选择身份绑定') }}</option><option v-for="binding in current.bindings" :key="binding.id" :value="binding.id">{{ binding.user_id }} · {{ binding.chat_id }}</option></select></div>
+      <button type="button" class="button-sm" :disabled="!configuration" @click="confirmConfiguration"><CheckCircle2 aria-hidden="true" />{{ msg('确认配置并完成') }}</button>
     </section>
-    <ConfirmDialog v-if="deleting && current" title="撤销机器人身份" :target="`${deleting.user_id} · ${deleting.chat_id}`" :version="String(current.revision)" confirm-label="确认撤销" :disabled="blocked" @cancel="deleting = null" @confirm="revoke" />
-    <ConfirmDialog v-if="switching" title="放弃未保存配置" :target="names[switching]" :version="String(current?.revision ?? '')" confirm-label="放弃修改并切换" @cancel="switching = null" @confirm="changeBot(switching!)" />
+    <ConfirmDialog v-if="deleting && current" :title="msg('撤销机器人身份')" :target="`${deleting.user_id} · ${deleting.chat_id}`" :version="String(current.revision)" :confirm-label="msg('确认撤销')" :disabled="blocked" @cancel="deleting = null" @confirm="revoke" />
+    <ConfirmDialog v-if="switching" :title="msg('放弃未保存配置')" :target="names[switching]" :version="String(current?.revision ?? '')" :confirm-label="msg('放弃修改并切换')" @cancel="switching = null" @confirm="changeBot(switching!)" />
   </section>
 </template>
 

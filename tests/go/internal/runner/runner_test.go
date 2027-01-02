@@ -68,6 +68,21 @@ func TestBuildDirectTaskPreservesQuotedArgumentsAndWorkingDirectory(t *testing.T
 	}
 }
 
+func TestTaskWrapperOptionsNeverReachInterpreter(t *testing.T) {
+	builder, root := testBuilder(t, Config{})
+	for _, line := range []string{`task -l -m 20 hello.py now -- now desi "a b"`, `task hello.py conc TEST 2 1 -- now desi "a b"`, `task hello.py desi TEST 1 -- now desi "a b"`, `task hello.py -- now desi "a b"`} {
+		command, err := builder.Build(line)
+		if err != nil || strings.Join(command.Args, "|") != "/tools/python3|"+filepath.Join(root, "hello.py")+"|now|desi|a b" {
+			t.Fatal(line, command.Args, err)
+		}
+	}
+	for _, line := range []string{`task -m nope hello.py`, `task hello.py desi`, `task hello.py conc X $(bad)`, "echo before\ntask hello.py conc TEST 1"} {
+		if _, err := builder.Build(line); err == nil {
+			t.Fatalf("unexpectedly accepted %q", line)
+		}
+	}
+}
+
 func TestWindowsTaskPolicyEvenWithExplicitRunnerAndRestoredSettings(t *testing.T) {
 	// Windows panels are retired: .ps1/.bat/.cmd stay viewable and editable but
 	// the runner rejects them on every host, even with explicit runner

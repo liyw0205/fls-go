@@ -22,6 +22,7 @@ import (
 type Service struct {
 	database  *store.Store
 	ops       *operations.Service
+	now       func() time.Time
 	runner    RunCoordinator
 	scheduler interface{ RequestReload() }
 }
@@ -43,7 +44,14 @@ func (s *Service) SetRunCoordinator(coordinator RunCoordinator)      { s.runner 
 func (s *Service) SetScheduler(runtime interface{ RequestReload() }) { s.scheduler = runtime }
 
 func New(database *store.Store, receipts *operations.Service) *Service {
-	return &Service{database: database, ops: receipts}
+	return &Service{database: database, ops: receipts, now: time.Now}
+}
+
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -141,11 +149,15 @@ func (s *Service) refs(ctx context.Context, tx *sql.Tx, input Input) error {
 	return nil
 }
 
-func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Task, error) {
+const taskSelect = `SELECT id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,run_count,revision,created_at,updated_at,last_run_at,
+	(SELECT status FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1),
+	(SELECT log_id FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1) FROM tasks `
+
+func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var task Task
 	var config, collection, proxy, last, lastStatus, lastLogID sql.NullString
 	var notify, delay, retry, created, updated string
-	err := tx.QueryRowContext(ctx, `SELECT id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,run_count,revision,created_at,updated_at,last_run_at,(SELECT status FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1),(SELECT log_id FROM runs WHERE runs.task_id=tasks.id ORDER BY runs.created_at DESC,runs.id DESC LIMIT 1) FROM tasks WHERE id=?`, id).Scan(&task.ID, &task.Name, &task.Remark, &task.Command, &task.Cron, &config, &collection, &proxy, &task.Enabled, &task.Pinned, &notify, &delay, &retry, &task.RunCount, &task.Revision, &created, &updated, &last, &lastStatus, &lastLogID)
+	err := row.Scan(&task.ID, &task.Name, &task.Remark, &task.Command, &task.Cron, &config, &collection, &proxy, &task.Enabled, &task.Pinned, &notify, &delay, &retry, &task.RunCount, &task.Revision, &created, &updated, &last, &lastStatus, &lastLogID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, operations.ErrNotFound
 	}
@@ -182,6 +194,14 @@ func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Task, error)
 		return Task{}, operations.ErrCorrupt
 	}
 	task.EnvSet = make(map[string]bool)
+	return task, nil
+}
+
+func (s *Service) load(ctx context.Context, tx *sql.Tx, id string) (Task, error) {
+	task, err := scanTask(tx.QueryRowContext(ctx, taskSelect+"WHERE id=?", id))
+	if err != nil {
+		return Task{}, err
+	}
 	rows, err := tx.QueryContext(ctx, "SELECT key FROM task_env WHERE task_id=? ORDER BY key LIMIT 201", id)
 	if err != nil {
 		return Task{}, err
@@ -365,7 +385,7 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 			if err != nil {
 				return operations.Change{}, err
 			}
-			now := time.Now().UTC().Format(time.RFC3339Nano)
+			now := s.currentTime().UTC().Format(time.RFC3339Nano)
 			notify, delay, retry := policy(input)
 			enabled, pinned := true, false
 			if input.Enabled != nil {
@@ -458,7 +478,7 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 		if input.Pinned != nil {
 			pinned = *input.Pinned
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE tasks SET name=?,remark=?,command=?,cron=?,config_path=?,collection_id=?,proxy_id=?,enabled=?,pinned=?,notify_json=?,delay_json=?,retry_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.Remark, input.Command, input.Cron, input.ConfigPath, input.CollectionID, input.ProxyID, enabled, pinned, notify, delay, retry, time.Now().UTC().Format(time.RFC3339Nano), id, revision)
+		_, err := tx.ExecContext(ctx, `UPDATE tasks SET name=?,remark=?,command=?,cron=?,config_path=?,collection_id=?,proxy_id=?,enabled=?,pinned=?,notify_json=?,delay_json=?,retry_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, input.Name, input.Remark, input.Command, input.Cron, input.ConfigPath, input.CollectionID, input.ProxyID, enabled, pinned, notify, delay, retry, s.currentTime().UTC().Format(time.RFC3339Nano), id, revision)
 		if err != nil {
 			return operations.Change{}, err
 		}
@@ -495,7 +515,7 @@ func (s *Service) Copy(ctx context.Context, request operations.Request, id strin
 		if name == "" {
 			name = current.Name
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
+		now := s.currentTime().UTC().Format(time.RFC3339Nano)
 		_, err = tx.ExecContext(ctx, `INSERT INTO tasks(id,name,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,created_at,updated_at) SELECT ?,?,remark,command,cron,config_path,collection_id,proxy_id,enabled,pinned,notify_json,delay_json,retry_json,?,? FROM tasks WHERE id=?`, next, name, now, now, id)
 		if err != nil {
 			return operations.Change{}, err
@@ -546,7 +566,7 @@ func (s *Service) Flag(ctx context.Context, request operations.Request, id strin
 		if s.scheduler == nil && kind == "enabled" && value && !current.Enabled && current.Cron != "" {
 			return operations.Change{}, ErrUnsupported
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+kind+"=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", value, time.Now().UTC().Format(time.RFC3339Nano), id, revision)
+		_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+kind+"=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", value, s.currentTime().UTC().Format(time.RFC3339Nano), id, revision)
 		if err != nil {
 			return operations.Change{}, err
 		}

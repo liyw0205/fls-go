@@ -1,11 +1,17 @@
 package envmanage
 
 import (
-	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
+
+type importLineError struct {
+	line int
+	code string
+}
+
+func (e *importLineError) Error() string { return fmt.Sprintf("line %d: %s", e.line, e.code) }
+func (e *importLineError) Unwrap() error { return ErrInvalid }
 
 // ParseEnvText parses dotenv-style text into key/value pairs. It accepts
 // "KEY=VALUE", "export KEY=VALUE", single-quoted raw values, double-quoted
@@ -52,15 +58,15 @@ func ParseEnvText(text string) ([]ImportItem, error) {
 			pos++
 		}
 		if pos >= length || text[pos] != '=' {
-			return nil, fmt.Errorf("line %d: expected key=value", startLine)
+			return nil, &importLineError{startLine, "invalid_line"}
 		}
 		key := strings.TrimRight(text[keyStart:pos], " \t")
 		pos++ // consume '='
 		if !validKey(key) {
-			return nil, fmt.Errorf("line %d: invalid variable name", startLine)
+			return nil, &importLineError{startLine, "invalid_line"}
 		}
-		if first, ok := seen[key]; ok {
-			return nil, fmt.Errorf("line %d: duplicate variable %s (first defined on line %d)", startLine, key, first)
+		if _, ok := seen[key]; ok {
+			return nil, &importLineError{startLine, "duplicate_key"}
 		}
 		for pos < length && (text[pos] == ' ' || text[pos] == '\t') && text[pos] != '\n' {
 			pos++
@@ -86,9 +92,12 @@ func ParseEnvText(text string) ([]ImportItem, error) {
 				if quote == '"' && ch == '\\' {
 					pos++
 					if pos >= length {
-						return nil, fmt.Errorf("line %d: unterminated escape", startLine)
+						return nil, &importLineError{startLine, "invalid_line"}
 					}
 					escaped := text[pos]
+					if escaped == '\n' {
+						line++
+					}
 					switch escaped {
 					case 'n':
 						value.WriteByte('\n')
@@ -111,7 +120,7 @@ func ParseEnvText(text string) ([]ImportItem, error) {
 				pos++
 			}
 			if !closed {
-				return nil, fmt.Errorf("line %d: unterminated quoted value", startLine)
+				return nil, &importLineError{startLine, "invalid_line"}
 			}
 			for pos < length && (text[pos] == ' ' || text[pos] == '\t') {
 				pos++
@@ -120,7 +129,7 @@ func ParseEnvText(text string) ([]ImportItem, error) {
 				skipToEOL()
 			}
 			if pos < length && text[pos] != '\n' {
-				return nil, fmt.Errorf("line %d: unexpected characters after quoted value", startLine)
+				return nil, &importLineError{startLine, "invalid_line"}
 			}
 		} else {
 			for pos < length && text[pos] != '\n' {
@@ -137,11 +146,11 @@ func ParseEnvText(text string) ([]ImportItem, error) {
 			value.WriteString(result)
 		}
 		parsed := value.String()
-		if !validValue(parsed) || !utf8.ValidString(parsed) {
-			return nil, fmt.Errorf("line %d: invalid value for %s", startLine, key)
+		if !validValue(parsed) {
+			return nil, &importLineError{startLine, "invalid_line"}
 		}
 		seen[key] = startLine
-		items = append(items, ImportItem{Key: key, Value: parsed})
+		items = append(items, ImportItem{Key: key, Value: parsed, line: startLine})
 		if pos < length && text[pos] == '\n' {
 			pos++
 			line++
@@ -169,7 +178,7 @@ func quoteEnvValue(value string) string {
 	if value == "" {
 		return ""
 	}
-	needsQuote := strings.HasPrefix(value, " ") || strings.HasSuffix(value, " ") || strings.HasPrefix(value, "\t") || strings.HasSuffix(value, "\t")
+	needsQuote := strings.HasPrefix(value, "'") || strings.HasPrefix(value, " ") || strings.HasSuffix(value, " ") || strings.HasPrefix(value, "\t") || strings.HasSuffix(value, "\t")
 	if !needsQuote {
 		for _, ch := range value {
 			if ch == '\n' || ch == '\r' || ch == '\t' || ch == '"' || ch == '\\' || ch == '#' {
@@ -202,5 +211,3 @@ func quoteEnvValue(value string) string {
 	out.WriteByte('"')
 	return out.String()
 }
-
-var errEmptyImport = errors.New("environment import contains no variables")

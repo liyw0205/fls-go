@@ -6,19 +6,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"fls-go/internal/scheduler"
-	"time"
 )
 
-// Qinglong repositories declare scheduled tasks in two ways that the panel also
-// accepts: a tasks.json file (handled in pull.go) and declarations next to the
-// scripts themselves - either a "sample_task.py"/"sample.js" file with parallel
-// taskname/taskcron/taskcommand arrays, or a leading comment block in each
-// script that carries name/cron lines. Qinglong and Quartz also write cron
-// expressions with a Sunday-first weekday numbering, an optional trailing year
-// and "?" placeholders, none of which the panel's scheduler understands, so the
-// expressions are normalized before they reach a task.
+// The panel accepts script header comments, plus parallel arrays in sample
+// files as an extension for repository authors. The repository weekday dialect
+// is Sunday-first, while the panel's own schedules use Monday=0.
 
 var (
 	qinglongNameKeys     = []string{"task_name", "taskname", "taskName", "任务名称"}
@@ -78,22 +73,31 @@ func remapWeekdayField(field string) (string, bool) {
 	if field == "" || field == "*" {
 		return field, true
 	}
-	if weekdayName.MatchString(field) {
+	parts := strings.Split(field, ",")
+	named := true
+	for _, part := range parts {
+		if !weekdayName.MatchString(part) {
+			named = false
+			break
+		}
+	}
+	if named {
 		return field, true
 	}
 	values := make([]int, 0, 7)
-	for _, part := range strings.Split(field, ",") {
+	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return field, false
 		}
 		step := 1
-		if slash := strings.Index(part, "/"); slash >= 0 {
+		slash := strings.Index(part, "/")
+		if slash >= 0 {
 			number, err := strconv.Atoi(part[slash+1:])
 			if err != nil || number < 1 {
 				return field, false
 			}
-			step = number
+			step = min(number, 8)
 			part = part[:slash]
 		}
 		if part == "*" {
@@ -113,6 +117,14 @@ func remapWeekdayField(field string) (string, bool) {
 		end, err := standardWeekday(high)
 		if err != nil {
 			return field, false
+		}
+		// Do not collapse 0-7 into Sunday only. A step on a single
+		// weekday also runs from that day through the end of the week.
+		if high == "7" && low != "7" {
+			end = 7
+		}
+		if slash >= 0 && !strings.Contains(part, "-") && low != "7" {
+			end = 7
 		}
 		if start <= end {
 			for value := start; value <= end; value += step {
@@ -153,6 +165,11 @@ func remapWeekdayField(field string) (string, bool) {
 // standardWeekday maps the Qinglong/Quartz numbering (0 and 7 are Sunday) onto
 // 0=Sunday .. 6=Saturday so the later shift by six yields the panel's Monday=0.
 func standardWeekday(value string) (int, error) {
+	for day, name := range []string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"} {
+		if strings.EqualFold(value, name) {
+			return day, nil
+		}
+	}
 	number, err := strconv.Atoi(value)
 	if err != nil {
 		return 0, err
@@ -176,8 +193,8 @@ func validRepositoryCron(expr string) bool {
 // declarations. Comment scanning stops at the first statement so a "cron:"
 // string later in the file is never mistaken for a declaration.
 func parseScriptHeader(data []byte) (string, string) {
-	var name, cron, docstring string
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	var name, cron, closing string
+	lines := strings.Split(strings.TrimPrefix(string(data), "\ufeff"), "\n")
 	for index, raw := range lines {
 		if index >= headerCommentLimit {
 			break
@@ -186,53 +203,32 @@ func parseScriptHeader(data []byte) (string, string) {
 		if line == "" {
 			continue
 		}
-		if docstring != "" {
-			if end := strings.Index(line, docstring); end >= 0 {
-				line = strings.TrimSpace(line[:end])
-				docstring = ""
-			} else {
-				body := line
-				line = ""
-				if key, value, ok := splitDeclaration(body); ok {
-					assign(&name, &cron, key, value)
-				}
-				continue
+		if closing == "" {
+			switch {
+			case strings.HasPrefix(line, "#"):
+				line = line[1:]
+			case strings.HasPrefix(line, "//"):
+				line = line[2:]
+			case strings.HasPrefix(line, "/*"):
+				closing, line = "*/", line[2:]
+			case strings.HasPrefix(line, `"""`), strings.HasPrefix(line, "'''"):
+				closing, line = line[:3], line[3:]
+			default:
+				return name, cron
 			}
 		}
-		block := false
-		switch {
-		case strings.HasPrefix(line, "#!") || strings.HasPrefix(line, "#"):
-			line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
-		case strings.HasPrefix(line, "//"):
-			line = strings.TrimSpace(line[2:])
-		case strings.HasPrefix(line, "/*"):
-			line = strings.TrimSpace(strings.TrimPrefix(line, "/*"))
-			block = true
-		case strings.HasPrefix(line, "*"):
-			line = strings.TrimSpace(strings.TrimPrefix(line, "*"))
-			block = true
-		case strings.HasPrefix(line, "*/"):
-			block = true
-			line = ""
-		case strings.HasPrefix(line, `"""`), strings.HasPrefix(line, "'''"):
-			docstring = line[:3]
-			line = strings.TrimSpace(line[3:])
-			if end := strings.Index(line, docstring); end >= 0 {
-				line = strings.TrimSpace(line[:end])
-				docstring = ""
+		var trailing string
+		if closing != "" {
+			if body, rest, ok := strings.Cut(line, closing); ok {
+				line, trailing, closing = body, strings.TrimSpace(rest), ""
 			}
-		default:
-			// The first statement ends the declaration block.
-			return name, cron
+			line = strings.TrimPrefix(strings.TrimSpace(line), "*")
 		}
 		if key, value, ok := splitDeclaration(line); ok {
 			assign(&name, &cron, key, value)
 		}
-		if block {
-			if strings.Contains(line, "*/") {
-				return name, cron
-			}
-			continue
+		if trailing != "" || (name != "" && cron != "") {
+			break
 		}
 	}
 	return name, cron

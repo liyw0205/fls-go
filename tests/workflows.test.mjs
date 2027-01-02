@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ROOT, jsonFile } from '../packaging/release-common.mjs';
+import { ROOT, jsonFile, platformMatrix, releaseTargets } from '../packaging/release-common.mjs';
 
 const YAML=createRequire(join(ROOT,'web/package.json'))('yaml');
 const actions=jsonFile(join(ROOT,'packaging/actions.json'));const toolchains=jsonFile(join(ROOT,'packaging/toolchains.json'));
@@ -69,12 +69,19 @@ test('CI uses the native matrix, same Web dist, all quality gates and no publica
   const web=command(ci.jobs.web);assert.equal(web.match(/packaging\/build-web\.mjs/g).length,1);
   assert.ok(web.includes('typecheck') && web.includes('run test') && web.includes('audit'));
   const go=command(ci.jobs.go);for(const gate of ['node scripts/go-tests.mjs test -count=1','node scripts/go-tests.mjs vet','node scripts/go-tests.mjs test -race','govulncheck@'+toolchains.govulncheck,'actionlint@'+toolchains.actionlint,'tests/service-smoke.mjs','test:e2e'])assert.ok(go.includes(gate),'Missing '+gate);
-  assert.ok(web.includes('tests/installer.test.mjs'),'Linux installer tests must run in CI');
-  const root=steps(ci.jobs.go).find(step=>step.name==='Isolated Linux root PATH regression');
-  assert.equal(root?.if,"matrix.target == 'linux_amd64'");
-  assert.ok(root.run.includes('sudo env FLS_REQUIRE_ROOT_PATH_TEST=1') && root.run.includes('--test-name-pattern "Linux root prefers"'));
   assert.ok(steps(ci.jobs.go).some(step=>step.with?.name==='web-dist' && step.with.path==='web/dist'));
   assert.ok(!JSON.stringify(ci).includes('publish-release.mjs'));
+});
+
+test('CI and Release run the full installer suite once without sudo or stale name filters',()=>{
+  for(const [workflow,job] of [['ci','web'],['release','quality-web']]) {
+    const jobs=load(workflow).jobs;
+    const installers=Object.values(jobs).flatMap(steps).filter(step=>step.run?.includes('tests/installer.test.mjs'));
+    assert.equal(installers.length,1);
+    assert.ok(steps(jobs[job]).includes(installers[0]) && !installers[0].if);
+    assert.match(installers[0].run,/^node --test /);
+    assert.doesNotMatch(installers[0].run,/--test-name-pattern|--test-skip-pattern/);
+  }
 });
 
 test('Android module candidate is manual, commit-bound, least-privilege and non-publishing',()=>{
@@ -119,7 +126,9 @@ function localFixture(t) {
   writeFileSync(join(root,'tests/go/internal/fixture/fixture_test.go'),'package fixture\n');
   const source=join(root,'main file.go');writeFileSync(source,'package main\n');
   writeFileSync(join(root,'web/node_modules/.bin/vue-tsc'),'#!/bin/sh\n',{mode:0o700});
-  execFileSync('git',['init','-q'],{cwd:root});execFileSync('git',['add','--','main file.go'],{cwd:root});
+  const gitConfig=join(root,'empty.gitconfig'),gitEnv={...process.env,GIT_CONFIG_GLOBAL:gitConfig,GIT_CONFIG_NOSYSTEM:'1'};
+  writeFileSync(gitConfig,'');
+  execFileSync('git',['init','-q'],{cwd:root,env:gitEnv});execFileSync('git',['add','--','main file.go'],{cwd:root,env:gitEnv});
   const quote=value=>`'${value.replaceAll("'","'\\''")}'`;
   writeFileSync(join(root,'mock.mjs'),`import {appendFileSync} from 'node:fs';
 const [tool,...args]=process.argv.slice(2);
@@ -132,7 +141,7 @@ if(tool===process.env.CHECK_FAIL||(tool==='pinned-go'&&args[0]!=='version'&&proc
   writeFileSync(join(bin,'node'),`#!/bin/sh\nif [ "$1" = scripts/go-tests.mjs ]; then exec ${quote(process.execPath)} "$@"; fi\n${wrapper('node').split('\n').slice(1).join('\n')}`,{mode:0o700});
   writeFileSync(join(root,localGo,'go'),wrapper('pinned-go'),{mode:0o700});
   writeFileSync(join(root,localGo,'gofmt'),wrapper('pinned-gofmt'),{mode:0o700});
-  const env={...process.env,PATH:bin+':'+process.env.PATH,GO:'',GOFMT:'',CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
+  const env={...gitEnv,PATH:bin+':'+process.env.PATH,GO:'',GOFMT:'',GO_TEST_PARALLEL:'2',CHECK_CALLS:calls,CHECK_FAIL:'',CHECK_UNFORMATTED:''};
   const run=(args=[],extra={})=>{
     writeFileSync(calls,'');
     return spawnSync('sh',[join(root,'scripts/check-local.sh'),...args],{cwd:root,env:{...env,...extra},encoding:'utf8',timeout:15000});
@@ -173,10 +182,91 @@ localTest('Local check tolerates source removal and propagates failed checks',t=
   assert.equal(f.run([],{CHECK_FAIL:'go-test'}).status,7);
 });
 
+localTest('CI and Release reject unformatted tracked Go files and compile both Go trees after downloading Web dist',t=>{
+  const f=localFixture(t);
+  const localGo=join(ROOT,'doc/tools/toolchains',`go${toolchains.go}`,'go/bin');
+  const env={...process.env,PATH:`${localGo}:${process.env.PATH}`};
+  for (const [workflow,job] of [['ci','go'],['release','quality-go']]) {
+    const checks=steps(load(workflow).jobs[job]);
+    const format=checks.find(step=>step.name==='Go formatting');
+    assert.ok(format && !format.if,'Missing Go formatting in '+workflow);
+    const run=source=>{
+      writeFileSync(f.source,source);
+      return spawnSync('bash',['-eo','pipefail','-c',format.run],{cwd:f.root,env,encoding:'utf8'});
+    };
+    const clean=run('package main\n');
+    assert.equal(clean.status,0,clean.stderr);
+    const dirty=run('package main    \n');
+    assert.notEqual(dirty.status,0);
+    assert.match(dirty.stdout+dirty.stderr,/main file\.go/);
+    const web=checks.findIndex(step=>step.with?.name==='web-dist');
+    assert.ok(web>=0 && checks.findIndex(step=>step.run==='go build ./internal/... ./cmd/...' && !step.if)>web);
+  }
+});
+
+test('Release keeps all assets when zero, one or two Linux targets need native smoke',async()=>{
+  const {releaseMatrices}=await import('../packaging/validate-tag.mjs');
+  for (const enabled of [[],['linux_arm64'],['linux_amd64','linux_arm64']]) {
+    const config=jsonFile(join(ROOT,'packaging/platforms.json'));
+    for (const target of config.targets) target.native_smoke=enabled.includes(target.id);
+    const outputs=releaseMatrices(releaseTargets(platformMatrix(config),'stable'));
+    assert.deepEqual(JSON.parse(outputs.matrix).include.map(row=>row.target),['linux_amd64','linux_arm64','termux_arm64','android_module_arm64']);
+    assert.deepEqual(JSON.parse(outputs.smoke_matrix).include.map(row=>row.target),enabled);
+    assert.equal(outputs.has_smoke,enabled.length>0);
+  }
+});
+
+test('Release skips only an empty smoke matrix and gates both publication jobs on verified results',()=>{
+  const jobs=load('release').jobs;
+  const required="needs.validate-tag.outputs.has_smoke == 'true'";
+  assert.equal(jobs['validate-tag'].outputs.has_smoke,'${{ steps.validate.outputs.has_smoke }}');
+  assert.equal(jobs['smoke-matrix'].if,required);
+  const verify=jobs['verify-assets'];
+  assert.equal(steps(verify).find(step=>step.with?.pattern==='smoke-*').if,required);
+  const prerequisites=verify.needs.filter(name=>name!=='smoke-matrix').map(name=>`needs.${name}.result == 'success'`);
+  const smoke=`((${required} && needs.smoke-matrix.result == 'success') || (needs.validate-tag.outputs.has_smoke == 'false' && needs.smoke-matrix.result == 'skipped'))`;
+  assert.equal(verify.if,['!cancelled()',...prerequisites,smoke].join(' && '));
+  for (const name of ['create-draft','publish-release']) {
+    const allowed="(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))";
+    const needs=jobs[name].needs.map(dep=>`needs.${dep}.result == 'success'`);
+    assert.equal(jobs[name].if,['!cancelled()',...needs,allowed].join(' && '));
+  }
+});
+
+localTest('Platform probes validate the running build, retained key and database without modifying a deployment',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'fls-probe-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  for (const name of ['data','secrets']) mkdirSync(join(root,name));
+  const key=join(root,'secrets/instance.key');
+  writeFileSync(key,Buffer.alloc(32,1));
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(root,'data/panel.sqlite'));
+  db.exec('PRAGMA user_version=47'); db.close();
+  const script=join(ROOT,'scripts/platform-acceptance.sh');
+  const run=(...args)=>spawnSync('sh',[script,...args],{encoding:'utf8'});
+  const baseline=join(root,'baseline');
+  const snapshot=run('capture',root,baseline);
+  assert.equal(snapshot.status,0,snapshot.stderr);
+  assert.notEqual(run('capture',root,baseline).status,0,'must not replace baseline');
+  assert.equal(run('retained',root,baseline).status,0);
+  writeFileSync(key,Buffer.alloc(32,2));
+  assert.notEqual(run('retained',root,baseline).status,0);
+  const {createServer}=await import('node:http');
+  const server=createServer((req,res)=>{
+    res.writeHead(req.url==='/healthz'?200:404);
+    res.end(JSON.stringify({ok:true,data:{status:'ok',version:'0.1.11',commit:'a'.repeat(40),platform:'android_arm64',instance_id:'f'.repeat(32)}}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const {promisify}=await import('node:util');
+  const {execFile}=await import('node:child_process');
+  const health=version=>promisify(execFile)('sh',[script,'health','android_arm64',version,'a'.repeat(40),String(server.address().port)]);
+  await health('0.1.11');
+  await assert.rejects(health('0.1.10'));
+});
+
 test('Release binds all jobs to validated Tag commit and enforces the complete gate graph',()=>{
   const release=load('release');audit(release,true);
-  assert.ok(command(release.jobs['quality-web']).includes('tests/installer.test.mjs'),'Linux installer tests must run before publication');
-  assert.ok(command(release.jobs['quality-web']).includes('sudo env FLS_REQUIRE_ROOT_PATH_TEST=1'),'Root PATH regression must not be skipped by an unprivileged runner');
   assert.deepEqual(release.on.push.tags,['v*']);assert.equal(release.on.workflow_dispatch.inputs.dry_run.default,true);assert.equal(release.concurrency['cancel-in-progress'],false);
   const expected={
     'quality-web':['validate-tag'],'build-web':['validate-tag','quality-web'],
@@ -193,7 +283,6 @@ test('Release binds all jobs to validated Tag commit and enforces the complete g
   assert.equal(release.jobs['build-matrix'].strategy.matrix,'${{ fromJSON(needs.validate-tag.outputs.matrix) }}');
   assert.equal(release.jobs['smoke-matrix'].strategy.matrix,'${{ fromJSON(needs.validate-tag.outputs.smoke_matrix) }}');
   assert.ok(command(release.jobs['verify-assets']).includes('--require-smoke'));
-  for(const name of ['create-draft','publish-release'])assert.equal(release.jobs[name].if,"github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)");
   assert.equal(Object.values(release.jobs).flatMap(steps).filter(step=>step.run?.includes('packaging/build-web.mjs')).length,1,'Release dist must be built exactly once');
 });
 

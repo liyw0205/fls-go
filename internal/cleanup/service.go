@@ -13,7 +13,8 @@
 //     a kept (or pending) notification job is kept so notifications stay intact.
 //   - operations receipts and their operation_events / operation_requests are
 //     intentionally NEVER deleted: they power idempotent replay and unknown-result
-//     reconciliation. Task definitions (tasks) are never deleted either.
+//     reconciliation. A separate opt-in policy archives unreferenced successes
+//     in place. Task definitions (tasks) are never deleted either.
 //   - logs rows and their on-disk files are removed only when older than cutoff,
 //     non-legacy, unreferenced by active runs/jobs, and pass logmanage's file
 //     identity checks.
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"fls-go/internal/logmanage"
+	"fls-go/internal/operations"
 	"fls-go/internal/store"
 )
 
@@ -46,23 +48,27 @@ const (
 )
 
 type Settings struct {
-	HistoryDays int         `json:"history_days"`
-	Revision    int64       `json:"revision"`
-	LastResult  *RunSummary `json:"last_result"`
-	UpdatedAt   string      `json:"updated_at"`
+	HistoryDays int                 `json:"history_days"`
+	ReceiptDays int                 `json:"receipt_days"`
+	Capacity    operations.Capacity `json:"capacity"`
+	Revision    int64               `json:"revision"`
+	LastResult  *RunSummary         `json:"last_result"`
+	UpdatedAt   string              `json:"updated_at"`
 }
 
 type RunSummary struct {
-	At          string `json:"at"`
-	RunsDeleted int64  `json:"runs_deleted"`
-	JobsDeleted int64  `json:"jobs_deleted"`
-	LogsDeleted int64  `json:"logs_deleted"`
-	DurationMS  int64  `json:"duration_ms"`
+	At               string `json:"at"`
+	RunsDeleted      int64  `json:"runs_deleted"`
+	JobsDeleted      int64  `json:"jobs_deleted"`
+	LogsDeleted      int64  `json:"logs_deleted"`
+	ReceiptsArchived int64  `json:"receipts_archived"`
+	DurationMS       int64  `json:"duration_ms"`
 }
 
 type Service struct {
 	database  *store.Store
 	logs      *logmanage.Service
+	now       func() time.Time
 	mu        sync.Mutex
 	lifecycle sync.Mutex
 	cancel    context.CancelFunc
@@ -70,16 +76,28 @@ type Service struct {
 }
 
 func New(db *store.Store, logs *logmanage.Service) *Service {
-	return &Service{database: db, logs: logs}
+	return &Service{database: db, logs: logs, now: time.Now}
+}
+
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 func (s *Service) Get(ctx context.Context) (Settings, error) {
 	var result Settings
+	capacity, err := operations.ReadCapacity(ctx, s.database.DB)
+	if err != nil {
+		return Settings{}, err
+	}
+	result.Capacity = capacity
 	var last string
-	err := s.database.DB.QueryRowContext(ctx, `SELECT history_days,last_result_json,revision,updated_at FROM cleanup_settings WHERE id=1`).
-		Scan(&result.HistoryDays, &last, &result.Revision, &result.UpdatedAt)
+	err = s.database.DB.QueryRowContext(ctx, `SELECT history_days,receipt_days,last_result_json,revision,updated_at FROM cleanup_settings WHERE id=1`).
+		Scan(&result.HistoryDays, &result.ReceiptDays, &last, &result.Revision, &result.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Settings{}, nil
+		return result, nil
 	}
 	if err != nil {
 		return Settings{}, err
@@ -97,9 +115,16 @@ func (s *Service) Get(ctx context.Context) (Settings, error) {
 }
 
 func (s *Service) Save(ctx context.Context, days int, revision int64) (Settings, error) {
-	if days < 0 || days > maxDays || revision < 0 || revision > 1<<62 {
+	return s.SaveRetention(ctx, days, nil, revision)
+}
+
+// SaveRetention preserves the receipt policy for clients that only know history_days.
+func (s *Service) SaveRetention(ctx context.Context, days int, receiptDays *int, revision int64) (Settings, error) {
+	if days < 0 || days > maxDays || revision < 0 || revision > 1<<62 || receiptDays != nil && (*receiptDays < 0 || *receiptDays > maxDays) {
 		return Settings{}, ErrInvalid
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	tx, err := s.database.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return Settings{}, err
@@ -114,11 +139,11 @@ func (s *Service) Save(ctx context.Context, days int, revision int64) (Settings,
 	if revision != current && !(current == 0 && revision == 1) {
 		return Settings{}, ErrStale
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := s.currentTime().UTC().Format(time.RFC3339Nano)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = tx.ExecContext(ctx, `INSERT INTO cleanup_settings(id,history_days,revision,updated_at) VALUES(1,?,1,?)`, days, now)
+		_, err = tx.ExecContext(ctx, `INSERT INTO cleanup_settings(id,history_days,receipt_days,revision,updated_at) VALUES(1,?,coalesce(?,0),1,?)`, days, receiptDays, now)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE cleanup_settings SET history_days=?,revision=revision+1,updated_at=? WHERE id=1`, days, now)
+		_, err = tx.ExecContext(ctx, `UPDATE cleanup_settings SET history_days=?,receipt_days=coalesce(?,receipt_days),revision=revision+1,updated_at=? WHERE id=1`, days, receiptDays, now)
 	}
 	if err != nil {
 		return Settings{}, err
@@ -130,14 +155,16 @@ func (s *Service) Save(ctx context.Context, days int, revision int64) (Settings,
 }
 
 func (s *Service) RunNow(ctx context.Context) (RunSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	settings, err := s.Get(ctx)
 	if err != nil {
 		return RunSummary{}, err
 	}
-	if settings.HistoryDays <= 0 {
+	if settings.HistoryDays <= 0 && settings.ReceiptDays <= 0 {
 		return RunSummary{}, ErrDisabled
 	}
-	return s.run(ctx, settings.HistoryDays)
+	return s.run(ctx, settings.HistoryDays, settings.ReceiptDays)
 }
 
 func (s *Service) Start(ctx context.Context) {
@@ -168,15 +195,12 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-func (s *Service) run(ctx context.Context, days int) (RunSummary, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	started := time.Now()
+func (s *Service) run(ctx context.Context, days, receiptDays int) (RunSummary, error) {
+	started := s.currentTime().UTC()
 	cutoff := started.AddDate(0, 0, -days).UTC().Format(time.RFC3339Nano)
 	var totalRuns, totalJobs, totalLogs int64
 	var runErr error
-	for {
+	for days > 0 {
 		runs, jobs, err := s.cleanBatch(ctx, cutoff)
 		totalRuns += runs
 		totalJobs += jobs
@@ -188,7 +212,7 @@ func (s *Service) run(ctx context.Context, days int) (RunSummary, error) {
 			break
 		}
 	}
-	if s.logs != nil {
+	if days > 0 && s.logs != nil {
 		for {
 			n, err := s.cleanLogs(ctx, cutoff)
 			totalLogs += n
@@ -204,12 +228,19 @@ func (s *Service) run(ctx context.Context, days int) (RunSummary, error) {
 		}
 	}
 
+	var archived int64
+	if receiptDays > 0 {
+		var err error
+		archived, err = operations.ArchiveExpired(ctx, s.database.DB, started.AddDate(0, 0, -receiptDays), started)
+		runErr = errors.Join(runErr, err)
+	}
 	summary := RunSummary{
-		At:          started.UTC().Format(time.RFC3339Nano),
-		RunsDeleted: totalRuns,
-		JobsDeleted: totalJobs,
-		LogsDeleted: totalLogs,
-		DurationMS:  time.Since(started).Milliseconds(),
+		At:               started.UTC().Format(time.RFC3339Nano),
+		RunsDeleted:      totalRuns,
+		JobsDeleted:      totalJobs,
+		LogsDeleted:      totalLogs,
+		ReceiptsArchived: archived,
+		DurationMS:       time.Since(started).Milliseconds(),
 	}
 	raw, err := json.Marshal(summary)
 	if err != nil {
@@ -218,7 +249,7 @@ func (s *Service) run(ctx context.Context, days int) (RunSummary, error) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, err = s.database.DB.ExecContext(saveCtx, `INSERT INTO cleanup_settings(id,history_days,last_result_json,revision,updated_at) VALUES(1,?,?,0,?)
-ON CONFLICT(id) DO UPDATE SET last_result_json=excluded.last_result_json,updated_at=excluded.updated_at`, days, string(raw), time.Now().UTC().Format(time.RFC3339Nano))
+	ON CONFLICT(id) DO UPDATE SET last_result_json=excluded.last_result_json,updated_at=excluded.updated_at`, days, string(raw), s.currentTime().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return summary, err
 	}

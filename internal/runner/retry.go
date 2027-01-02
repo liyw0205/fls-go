@@ -108,7 +108,7 @@ func (s *Service) scheduleRetryTx(ctx context.Context, tx *sql.Tx, active *activ
 	if err != nil {
 		return nil, err
 	}
-	return &activeRun{run: next, principal: active.principal, operationID: claim.Receipt.ID, logPath: logPath, env: env, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: active.delayLimit, enabledTypes: active.enabledTypes}, nil
+	return &activeRun{run: next, principal: active.principal, operationID: claim.Receipt.ID, logPath: logPath, env: env, accounts: active.accounts, commandTimeout: active.commandTimeout, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: active.delayLimit, enabledTypes: active.enabledTypes}, nil
 }
 
 func (s *Service) awaitRetry(active *activeRun) {
@@ -205,7 +205,7 @@ func (s *Service) promoteRetry(active *activeRun) (string, error) {
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status NOT IN ('queued','retry_wait')").Scan(&occupied); err != nil {
 		return "", err
 	}
-	queued := occupied >= s.maxActive || len(s.queue) > 0
+	queued := occupied+s.extraSlots >= s.maxActive || len(s.queue) > 0
 	if queued && len(s.queue) >= s.maxQueued {
 		return "", ErrQueue
 	}
@@ -237,6 +237,8 @@ func (s *Service) promoteRetry(active *activeRun) (string, error) {
 	active.run.Status, active.queued = status, queued
 	if queued {
 		s.queue = append(s.queue, active)
+	} else {
+		s.reserveAccounts(active, occupied)
 	}
 	return status, nil
 }

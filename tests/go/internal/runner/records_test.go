@@ -67,7 +67,7 @@ func TestEnvironmentReadsBothGlobalFormatsAndRejectsMisboundCiphertext(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				values, err := service.environment(ctx, tx, taskID, "")
+				values, err := service.environment(ctx, tx, taskID, "", nil)
 				_ = tx.Rollback()
 				if sample.invalid {
 					if !errors.Is(err, operations.ErrCorrupt) {

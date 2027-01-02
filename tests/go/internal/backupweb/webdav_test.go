@@ -23,16 +23,17 @@ import (
 // fakeDAV is a minimal in-memory WebDAV server: enough of PROPFIND/MKCOL/
 // PUT/GET/HEAD/DELETE for the backup client, plus Basic authentication.
 type fakeDAV struct {
-	mu       sync.Mutex
-	files    map[string][]byte
-	modified map[string]time.Time
-	dirs     map[string]bool
-	username string
-	password string
-	mkcol    int
-	failPut  bool
-	closed   bool
-	server   *httptest.Server
+	mu         sync.Mutex
+	files      map[string][]byte
+	modified   map[string]time.Time
+	dirs       map[string]bool
+	username   string
+	password   string
+	mkcol      int
+	failPut    bool
+	corruptPut bool
+	closed     bool
+	server     *httptest.Server
 }
 
 func newFakeDAV(t *testing.T, username, password string) *fakeDAV {
@@ -69,6 +70,8 @@ func (d *fakeDAV) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
 		if d.failPut {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -77,10 +80,11 @@ func (d *fakeDAV) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
-		d.mu.Lock()
+		if d.corruptPut && len(body) > 0 {
+			body[0] ^= 1
+		}
 		d.files[path] = body
 		d.modified[path] = time.Now().UTC()
-		d.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	case "GET":
 		d.mu.Lock()

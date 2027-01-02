@@ -40,9 +40,10 @@ var (
 )
 
 type installInput struct {
-	Action  string `json:"action"`
-	Name    string `json:"name"`
-	Runtime string `json:"runtime"`
+	Action   string `json:"action"`
+	Name     string `json:"name"`
+	Runtime  string `json:"runtime"`
+	manifest *ManifestPlan
 }
 
 type commandOutcome struct {
@@ -101,7 +102,7 @@ func (s *Service) SubmitRuntime(ctx context.Context, queue *jobs.Service, reques
 func rejectActive(ctx context.Context, tx *sql.Tx) error {
 	var active bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
- WHERE kind IN (?,?) AND status IN ('queued','running','unknown'))`, PackageKind, RuntimeKind).Scan(&active); err != nil {
+ WHERE kind IN (?,?,?) AND status IN ('queued','running','unknown'))`, PackageKind, RuntimeKind, ManifestKind).Scan(&active); err != nil {
 		return err
 	}
 	if active {
@@ -158,7 +159,13 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 		_ = logFile.Close()
 		return operations.Change{State: "cancelled", Code: "install_cancelled_before_start", Message: "安装尚未开始就被取消"}, nil
 	}
-	args, display, err := s.installCommand(input, isRuntime)
+	var args []string
+	var display string
+	if input.manifest != nil {
+		args, display, err = s.manifestCommand(input.manifest)
+	} else {
+		args, display, err = s.installCommand(input, isRuntime)
+	}
 	if err != nil {
 		code := "install_command_unavailable"
 		if errors.Is(err, runtimecap.ErrUnsupported) {
@@ -201,6 +208,11 @@ func (s *Service) install(ctx context.Context, job jobs.Job, input installInput,
 	}
 	if *outcome.returnCode != 0 {
 		return operations.Change{State: "failed", Code: "install_nonzero_exit", Message: "安装未完成。请查看日志，检查网络、软件源和安装权限后再试。", Result: result}, nil
+	}
+	if input.manifest != nil && input.Runtime == "node" {
+		if err := s.publishModules(input.manifest); err != nil {
+			return operations.Change{State: "failed", Code: "manifest_publish_failed", Message: "无法写入订阅目录，请检查目录权限和已有的 node_modules", Result: result}, nil
+		}
 	}
 	if isRuntime {
 		for _, spec := range runtimeSpecs() {
@@ -616,7 +628,7 @@ func (s *Service) TailInstallLog(ctx context.Context, principal, jobID string, l
 	err := s.db.DB.QueryRowContext(ctx, `SELECT j.status,COALESCE(j.log_id,''),COALESCE(l.id,''),COALESCE(l.relative_path,''),COALESCE(l.file_identity_json,'')
 FROM jobs j LEFT JOIN logs l ON l.id=j.log_id AND l.source IN ('dependency-install','runtime-install')
 AND l.resource_type='job' AND l.resource_id=j.id
-WHERE j.id=? AND j.principal=? AND j.kind IN (?,?)`, jobID, principal, PackageKind, RuntimeKind).
+WHERE j.id=? AND j.principal=? AND j.kind IN (?,?,?)`, jobID, principal, PackageKind, RuntimeKind, ManifestKind).
 		Scan(&result.Status, &logID, &rowLogID, &filename, &identity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return InstallLog{}, operations.ErrNotFound
@@ -685,6 +697,10 @@ func (s *Service) Reconcile(ctx context.Context, _ *sql.Tx, job jobs.Job, action
 		return operations.Change{}, operations.ErrCorrupt
 	}
 	switch job.Kind {
+	case ManifestKind:
+		if job.ResourceType != "subscription" || job.ResourceID == nil {
+			return operations.Change{}, operations.ErrCorrupt
+		}
 	case PackageKind:
 		if input.Action != "install" && input.Action != "uninstall" || input.Action == "install" && !validRequirement(input.Name) || input.Action == "uninstall" && !validPackageName(input.Name) ||
 			job.ResourceType != "python_package" || job.ResourceID == nil || *job.ResourceID != packageKey(input.Name) {

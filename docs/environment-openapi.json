@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Global Environment API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Authenticated global environment variable management. Values are encrypted at rest and are never returned by list endpoints or operation receipts; the explicit export endpoint returns plaintext on demand. Writes use optimistic revisions and idempotent operation receipts."
   },
   "servers": [
@@ -170,6 +170,28 @@
             "$ref": "#/components/responses/Unavailable"
           }
         }
+      }
+    },
+    "/environment-accounts": {
+      "get": {
+        "operationId":"listEnvironmentAccounts",
+        "description":"Lists all same-name account rows ordered by key and execution order. Secret values are never returned.",
+        "responses":{"200":{"description":"Account metadata only","headers":{"Cache-Control":{"schema":{"const":"no-store"}}},"content":{"application/json":{"schema":{"type":"object","required":["ok","data"],"properties":{"ok":{"const":true},"data":{"$ref":"#/components/schemas/EnvironmentListResponse"}}}}}},"401":{"$ref":"#/components/responses/Error"},"503":{"$ref":"#/components/responses/Unavailable"}}
+      },
+      "post": {
+        "operationId":"createEnvironmentAccount",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/CSRFToken"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateEnvironmentAccountRequest"}}}},
+        "responses":{"200":{"description":"Creation receipt without plaintext value","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WriteEnvironmentResponse"}}}},"400":{"$ref":"#/components/responses/Error"},"401":{"$ref":"#/components/responses/Error"},"403":{"$ref":"#/components/responses/Error"},"409":{"$ref":"#/components/responses/Error"},"429":{"$ref":"#/components/responses/Unavailable"}}
+      }
+    },
+    "/environment-accounts/{id}": {
+      "parameters":[{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/EnvironmentID"}}],
+      "patch": {
+        "operationId":"updateEnvironmentAccount",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/CSRFToken"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateEnvironmentAccountRequest"}}}},
+        "responses":{"200":{"description":"Update receipt without plaintext value","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WriteEnvironmentResponse"}}}},"400":{"$ref":"#/components/responses/Error"},"401":{"$ref":"#/components/responses/Error"},"403":{"$ref":"#/components/responses/Error"},"404":{"$ref":"#/components/responses/Error"},"409":{"$ref":"#/components/responses/Error"}}
       }
     },
     "/environment-groups": {
@@ -380,6 +402,35 @@
         }
       }
     },
+    "/environment-import/preview": {
+      "post": {
+        "operationId": "previewEnvironmentImport",
+        "description": "Read-only preview. Returns line numbers, conflict counts and a snapshot hash. Invalid lines return error_line and error_code. No values or receipt are stored.",
+        "parameters": [{"$ref":"#/components/parameters/CSRFToken"}],
+        "requestBody": {"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ImportEnvironmentRequest"}}}},
+        "responses": {
+          "200": {"description":"Import preview","content":{"application/json":{"schema":{"type":"object","required":["ok","data"],"properties":{"ok":{"const":true},"data":{"$ref":"#/components/schemas/ImportResult"}}}}}},
+          "400":{"$ref":"#/components/responses/Error"},
+          "401":{"$ref":"#/components/responses/Error"},
+          "403":{"$ref":"#/components/responses/Error"}
+        }
+      }
+    },
+    "/environment-batch": {
+      "post": {
+        "operationId":"batchEnvironmentVariables",
+        "description":"Move or delete selected identities atomically. A null group clears membership. No replacement value is needed.",
+        "parameters":[{"$ref":"#/components/parameters/RequestID"},{"$ref":"#/components/parameters/IdempotencyKey"},{"$ref":"#/components/parameters/CSRFToken"}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/BatchInput"}}}},
+        "responses":{
+          "200":{"description":"Receipt with action, count and group_id","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ImportEnvironmentResponse"}}}},
+          "400":{"$ref":"#/components/responses/Error"},
+          "401":{"$ref":"#/components/responses/Error"},
+          "403":{"$ref":"#/components/responses/Error"},
+          "409":{"$ref":"#/components/responses/Error"}
+        }
+      }
+    },
     "/environment-import": {
       "post": {
         "operationId": "importEnvironmentVariables",
@@ -492,8 +543,14 @@
       },
       "get": {
         "operationId": "downloadEnvironmentExport",
-        "description": "Streams dotenv text. include_values=true returns decrypted values; false emits KEY= template lines only. Query parameters are group_id and include_values (default true).",
+        "description": "Streams dotenv text. Pass scope_hash from the export receipt to verify membership, revisions and export options before download.",
+        "parameters": [
+          {"name":"group_id","in":"query","schema":{"type":"string"}},
+          {"name":"include_values","in":"query","schema":{"type":"boolean","default":true}},
+          {"name":"scope_hash","in":"query","schema":{"type":"string","pattern":"^[a-f0-9]{64}$"}}
+        ],
         "responses": {
+          "409":{"$ref":"#/components/responses/Error"},
           "200": {
             "description": "Plaintext or template dotenv file.",
             "headers": {
@@ -606,10 +663,24 @@
         "maxLength": 200,
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
       },
+      "EnvironmentID": {"type":"string","pattern":"^env_[0-9a-f]{32}$"},
+      "BatchInput": {
+        "type":"object","required":["action","items"],
+        "properties":{
+          "action":{"enum":["move","delete"]},
+          "items":{"type":"array","minItems":1,"maxItems":2000,"items":{"type":"object","required":["id","revision"],"properties":{"id":{"$ref":"#/components/schemas/EnvironmentID"},"revision":{"type":"integer","minimum":1}}}},
+          "group_id":{"type":["string","null"]}
+        }
+      },
+      "CreateEnvironmentAccountRequest":{"type":"object","required":["key","value"],"properties":{"key":{"$ref":"#/components/schemas/EnvironmentKey"},"value":{"type":"string","maxLength":16384},"position":{"type":"integer","minimum":0},"enabled":{"type":"boolean"},"group_id":{"type":["string","null"]}}},
+      "UpdateEnvironmentAccountRequest":{"type":"object","required":["revision"],"properties":{"revision":{"type":"integer","minimum":1},"value":{"type":"string","maxLength":16384},"position":{"type":"integer","minimum":0},"enabled":{"type":"boolean"},"group_id":{"type":["string","null"]}}},
       "EnvironmentVariable": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
+          "id",
+          "slot",
+          "position",
+          "enabled",
           "key",
           "value_set",
           "revision",
@@ -617,6 +688,10 @@
           "group_id"
         ],
         "properties": {
+          "id": {"$ref":"#/components/schemas/EnvironmentID"},
+          "slot":{"type":"integer","minimum":0},
+          "position":{"type":"integer","minimum":0},
+          "enabled":{"type":"boolean"},
           "key": {
             "$ref": "#/components/schemas/EnvironmentKey"
           },
@@ -1130,6 +1205,7 @@
       "ImportEnvironmentRequest": {
         "type": "object",
         "properties": {
+          "preview_hash": {"type":"string","pattern":"^[0-9a-f]{64}$"},
           "text": {
             "type": "string"
           },
@@ -1179,6 +1255,8 @@
           "revision"
         ],
         "properties": {
+          "line": {"type":"integer","minimum":1},
+          "conflict": {"type":"boolean","default":false},
           "key": {
             "$ref": "#/components/schemas/EnvironmentKey"
           },
@@ -1205,6 +1283,9 @@
           "skipped"
         ],
         "properties": {
+          "preview_hash": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+          "error_line": {"type":"integer","minimum":1},
+          "error_code": {"type":"string"},
           "items": {
             "type": "array",
             "items": {

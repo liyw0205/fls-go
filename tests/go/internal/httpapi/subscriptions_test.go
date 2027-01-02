@@ -191,6 +191,25 @@ func TestSubscriptionsHTTPCRUDRevisionAndSync(t *testing.T) {
 	if syncResponse.Data.Job.ResourceID == nil || *syncResponse.Data.Job.ResourceID != item.ID {
 		t.Fatalf("sync job not associated with subscription: %s", sync.Body.String())
 	}
+	historyURL := base + "/" + item.ID + "/history"
+	readHeaders := map[string]string{"Authorization": "Bearer " + token}
+	assertAuthCode(t, request("GET", historyURL, "", nil), 401, "")
+	history := request("GET", historyURL+"?page=1&page_size=1", "", readHeaders)
+	assertAuthCode(t, history, 200, "")
+	var page struct {
+		Data struct {
+			Items []struct {
+				ID        string
+				RequestID string `json:"request_id"`
+				Trigger   string
+			}
+			Total int
+		}
+	}
+	if err := json.Unmarshal(history.Body.Bytes(), &page); err != nil || history.Header().Get("Cache-Control") != "no-store" || page.Data.Total != 1 || len(page.Data.Items) != 1 || page.Data.Items[0].ID != syncResponse.Data.Job.ID || page.Data.Items[0].RequestID != id32(9) || page.Data.Items[0].Trigger != "manual" {
+		t.Fatalf("history does not identify the submitted request: %s", history.Body.String())
+	}
+	assertAuthCode(t, request("GET", historyURL+"?page=0", "", readHeaders), 400, "")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var status string

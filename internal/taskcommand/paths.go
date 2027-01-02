@@ -21,12 +21,12 @@ func InspectTaskPaths(raw string) TaskPaths {
 			result.Opaque = true
 			continue
 		}
-		words, err := SplitWords(line)
-		if err != nil || len(words) < 2 || words[1] == "" {
+		task, err := Parse(line)
+		if err != nil {
 			result.Opaque = true
 			continue
 		}
-		result.Paths = append(result.Paths, words[1])
+		result.Paths = append(result.Paths, task.Path)
 	}
 	return result
 }

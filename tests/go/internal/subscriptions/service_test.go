@@ -176,7 +176,11 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.test", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.test")
+	globalConfig := filepath.Join(filepath.Dir(dir), "git-global.config")
+	if err := os.WriteFile(globalConfig, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+globalConfig, "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.test", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.test")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
@@ -523,6 +527,10 @@ func TestSubmitSyncIdempotencyActiveGuardAndSchedulerDispatch(t *testing.T) {
 	submission, err := f.service.SubmitSync(f.ctx, f.request(), item.ID, time.Time{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	queued, err := f.service.History(f.ctx, "admin", item.ID, 1, 1)
+	if err != nil || len(queued.Items) != 1 || queued.Items[0].ID != submission.Job.ID || queued.Items[0].RequestID != submission.Operation.RequestID || queued.Items[0].Status != "queued" || queued.Items[0].Result != nil {
+		t.Fatalf("history immediately after admission: %+v, %v", queued, err)
 	}
 	if _, err := f.service.SubmitSync(f.ctx, f.request(), item.ID, time.Time{}); !errors.Is(err, ErrActive) {
 		t.Fatalf("second sync error = %v, want ErrActive", err)

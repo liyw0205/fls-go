@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '../../../web/src/api'
+import { setLocale } from '../../../web/src/i18n'
 import { safeReturnPath } from '../../../web/src/router'
 import {
-  createSubscription, deleteSubscription, emptySubscriptionInput, listSubscriptions, listSubscriptionTasks, syncSubscription, updateSubscription,
+  createSubscription, deleteSubscription, emptySubscriptionInput, listSubscriptionHistory, listSubscriptions, listSubscriptionTasks, syncSubscription, updateSubscription,
   type Subscription,
 } from '../../../web/src/subscriptions'
 import { jobFixture, operationFixture, timestamp } from '../fixtures/operation-fixture'
@@ -55,10 +56,12 @@ it('sends flat input on create and revision on update', async () => {
 it('requires the receipt revision to advance and rejects unrelated sync results', async () => {
   vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
     if (options.method === 'PUT') return ok(operationFixture({ kind: 'subscriptions.update', resource_type: 'subscription', resource_id: subscription.id, result: { subscription } }))
-    return ok({ operation: operationFixture({ kind: 'subscriptions.sync', resource_type: 'subscription', resource_id: subscription.id }), job: jobFixture({ kind: 'subscriptions.sync' }) }, 202)
+    const job = jobFixture({ kind: 'subscriptions.sync', resource_type: 'subscription', resource_id: subscription.id })
+    return ok({ operation: operationFixture({ request_id: reference.request_id, kind: 'subscriptions.sync', resource_type: 'subscription', resource_id: job.id }), job }, 202)
   }))
   await expect(updateSubscription(subscription, { ...emptySubscriptionInput() }, reference)).rejects.toMatchObject({ kind: 'unknown' })
   await expect(syncSubscription(subscription.id, reference)).resolves.toMatchObject({ job: { kind: 'subscriptions.sync' } })
+  await expect(syncSubscription(`sub_${'f'.repeat(32)}`, reference)).rejects.toMatchObject({ kind: 'unknown' })
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(ok({ operation: operationFixture({ kind: 'tasks.run' }), job: jobFixture({ kind: 'tasks.run' }) }, 202)))
   await expect(syncSubscription(subscription.id, reference)).rejects.toMatchObject({ kind: 'unknown' })
 })
@@ -78,7 +81,58 @@ it('reads managed tasks for a subscription', async () => {
   await expect(listSubscriptionTasks(subscription.id)).resolves.toMatchObject({ total: 1 })
 })
 
+it('reads paged scheduled history and rejects results belonging to a different subscription', async () => {
+  const row = { id: `job_${'a'.repeat(32)}`, trigger: 'scheduled', status: 'succeeded', progress: null,
+    code: '', message: '', cancel_requested: false, created_at: timestamp, updated_at: timestamp }
+  const result = { path: 'demo', head: '', source: 'scan', found: 2, matched: 1, created: 1, updated: 0, deleted: 0,
+    skipped: 0, unchanged: 0, busy_skipped: 0, dependence: 1, dependence_files: ['lib.py'], future: true }
+  const page = (subscription_id: string) => ok({ items: [{ ...row, result: { ...result, subscription_id } }], page: 2, page_size: 20, total: 21 })
+  const fetch = vi.fn().mockResolvedValueOnce(page(subscription.id)).mockResolvedValueOnce(page(`sub_${'b'.repeat(32)}`))
+  vi.stubGlobal('fetch', fetch)
+  await expect(listSubscriptionHistory(subscription.id, 2, 20)).resolves.toMatchObject({ items: [{ result: { dependence_files: ['lib.py'] } }] })
+  expect(fetch.mock.calls[0]![0]).toBe(`/api/v1/subscriptions/${subscription.id}/history?page=2&page_size=20`)
+  await expect(listSubscriptionHistory(subscription.id, 2, 20)).rejects.toMatchObject({ kind: 'read_error' })
+})
+
+it('shows manual and scheduled history with warnings, busy tasks and a second page in both languages', async () => {
+  const { createApp, nextTick } = await import('vue')
+  const { createMemoryHistory, createRouter } = await import('vue-router')
+  const { default: History } = await import('../../../web/src/components/SubscriptionHistory.vue')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/operations', component: History }] })
+  await router.push('/operations')
+  const scheduled = { id: `job_${'a'.repeat(32)}`, trigger: 'scheduled', status: 'partial', progress: null,
+    code: '', message: '', cancel_requested: false, created_at: timestamp, updated_at: timestamp,
+    result: { subscription_id: subscription.id, path: 'demo', head: '', source: 'scan', found: 1, matched: 1, created: 0,
+      updated: 0, deleted: 0, unchanged: 1, busy_skipped: 1, skipped: 0, busy_names: ['keep-me'], warnings: ['invalid cron'] } }
+  const manual = { ...scheduled, id: `job_${'b'.repeat(32)}`, trigger: 'manual', request_id: reference.request_id,
+    status: 'failed', message: '仓库不存在或无权访问', code: 'sync_failed', result: null }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const page = Number(new URL(url, 'http://localhost').searchParams.get('page'))
+    return ok({ page, page_size: 10, total: 11, items: page === 1 ? [scheduled] : [manual] })
+  }))
+  setLocale('zh-CN')
+  const root = document.createElement('div')
+  const app = createApp(History, { subscription, revision: 0 }).use(router)
+  app.mount(root)
+  try {
+    await vi.waitFor(() => expect(root.textContent).toContain('定时同步'))
+    expect(root.querySelector('a')).toBeNull()
+    expect(root.textContent).toContain('告警：invalid cron')
+    root.querySelector('summary')!.click()
+    expect(root.querySelector('details[open]')?.textContent).toContain('占用跳过：keep-me')
+    root.querySelector<HTMLButtonElement>('button[aria-label="下一页"]')!.click()
+    await vi.waitFor(() => expect(root.textContent).toContain('仓库不存在或无权访问'))
+    expect(root.textContent).not.toContain('keep-me')
+    expect(root.querySelector('a')?.getAttribute('href')).toBe(`/operations?request_id=${reference.request_id}`)
+    setLocale('en-US'); await nextTick()
+    expect(root.textContent).toContain('Manual sync')
+    expect(root.textContent).toContain('Repository not found or access denied')
+    expect(root.textContent).toContain('page 2 of 2')
+  } finally { app.unmount(); setLocale('zh-CN') }
+})
+
 it('persists the original request before writes and blocks resubmission until recovery', async () => {
+  setLocale('zh-CN')
   const { createApp, nextTick } = await import('vue')
   const { createPinia } = await import('pinia')
   const { createMemoryHistory, createRouter } = await import('vue-router')
@@ -125,8 +179,75 @@ it('persists the original request before writes and blocks resubmission until re
     expect(stored.status).toBe('unknown')
     await vi.waitFor(() => expect(root.textContent).toContain('上次订阅操作结果尚未确认'))
     expect([...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('新建订阅'))?.disabled).toBe(true)
-    expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')?.disabled).toBe(true)
+    await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull())
+    expect(root.querySelector(`a[href="/operations?request_id=${stored.request_id}"]`)).toBeTruthy()
+    setLocale('en-US'); await nextTick()
+    expect(root.textContent).toContain('New subscription')
+    expect(root.textContent).toContain('View original request')
+    setLocale('zh-CN')
   } finally { app.unmount(); root.remove(); session.clear(); localStorage.clear() }
+})
+
+it('does not query a new sync before submission returns when another original request resolves', async () => {
+  const { createApp, nextTick } = await import('vue')
+  const { createPinia } = await import('pinia')
+  const { createMemoryHistory, createRouter } = await import('vue-router')
+  const { saveReference } = await import('../../../web/src/references')
+  const { useSessionStore } = await import('../../../web/src/session')
+  const { default: SubscriptionsView } = await import('../../../web/src/views/SubscriptionsView.vue')
+  const pinia = createPinia()
+  const session = useSessionStore(pinia)
+  session.initialized = true; session.instanceId = 'sync-test'; session.status = 'ready'
+  session.session = { subject: 'admin', verification: 'verified', csrf_token: 'a'.repeat(64), expires_at: new Date(Date.now() + 3600000).toISOString() }
+  setLocale('zh-CN')
+  saveReference('sync-test', 'admin', { ...reference, target: `subscriptions.sync.${subscription.id}`, status: 'unknown' })
+  const second = { ...subscription, id: `sub_${'f'.repeat(32)}`, name: 'second' }
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/subscriptions', component: SubscriptionsView }, { path: '/operations', component: SubscriptionsView }] })
+  await router.push('/subscriptions')
+  let finishOriginal!: (value: Response) => void
+  let loseSubmission!: (reason: Error) => void
+  const original = new Promise<Response>(resolve => { finishOriginal = resolve })
+  const submitting = new Promise<Response>((_, reject) => { loseSubmission = reject })
+  const reads: string[] = []
+  let posts = 0
+  let requestID = ''
+  let lists = 0
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      lists++
+      return ok({ items: [subscription, second], page: 1, page_size: 20, total: 2 })
+    }
+    if (url.endsWith(`/${second.id}/sync`)) {
+      posts++
+      requestID = (options.headers as Headers).get('X-Request-ID')!
+      return submitting
+    }
+    if (url.includes('/operations/by-request/')) {
+      const id = url.split('/').at(-1)!
+      reads.push(id)
+      if (id === reference.request_id) return original
+      return ok(operationFixture({ request_id: id, kind: 'subscriptions.sync' }))
+    }
+    throw new Error(`unexpected ${url}`)
+  }))
+  const root = document.createElement('div')
+  const app = createApp(SubscriptionsView).use(pinia).use(router)
+  app.mount(root)
+  try {
+    await vi.waitFor(() => expect(root.textContent).toContain('second'))
+    const buttons = [...root.querySelectorAll('button')].filter(item => item.textContent?.includes('立即同步'))
+    expect(buttons[0]!.disabled).toBe(true)
+    buttons[1]!.click(); buttons[1]!.click(); await nextTick()
+    expect(posts).toBe(1)
+    const before = lists
+    finishOriginal(ok(operationFixture({ request_id: reference.request_id, kind: 'subscriptions.sync' })))
+    await vi.waitFor(() => expect(lists).toBeGreaterThan(before))
+    expect(reads).toEqual([reference.request_id])
+    loseSubmission(new Error('response lost'))
+    await vi.waitFor(() => expect(reads).toEqual([reference.request_id, requestID]))
+    await vi.waitFor(() => expect(buttons[1]!.disabled).toBe(false))
+    expect(posts).toBe(1)
+  } finally { app.unmount(); session.clear(); localStorage.clear() }
 })
 
 it('carries the dependence pattern and rejects rows missing it', async () => {

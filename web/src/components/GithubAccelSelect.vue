@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onMounted, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import PickerDialog from './PickerDialog.vue'
@@ -10,12 +11,12 @@ import type { ProxyConfig } from '../proxies'
 
 export interface BuiltinAccel { id: string; name: string; base: string }
 
-const BUILTIN_SOURCES: BuiltinAccel[] = [
-  { id: 'builtin:gh-proxy', name: 'gh-proxy.com 加速', base: 'https://gh-proxy.com/' },
-  { id: 'builtin:ghfast', name: 'ghfast.top 加速', base: 'https://ghfast.top/' },
-  { id: 'builtin:ghproxy-net', name: 'ghproxy.net 加速', base: 'https://ghproxy.net/' },
-  { id: 'builtin:ghproxy-icu', name: 'ghproxy.icu 加速', base: 'https://ghproxy.icu/' },
-]
+const builtinSources = computed<BuiltinAccel[]>(() => [
+  { id: 'builtin:gh-proxy', name: msg('{host} 加速', { host: 'gh-proxy.com' }), base: 'https://gh-proxy.com/' },
+  { id: 'builtin:ghfast', name: msg('{host} 加速', { host: 'ghfast.top' }), base: 'https://ghfast.top/' },
+  { id: 'builtin:ghproxy-net', name: msg('{host} 加速', { host: 'ghproxy.net' }), base: 'https://ghproxy.net/' },
+  { id: 'builtin:ghproxy-icu', name: msg('{host} 加速', { host: 'ghproxy.icu' }), base: 'https://ghproxy.icu/' },
+])
 
 const props = defineProps<{ scope: 'panel_update' | 'online_scripts' | string; label?: string; hint?: string; modal?: boolean; modelValue?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string]; saved: [value: string] }>()
@@ -37,14 +38,14 @@ const builtinLatency = ref<Record<string, { text: string; ok: boolean }>>({})
 
 const proxies = computed(() => cachedProxyItemsRef.value.filter(x => x.type !== 'github'))
 const keyword = computed(() => q.value.trim().toLowerCase())
-const matchedBuiltins = computed(() => BUILTIN_SOURCES.filter(b => !keyword.value || b.name.toLowerCase().includes(keyword.value) || b.base.toLowerCase().includes(keyword.value) || '加速'.includes(keyword.value)))
+const matchedBuiltins = computed(() => builtinSources.value.filter(b => !keyword.value || b.name.toLowerCase().includes(keyword.value) || b.base.toLowerCase().includes(keyword.value)))
 const matchedProxies = computed(() => proxies.value.filter(p => !keyword.value || p.name.toLowerCase().includes(keyword.value) || p.type.toLowerCase().includes(keyword.value)))
 const pages = computed(() => Math.max(1, Math.ceil(matchedProxies.value.length / pageSize)))
 const visibleProxies = computed(() => matchedProxies.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-const selectedBuiltin = computed(() => BUILTIN_SOURCES.find(b => b.id === selected.value) || null)
+const selectedBuiltin = computed(() => builtinSources.value.find(b => b.id === selected.value) || null)
 const selectedProxy = computed(() => proxies.value.find(p => p.id === selected.value) || null)
-const selectedLabel = computed(() => selectedBuiltin.value?.name || selectedProxy.value?.name || (selected.value ? '已选加速源' : '直连（默认）'))
-const summary = computed(() => saving.value ? '保存中…' : selectedLabel.value)
+const selectedLabel = computed(() => selectedBuiltin.value?.name || selectedProxy.value?.name || (selected.value ? msg('已选加速源') : msg('直连（默认）')))
+const summary = computed(() => saving.value ? msg('保存中…') : selectedLabel.value)
 
 watch(() => props.modelValue, value => { if (value !== undefined) selected.value = value })
 watch(() => cachedProxyBindings.value[props.scope], value => {
@@ -116,33 +117,33 @@ function measureProxy(proxy: ProxyConfig, event: Event) {
 
 <template>
   <div class="proxy-scope-wrap accel-select-wrap">
-    <PickerDialog ref="dialog" :label="label || '下载源/代理'" :summary="summary" title="选择加速源或代理" wide @open="onOpen">
+    <PickerDialog ref="dialog" :label="label || msg('下载源/代理')" :summary="summary" :title="msg('选择加速源或代理')" wide @open="onOpen">
       <fieldset class="accel-content" :disabled="saving">
               <div class="field">
-                <label :for="`${uid}-search`">搜索加速源或代理</label>
+                <label :for="`${uid}-search`">{{ msg('搜索加速源或代理') }}</label>
                 <div class="picker-row">
-                  <input :id="`${uid}-search`" v-model="q" type="search" placeholder="名称、加速地址或类型" @input="page = 1" @keydown.enter.prevent />
-                  <button type="button" class="icon-button" title="清空搜索" aria-label="清空搜索" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
+                  <input :id="`${uid}-search`" v-model="q" type="search" :placeholder="msg('名称、加速地址或类型')" @input="page = 1" @keydown.enter.prevent />
+                  <button type="button" class="icon-button" :title="msg('清空搜索')" :aria-label="msg('清空搜索')" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
                 </div>
               </div>
-              <p v-if="loading" class="body-6" role="status">正在加载代理列表…</p>
-              <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理或加速源）</span></label>
+              <p v-if="loading" class="body-6" role="status">{{ msg('正在加载代理列表…') }}</p>
+              <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>{{ msg('直连（不使用代理或加速源）') }}</span></label>
 
-              <h3 v-if="matchedBuiltins.length" class="accel-group-title">内置 GitHub 加速源</h3>
+              <h3 v-if="matchedBuiltins.length" class="accel-group-title">{{ msg('内置 GitHub 加速源') }}</h3>
               <ul class="picker-list accel-list">
                 <li v-for="b in matchedBuiltins" :key="b.id" class="proxy-option-row">
                   <label class="body-6 proxy-option-label">
                     <input type="radio" :name="uid" :checked="selected === b.id" @change="choose(b.id)" />
                     <span class="p-name">{{ b.name }}<small class="p-sub mono">{{ b.base }}</small></span>
-                    <span class="p-latency" :class="{ ok: builtinLatency[b.id]?.ok === true, bad: builtinLatency[b.id]?.ok === false }">{{ builtinLatency[b.id]?.text || '' }}</span>
+                    <span class="p-latency" :class="{ ok: builtinLatency[b.id]?.ok === true, bad: builtinLatency[b.id]?.ok === false }">{{ msg(builtinLatency[b.id]?.text || '') }}</span>
                   </label>
-                  <button type="button" class="icon-button proxy-latency-btn" :title="`测速 ${b.name}`" :aria-label="`测速 ${b.name}`" :disabled="Boolean(testingId)" @click="measureBuiltin(b, $event)">
+                  <button type="button" class="icon-button proxy-latency-btn" :title="msg('测速 {name}', { name: b.name })" :aria-label="msg('测速 {name}', { name: b.name })" :disabled="Boolean(testingId)" @click="measureBuiltin(b, $event)">
                     <Activity :size="16" :class="{ spin: testingId === b.id }" aria-hidden="true" />
                   </button>
                 </li>
               </ul>
 
-              <h3 v-if="matchedProxies.length || !keyword" class="accel-group-title">网络代理（代理列表）</h3>
+              <h3 v-if="matchedProxies.length || !keyword" class="accel-group-title">{{ msg('网络代理（代理列表）') }}</h3>
               <ul class="picker-list accel-list">
                 <li v-for="proxy in visibleProxies" :key="proxy.id" class="proxy-option-row">
                   <label class="body-6 proxy-option-label">
@@ -150,23 +151,23 @@ function measureProxy(proxy: ProxyConfig, event: Event) {
                     <span class="p-name">{{ proxy.name }}<small class="p-sub mono">{{ proxy.type.toUpperCase() }} · {{ proxy.host }}:{{ proxy.port }}</small></span>
                     <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
                   </label>
-                  <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="measureProxy(proxy, $event)">
+                  <button type="button" class="icon-button proxy-latency-btn" :title="msg('测试 {name} 连接延迟', { name: proxy.name })" :aria-label="msg('测试 {name} 连接延迟', { name: proxy.name })" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="measureProxy(proxy, $event)">
                     <Activity :size="16" :class="{ spin: proxyLatencyState(proxy.id).status === 'running' }" aria-hidden="true" />
                   </button>
                 </li>
               </ul>
-              <p v-if="!matchedBuiltins.length && !matchedProxies.length" class="body-6">没有符合条件的加速源或代理</p>
+              <p v-if="!matchedBuiltins.length && !matchedProxies.length" class="body-6">{{ msg('没有符合条件的加速源或代理') }}</p>
               <div v-if="matchedProxies.length" class="picker-row body-6 pager-row">
-                <span>代理共 {{ matchedProxies.length }} 项，第 {{ page }} / {{ pages }} 页</span>
-                <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
-                <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
+                <span>{{ msg('代理共 {total} 项，第 {page} / {pages} 页', { total: matchedProxies.length, page, pages }) }}</span>
+                <button type="button" class="icon-button" :aria-label="msg('上一页代理')" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
+                <button type="button" class="icon-button" :aria-label="msg('下一页代理')" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
               </div>
-        <button v-if="selected" type="button" class="button-sm clear-btn" @click="choose('')"><X :size="15" aria-hidden="true" />清除选择（直连）</button>
+        <button v-if="selected" type="button" class="button-sm clear-btn" @click="choose('')"><X :size="15" aria-hidden="true" />{{ msg('清除选择（直连）') }}</button>
       </fieldset>
     </PickerDialog>
     <p v-if="hint" class="caption-2 accel-hint">{{ hint }}</p>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-else-if="status" class="success body-6" role="status">{{ status }}</p>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-else-if="status" class="success body-6" role="status">{{ msg(status) }}</p>
   </div>
 </template>
 

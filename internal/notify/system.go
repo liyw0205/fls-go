@@ -33,7 +33,7 @@ func validPage(page string) bool {
 
 func validSystemEvent(event *SystemEvent) bool {
 	return event != nil && systemEventID.MatchString(event.ID) &&
-		(event.Type == "page_open" && validPage(event.Page) || event.Type == "login_locked" && event.Page == "")
+		(event.Type == "page_open" && validPage(event.Page) || (event.Type == "login_locked" || event.Type == "webdav_backup_failed") && event.Page == "")
 }
 
 func (s *Service) PageOpen(ctx context.Context, request operations.Request, page, peer, agent string) (operations.Receipt, error) {
@@ -108,6 +108,9 @@ WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM auth_notification WHERE channel_id=
 	content := fmt.Sprintf("Time: %s\nIP: %s\nUser-Agent: %s\n", at.UTC().Format(time.RFC3339Nano), systemField(peer, 128), systemField(agent, 1000))
 	if event.Type == "page_open" {
 		content += "Page: " + event.Page
+	} else if event.Type == "webdav_backup_failed" {
+		title = "WebDAV 自动备份失败"
+		content = fmt.Sprintf("时间 %s\n请在数据备份页面查看最近结果，检查 WebDAV 连接后手动补备。", at.UTC().Format(time.RFC3339))
 	} else {
 		title = "FLS login failure alert"
 		content += "Failed attempts: 3\nLogin locked: 300 seconds"

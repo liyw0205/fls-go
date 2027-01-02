@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Info, ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, ScrollText, X } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -7,7 +8,7 @@ import LogDialog from '../components/LogDialog.vue'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
 import { peekCache, putCache } from '../page-cache'
-import { hasRunLog, type Run, type RunPage, type RunSource, type RunStatus } from '../runs'
+import { hasRunLog, type Run, type RunPage, runMessage, runSourceLabels, runStatusLabels } from '../runs'
 import { useSessionStore } from '../session'
 
 const route = useRoute()
@@ -23,22 +24,8 @@ const detailRun = ref<Run | null>(null)
 let controller: AbortController | null = null
 let generation = 0
 
-const statusLabels: Record<RunStatus, string> = {
-  queued: '排队中',
-  retry_wait: '等待重试',
-  delaying: '延迟中',
-  starting: '启动中',
-  running: '运行中',
-  success: '成功',
-  failed: '失败',
-  timeout: '超时',
-  stopped: '已停止',
-  start_failed: '启动失败',
-  unknown: '未知',
-}
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
-const dateFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false })
-const durationFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const dateFormatter = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium', hour12: false }))
+const durationFormatter = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 3 }))
 
 const totalPages = computed(() => result.value ? Math.max(1, Math.ceil(result.value.total / result.value.page_size)) : 1)
 const filtered = computed(() => Boolean(query.value.q || query.value.taskId || query.value.status || query.value.source || query.value.slotReleased))
@@ -93,15 +80,15 @@ function clearInvalidFilters() {
 }
 
 function formatDate(value: string | null): string {
-  return value === null ? '未记录' : dateFormatter.format(new Date(value))
+  return value === null ? msg('未记录') : dateFormatter.value.format(new Date(value))
 }
 
 function formatDuration(value: number | null): string {
-  return value === null ? '未记录' : `${durationFormatter.format(value)} 秒`
+  return value === null ? msg('未记录') : msg('{duration} 秒', { duration: durationFormatter.value.format(value) })
 }
 
 function formatExitCode(value: number | null): string {
-  return value === null ? '未记录' : String(value)
+  return value === null ? msg('未记录') : String(value)
 }
 
 async function refresh() {
@@ -179,58 +166,58 @@ defineExpose({ refresh })
 <template>
   <section class="runs-page" aria-labelledby="runs-title" :aria-busy="loading">
     <div class="section-heading">
-      <h1 id="runs-title" class="heading-6">运行记录</h1>
+      <h1 id="runs-title" class="heading-6">{{ msg('运行记录') }}</h1>
       <div class="heading-actions">
-        <button class="icon-button" type="button" aria-label="刷新运行记录" title="刷新运行记录" :disabled="loading || invalidFilter" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
-        <a v-if="!invalidFilter" class="export-link button-sm" :href="exportURL" aria-label="导出 CSV" title="导出 CSV"><Download :size="20" aria-hidden="true" />导出 CSV</a>
+        <button class="icon-button" type="button" :aria-label="msg('刷新运行记录')" :title="msg('刷新运行记录')" :disabled="loading || invalidFilter" @click="refresh"><RefreshCw :size="20" aria-hidden="true" /></button>
+        <a v-if="!invalidFilter" class="export-link button-sm" :href="exportURL" :aria-label="msg('导出 CSV')" :title="msg('导出 CSV')"><Download :size="20" aria-hidden="true" />{{ msg('导出 CSV') }}</a>
       </div>
     </div>
 
     <div v-if="invalidFilter" class="invalid-state">
-      <p class="error body-6" role="alert">筛选条件无效，请清除筛选后重试。</p>
-      <button type="button" class="button-sm" @click="clearInvalidFilters">清除筛选</button>
+      <p class="error body-6" role="alert">{{ msg('筛选条件无效，请清除筛选后重试。') }}</p>
+      <button type="button" class="button-sm" @click="clearInvalidFilters">{{ msg('清除筛选') }}</button>
     </div>
     <template v-else>
       <RunHistoryFilters :model-value="query" @update:model-value="applyQuery" />
-      <p v-if="loading" class="loading-state body-6" role="status">正在加载运行记录</p>
+      <p v-if="loading" class="loading-state body-6" role="status">{{ msg('正在加载运行记录') }}</p>
       <div v-else-if="error" class="read-error" role="alert">
-        <p class="error body-6">{{ error }}</p>
-        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
+        <p class="error body-6">{{ msg(error) }}</p>
+        <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重试') }}</button>
       </div>
       <template v-else-if="result">
-        <p v-if="result.total" class="list-summary body-6" role="status">共 {{ result.total }} 项，第 {{ result.page }} / {{ totalPages }} 页</p>
+        <p v-if="result.total" class="list-summary body-6" role="status">{{ msg('共 {count} 项，第 {page} / {total} 页', { count: result.total, page: result.page, total: totalPages }) }}</p>
         <div v-if="empty" class="empty-state" role="status">
-          <p class="title-3">{{ filtered ? '没有匹配的运行记录' : '暂无运行记录' }}</p>
-          <button v-if="filtered" type="button" class="button-sm" @click="clearFilters">清除筛选</button>
+          <p class="title-3">{{ filtered ? msg('没有匹配的运行记录') : msg('暂无运行记录') }}</p>
+          <button v-if="filtered" type="button" class="button-sm" @click="clearFilters">{{ msg('清除筛选') }}</button>
         </div>
-        <ul v-else class="run-list" aria-label="运行记录列表">
+        <ul v-else class="run-list" :aria-label="msg('运行记录列表')">
           <li v-for="run in result.items" :key="run.id" class="run-row">
             <div class="run-main">
               <div class="run-title-line">
                 <h2 class="title-3">{{ run.task_name }}</h2>
-                <span class="run-status body-6" :data-status="run.status">{{ statusLabels[run.status] }}</span>
-                <span class="run-source body-6">{{ sourceLabels[run.source] }}</span>
-                <span class="run-duration body-6">时长 {{ formatDuration(run.duration_seconds) }}</span>
+                <span class="run-status body-6" :data-status="run.status">{{ msg(runStatusLabels[run.status]) }}</span>
+                <span class="run-source body-6">{{ msg(runSourceLabels[run.source]) }}</span>
+                <span class="run-duration body-6">{{ msg('时长') }} {{ formatDuration(run.duration_seconds) }}</span>
               </div>
               <dl class="run-meta">
-                <div><dt>任务</dt><dd><RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="task-link mono">{{ run.task_id }}</RouterLink><span v-else>任务已删除</span></dd></div>
-                <div><dt>程序退出码</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
-                <div><dt>开始时间</dt><dd><time v-if="run.start_at" :datetime="run.start_at">{{ formatDate(run.start_at) }}</time><span v-else>未记录</span></dd></div>
+                <div><dt>{{ msg('任务') }}</dt><dd><RouterLink v-if="run.task_id" :to="`/tasks/${run.task_id}/edit`" class="task-link mono">{{ run.task_id }}</RouterLink><span v-else>{{ msg('任务已删除') }}</span></dd></div>
+                <div><dt>{{ msg('程序退出码') }}</dt><dd>{{ formatExitCode(run.return_code) }}</dd></div>
+                <div><dt>{{ msg('开始时间') }}</dt><dd><time v-if="run.start_at" :datetime="run.start_at">{{ formatDate(run.start_at) }}</time><span v-else>{{ msg('未记录') }}</span></dd></div>
               </dl>
-              <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">重试来源 <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">重试运行 <b class="mono">{{ run.retry_run_id }}</b></span></p>
-              <p v-if="run.message" class="run-message body-6">{{ run.message }}</p>
+              <p v-if="run.retry_of || run.retry_run_id" class="retry-relation body-6"><span v-if="run.retry_of">{{ msg('重试来源') }} <b class="mono">{{ run.retry_of }}</b></span><span v-if="run.retry_run_id">{{ msg('重试运行') }} <b class="mono">{{ run.retry_run_id }}</b></span></p>
+              <p v-if="run.message" class="run-message body-6">{{ runMessage(run) }}</p>
             </div>
             <div class="run-actions run-action-bar">
-              <button type="button" class="icon-button run-act-btn" :aria-label="`查看运行 ${run.id} 的详情`" title="详情" @click="detailRun = run"><Info :size="18" aria-hidden="true" /><span class="sr-only">详情</span></button>
-              <button v-if="hasRunLog(run)" type="button" class="icon-button run-act-btn" :aria-label="`查看运行 ${run.id} 的日志`" title="查看日志" @click="logRun = run"><ScrollText :size="18" aria-hidden="true" /><span class="sr-only">查看日志</span></button>
-              <a v-if="hasRunLog(run)" class="icon-button run-act-btn" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="`下载运行 ${run.id} 的日志`" title="下载日志"><Download :size="18" aria-hidden="true" /><span class="sr-only">下载日志</span></a>
+              <button type="button" class="icon-button run-act-btn" :aria-label="msg('查看运行 {id} 的详情', { id: run.id })" :title="msg('详情')" @click="detailRun = run"><Info :size="18" aria-hidden="true" /><span class="sr-only">{{ msg('详情') }}</span></button>
+              <button v-if="hasRunLog(run)" type="button" class="icon-button run-act-btn" :aria-label="msg('查看运行 {id} 的日志', { id: run.id })" :title="msg('查看日志')" @click="logRun = run"><ScrollText :size="18" aria-hidden="true" /><span class="sr-only">{{ msg('查看日志') }}</span></button>
+              <a v-if="hasRunLog(run)" class="icon-button run-act-btn" :href="`/api/v1/logs/${run.log_id}/download`" :aria-label="msg('下载运行 {id} 的日志', { id: run.id })" :title="msg('下载日志')"><Download :size="18" aria-hidden="true" /><span class="sr-only">{{ msg('下载日志') }}</span></a>
             </div>
           </li>
         </ul>
-        <nav class="pagination" aria-label="运行记录分页">
-          <button type="button" class="button-sm" :disabled="query.page <= 1" @click="applyQuery({ ...query, page: query.page - 1 })"><ChevronLeft :size="18" aria-hidden="true" />上一页</button>
+        <nav class="pagination" :aria-label="msg('运行记录分页')">
+          <button type="button" class="button-sm" :disabled="query.page <= 1" @click="applyQuery({ ...query, page: query.page - 1 })"><ChevronLeft :size="18" aria-hidden="true" />{{ msg('上一页') }}</button>
           <span class="body-6">{{ query.page }} / {{ totalPages }}</span>
-          <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">下一页<ChevronRight :size="18" aria-hidden="true" /></button>
+          <button type="button" class="button-sm" :disabled="query.page >= totalPages" @click="applyQuery({ ...query, page: query.page + 1 })">{{ msg('下一页') }}<ChevronRight :size="18" aria-hidden="true" /></button>
         </nav>
       </template>
     </template>
@@ -238,29 +225,29 @@ defineExpose({ refresh })
       <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="run-detail-dialog-title">
         <header class="dialog-heading">
           <div>
-            <p class="dialog-kicker">运行详情</p>
+            <p class="dialog-kicker">{{ msg('运行详情') }}</p>
             <h2 id="run-detail-dialog-title" class="title-2">{{ detailRun.task_name }}</h2>
           </div>
-          <button class="icon-button" type="button" aria-label="关闭运行详情" title="关闭运行详情" @click="detailRun = null"><X :size="18" aria-hidden="true" /></button>
+          <button class="icon-button" type="button" :aria-label="msg('关闭运行详情')" :title="msg('关闭运行详情')" @click="detailRun = null"><X :size="18" aria-hidden="true" /></button>
         </header>
         <div class="dialog-body">
           <dl class="run-detail-list">
-            <div><dt>运行编号</dt><dd class="mono">{{ detailRun.id }}</dd></div>
-            <div><dt>任务命令</dt><dd><pre class="mono run-command-text">{{ detailRun.command }}</pre></dd></div>
-            <div><dt>来源</dt><dd>{{ sourceLabels[detailRun.source] }}</dd></div>
-            <div><dt>程序退出码</dt><dd>{{ formatExitCode(detailRun.return_code) }}</dd></div>
-            <div><dt>开始时间</dt><dd>{{ formatDate(detailRun.start_at) }}</dd></div>
-            <div><dt>结束时间</dt><dd>{{ formatDate(detailRun.end_at) }}</dd></div>
-            <div><dt>时长</dt><dd>{{ formatDuration(detailRun.duration_seconds) }}</dd></div>
-            <div v-if="detailRun.retry_of"><dt>重试来源</dt><dd class="mono">{{ detailRun.retry_of }}</dd></div>
-            <div v-if="detailRun.retry_run_id"><dt>重试运行</dt><dd class="mono">{{ detailRun.retry_run_id }}</dd></div>
+            <div><dt>{{ msg('运行编号') }}</dt><dd class="mono">{{ detailRun.id }}</dd></div>
+            <div><dt>{{ msg('任务命令') }}</dt><dd><pre class="mono run-command-text">{{ detailRun.command }}</pre></dd></div>
+            <div><dt>{{ msg('来源') }}</dt><dd>{{ msg(runSourceLabels[detailRun.source]) }}</dd></div>
+            <div><dt>{{ msg('程序退出码') }}</dt><dd>{{ formatExitCode(detailRun.return_code) }}</dd></div>
+            <div><dt>{{ msg('开始时间') }}</dt><dd>{{ formatDate(detailRun.start_at) }}</dd></div>
+            <div><dt>{{ msg('结束时间') }}</dt><dd>{{ formatDate(detailRun.end_at) }}</dd></div>
+            <div><dt>{{ msg('时长') }}</dt><dd>{{ formatDuration(detailRun.duration_seconds) }}</dd></div>
+            <div v-if="detailRun.retry_of"><dt>{{ msg('重试来源') }}</dt><dd class="mono">{{ detailRun.retry_of }}</dd></div>
+            <div v-if="detailRun.retry_run_id"><dt>{{ msg('重试运行') }}</dt><dd class="mono">{{ detailRun.retry_run_id }}</dd></div>
           </dl>
-          <p v-if="detailRun.message" class="body-6">{{ detailRun.message }}</p>
+          <p v-if="detailRun.message" class="body-6">{{ runMessage(detailRun) }}</p>
         </div>
         <div class="dialog-actions">
-          <RouterLink class="button-sm" :to="{ name: 'run', params: { id: detailRun.id }, query: { return: route.fullPath } }"><ExternalLink :size="16" aria-hidden="true" />打开运行详情页</RouterLink>
+          <RouterLink class="button-sm" :to="{ name: 'run', params: { id: detailRun.id }, query: { return: route.fullPath } }"><ExternalLink :size="16" aria-hidden="true" />{{ msg('打开运行详情页') }}</RouterLink>
           <span class="spacer"></span>
-          <button class="button-sm" type="button" @click="detailRun = null">关闭</button>
+          <button class="button-sm" type="button" @click="detailRun = null">{{ msg('关闭') }}</button>
         </div>
       </section>
     </div>

@@ -192,6 +192,8 @@ func TestWebDAVBackupHTTPRequiresSessionAndCSRF(t *testing.T) {
 	// 未认证一律 401。
 	for _, request := range []struct{ method, path, body string }{
 		{"GET", base, ""},
+		{"GET", base + "/schedule", ""},
+		{"PUT", base + "/schedule", `{}`},
 		{"PUT", base, `{"endpoint":"https://dav.test","revision":0}`},
 		{"GET", base + "/files", ""},
 		{"POST", base + "/test", `{}`},
@@ -229,6 +231,24 @@ func TestWebDAVBackupHTTPPushListAndRestore(t *testing.T) {
 	save := `{"endpoint":"` + f.remote.server.URL + `/dav","directory":"dest","username":"alice","password":"synthetic-webdav-password","enabled":true,"revision":0}`
 	response := authRequest(t, f.handler, "PUT", base, save, writeHeaders(token, 3001))
 	assertAuthCode(t, response, http.StatusOK, "")
+	const plan = `{"enabled":true,"daily_at":"22:45","keep_count":4,"revision":0}`
+	scheduleHeaders := writeHeaders(token, 3051)
+	scheduleWrite := authRequest(t, f.handler, "PUT", base+"/schedule", plan, scheduleHeaders)
+	assertAuthCode(t, scheduleWrite, 200, "")
+	scheduleReplay := authRequest(t, f.handler, "PUT", base+"/schedule", plan, scheduleHeaders)
+	assertAuthCode(t, scheduleReplay, 200, "")
+	if scheduleReplay.Body.String() != scheduleWrite.Body.String() {
+		t.Fatal("schedule replay changed original receipt")
+	}
+	assertAuthCode(t, authRequest(t, f.handler, "PUT", base+"/schedule", plan, writeHeaders(token, 3052)), 409, "")
+	schedule := authRequest(t, f.handler, "GET", base+"/schedule", "", map[string]string{"Authorization": "Bearer " + token})
+	assertAuthCode(t, schedule, 200, "")
+	if !strings.Contains(schedule.Body.String(), `"daily_at":"22:45"`) || !strings.Contains(schedule.Body.String(), `"keep_count":4`) || schedule.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(schedule.Body.String())
+	}
+	if !strings.Contains(scheduleWrite.Body.String(), `"receipt":{"id":"op_`) {
+		t.Fatal("schedule response omitted the original receipt", scheduleWrite.Body.String())
+	}
 	var config struct {
 		Data backupweb.WebDAVConfig `json:"data"`
 	}

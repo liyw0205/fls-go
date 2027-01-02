@@ -1,5 +1,6 @@
 import { api, ApiError, type RequestRef } from './api'
 import { isObject, isOperation, type Operation } from './models'
+import { locale, msg } from './i18n'
 
 export const backupContentCategories = ['database', 'data', 'secrets', 'scripts', 'log'] as const
 export type BackupContent = typeof backupContentCategories[number]
@@ -17,6 +18,10 @@ export const backupContentHints: Record<BackupContent, string> = {
   scripts: '脚本目录中的全部文件和文件夹',
   log: '日志目录中的全部文件',
 }
+export function describeBackupContents(contents: BackupContent[]): string {
+  return contents.map(category => msg(backupContentLabels[category])).join(locale.value === 'zh-CN' ? '、' : ', ')
+}
+
 const isContent = (value: unknown): value is BackupContent => backupContentCategories.includes(value as BackupContent)
 const isContentList = (value: unknown): value is BackupContent[] => Array.isArray(value) && value.length <= backupContentCategories.length
   && value.every(isContent) && new Set(value).size === value.length

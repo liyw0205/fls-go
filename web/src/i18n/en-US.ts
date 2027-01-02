@@ -2,7 +2,24 @@
 // source strings, so any untranslated or newly wrapped string falls back to
 // Chinese instead of breaking the page. i18n.test.ts snapshots this file's key
 // set and verifies {placeholder} parity, so entries cannot silently drift.
+import { authEnglish } from './auth-en'
+import { filesEnglish } from './files-en'
+import { panelEnglish } from './panel-en'
+import { cleanupEnglish } from './cleanup-en'
+import { webdavEnglish } from './webdav-en'
+import { envEnglish } from './env-en'
+import { subscriptionsEnglish } from './subscriptions-en'
+import { manifestsEnglish } from './manifests-en'
+
 export const enUS: Record<string, string> = {
+  ...authEnglish,
+  ...filesEnglish,
+  ...panelEnglish,
+  ...cleanupEnglish,
+  ...webdavEnglish,
+  ...envEnglish,
+  ...subscriptionsEnglish,
+  ...manifestsEnglish,
   '3 至 32 位，只能包含英文字母、数字、下划线、点或连字符，区分大小写。': '3–32 characters: letters, digits, underscore, dot or hyphen, case-sensitive.',
   '8 至 32 个字符': '8–32 characters',
   'Telegram 验证码': 'Telegram code',

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleStop, Play } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -111,7 +112,7 @@ function failure(cause: unknown, reference: StoredReference, scope: NonNullable<
     localReference.value = rejected
     const runtimeFailure = cause instanceof ApiError && ['runtime_unsupported', 'unsupported_platform', 'missing_runner', 'script_type_disabled', 'unsupported_script_type'].includes(cause.code ?? '')
     needsRefresh.value = !runtimeFailure
-    if (!runtimeFailure) actionError.value = `${actionError.value} 请刷新当前任务后再试一次。`
+    if (!runtimeFailure) actionError.value = msg('{error} 请刷新当前任务后再试一次。', { error: msg(actionError.value) })
     persistReceipt(scope, rejected)
     emit('pending', rejected)
     return
@@ -199,7 +200,7 @@ watch(() => props.run?.status ?? null, (status, previous) => {
   const wasActive = previous === 'queued' || previous === 'running' || previous === 'retry_wait' || previous === 'delaying' || previous === 'starting'
   if (!wasActive) return
   if (status === 'success') showToast('success', '任务运行成功')
-  else if (status === 'failed' || status === 'timeout' || status === 'start_failed') showToast('error', `任务${labels[status]}`)
+  else if (status === 'failed' || status === 'timeout' || status === 'start_failed') showToast('error', status === 'failed' ? '任务已失败' : status === 'timeout' ? '任务已超时' : '任务启动失败')
   else if (status === 'stopped') showToast('info', '任务已停止')
 }, { flush: 'sync' })
 watch(() => props.run?.id ?? null, () => {
@@ -220,25 +221,25 @@ onBeforeUnmount(() => { mounted = false; if (toastTimer) clearTimeout(toastTimer
 <template>
   <div class="run-controls" :aria-busy="submitting">
     <div class="run-actions">
-      <button class="icon-button run-button" type="button" title="运行任务" aria-label="运行任务" :disabled="!canRun" :aria-describedby="runtimeDescription" @click="runTask"><Play :size="18" aria-hidden="true" /></button>
-      <button class="icon-button run-button stop-button" type="button" title="停止运行" aria-label="停止运行" :disabled="!canStop" @click="stop"><CircleStop :size="18" aria-hidden="true" /></button>
+      <button class="icon-button run-button" type="button" :title="msg('运行任务')" :aria-label="msg('运行任务')" :disabled="!canRun" :aria-describedby="runtimeDescription" @click="runTask"><Play :size="18" aria-hidden="true" /></button>
+      <button class="icon-button run-button stop-button" type="button" :title="msg('停止运行')" :aria-label="msg('停止运行')" :disabled="!canStop" @click="stop"><CircleStop :size="18" aria-hidden="true" /></button>
     </div>
     <Teleport to="body">
-      <div v-if="toast" class="run-toast" :data-kind="toast.kind" :role="toast.kind === 'error' ? 'alert' : 'status'">{{ toast.message }}</div>
+      <div v-if="toast" class="run-toast" :data-kind="toast.kind" :role="toast.kind === 'error' ? 'alert' : 'status'">{{ msg(toast.message) }}</div>
     </Teleport>
     <div class="run-accessible" aria-hidden="true">
-      <span v-if="run">{{ statusLabel }}</span>
-      <span v-if="run && readError">暂时无法加载运行状态</span>
-      <span v-else-if="run && run.return_code !== null">程序退出码 {{ run.return_code }}</span>
-      <span v-else-if="run">程序退出码未知</span>
+      <span v-if="run">{{ msg(statusLabel) }}</span>
+      <span v-if="run && readError">{{ msg('暂时无法加载运行状态') }}</span>
+      <span v-else-if="run && run.return_code !== null">{{ msg('程序退出码 {code}', { code: run.return_code }) }}</span>
+      <span v-else-if="run">{{ msg('程序退出码未知') }}</span>
       <span v-if="run">{{ run.id }}</span>
-      <a v-if="run && hasRunLog(run)" :href="`/api/v1/logs/${run.log_id}/download`">日志</a>
-      <span v-if="actionError">{{ actionError }}</span>
-      <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
+      <a v-if="run && hasRunLog(run)" :href="`/api/v1/logs/${run.log_id}/download`">{{ msg('日志') }}</a>
+      <span v-if="actionError">{{ msg(actionError) }}</span>
+      <span v-if="receiptStorageError">{{ msg('无法保存操作记录，本次没有开始运行') }}</span>
     </div>
     <div v-if="actionError || receiptStorageError" class="run-inline-notice" role="alert">
-      <span v-if="actionError">{{ actionError }}</span>
-      <span v-if="receiptStorageError">无法保存操作记录，本次没有开始运行</span>
+      <span v-if="actionError">{{ msg(actionError) }}</span>
+      <span v-if="receiptStorageError">{{ msg('无法保存操作记录，本次没有开始运行') }}</span>
     </div>
   </div>
 </template>

@@ -46,7 +46,7 @@ func (s *Service) dispatchQueued() error {
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status NOT IN ('queued','retry_wait')").Scan(&occupied); err != nil {
 		return err
 	}
-	count := min(s.maxActive-occupied, len(s.queue))
+	count := min(s.maxActive-occupied-s.extraSlots, len(s.queue))
 	if count <= 0 {
 		return nil
 	}
@@ -76,6 +76,7 @@ func (s *Service) dispatchQueued() error {
 		active := s.queue[0]
 		s.removeQueued(active)
 		active.run.Status = initialStatus(active.run.DelaySeconds)
+		s.reserveAccounts(active, occupied+count-1)
 		go s.execute(active)
 	}
 	return nil

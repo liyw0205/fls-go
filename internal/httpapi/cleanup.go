@@ -56,12 +56,13 @@ func RegisterCleanup(router chi.Router, service *cleanup.Service) {
 		}
 		var input struct {
 			HistoryDays int   `json:"history_days"`
+			ReceiptDays *int  `json:"receipt_days"`
 			Revision    int64 `json:"revision"`
 		}
 		if !decodeBusinessLimit(w, r, &input, 8192) {
 			return
 		}
-		settings, err := service.Save(r.Context(), input.HistoryDays, input.Revision)
+		settings, err := service.SaveRetention(r.Context(), input.HistoryDays, input.ReceiptDays, input.Revision)
 		if err != nil {
 			cleanupError(w, err)
 			return
@@ -87,7 +88,7 @@ func RegisterCleanup(router chi.Router, service *cleanup.Service) {
 			cleanupError(w, err)
 			return
 		}
-		if settings.HistoryDays <= 0 {
+		if settings.HistoryDays <= 0 && settings.ReceiptDays <= 0 {
 			cleanupError(w, cleanup.ErrDisabled)
 			return
 		}

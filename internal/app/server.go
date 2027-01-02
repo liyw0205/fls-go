@@ -133,7 +133,12 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	llmService := bots.NewLLMService(database)
 	botService.SetLLMService(llmService)
 	notifyService.SetBotSender(botService)
-	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{notify.EventKind: operations.MaxOperations, notify.ScriptKind: operations.MaxOperations, bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations, subscriptions.SyncKind: operations.MaxOperations}})
+	jobService, err := jobs.New(database, receipts, jobs.Options{PerKindLimit: map[string]int{
+		notify.EventKind: operations.MaxOperations, notify.ScriptKind: operations.MaxOperations,
+		bots.CommandKind: operations.MaxOperations, bots.QQCommandKind: operations.MaxOperations, bots.OneBotCommandKind: operations.MaxOperations,
+		subscriptions.SyncKind: operations.MaxOperations, subscriptions.ManifestKind: operations.MaxOperations,
+		backupweb.WebDAVScheduleKind: operations.MaxOperations,
+	}})
 	if err != nil {
 		return err
 	}
@@ -260,6 +265,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	}
 	subscriptionService.SetTaskService(taskService)
 	subscriptionService.SetQueue(jobService)
+	if err = subscriptionService.RegisterManifests(dependencyService); err != nil {
+		return err
+	}
 	if err = jobService.Register(subscriptions.SyncKind, subscriptionService.Handler); err != nil {
 		return err
 	}
@@ -276,6 +284,22 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	if err = jobService.Register("scheduler.reload", httpapi.SchedulerReloadHandler(schedulerRuntime)); err != nil {
+		return err
+	}
+	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
+	defer cancelShutdown()
+	var restartRequested atomic.Bool
+	triggerRestart := func() {
+		restartRequested.Store(true)
+		cancelShutdown()
+	}
+	backupService, err := backupweb.NewWithRestart(cfg.DataDir, triggerRestart, receipts)
+	if err != nil {
+		return err
+	}
+	defer backupService.Close()
+	dav := backupService.AttachWebDAV(database, proxyMgr)
+	if err := dav.RegisterSchedule(jobService, taskService.SchedulerClock, notifyService); err != nil {
 		return err
 	}
 	if err := jobService.Recover(ctx); err != nil {
@@ -409,9 +433,6 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 		return err
 	}
 	instanceID := hex.EncodeToString(identity)
-	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
-	defer cancelShutdown()
-	var restartRequested atomic.Bool
 	serviceMode := os.Getenv("FLS_GO_SERVICE_MODE")
 	serviceControl := servicecontrol.New(receipts, instanceID, serviceMode, func(action string) {
 		if action == "restart" {
@@ -430,6 +451,7 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	}()
 	subscriptionSchedulerCtx, cancelSubscriptionScheduler := context.WithCancel(ctx)
 	if err := subscriptionScheduler.Start(subscriptionSchedulerCtx, time.Minute); err != nil {
+		cancelSubscriptionScheduler()
 		return err
 	}
 	defer func() {
@@ -449,16 +471,8 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger, ready func()) (ru
 	botDone := make(chan struct{})
 	go func() { defer close(botDone); botService.Run(botCtx, jobService) }()
 	defer func() { cancelBots(); <-botDone }()
-	triggerRestart := func() {
-		restartRequested.Store(true)
-		cancelShutdown()
-	}
-	backupService, err := backupweb.NewWithRestart(cfg.DataDir, triggerRestart, receipts)
-	if err != nil {
-		return err
-	}
-	defer backupService.Close()
-	backupService.AttachWebDAV(database, proxyMgr)
+	stopBackupSchedule := dav.StartSchedule(shutdownCtx)
+	defer stopBackupSchedule()
 	currentExecutable, _ := os.Executable()
 	updateMgr := panelupdate.New(cfg.DataDir, currentExecutable)
 	updateMgr.SetProxyManager(proxyMgr)

@@ -74,8 +74,12 @@ async function applyMenuAction(page: Page, task: TaskRecord, action: string, _pr
   page.off('request', listener)
   const write = writes[0]!
   expect(page.getByRole('alertdialog')).toHaveCount(0)
-  const receiptResponse = await page.request.get(`/api/v1/operations/by-request/${write.headers()['x-request-id']}`)
-  expect(receiptResponse.status()).toBe(200)
+  const receiptURL = `/api/v1/operations/by-request/${write.headers()['x-request-id']}`
+  let receiptResponse = await page.request.get(receiptURL)
+  await expect.poll(async () => {
+    receiptResponse = await page.request.get(receiptURL)
+    return receiptResponse.status()
+  }, { timeout: 10000 }).toBe(200)
   const original = (await receiptResponse.json()).data
   const kindMap: Record<string, string> = { '启用': 'tasks.enabled', '停用': 'tasks.enabled', '置顶': 'tasks.pinned', '取消置顶': 'tasks.pinned', '复制': 'tasks.copy' }
   expect(original).toMatchObject({ kind: kindMap[action], state: 'succeeded' })

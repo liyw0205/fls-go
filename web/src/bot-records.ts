@@ -10,6 +10,23 @@ export const botCommandKindLabels: Record<BotCommandKind, string> = {
   'bots.onebot-v11.command': 'OneBot v11',
 }
 
+export const botCodeLabels: Record<string, string> = {
+  bot_unauthorized: 'Token 或密钥无效',
+  bot_forbidden: '连接被拒绝',
+  bot_consumer_conflict: '已有其他程序在接收消息',
+  bot_connection_unavailable: '连接不可用',
+  bot_rate_limited: '请求过于频繁',
+  bot_command_pending: '命令保存失败',
+  bot_changed: '配置已更新',
+  bot_stopped: '已停止接收消息',
+  bot_not_connected: '未连接',
+  bot_identity_mismatch: '机器人身份不匹配',
+  bot_identity_revoked: '机器人身份绑定已撤销',
+  bot_reply_failed: '机器人回复失败',
+  bot_reply_unknown: '无法确认机器人回复是否送达',
+  invalid_configuration: '配置无效',
+}
+
 export interface JobPage {
   items: Job[]
   page: number

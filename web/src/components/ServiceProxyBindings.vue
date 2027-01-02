@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { onMounted, ref } from 'vue'
 import { ensureProxyCache } from '../service-proxy-cache'
 import GithubAccelSelect from './GithubAccelSelect.vue'
@@ -42,27 +43,27 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="service-proxy-box" aria-label="其他功能代理绑定">
+  <section class="service-proxy-box" :aria-label="msg('其他功能代理绑定')">
     <div class="box-head">
-      <h3 class="heading-6">功能模块代理总览</h3>
-      <span class="caption-2">除任务外，为以下功能单独指定下载加速源或网络代理（默认直连）</span>
+      <h3 class="heading-6">{{ msg('功能模块代理总览') }}</h3>
+      <span class="caption-2">{{ msg('除任务外，为以下功能单独指定下载加速源或网络代理（默认直连）') }}</span>
     </div>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="message" class="success body-6" role="status">{{ message }}</p>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-if="message" class="success body-6" role="status">{{ msg(message) }}</p>
     <div class="binding-grid">
       <div v-for="f in accelFields" :key="f.key" class="field binding-item">
-        <label>{{ f.label }}</label>
-        <GithubAccelSelect :scope="f.key" :label="f.label" @saved="(v: string) => syncLocal(f.key, v)" />
-        <small v-if="!compact" class="caption-2">{{ f.hint }}</small>
+        <label>{{ msg(f.label) }}</label>
+        <GithubAccelSelect :scope="f.key" :label="msg(f.label)" @saved="(v: string) => syncLocal(f.key, v)" />
+        <small v-if="!compact" class="caption-2">{{ msg(f.hint) }}</small>
       </div>
       <div v-for="f in networkFields" :key="f.key" class="field binding-item">
-        <label>{{ f.label }}</label>
-        <ProxyScopeSelect :scope="f.key" :label="f.label" hint="" @saved="(v: string) => syncLocal(f.key, v)" />
-        <small v-if="!compact" class="caption-2">{{ f.hint }}</small>
+        <label>{{ msg(f.label) }}</label>
+        <ProxyScopeSelect :scope="f.key" :label="msg(f.label)" hint="" @saved="(v: string) => syncLocal(f.key, v)" />
+        <small v-if="!compact" class="caption-2">{{ msg(f.hint) }}</small>
       </div>
     </div>
     <div class="actions">
-      <button type="button" class="button-sm" :disabled="loading" @click="load">刷新代理绑定</button>
+      <button type="button" class="button-sm" :disabled="loading" @click="load">{{ msg('刷新代理绑定') }}</button>
     </div>
   </section>
 </template>
@@ -71,7 +72,7 @@ onMounted(load)
 .service-proxy-box { margin-bottom: 20px; padding: 16px; border: 1px solid var(--line, #dfe2e7); border-radius: 10px; background: #fff; }
 .box-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .box-head h3 { margin: 0; }
-.binding-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+.binding-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 14px; }
 .binding-item { display: flex; flex-direction: column; gap: 5px; margin: 0; }
 .binding-item > label { font-weight: 600; font-size: 13px; }
 .binding-item small { color: #6b7280; line-height: 1.4; }

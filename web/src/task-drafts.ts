@@ -1,3 +1,4 @@
+import { msg } from './i18n'
 import { isTask, taskID, type Task, type TaskDraftFields } from './models'
 
 export const draftSchema = 'fls-go.task-draft.v1'
@@ -27,10 +28,10 @@ const boundedText = (value: unknown, max: number) => typeof value === 'string' &
 
 export class TaskDraftError extends Error {
   constructor(public readonly kind: 'invalid' | 'scope' | 'corrupt' | 'capacity' | 'storage') {
-    super(kind === 'capacity' ? '未保存的修改超出浏览器存储空间，已有内容没有被覆盖。'
-      : kind === 'storage' ? '无法自动保存你的修改，请检查浏览器存储空间。'
-      : kind === 'scope' ? '当前登录状态不完整，不能自动保存修改。'
-      : '自动保存的内容已损坏，未载入表单。')
+    super(kind === 'capacity' ? msg('未保存的修改超出浏览器存储空间，已有内容没有被覆盖。')
+      : kind === 'storage' ? msg('无法自动保存你的修改，请检查浏览器存储空间。')
+      : kind === 'scope' ? msg('当前登录状态不完整，不能自动保存修改。')
+      : msg('自动保存的内容已损坏，未载入表单。'))
     this.name = 'TaskDraftError'
   }
 }

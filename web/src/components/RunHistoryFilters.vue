@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, ref, watch } from 'vue'
 import { Search } from '@lucide/vue'
 import { parseRunHistoryQuery, type RunHistoryQuery } from '../run-history'
-import { runStatuses, type RunSource, type RunStatus } from '../runs'
+import { runStatuses, type RunSource, type RunStatus, runSourceLabels, runStatusLabels } from '../runs'
 
 const props = defineProps<{ modelValue: RunHistoryQuery }>()
 const emit = defineEmits<{ 'update:modelValue': [value: RunHistoryQuery] }>()
@@ -14,20 +15,6 @@ const source = ref<RunSource | ''>(props.modelValue.source)
 const slotReleased = ref<RunHistoryQuery['slotReleased']>(props.modelValue.slotReleased)
 const error = ref('')
 
-const statusLabels: Record<RunStatus, string> = {
-  queued: '排队中',
-  retry_wait: '等待重试',
-  delaying: '延迟中',
-  starting: '启动中',
-  running: '运行中',
-  success: '成功',
-  failed: '失败',
-  timeout: '超时',
-  stopped: '已停止',
-  start_failed: '启动失败',
-  unknown: '未知',
-}
-const sourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
 const filtered = computed(() => Boolean(props.modelValue.q || props.modelValue.taskId || props.modelValue.status || props.modelValue.source || props.modelValue.slotReleased))
 
 watch(() => props.modelValue, value => {
@@ -69,16 +56,16 @@ function reset() {
 
 <template>
   <form class="run-history-filters" role="search" @submit.prevent="submit">
-    <div class="field filter-q"><label for="run-history-q">搜索记录</label><input id="run-history-q" v-model="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
-    <div class="field filter-task"><label for="run-history-task-id">任务编号</label><input id="run-history-task-id" v-model="taskId" type="text" maxlength="37" autocomplete="off" spellcheck="false" placeholder="task_..." :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
-    <div class="field"><label for="run-history-status">运行状态</label><select id="run-history-status" v-model="status"><option value="">全部</option><option v-for="item in runStatuses" :key="item" :value="item">{{ statusLabels[item] }}</option></select></div>
-    <div class="field"><label for="run-history-source">来源</label><select id="run-history-source" v-model="source"><option value="">全部</option><option v-for="item in (['manual', 'cron', 'retry', 'debug'] as const)" :key="item" :value="item">{{ sourceLabels[item] }}</option></select></div>
-    <div class="field"><label for="run-history-slot">运行名额</label><select id="run-history-slot" v-model="slotReleased"><option value="">全部</option><option value="false">使用中</option><option value="true">已释放</option></select></div>
+    <div class="field filter-q"><label for="run-history-q">{{ msg('搜索记录') }}</label><input id="run-history-q" v-model="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
+    <div class="field filter-task"><label for="run-history-task-id">{{ msg('任务编号') }}</label><input id="run-history-task-id" v-model="taskId" type="text" maxlength="37" autocomplete="off" spellcheck="false" placeholder="task_..." :aria-invalid="Boolean(error)" :aria-describedby="error ? 'run-history-filter-error' : undefined" /></div>
+    <div class="field"><label for="run-history-status">{{ msg('运行状态') }}</label><select id="run-history-status" v-model="status"><option value="">{{ msg('全部') }}</option><option v-for="item in runStatuses" :key="item" :value="item">{{ msg(runStatusLabels[item]) }}</option></select></div>
+    <div class="field"><label for="run-history-source">{{ msg('来源') }}</label><select id="run-history-source" v-model="source"><option value="">{{ msg('全部') }}</option><option v-for="item in (['manual', 'cron', 'retry', 'debug'] as const)" :key="item" :value="item">{{ msg(runSourceLabels[item]) }}</option></select></div>
+    <div class="field"><label for="run-history-slot">{{ msg('运行名额') }}</label><select id="run-history-slot" v-model="slotReleased"><option value="">{{ msg('全部') }}</option><option value="false">{{ msg('使用中') }}</option><option value="true">{{ msg('已释放') }}</option></select></div>
     <div class="filter-actions">
-      <button type="submit" class="button-sm"><Search :size="18" aria-hidden="true" />搜索</button>
-      <button v-if="filtered" type="button" class="button-sm reset-filters" @click="reset">清除筛选</button>
+      <button type="submit" class="button-sm"><Search :size="18" aria-hidden="true" />{{ msg('搜索') }}</button>
+      <button v-if="filtered" type="button" class="button-sm reset-filters" @click="reset">{{ msg('清除筛选') }}</button>
     </div>
-    <p v-if="error" id="run-history-filter-error" class="filter-error" role="alert">{{ error }}</p>
+    <p v-if="error" id="run-history-filter-error" class="filter-error" role="alert">{{ msg(error) }}</p>
   </form>
 </template>
 

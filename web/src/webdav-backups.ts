@@ -39,6 +39,46 @@ export interface WebDAVFile {
   modified_at: string
 }
 
+export interface WebDAVScheduleInput {
+  enabled: boolean
+  daily_at: string
+  keep_count: number
+  revision: number
+}
+
+export interface WebDAVSchedule extends WebDAVScheduleInput {
+  timezone: string
+  last_result: { at: string; ok: boolean; code: string; message: string; name: string } | null
+  receipt?: Operation
+}
+
+function validSchedule(value: unknown): value is WebDAVScheduleInput {
+  return isObject(value) && typeof value.enabled === 'boolean'
+    && typeof value.daily_at === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.daily_at)
+    && Number.isSafeInteger(value.keep_count) && Number(value.keep_count) >= 1
+    && Number.isSafeInteger(value.revision) && Number(value.revision) >= 0
+}
+
+function scheduleResponse(value: unknown, status: number): value is WebDAVSchedule {
+  if (status !== 200 || !isObject(value) || !validSchedule(value) || typeof value.timezone !== 'string') return false
+  if (value.receipt !== undefined && !isObject(value.receipt)) return false
+  const result = value.last_result
+  return result === null || isObject(result) && typeof result.at === 'string' && Number.isFinite(Date.parse(result.at))
+    && typeof result.ok === 'boolean' && typeof result.code === 'string' && typeof result.message === 'string' && typeof result.name === 'string'
+}
+
+export function getWebDAVSchedule(signal?: AbortSignal): Promise<WebDAVSchedule> {
+  return api.request('backups/webdav/schedule', scheduleResponse, { signal })
+}
+
+export async function saveWebDAVSchedule(input: WebDAVScheduleInput, reference: RequestRef, signal?: AbortSignal): Promise<WebDAVSchedule> {
+  if (!validSchedule(input)) throw new ApiError('invalid_request')
+  const { enabled, daily_at, keep_count, revision } = input
+  return api.request('backups/webdav/schedule', scheduleResponse, {
+    method: 'PUT', body: { enabled, daily_at, keep_count, revision }, reference, signal,
+  })
+}
+
 const archiveName = (value: unknown): value is string => typeof value === 'string'
   && (/^backup-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.zip$/.test(value) || /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.zip$/.test(value))
 const controlChars = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u

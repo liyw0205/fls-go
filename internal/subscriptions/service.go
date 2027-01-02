@@ -116,6 +116,17 @@ func (s *Service) Create(ctx context.Context, request operations.Request, input 
 
 const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 
+func checkIdle(ctx context.Context, tx *sql.Tx, id string) error {
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE kind IN (?, 'subscriptions.install') AND status IN ('queued','running') AND json_extract(input_json,'$.subscription_id')=?)`, SyncKind, id).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return ErrActive
+	}
+	return nil
+}
+
 func (s *Service) Update(ctx context.Context, request operations.Request, id string, revision int64, input Input) (operations.Receipt, error) {
 	if !idPattern.MatchString(id) || revision < 1 {
 		return operations.Receipt{}, ErrInvalid
@@ -133,6 +144,9 @@ func (s *Service) Update(ctx context.Context, request operations.Request, id str
 		}
 		if current.Revision != revision {
 			return operations.Change{}, ErrStale
+		}
+		if err := checkIdle(ctx, tx, id); err != nil {
+			return operations.Change{}, err
 		}
 		if err := checkRefs(ctx, tx, input); err != nil {
 			return operations.Change{}, err
@@ -175,12 +189,8 @@ func (s *Service) Delete(ctx context.Context, request operations.Request, id str
 		if current.Revision != revision {
 			return operations.Change{}, ErrStale
 		}
-		var running bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM jobs j JOIN job_submissions js ON js.job_id=j.id JOIN subscriptions s ON s.id=? WHERE j.kind=? AND j.status IN ('queued','running') AND json_extract(j.input_json,'$.subscription_id')=?)", id, SyncKind, id).Scan(&running); err != nil {
+		if err := checkIdle(ctx, tx, id); err != nil {
 			return operations.Change{}, err
-		}
-		if running {
-			return operations.Change{}, ErrActive
 		}
 		// Detach owned tasks from the subscription so deleting the subscription
 		// never silently deletes the user's tasks.
@@ -217,9 +227,8 @@ func (s *Service) ListManagedTasks(ctx context.Context, id string) ([]ManagedTas
 
 // matchesPattern reports whether any filter label of a task matches a single
 // regular expression, the rule Qinglong applies to its dependence keywords.
-func matchesPattern(targets []string, pattern string) bool {
-	re, err := regexp.Compile(pattern)
-	if err != nil {
+func matchesPattern(targets []string, re *regexp.Regexp) bool {
+	if re == nil {
 		return false
 	}
 	for _, target := range targets {
@@ -230,14 +239,8 @@ func matchesPattern(targets []string, pattern string) bool {
 	return false
 }
 
-func matchesFilter(targets []string, whitelist, blacklist string) bool {
-	if whitelist != "" && !matchesPattern(targets, whitelist) {
-		return false
-	}
-	if blacklist != "" && matchesPattern(targets, blacklist) {
-		return false
-	}
-	return true
+func matchesFilter(targets []string, whitelist, blacklist *regexp.Regexp) bool {
+	return (whitelist == nil || matchesPattern(targets, whitelist)) && !matchesPattern(targets, blacklist)
 }
 
 func (s *Service) parseWhitelist(whitelist, blacklist string) error {

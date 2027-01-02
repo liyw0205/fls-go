@@ -71,7 +71,7 @@ func (s *Service) ImportOnline(ctx context.Context, request operations.Request, 
 			}
 			items := make([]map[string]string, 0, len(indexes))
 			imported, skipped := 0, 0
-			now := time.Now().UTC().Format(time.RFC3339Nano)
+			now := s.currentTime().UTC().Format(time.RFC3339Nano)
 			for i, definition := range definitions {
 				index := i + 1
 				if !selected[index] {

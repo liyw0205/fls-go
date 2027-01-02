@@ -13,6 +13,19 @@ export interface TaskBulkPreviewItem {
   code?: 'not_found' | 'stale_revision' | 'resource_busy' | 'unsupported_operation' | 'invalid_request' | 'collection_conflict'
 }
 
+const previewMessages: Record<NonNullable<TaskBulkPreviewItem['code']>, string> = {
+  not_found: '任务已不存在。',
+  stale_revision: '任务内容已变化，请刷新页面后再试。',
+  resource_busy: '任务当前正忙，请稍后再试。',
+  collection_conflict: '合集状态已变化，请刷新页面后再试。',
+  unsupported_operation: '当前任务不能执行这个操作。',
+  invalid_request: '填写内容有误，请检查后重试。',
+}
+
+export function taskPreviewReason(code?: TaskBulkPreviewItem['code']): string {
+  return code ? previewMessages[code] : '未说明原因'
+}
+
 export interface TaskBulkPreview {
   kind: 'tasks.bulk'
   items: TaskBulkPreviewItem[]

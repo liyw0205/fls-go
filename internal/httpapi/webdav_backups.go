@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"fls-go/internal/backupweb"
+	"fls-go/internal/operations"
 	"fls-go/internal/store"
 	"fls-go/internal/webdav"
 	"github.com/go-chi/chi/v5"
@@ -21,6 +22,38 @@ func RegisterWebDAVBackups(router chi.Router, service *backupweb.WebDAVService) 
 		return
 	}
 	const base = "/api/v1/backups/webdav"
+	router.Get(base+"/schedule", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if _, ok := backupSession(w, r); !ok {
+			return
+		}
+		settings, err := service.GetSchedule(r.Context())
+		if err != nil {
+			webdavBackupError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": settings})
+	})
+	router.Put(base+"/schedule", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		var input backupweb.WebDAVScheduleInput
+		if !decodeBusinessLimit(w, r, &input, 8192) {
+			return
+		}
+		settings, receipt, err := service.SaveScheduleRequest(r.Context(), request, input)
+		if err != nil {
+			webdavBackupError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": request.RequestID, "data": map[string]any{
+			"enabled": settings.Enabled, "daily_at": settings.DailyAt, "keep_count": settings.KeepCount,
+			"revision": settings.Revision, "timezone": settings.Timezone, "last_result": settings.LastResult, "receipt": receipt,
+		}})
+	})
 
 	router.Get(base, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -250,6 +283,12 @@ func webdavBackupError(w http.ResponseWriter, err error) {
 		apiError(w, http.StatusUnprocessableEntity, "invalid_backup", "WebDAV 上的归档校验未通过，未执行恢复")
 	case errors.Is(err, backupweb.ErrRestorePending):
 		apiError(w, http.StatusConflict, "restore_in_progress", "已有一次恢复在等待重启生效")
+	case errors.Is(err, operations.ErrConflict):
+		apiError(w, http.StatusConflict, "idempotency_conflict", "该请求标识已用于不同的计划设置")
+	case errors.Is(err, operations.ErrCapacity):
+		apiError(w, http.StatusTooManyRequests, "receipt_capacity", "操作回执容量已满，请检查回执保留设置")
+	case errors.Is(err, operations.ErrInvalid):
+		apiError(w, http.StatusBadRequest, "invalid_request", "计划请求身份或设置无效")
 	default:
 		// Do not echo server response snippets verbatim into client messages when
 		// they may be arbitrarily large; provide a concise classified reason.

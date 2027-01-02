@@ -92,6 +92,18 @@ func TestRefreshPublishesCatalogAtomicallyAndHidesVariableValues(t *testing.T) {
 	if err != nil || catalog.Source.SyncStatus != "succeeded" || catalog.Total != 1 || len(catalog.Items[0].Tasks) != 1 {
 		t.Fatalf("unexpected published catalog: %+v, %v", catalog, err)
 	}
+	publicItem, err := json.Marshal(catalog.Items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scriptItem map[string]any
+	if err := json.Unmarshal(publicItem, &scriptItem); err != nil {
+		t.Fatal(err)
+	}
+	version, _ := scriptItem["version"].(string)
+	if !validDigest(version) || version == catalog.Source.Version {
+		t.Fatalf("catalog omitted per-script import version: %s", publicItem)
+	}
 	public, _ := json.Marshal(catalog)
 	if strings.Contains(string(public), "upstream-secret") || len(catalog.Items[0].Tasks[0].VariableKeys) != 1 || catalog.Items[0].Tasks[0].VariableKeys[0] != "TOKEN" {
 		t.Fatalf("catalog exposed a template variable value: %s", public)

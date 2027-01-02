@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ func TestNormalizeRepositoryCronMapsQinglongWeekdays(t *testing.T) {
 		{"quartz year dropped", "0 0 2 1 * ? *", "0 0 2 1 * *"},
 		{"names untouched", "0 30 3 ? * MON-FRI", "0 30 3 * * MON-FRI"},
 		{"list of names", "0 0 5 * * SAT,SUN", "0 0 5 * * SAT,SUN"},
+		{"whole week with Sunday aliases", "0 5 * * 0-7", "0 5 * * *"},
+		{"mixed weekday list", "0 6 * * MON,5", "0 6 * * 0,4"},
+		{"range ending on Sunday", "0 6 * * 5-7", "0 6 * * 4,5,6"},
 		{"monday maps to panel zero", "0 0 8 * * 1", "0 0 8 * * 0"},
 	}
 	for _, item := range cases {
@@ -152,22 +156,22 @@ func TestNormalizeInputAcceptsQinglongSubscriptionCron(t *testing.T) {
 func TestFilterLabelsMatchQinglongPathPatterns(t *testing.T) {
 	scanned := discoveredTask{Name: "checkin_b", Command: "task demo/scripts/checkin_b.py", SourceFile: "demo/scripts/checkin_b.py"}
 	labels := filterLabels(scanned, "demo/scripts")
-	if !matchesFilter(labels, `^checkin_b\.py$`, "") {
+	if !matchesFilter(labels, regexp.MustCompile(`^checkin_b\.py$`), nil) {
 		t.Fatalf("anchored repository path did not match: %+v", labels)
 	}
-	if matchesFilter(labels, "", "checkin_b") {
+	if matchesFilter(labels, nil, regexp.MustCompile("checkin_b")) {
 		t.Fatal("blacklist keyword did not match")
 	}
 	nested := discoveredTask{Name: "glados", Command: "task demo/scripts/GLaDOS/GLaDOS.py", SourceFile: "demo/scripts/GLaDOS/GLaDOS.py"}
-	if !matchesPattern(filterLabels(nested, "demo/scripts"), `^(GLaDOS/GLaDOS)\.py$`) {
+	if !matchesPattern(filterLabels(nested, "demo/scripts"), regexp.MustCompile(`^(GLaDOS/GLaDOS)\.py$`)) {
 		t.Fatalf("nested repository path did not match: %+v", filterLabels(nested, "demo/scripts"))
 	}
 	declared := discoveredTask{Name: "签到 A", Command: "task demo/scripts/checkin_a.py", SourceFile: "sample_task.py"}
-	if !matchesPattern(filterLabels(declared, "demo/scripts"), `^checkin_a\.py$`) {
+	if !matchesPattern(filterLabels(declared, "demo/scripts"), regexp.MustCompile(`^checkin_a\.py$`)) {
 		t.Fatalf("declared script path did not match: %+v", filterLabels(declared, "demo/scripts"))
 	}
 	// The task name is still matched so existing panel-style filters keep working.
-	if !matchesFilter(labels, "checkin", "") {
+	if !matchesFilter(labels, regexp.MustCompile("checkin"), nil) {
 		t.Fatalf("name filter stopped matching: %+v", labels)
 	}
 }

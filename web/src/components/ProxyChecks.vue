@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Activity, RefreshCw, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -31,7 +32,7 @@ const uncertain = computed(() => Boolean(pending.value && !pending.value.operati
 // Only an unconfirmed write blocks starting a new check; normal viewing and page lists are never locked.
 const submitBlocked = computed(() => writing.value || Boolean(uncertain.value) || !session.authenticated)
 const readings = computed(() => selected.value ? checkResult(selected.value.job.result, selected.value) ?? checkResult(selected.value.job.progress, selected.value) : null)
-const dialogTitle = computed(() => targetProxy.value ? `检测 ${targetProxy.value.name}` : draftConfig.value ? `检测 ${draftConfig.value.name || '草稿配置'}` : '代理检测')
+const dialogTitle = computed(() => targetProxy.value ? msg('检测 {name}', { name: targetProxy.value.name }) : draftConfig.value ? msg('检测 {name}', { name: draftConfig.value.name || msg('草稿配置') }) : msg('代理检测'))
 
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
@@ -168,51 +169,51 @@ defineExpose({ open, check: open })
     <div v-if="opened" class="check-backdrop" @click.self="close">
       <section class="check-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle">
         <header class="check-dialog-header">
-          <div><h3 class="title-2">{{ dialogTitle }}</h3><p class="caption-2">选择检测模式后点击「开始检测」，不会自动发起测试。</p></div>
-          <button type="button" class="icon-button" aria-label="关闭代理检测浮窗" title="关闭" @click="close"><X :size="18" aria-hidden="true" /></button>
+          <div><h3 class="title-2">{{ dialogTitle }}</h3><p class="caption-2">{{ msg('选择检测模式后点击「开始检测」，不会自动发起测试。') }}</p></div>
+          <button type="button" class="icon-button" :aria-label="msg('关闭代理检测浮窗')" :title="msg('关闭')" @click="close"><X :size="18" aria-hidden="true" /></button>
         </header>
         <div class="check-body">
-          <div class="mode-bar" role="radiogroup" aria-label="检测模式">
-            <label class="mode-option" :class="{ active: selectedMode === 'test' }"><input v-model="selectedMode" type="radio" value="test" :disabled="writing" /><span>连接检测</span></label>
-            <label class="mode-option" :class="{ active: selectedMode === 'quality' }"><input v-model="selectedMode" type="radio" value="quality" :disabled="writing" /><span>质量检测</span></label>
+          <div class="mode-bar" role="radiogroup" :aria-label="msg('检测模式')">
+            <label class="mode-option" :class="{ active: selectedMode === 'test' }"><input v-model="selectedMode" type="radio" value="test" :disabled="writing" /><span>{{ msg('连接检测') }}</span></label>
+            <label class="mode-option" :class="{ active: selectedMode === 'quality' }"><input v-model="selectedMode" type="radio" value="quality" :disabled="writing" /><span>{{ msg('质量检测') }}</span></label>
           </div>
           <div class="field">
-            <label for="proxy-check-targets">检测地址（可选，每行一个，最多 3 个；留空使用默认目标）</label>
-            <textarea id="proxy-check-targets" v-model="targetText" rows="2" :disabled="writing" placeholder="留空自动使用默认测试地址" />
+            <label for="proxy-check-targets">{{ msg('检测地址（可选，每行一个，最多 3 个；留空使用默认目标）') }}</label>
+            <textarea id="proxy-check-targets" v-model="targetText" rows="2" :disabled="writing" :placeholder="msg('留空自动使用默认测试地址')" />
           </div>
           <div class="action-bar">
-            <button type="button" class="button-sm primary-button" :disabled="submitBlocked" @click="submit"><Activity :size="16" aria-hidden="true" />{{ writing || selected && ['queued', 'running'].includes(selected.job.status) ? '检测中…' : '开始检测' }}</button>
-            <button v-if="selected" type="button" class="button-sm" :disabled="submitBlocked || selected.job.status === 'running' || selected.job.status === 'queued'" @click="submit"><Activity :size="15" aria-hidden="true" />重新检测</button>
-            <button type="button" class="icon-button" title="刷新检测记录" aria-label="刷新检测记录" :disabled="loading || writing" @click="loadHistory()"><RefreshCw :size="16" aria-hidden="true" /></button>
+            <button type="button" class="button-sm primary-button" :disabled="submitBlocked" @click="submit"><Activity :size="16" aria-hidden="true" />{{ writing || selected && ['queued', 'running'].includes(selected.job.status) ? msg('检测中…') : msg('开始检测') }}</button>
+            <button v-if="selected" type="button" class="button-sm" :disabled="submitBlocked || selected.job.status === 'running' || selected.job.status === 'queued'" @click="submit"><Activity :size="15" aria-hidden="true" />{{ msg('重新检测') }}</button>
+            <button type="button" class="icon-button" :title="msg('刷新检测记录')" :aria-label="msg('刷新检测记录')" :disabled="loading || writing" @click="loadHistory()"><RefreshCw :size="16" aria-hidden="true" /></button>
           </div>
-          <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
+          <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
           <div v-if="uncertain" class="pending-box body-6" role="status">
-            <p>上次检测操作结果待确认，请勿重复检测。</p>
-            <div class="action-bar"><button type="button" class="button-sm" :disabled="writing" @click="recoverPending">核对最新结果</button><OperationPanel compact :request-id="pending!.request_id" @reference-change="recoverPending" /></div>
+            <p>{{ msg('上次检测操作结果待确认，请勿重复检测。') }}</p>
+            <div class="action-bar"><button type="button" class="button-sm" :disabled="writing" @click="recoverPending">{{ msg('核对最新结果') }}</button><OperationPanel compact :request-id="pending!.request_id" @reference-change="recoverPending" /></div>
           </div>
 
           <div v-if="selected" class="current-result" aria-live="polite">
-            <div class="result-head"><strong class="body-5">{{ selected.mode === 'quality' ? '质量检测' : '连接检测' }} · {{ labels[selected.job.status] ?? selected.job.status }}</strong><span v-if="selected.job.code" class="error body-6">{{ codes[selected.job.code] ?? selected.job.code }}</span></div>
+            <div class="result-head"><strong class="body-5">{{ selected.mode === 'quality' ? msg('质量检测') : msg('连接检测') }} · {{ msg(labels[selected.job.status] ?? selected.job.status) }}</strong><span v-if="selected.job.code" class="error body-6">{{ msg(codes[selected.job.code] ?? selected.job.code) }}</span></div>
             <ul class="probe-list">
               <li v-for="item in readings?.items ?? []" :key="`${item.target}:${item.attempt}`" class="probe-item">
                 <span class="mono probe-url">{{ item.target }}</span>
                 <span class="probe-meta">
-                  <b :class="item.complete ? 'ok-text' : 'bad-text'">{{ item.complete ? `${item.duration_ms} ms` : codes[item.code] ?? item.code }}</b>
+                  <b :class="item.complete ? 'ok-text' : 'bad-text'">{{ item.complete ? `${item.duration_ms} ms` : msg(codes[item.code] ?? item.code) }}</b>
                   <span v-if="item.http_status" class="caption-2">HTTP {{ item.http_status }}</span>
-                  <span class="caption-2">第 {{ item.attempt }} 次</span>
+                  <span class="caption-2">{{ msg('第 {attempt} 次', { attempt: item.attempt }) }}</span>
                 </span>
               </li>
             </ul>
-            <p v-if="!readings?.items.length" class="caption-2">正在等待检测结果…</p>
+            <p v-if="!readings?.items.length" class="caption-2">{{ msg('正在等待检测结果…') }}</p>
           </div>
 
           <details v-if="result?.items.length" class="history-box">
-            <summary class="body-6">历史检测记录（{{ result.total }}）</summary>
+            <summary class="body-6">{{ msg('历史检测记录（{count}）', { count: result.total }) }}</summary>
             <ul class="history-list">
               <li v-for="item in result.items" :key="item.job.id">
                 <button type="button" class="history-btn" :class="{ active: selected?.job.id === item.job.id }" @click="openDetail(item.job.id)">
-                  <span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? '质量' : '连接' }} · {{ labels[item.job.status] ?? item.job.status }}</span>
-                  <time class="caption-2">{{ new Date(item.job.created_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</time>
+                  <span>{{ item.snapshot.name }} · {{ item.mode === 'quality' ? msg('质量') : msg('连接') }} · {{ msg(labels[item.job.status] ?? item.job.status) }}</span>
+                  <time class="caption-2">{{ new Date(item.job.created_at).toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}</time>
                 </button>
               </li>
             </ul>
@@ -227,11 +228,12 @@ defineExpose({ open, check: open })
 .check-backdrop { position: fixed; inset: 0; z-index: 180; display: grid; place-items: center; padding: 16px; overflow-y: auto; background: rgba(24, 32, 45, .42); }
 .check-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr); width: min(560px, 100%); max-height: min(86dvh, 780px); overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 50px rgba(15, 23, 42, .2); }
 .check-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.check-dialog-header > div, .history-btn > span { min-width: 0; overflow-wrap: anywhere; }
 .check-dialog-header h3, .check-dialog-header p { margin: 0; }
 .check-dialog-header p { margin-top: 4px; font-size: 12px; }
 .check-body { display: grid; align-content: start; gap: 12px; padding: 14px 16px; overflow-y: auto; min-height: 0; }
-.mode-bar { display: flex; gap: 8px; }
-.mode-option { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfe; font-size: 13px; font-weight: 600; cursor: pointer; }
+.mode-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.mode-option { flex: 1 1 120px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfe; font-size: 13px; font-weight: 600; cursor: pointer; }
 .mode-option.active { border-color: #bfc9f8; background: var(--primary-wash); color: var(--primary-deep); }
 .mode-option input { margin: 0; accent-color: var(--primary); }
 .field { margin: 0; padding: 0; border: 0; background: transparent; }
@@ -242,7 +244,7 @@ defineExpose({ open, check: open })
 .probe-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .probe-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border-radius: 7px; background: #fff; border: 1px solid #edf0f7; }
 .probe-url { font-size: 11px; overflow-wrap: anywhere; min-width: 0; flex: 1; color: var(--ink-soft); }
-.probe-meta { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 12px; }
+.probe-meta { display: flex; flex-wrap: wrap; max-width: 100%; align-items: center; gap: 8px; flex-shrink: 0; font-size: 12px; }
 .ok-text { color: #047857; }
 .bad-text { color: #b91c1c; }
 .pending-box { padding: 10px 12px; border-radius: 10px; background: #fff9e8; border: 1px solid #f0dfa8; }

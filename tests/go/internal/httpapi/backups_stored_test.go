@@ -350,27 +350,43 @@ func TestRestoreMigratesOlderSchema38Backup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Produce a genuine schema-38 database by removing migration 039's column
-	// and the later webhook table before rewinding the recorded version.
-	// Remove objects introduced after schema 38.
-	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS api_tokens"); err != nil {
-		t.Fatal(err)
+	// Reconstruct a genuine schema-38 catalog without post-38 triggers/columns.
+	for _, trigger := range []string{"subscription_manifest_success", "operation_archive_once"} {
+		if _, err := oldDB.DB.Exec("DROP TRIGGER IF EXISTS " + trigger); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS task_webhooks"); err != nil {
-		t.Fatal(err)
+	for _, index := range []string{"operations_active_receipts", "operation_confirmations_operation", "run_submissions_operation", "job_submissions_operation", "environment_group"} {
+		if _, err := oldDB.DB.Exec("DROP INDEX IF EXISTS " + index); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// schema 43/44 tables are also newer than 38.
-	for _, table := range []string{"webdav_backups", "cleanup_settings", "subscription_tasks", "subscriptions", "environment_groups"} {
+	for _, table := range []string{"subscription_manifest_installs", "api_tokens", "task_webhooks", "webdav_archives", "webdav_schedule", "webdav_backups", "cleanup_settings", "subscription_tasks", "subscriptions"} {
 		if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS " + table); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := oldDB.DB.Exec("ALTER TABLE notification_channels DROP COLUMN proxy_id"); err != nil {
-	}
-	if _, err := oldDB.DB.Exec("DROP INDEX IF EXISTS environment_group"); err != nil {
+	if _, err := oldDB.DB.Exec("ALTER TABLE operations DROP COLUMN archived_at"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := oldDB.DB.Exec("ALTER TABLE environment DROP COLUMN group_id"); err != nil {
+	if _, err := oldDB.DB.Exec("ALTER TABLE notification_channels DROP COLUMN proxy_id"); err != nil {
+	}
+	if _, err := oldDB.DB.Exec(`CREATE TABLE environment_v38 (
+key TEXT PRIMARY KEY NOT NULL CHECK (length(key)>0 AND substr(key,1,1) GLOB '[A-Za-z_]' AND key NOT GLOB '*[^A-Za-z0-9_]*'),
+value_cipher BLOB NOT NULL CHECK(length(value_cipher) BETWEEN 29 AND 65565 AND substr(value_cipher,1,1)=x'01'),
+revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0), updated_at TEXT NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.DB.Exec("INSERT INTO environment_v38(key,value_cipher,revision,updated_at) SELECT key,value_cipher,revision,updated_at FROM environment WHERE slot=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.DB.Exec("DROP TABLE environment"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.DB.Exec("ALTER TABLE environment_v38 RENAME TO environment"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldDB.DB.Exec("DROP TABLE IF EXISTS environment_groups"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := oldDB.DB.Exec("DELETE FROM schema_migrations WHERE version > 38"); err != nil {

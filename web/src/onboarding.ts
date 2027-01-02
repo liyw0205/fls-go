@@ -125,6 +125,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   const session = useSessionStore()
   const state = ref<OnboardingState | null>(null)
   const phase = ref<OnboardingPhase>('idle')
+  const missingApi = ref(false)
   const error = ref(''), notice = ref('')
   const pendingStep = ref<OnboardingStepName | null>(null)
   const uncertain = ref<StoredReference | null>(null)
@@ -138,7 +139,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
 
   function reset(): void {
     generation++; controller?.abort(); controller = null
-    state.value = null; phase.value = 'idle'; error.value = ''; notice.value = ''; pendingStep.value = null; uncertain.value = null
+    state.value = null; phase.value = 'idle'; missingApi.value = false; error.value = ''; notice.value = ''; pendingStep.value = null; uncertain.value = null
   }
   watch([() => session.instanceId, () => session.session], reset, { flush: 'sync' })
   function sync(s: Scope): void {
@@ -177,7 +178,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
     const s = scope(); if (!s) { reset(); return false }
     controller?.abort(); controller = new AbortController()
     const signal = controller.signal, epoch = ++generation
-    phase.value = 'loading'; error.value = ''; notice.value = ''
+    phase.value = 'loading'; missingApi.value = false; error.value = ''; notice.value = ''
     try {
       try { sync(s) }
       catch (cause) { phase.value = 'blocked'; error.value = cause instanceof Error ? cause.message : '无法加载操作记录。'; return false }
@@ -191,6 +192,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
       return !uncertain.value
     } catch (cause) {
       if (!same(s, epoch)) return false
+      missingApi.value = cause instanceof ApiError && cause.status === 404
       phase.value = uncertain.value ? 'blocked' : 'error'; error.value = readFailure(cause)
       return false
     }
@@ -235,5 +237,5 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   const skip = (step: OnboardingStepName) => perform(step, 'skip')
   const configureNotification = (configuration: NotificationConfiguration) => perform('notification', 'configure', configuration)
   const configureBots = (configuration: BotConfiguration) => perform('bots', 'configure', configuration)
-  return { state, phase, error, notice, pendingStep, uncertain, complete, nextStep, busy, reset, load, skip, configureNotification, configureBots }
+  return { state, phase, missingApi, error, notice, pendingStep, uncertain, complete, nextStep, busy, reset, load, skip, configureNotification, configureBots }
 })

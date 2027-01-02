@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fls-go/internal/operations"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -15,7 +15,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
+	"fls-go/internal/operations"
 	"fls-go/internal/proxies"
 	"fls-go/internal/taskcommand"
 )
@@ -87,6 +89,8 @@ func (s *Service) runGit(ctx context.Context, item Subscription, dir string, arg
 		return "", err
 	}
 	cmd := exec.CommandContext(callCtx, bin, args...)
+	cmd.WaitDelay = 2 * time.Second
+	configureGitCancellation(cmd)
 	cmd.Dir = dir
 	cmd.Env = env
 	// Keep git from reading stdin for credentials.
@@ -99,11 +103,21 @@ func (s *Service) runGit(ctx context.Context, item Subscription, dir string, arg
 		return "", callCtx.Err()
 	}
 	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 500 {
-			msg = msg[:500]
+		// Git can echo repository credentials, local paths and arbitrary remote
+		// output. Summarize it without persisting raw stderr in receipts.
+		text := strings.ToLower(stderr.String())
+		reason := "请检查仓库地址、分支及访问权限"
+		switch {
+		case strings.Contains(text, "authentication failed"), strings.Contains(text, "could not read username"):
+			reason = "仓库认证失败，请检查访问权限"
+		case strings.Contains(text, "remote branch"), strings.Contains(text, "couldn't find remote ref"):
+			reason = "找不到指定分支或引用"
+		case strings.Contains(text, "does not appear to be a git repository"), strings.Contains(text, "repository not found"):
+			reason = "仓库不存在或无权访问"
+		case strings.Contains(text, "could not resolve"), strings.Contains(text, "failed to connect"):
+			reason = "无法连接仓库，请检查网络和代理"
 		}
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+		return "", fmt.Errorf("git %s 失败：%s", args[0], reason)
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -200,24 +214,26 @@ func (s *Service) pullRepository(ctx context.Context, item Subscription, scripts
 	}
 	inner := filepath.Join(target, "scripts")
 	baseRel := strings.Trim(item.TargetDir, "/")
-	if info, statErr := os.Stat(inner); statErr == nil && info.IsDir() {
+	if info, statErr := os.Lstat(inner); statErr == nil && info.IsDir() {
 		return target, inner, baseRel + "/scripts", head, nil
 	}
 	return target, target, baseRel, head, nil
 }
 
 func findTasksJSON(repoRoot string) (string, []byte, error) {
-	candidates := []string{filepath.Join(repoRoot, "tasks.json"), filepath.Join(repoRoot, "scripts", "tasks.json")}
-	entries, err := os.ReadDir(filepath.Join(repoRoot, "scripts"))
-	if err == nil {
+	candidates := []string{filepath.Join(repoRoot, "tasks.json")}
+	scripts := filepath.Join(repoRoot, "scripts")
+	if info, err := os.Lstat(scripts); err == nil && info.IsDir() {
+		candidates = append(candidates, filepath.Join(scripts, "tasks.json"))
+		entries, _ := os.ReadDir(scripts)
 		for _, entry := range entries {
 			if entry.IsDir() {
-				candidates = append(candidates, filepath.Join(repoRoot, "scripts", entry.Name(), "tasks.json"))
+				candidates = append(candidates, filepath.Join(scripts, entry.Name(), "tasks.json"))
 			}
 		}
 	}
 	for _, candidate := range candidates {
-		info, err := os.Stat(candidate)
+		info, err := os.Lstat(candidate)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
 			continue
 		}
@@ -356,32 +372,43 @@ func prefixTaskPaths(command, baseRel string) string {
 		if !taskcommand.IsTaskLine(trimmed) {
 			continue
 		}
-		words, err := taskcommand.SplitWords(trimmed)
-		if err != nil || len(words) < 2 || words[0] != "task" {
+		task, err := taskcommand.Parse(trimmed)
+		if err != nil {
 			continue
 		}
-		target := strings.TrimPrefix(words[1], "./")
+		target := strings.TrimPrefix(task.Path, "./")
 		if target == baseRel || strings.HasPrefix(target, baseRel+"/") {
 			continue
 		}
 		newPath := baseRel + "/" + target
-		lines[i] = strings.Replace(line, words[1], newPath, 1)
+		lines[i] = strings.Replace(line, task.Path, newPath, 1)
 	}
 	return strings.Join(lines, "\n")
 }
 
 var scanScriptExts = map[string]bool{"py": true, "sh": true, "js": true}
 
-func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[string]bool) ([]discoveredTask, error) {
+func extensionSet(extensions string) map[string]bool {
 	extSet := map[string]bool{}
 	for _, part := range strings.Split(extensions, ",") {
-		extSet[strings.ToLower(strings.TrimSpace(part))] = true
+		if part = strings.TrimSpace(part); part != "" {
+			extSet[strings.ToLower(part)] = true
+		}
 	}
-	scanRoot := repoScriptsDir
-	out := []discoveredTask{}
+	return extSet
+}
+
+// Discover declarations and ordinary scripts in a single walk. A declaration
+// can refer to an earlier file, so defer de-duplication until every file is seen.
+func scanRepository(ctx context.Context, scanRoot, baseRel, scriptsAbs string, extSet map[string]bool) ([]discoveredTask, string, error) {
+	var declared, scanned []discoveredTask
+	handled := map[string]bool{}
 	skipDirs := map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".venv": true, "venv": true, "docs": true, "tests": true}
 	err := filepath.WalkDir(scanRoot, func(current string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(scanRoot, current)
@@ -389,7 +416,7 @@ func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[stri
 			return nil
 		}
 		if entry.IsDir() {
-			if skipDirs[entry.Name()] || strings.HasPrefix(entry.Name(), ".fls") {
+			if entry.Name() == ".git" || strings.HasPrefix(entry.Name(), ".fls") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -398,11 +425,34 @@ func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[stri
 			return nil
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(entry.Name())), ".")
-		if !extSet[ext] {
+		relSlash := filepath.ToSlash(rel)
+		// Declaration discovery historically includes sample files in e.g.
+		// docs/, while the ordinary script fallback excludes these directories.
+		scan := extSet[ext] && !handled[relSlash]
+		for dir := filepath.Dir(rel); scan && dir != "."; dir = filepath.Dir(dir) {
+			scan = !skipDirs[filepath.Base(dir)]
+		}
+		declare := len(declared) < 200 && declarationExtensions[ext]
+		if !scan && !declare {
 			return nil
 		}
-		relSlash := filepath.ToSlash(rel)
-		if exclude[relSlash] {
+		head, tasks := readScript(current, relSlash, declare)
+		if len(tasks) > 0 {
+			handled[relSlash] = true
+			for _, task := range tasks {
+				task.Command = declaredCommand(task.Command, baseRel, scriptsAbs)
+				if task.Command == "" {
+					continue
+				}
+				task.Cron = normalizeRepositoryCron(task.Cron)
+				declared = append(declared, task)
+				if target := declaredScriptRel(task.Command, baseRel); target != "" {
+					handled[target] = true
+				}
+			}
+			return nil
+		}
+		if !scan {
 			return nil
 		}
 		scriptRel := relSlash
@@ -415,7 +465,7 @@ func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[stri
 			SourceFile: scriptRel,
 		}
 		// Qinglong reads name/cron from the leading comment block of each script.
-		if head, ok := readScriptHead(current); ok {
+		if len(head) > 0 {
 			declaredName, declaredCron := parseScriptHeader(head)
 			if declaredName != "" && len(declaredName) <= 200 {
 				task.Name = declaredName
@@ -424,17 +474,33 @@ func scanRepository(repoScriptsDir, baseRel, extensions string, exclude map[stri
 				task.Cron = cron
 			}
 		}
-		out = append(out, task)
+		scanned = append(scanned, task)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].SourceFile < out[j].SourceFile })
-	if len(out) > 500 {
-		return nil, operations.ErrCapacity
+	source := "scan"
+	if len(declared) > 0 {
+		source = "qinglong"
 	}
-	return out, nil
+	sort.Slice(declared, func(i, j int) bool {
+		if declared[i].Name == declared[j].Name {
+			return declared[i].Command < declared[j].Command
+		}
+		return declared[i].Name < declared[j].Name
+	})
+	sort.Slice(scanned, func(i, j int) bool { return scanned[i].SourceFile < scanned[j].SourceFile })
+	out := declared
+	for _, task := range scanned {
+		if !handled[strings.TrimPrefix(task.SourceFile, baseRel+"/")] {
+			out = append(out, task)
+		}
+	}
+	if len(out)-len(declared) > 500 {
+		return nil, "", operations.ErrCapacity
+	}
+	return out, source, nil
 }
 
 func openRootSafe(root, rel string) (string, error) {
@@ -457,107 +523,40 @@ func shellQuotePath(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-// readScriptHead returns the leading bytes of a script file so declarations can
-// be read without loading a large script into memory.
-func readScriptHead(path string) ([]byte, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
-		return nil, false
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer file.Close()
-	buffer := make([]byte, 8192)
-	size, err := file.Read(buffer)
-	if err != nil && size == 0 {
-		return nil, false
-	}
-	return buffer[:size], true
-}
-
 var (
-	declarationMarker  = regexp.MustCompile(`(?i)task[_-]?(cron|name|command)\s*(=|:)`)
-	declarationReadMax = 128 << 10
+	declarationMarker     = regexp.MustCompile(`(?i)task[_-]?(cron|name|command)\s*(=|:)`)
+	declarationExtensions = map[string]bool{"py": true, "js": true, "mjs": true, "cjs": true, "ts": true, "sh": true}
 )
 
-// discoverDeclarations reads the parallel taskname/taskcron/taskcommand lists
-// Qinglong repositories ship next to their scripts. The declaring file itself is
-// reported so the caller does not also create a task for it.
-func discoverDeclarations(repoScriptsDir, baseRel, scriptsAbs string) ([]discoveredTask, map[string]bool, error) {
-	declared := []discoveredTask{}
-	handled := map[string]bool{}
-	err := filepath.WalkDir(repoScriptsDir, func(current string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if entry.Name() == ".git" || strings.HasPrefix(entry.Name(), ".fls") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !entry.Type().IsRegular() || len(declared) >= 200 {
-			return nil
-		}
-		ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(entry.Name()), "."))
-		switch ext {
-		case "py", "js", "mjs", "cjs", "ts", "sh":
-		default:
-			return nil
-		}
-		rel, err := filepath.Rel(repoScriptsDir, current)
-		if err != nil || rel == "." {
-			return nil
-		}
-		info, statErr := os.Stat(current)
-		if statErr != nil || !info.Mode().IsRegular() || info.Size() > int64(declarationReadMax) {
-			return nil
-		}
-		// Only files that look like Qinglong declarations are read in full; the
-		// rest are rejected from their first block.
-		named := declarationFile.MatchString(entry.Name())
-		if !named {
-			head, ok := readScriptHead(current)
-			if !ok || !declarationMarker.Match(head) {
-				return nil
-			}
-		}
-		data, readErr := os.ReadFile(current)
-		if readErr != nil {
-			return nil
-		}
-		tasks := parseQinglongDeclarations(data, filepath.ToSlash(rel))
-		if len(tasks) == 0 {
-			return nil
-		}
-		handled[filepath.ToSlash(rel)] = true
-		for _, task := range tasks {
-			command := declaredCommand(task.Command, baseRel, scriptsAbs)
-			if command == "" {
-				continue
-			}
-			task.Command = command
-			task.Cron = normalizeRepositoryCron(task.Cron)
-			declared = append(declared, task)
-			// A declared script must not also be turned into a plain scan task.
-			if rel := declaredScriptRel(command, baseRel); rel != "" {
-				handled[rel] = true
-			}
-		}
-		return nil
-	})
+// Only declaration candidates need more than the 8 KiB header. Continue on
+// the same descriptor, so small ordinary scripts cost just one open and read.
+func readScript(path, rel string, declare bool) ([]byte, []discoveredTask) {
+	const declarationReadMax = 128 << 10
+	file, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil
 	}
-	sort.Slice(declared, func(i, j int) bool {
-		if declared[i].Name == declared[j].Name {
-			return declared[i].Command < declared[j].Command
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
+		return nil, nil
+	}
+	head := make([]byte, min(info.Size(), 8192))
+	if _, err := io.ReadFull(file, head); err != nil {
+		return nil, nil
+	}
+	if !declare || info.Size() > declarationReadMax || !(declarationFile.MatchString(filepath.Base(path)) || declarationMarker.Match(head)) {
+		return head, nil
+	}
+	data := head
+	if info.Size() > int64(len(head)) {
+		data = make([]byte, info.Size())
+		copy(data, head)
+		if _, err := io.ReadFull(file, data[len(head):]); err != nil {
+			return head, nil
 		}
-		return declared[i].Name < declared[j].Name
-	})
-	return declared, handled, nil
+	}
+	return head, parseQinglongDeclarations(data, rel)
 }
 
 // declaredCommand turns a Qinglong command line into a panel command. A bare
@@ -582,17 +581,9 @@ func declaredCommand(raw, baseRel, scriptsAbs string) string {
 // declaredScriptRel resolves the script a Qinglong command runs back to a path
 // relative to the scanned directory so the scan can skip it.
 func declaredScriptRel(command, baseRel string) string {
-	fields := strings.Fields(command)
-	for index, field := range fields {
-		if field != "task" || index+1 >= len(fields) {
-			continue
-		}
-		target := fields[index+1]
-		prefix := strings.Trim(baseRel, "/") + "/"
-		if strings.HasPrefix(target, prefix) {
-			return strings.TrimPrefix(target, prefix)
-		}
-		return target
+	paths := taskcommand.InspectTaskPaths(command).Paths
+	if len(paths) == 0 {
+		return ""
 	}
-	return ""
+	return strings.TrimPrefix(paths[0], strings.Trim(baseRel, "/")+"/")
 }

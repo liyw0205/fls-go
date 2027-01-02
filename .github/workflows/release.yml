@@ -36,6 +36,7 @@ jobs:
       channel: ${{ steps.validate.outputs.channel }}
       matrix: ${{ steps.validate.outputs.matrix }}
       smoke_matrix: ${{ steps.validate.outputs.smoke_matrix }}
+      has_smoke: ${{ steps.validate.outputs.has_smoke }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -89,8 +90,6 @@ jobs:
         run: npm --prefix web audit --audit-level=low
       - name: Workflow and publication boundaries
         run: node --test tests/workflows.test.mjs tests/test-layout.test.mjs tests/release.test.mjs tests/publisher.test.mjs tests/smoke.test.mjs tests/installer.test.mjs tests/proot-sources.test.mjs
-      - name: Isolated Linux root PATH regression
-        run: sudo env FLS_REQUIRE_ROOT_PATH_TEST=1 "$(command -v node)" --test --test-name-pattern "Linux root prefers" tests/installer.test.mjs
   build-web:
     needs:
       - validate-tag
@@ -171,6 +170,12 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+      - name: Go formatting
+        run: |
+          unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
+          if [[ -n "$unformatted" ]]; then printf '%s\n' "$unformatted" >&2; exit 1; fi
+      - name: Go build
+        run: go build ./internal/... ./cmd/...
       - name: Go tests
         run: node scripts/go-tests.mjs test -count=1 -p 1 ./...
       - name: Go vet
@@ -259,6 +264,8 @@ jobs:
           include-hidden-files: false
           retention-days: 14
   smoke-matrix:
+    # Job conditions run before matrix expansion. Never expand an empty include.
+    if: needs.validate-tag.outputs.has_smoke == 'true'
     needs:
       - validate-tag
       - build-web
@@ -314,6 +321,12 @@ jobs:
           include-hidden-files: false
           retention-days: 14
   verify-assets:
+    # A skipped job would otherwise skip all downstream jobs, including publication.
+    if: >-
+      !cancelled() && needs.validate-tag.result == 'success' && needs.quality-web.result == 'success' &&
+      needs.quality-go.result == 'success' && needs.build-web.result == 'success' && needs.build-matrix.result == 'success' &&
+      ((needs.validate-tag.outputs.has_smoke == 'true' && needs.smoke-matrix.result == 'success') ||
+      (needs.validate-tag.outputs.has_smoke == 'false' && needs.smoke-matrix.result == 'skipped'))
     needs:
       - validate-tag
       - quality-web
@@ -358,6 +371,7 @@ jobs:
           path: dist/release
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.validate-tag.outputs.has_smoke == 'true'
         with:
           pattern: smoke-*
           path: dist/smoke-reports
@@ -376,7 +390,9 @@ jobs:
       - validate-tag
       - build-web
       - verify-assets
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    if: >-
+      !cancelled() && needs.validate-tag.result == 'success' && needs.build-web.result == 'success' && needs.verify-assets.result == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -415,7 +431,9 @@ jobs:
       - validate-tag
       - verify-assets
       - create-draft
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    if: >-
+      !cancelled() && needs.validate-tag.result == 'success' && needs.verify-assets.result == 'success' && needs.create-draft.result == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

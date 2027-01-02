@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { formatDateTime } from '../datetime'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Eye, FolderInput, Search, ShieldCheck, Trash2 } from '@lucide/vue'
@@ -15,6 +16,11 @@ import ConfirmDialog from './ConfirmDialog.vue'
 import ToastStack from './ToastStack.vue'
 
 const emit = defineEmits<{ changed: [] }>()
+function referenceField(field: string) {
+  if (field === 'config_path') return msg('配置路径')
+  if (field === 'command') return msg('命令')
+  return field
+}
 const props = defineProps<{ initialPath?: string; directory?: string; initialAction?: 'rename' | 'delete'; initialDestination?: string; lockAction?: boolean }>()
 const session = useSessionStore()
 const action = ref<'rename' | 'delete'>(props.initialAction ?? 'rename')
@@ -204,41 +210,41 @@ onBeforeUnmount(() => { disposed = true; stop(); clearInterval(timer) })
 </script>
 
 <template>
-  <section class="change-editor" aria-label="脚本重命名与删除" :aria-busy="busy || reading">
-    <div class="section-heading"><h2 class="title-2">文件或目录变更</h2><span class="body-6">先预览，再确认</span></div>
+  <section class="change-editor" :aria-label="msg('脚本重命名与删除')" :aria-busy="busy || reading">
+    <div class="section-heading"><h2 class="title-2">{{ msg('文件或目录变更') }}</h2><span class="body-6">{{ msg('先预览，再确认') }}</span></div>
     <div class="change-form">
-      <label v-if="!lockAction" class="field"><span>操作类型</span><select v-model="action" :disabled="busy || reading || lockAction"><option value="rename">重命名或移动</option><option value="delete">删除</option></select></label>
-      <label class="field"><span>原路径</span><input v-model="source" :readonly="lockAction" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
-      <label v-if="action === 'rename'" class="field"><span>新路径</span><input v-model="destination" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
-      <label class="check"><input v-model="manualReviewed" type="checkbox" :disabled="busy || reading" />我已检查无法自动识别的任务命令</label>
-      <button type="button" class="button-sm" :disabled="!canPreview" @click="prepare"><Eye :size="18" aria-hidden="true" />预览变更</button>
+      <label v-if="!lockAction" class="field"><span>{{ msg('操作类型') }}</span><select v-model="action" :disabled="busy || reading || lockAction"><option value="rename">{{ msg('重命名或移动') }}</option><option value="delete">{{ msg('删除') }}</option></select></label>
+      <label class="field"><span>{{ msg('原路径') }}</span><input v-model="source" :readonly="lockAction" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
+      <label v-if="action === 'rename'" class="field"><span>{{ msg('新路径') }}</span><input v-model="destination" autocomplete="off" spellcheck="false" :disabled="busy || reading" /></label>
+      <label class="check"><input v-model="manualReviewed" type="checkbox" :disabled="busy || reading" />{{ msg('我已检查无法自动识别的任务命令') }}</label>
+      <button type="button" class="button-sm" :disabled="!canPreview" @click="prepare"><Eye :size="18" aria-hidden="true" />{{ msg('预览变更') }}</button>
     </div>
-    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
-    <section v-if="operation" class="change-receipt" aria-label="变更结果"><h3 class="title-3">{{ isChangeAudit(operation) ? '变更确认结果' : '变更结果' }}</h3><p class="body-5" role="status">{{ stateLabels[operation.state] ?? '结果待确认' }}</p><p v-if="operation.code" class="body-6">{{ operation.code }}</p><button v-if="isChangeOperation(operation)" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />查看上次变更结果</button></section>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ msg(error || storageError) }}</p></ToastStack>
+    <section v-if="operation" class="change-receipt" :aria-label="msg('变更结果')"><h3 class="title-3">{{ isChangeAudit(operation) ? msg('变更确认结果') : msg('变更结果') }}</h3><p class="body-5" role="status">{{ msg(stateLabels[operation.state] ?? '结果待确认') }}</p><p v-if="operation.code" class="body-6">{{ operation.code }}</p><button v-if="isChangeOperation(operation)" type="button" class="button-sm" :disabled="!canVerify" @click="verify"><ShieldCheck :size="18" aria-hidden="true" />{{ msg('查看上次变更结果') }}</button></section>
 
-    <section v-if="preview && confirmation" class="change-preview" aria-label="文件变更预览">
-      <dl><div><dt>目标</dt><dd class="mono">{{ preview.snapshot.path }}</dd></div><div v-if="preview.action === 'rename'"><dt>新路径</dt><dd class="mono">{{ preview.destination }}</dd></div></dl>
-      <p class="body-6">{{ preview.snapshot.files }} 个文件，{{ preview.snapshot.directories }} 个目录，{{ preview.snapshot.bytes }} 字节</p>
-      <p v-if="preview.references.items.length || preview.references.active_runs.length" class="body-6 error">有 {{ preview.references.items.length }} 个任务引用了这个路径，{{ preview.references.active_runs.length }} 个任务正在运行。引用路径不会自动更新。</p>
-      <ul v-if="preview.references.items.length" class="impact-list"><li v-for="item in preview.references.items" :key="item.task_id"><RouterLink :to="{ name: 'task-edit', params: { id: item.task_id } }">{{ item.task_name }}</RouterLink><span>{{ item.fields.join('、') }}{{ item.manual ? '，请手动确认' : '' }}</span></li></ul>
-      <p v-if="preview.references.opaque_tasks" class="body-6 error">有 {{ preview.references.opaque_tasks }} 个任务命令无法自动识别，请手动确认。</p>
-      <p class="body-6">请在 {{ formatDateTime(confirmation.expires_at) }} 前确认</p>
-      <button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderInput v-if="action === 'rename'" :size="18" aria-hidden="true" /><Trash2 v-else :size="18" aria-hidden="true" />确认{{ action === 'rename' ? '变更' : '删除' }}</button>
+    <section v-if="preview && confirmation" class="change-preview" :aria-label="msg('文件变更预览')">
+      <dl><div><dt>{{ msg('目标') }}</dt><dd class="mono">{{ preview.snapshot.path }}</dd></div><div v-if="preview.action === 'rename'"><dt>{{ msg('新路径') }}</dt><dd class="mono">{{ preview.destination }}</dd></div></dl>
+      <p class="body-6">{{ msg('{files} 个文件，{directories} 个目录，{bytes} 字节', { files: preview.snapshot.files, directories: preview.snapshot.directories, bytes: preview.snapshot.bytes }) }}</p>
+      <p v-if="preview.references.items.length || preview.references.active_runs.length" class="body-6 error">{{ msg('有 {count} 个任务引用了这个路径，{active} 个任务正在运行。引用路径不会自动更新。', { count: preview.references.items.length, active: preview.references.active_runs.length }) }}</p>
+      <ul v-if="preview.references.items.length" class="impact-list"><li v-for="item in preview.references.items" :key="item.task_id"><RouterLink :to="{ name: 'task-edit', params: { id: item.task_id } }">{{ item.task_name }}</RouterLink><span>{{ item.fields.map(referenceField).join(locale === 'en-US' ? ', ' : '、') }}{{ item.manual ? msg('，请手动确认') : '' }}</span></li></ul>
+      <p v-if="preview.references.opaque_tasks" class="body-6 error">{{ msg('有 {count} 个任务命令无法自动识别，请手动确认。', { count: preview.references.opaque_tasks }) }}</p>
+      <p class="body-6">{{ msg('请在 {time} 前确认', { time: formatDateTime(confirmation.expires_at) }) }}</p>
+      <button type="button" class="primary-button button-sm" :disabled="!previewReady" @click="confirming = true"><FolderInput v-if="action === 'rename'" :size="18" aria-hidden="true" /><Trash2 v-else :size="18" aria-hidden="true" />{{ action === 'rename' ? msg('确认变更') : msg('确认删除') }}</button>
     </section>
-    <section v-if="unresolved.length" class="change-references" aria-label="待确认的变更"><p v-if="unresolved.length" class="error body-6">上次变更结果尚未确认，请不要重复操作。</p><ol><li v-for="ref in unresolved.slice().reverse()" :key="ref.request_id"><span class="mono body-6">{{ ref.request_id }}</span><span>{{ stateLabels[ref.status ?? 'unknown'] ?? '结果待确认' }}</span><button type="button" class="icon-button" title="查看变更操作" :aria-label="`查看变更操作 ${ref.request_id}`" :disabled="busy || reading" @click="inspect(ref)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
-    <section v-if="renamePreview && operation && isChangeOperation(operation) && operation.state === 'succeeded' && safeConfigReferences.length" class="change-references" aria-label="任务配置路径变更">
-      <h3 class="title-3">任务配置路径</h3>
-      <p class="body-6">选择需要跟随重命名一起更新的任务配置路径。命令内容不会自动修改。</p>
+    <section v-if="unresolved.length" class="change-references" :aria-label="msg('待确认的变更')"><p v-if="unresolved.length" class="error body-6">{{ msg('上次变更结果尚未确认，请不要重复操作。') }}</p><ol><li v-for="ref in unresolved.slice().reverse()" :key="ref.request_id"><span class="mono body-6">{{ ref.request_id }}</span><span>{{ msg(stateLabels[ref.status ?? 'unknown'] ?? '结果待确认') }}</span><button type="button" class="icon-button" :title="msg('查看变更操作')" :aria-label="msg('查看变更操作 {id}', { id: ref.request_id })" :disabled="busy || reading" @click="inspect(ref)"><Search :size="18" aria-hidden="true" /></button></li></ol></section>
+    <section v-if="renamePreview && operation && isChangeOperation(operation) && operation.state === 'succeeded' && safeConfigReferences.length" class="change-references" :aria-label="msg('任务配置路径变更')">
+      <h3 class="title-3">{{ msg('任务配置路径') }}</h3>
+      <p class="body-6">{{ msg('选择需要跟随重命名一起更新的任务配置路径。命令内容不会自动修改。') }}</p>
       <ul class="impact-list"><li v-for="item in safeConfigReferences" :key="item.task_id">
         <label class="reference-choice"><input v-model="selectedConfig[item.task_id]" type="checkbox" :disabled="busy || reading" /><RouterLink :to="{ name: 'task-edit', params: { id: item.task_id } }">{{ item.task_name }}</RouterLink></label>
-        <input v-model="configPaths[item.task_id]" class="config-path" readonly autocomplete="off" spellcheck="false" :disabled="busy || reading || !selectedConfig[item.task_id]" aria-label="更新后的配置路径" />
+        <input v-model="configPaths[item.task_id]" class="config-path" readonly autocomplete="off" spellcheck="false" :disabled="busy || reading || !selectedConfig[item.task_id]" :aria-label="msg('更新后的配置路径')" />
       </li></ul>
-      <button type="button" class="button-sm" :disabled="!referenceInput || busy || reading" @click="previewReferences"><Eye :size="18" aria-hidden="true" />预览配置变更</button>
-      <p v-if="referenceConfirmation" class="body-6">请在 {{ formatDateTime(referenceConfirmation.expires_at) }} 前确认，将更新 {{ referenceConfirmation.effects.updated }} 个任务。</p>
-      <button v-if="referenceConfirmation" type="button" class="primary-button button-sm" :disabled="!referenceReady || busy || reading" @click="submitReferences"><FolderInput :size="18" aria-hidden="true" />确认配置变更</button>
-      <p v-if="referenceOperation" class="body-6" role="status">配置路径变更：{{ stateLabels[referenceOperation.state] ?? '结果待确认' }}</p>
+      <button type="button" class="button-sm" :disabled="!referenceInput || busy || reading" @click="previewReferences"><Eye :size="18" aria-hidden="true" />{{ msg('预览配置变更') }}</button>
+      <p v-if="referenceConfirmation" class="body-6">{{ msg('请在 {time} 前确认，将更新 {count} 个任务。', { time: formatDateTime(referenceConfirmation.expires_at), count: referenceConfirmation.effects.updated }) }}</p>
+      <button v-if="referenceConfirmation" type="button" class="primary-button button-sm" :disabled="!referenceReady || busy || reading" @click="submitReferences"><FolderInput :size="18" aria-hidden="true" />{{ msg('确认配置变更') }}</button>
+      <p v-if="referenceOperation" class="body-6" role="status">{{ msg('配置路径变更：') }}{{ msg(stateLabels[referenceOperation.state] ?? '结果待确认') }}</p>
     </section>
-    <ConfirmDialog v-if="confirming && confirmation && preview" title="确认变更" target-label="路径" :target="preview.snapshot.path" :version="preview.snapshot.version" confirm-label="执行变更" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit" />
+    <ConfirmDialog v-if="confirming && confirmation && preview" :title="msg('确认变更')" :target-label="msg('路径')" :target="preview.snapshot.path" :version="preview.snapshot.version" :confirm-label="msg('执行变更')" :disabled="!previewReady" @cancel="confirming = false" @confirm="submit" />
   </section>
 </template>
 

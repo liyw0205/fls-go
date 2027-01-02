@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -168,60 +169,60 @@ defineExpose({ refresh: refreshPage })
 <template>
   <section class="scripts-page" aria-labelledby="scripts-title" :aria-busy="loading" @click="openMenu = null" @scroll="openMenu = null">
     <div class="section-heading">
-      <h1 id="scripts-title" class="heading-6">脚本文件</h1>
+      <h1 id="scripts-title" class="heading-6">{{ msg('脚本文件') }}</h1>
       <div class="heading-toolbar heading-actions">
-        <SearchDialog label="搜索文件" :model-value="search" placeholder="文件名关键字" icon-aria-label="打开文件搜索" @update:model-value="search = $event" @submit="searchFiles" />
-        <button type="button" class="icon-button script-create-trigger" title="新建" aria-label="新建" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建</span></button>
-        <button type="button" class="icon-button" title="刷新脚本目录" aria-label="刷新脚本目录" :disabled="loading" @click="refreshPage"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
+        <SearchDialog :label="msg('搜索文件')" :model-value="search" :placeholder="msg('文件名关键字')" :icon-aria-label="msg('打开文件搜索')" @update:model-value="search = $event" @submit="searchFiles" />
+        <button type="button" class="icon-button script-create-trigger" :title="msg('新建')" :aria-label="msg('新建')" @click="openCreate"><Plus :size="20" aria-hidden="true" /><span class="sr-only">{{ msg('新建') }}</span></button>
+        <button type="button" class="icon-button" :title="msg('刷新脚本目录')" :aria-label="msg('刷新脚本目录')" :disabled="loading" @click="refreshPage"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <nav v-if="result" class="script-breadcrumbs body-6" aria-label="脚本路径">
+    <nav v-if="result" class="script-breadcrumbs body-6" :aria-label="msg('脚本路径')">
       <template v-for="(crumb, index) in result.breadcrumbs" :key="crumb.path"><span v-if="index" aria-hidden="true">/</span><RouterLink :to="target(crumb.path)" :aria-current="crumb.path === result.path ? 'location' : undefined">{{ crumb.name }}</RouterLink></template>
     </nav>
-    <p v-if="loading && !result" class="body-6" role="status">正在加载目录</p>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p>
+    <p v-if="loading && !result" class="body-6" role="status">{{ msg('正在加载目录') }}</p>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-if="actionError" class="error body-6" role="alert">{{ msg(actionError) }}</p>
     <template v-if="result && !error">
-      <div class="list-meta-bar"><span>共 {{ result.total }} 项</span><span>第 {{ result.page }} / {{ pages }} 页</span></div>
-      <p v-if="!result.items.length" class="body-6">{{ selection.q ? '没有符合条件的文件' : '目录为空' }}</p>
-      <ul class="script-list" aria-label="脚本目录">
+      <div class="list-meta-bar"><span>{{ msg('共 {count} 项', { count: result.total }) }}</span><span>{{ msg('第 {page} / {total} 页', { page: result.page, total: pages }) }}</span></div>
+      <p v-if="!result.items.length" class="body-6">{{ selection.q ? msg('没有符合条件的文件') : msg('目录为空') }}</p>
+      <ul class="script-list" :aria-label="msg('脚本目录')">
         <li v-for="entry in result.items" :key="entry.path">
           <div class="script-row-left">
             <div class="script-row-main">
               <span class="kind-badge" :class="entryVisual(entry).cls"><component :is="entryVisual(entry).icon" :size="17" aria-hidden="true" /></span>
               <div class="script-text-wrap">
                 <RouterLink v-if="entry.kind === 'directory' || entry.kind === 'file'" class="body-5 script-name" :class="entryVisual(entry).cls + '-text'" :to="entry.kind === 'directory' ? target(entry.path) : target(selection.path, selection.page, selection.q, entry.path)" :aria-current="entry.path === selection.file ? 'true' : undefined">{{ entry.name }}</RouterLink><span v-else class="body-5 script-name">{{ entry.name }}</span>
-                 <span class="script-meta-line caption-2"><span v-if="entry.kind === 'file'" class="script-size">{{ formatSize(entry.size) }}</span><span class="script-size-sep" v-if="entry.kind === 'file'"> · </span><time class="script-time">{{ new Date(entry.modified_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</time></span>
+                 <span class="script-meta-line caption-2"><span v-if="entry.kind === 'file'" class="script-size">{{ formatSize(entry.size) }}</span><span class="script-size-sep" v-if="entry.kind === 'file'"> · </span><time class="script-time">{{ new Date(entry.modified_at).toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }}</time></span>
                  <span v-if="entry.kind === 'file' && fileRuntime(entry.path)?.status === 'unsupported'" class="body-6">{{ runtimeIssue(fileRuntime(entry.path)) }}</span>
               </div>
             </div>
           </div>
           <div v-if="entry.kind === 'directory' || entry.kind === 'file'" class="script-row-actions" @click.stop>
             <div class="script-menu">
-              <button class="icon-button script-menu-trigger row-icon-btn" type="button" :data-menu-btn="entry.path" :aria-label="`更多脚本操作 ${entry.name}`" :aria-expanded="openMenu === entry.path" title="更多操作" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="19" aria-hidden="true" /></button>
+              <button class="icon-button script-menu-trigger row-icon-btn" type="button" :data-menu-btn="entry.path" :aria-label="msg('更多脚本操作 {name}', { name: entry.name })" :aria-expanded="openMenu === entry.path" :title="msg('更多操作')" @click="openMenu = openMenu === entry.path ? null : entry.path"><MoreHorizontal :size="19" aria-hidden="true" /></button>
             </div>
           </div>
         </li>
       </ul>
-      <nav class="script-pagination" aria-label="脚本分页"><button type="button" class="icon-button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.path, selection.page - 1, selection.q, selection.file))"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="body-6">{{ selection.page }} / {{ pages }}</span><button type="button" class="icon-button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.path, selection.page + 1, selection.q, selection.file))"><ChevronRight :size="18" aria-hidden="true" /></button></nav>
+      <nav class="script-pagination" :aria-label="msg('脚本分页')"><button type="button" class="icon-button" :title="msg('上一页')" :aria-label="msg('上一页')" :disabled="selection.page <= 1" @click="router.replace(target(selection.path, selection.page - 1, selection.q, selection.file))"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="body-6">{{ selection.page }} / {{ pages }}</span><button type="button" class="icon-button" :title="msg('下一页')" :aria-label="msg('下一页')" :disabled="selection.page >= pages" @click="router.replace(target(selection.path, selection.page + 1, selection.q, selection.file))"><ChevronRight :size="18" aria-hidden="true" /></button></nav>
     </template>
     <Teleport to="body">
       <div v-if="openMenu" class="menu-shield" aria-hidden="true" @click.stop="openMenu = null"></div>
-      <div v-for="entry in (openMenu ? (result?.items ?? []).filter(item => item.path === openMenu) : [])" :key="`smenu-${entry.path}`" class="script-menu-popover row-menu-popover" role="group" :style="menuStyle(entry)" :aria-label="`${entry.name} 操作`">
-<button v-if="entry.kind === 'file'" type="button" @click="openDialog('edit', entry); openMenu = null"><FilePen aria-hidden="true" />编辑</button>
-                <button type="button" @click="openDialog('rename', entry); openMenu = null"><Pencil aria-hidden="true" />重命名</button>
-                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null"><Play aria-hidden="true" />调试</button>
-                <button type="button" @click="openMenu = null; copyEntry = entry"><Copy aria-hidden="true" />复制</button>
-                <button type="button" @click="openDialog('move', entry)"><Move aria-hidden="true" />移动</button>
-                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)"><Download aria-hidden="true" />下载</button>
-                <button type="button" class="danger" @click="openDialog('delete', entry)"><Trash2 aria-hidden="true" />删除</button>
+      <div v-for="entry in (openMenu ? (result?.items ?? []).filter(item => item.path === openMenu) : [])" :key="`smenu-${entry.path}`" class="script-menu-popover row-menu-popover" role="group" :style="menuStyle(entry)" :aria-label="msg('{name} 操作', { name: entry.name })">
+<button v-if="entry.kind === 'file'" type="button" @click="openDialog('edit', entry); openMenu = null"><FilePen aria-hidden="true" />{{ msg('编辑') }}</button>
+                <button type="button" @click="openDialog('rename', entry); openMenu = null"><Pencil aria-hidden="true" />{{ msg('重命名') }}</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="openDialog('debug', entry); openMenu = null"><Play aria-hidden="true" />{{ msg('调试') }}</button>
+                <button type="button" @click="openMenu = null; copyEntry = entry"><Copy aria-hidden="true" />{{ msg('复制') }}</button>
+                <button type="button" @click="openDialog('move', entry)"><Move aria-hidden="true" />{{ msg('移动') }}</button>
+                <button v-if="entry.kind === 'file'" type="button" @click="downloadEntry(entry)"><Download aria-hidden="true" />{{ msg('下载') }}</button>
+                <button type="button" class="danger" @click="openDialog('delete', entry)"><Trash2 aria-hidden="true" />{{ msg('删除') }}</button>
               
       </div>
       <div v-if="dialog" class="dialog-overlay" @click.self="dialog.kind !== 'edit' && closeAction()">
         <section class="dialog-card wide script-dialog" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
           <header class="dialog-heading">
-            <div><p class="dialog-kicker">脚本文件</p><h2 id="script-dialog-title" class="title-2">{{ dialogTitle }} {{ dialog.entry.name }}</h2></div>
-            <button class="icon-button" type="button" aria-label="关闭脚本操作" title="关闭脚本操作" @click="closeAction"><X :size="18" aria-hidden="true" /></button>
+            <div><p class="dialog-kicker">{{ msg('脚本文件') }}</p><h2 id="script-dialog-title" class="title-2">{{ msg(dialogTitle) }} {{ dialog.entry.name }}</h2></div>
+            <button class="icon-button" type="button" :aria-label="msg('关闭脚本操作')" :title="msg('关闭脚本操作')" @click="closeAction"><X :size="18" aria-hidden="true" /></button>
           </header>
           <div class="dialog-body">
             <FileEditor v-if="dialog.kind === 'edit'" :path="dialog.entry.path" :runtime-catalog="runtimeCatalog" :create-directory="result && !error ? selection.path : undefined" @saved="fileSaved" />
@@ -233,23 +234,23 @@ defineExpose({ refresh: refreshPage })
       <div v-if="createOpen" class="dialog-overlay" @click.self="createOpen = false">
         <section class="dialog-card wide" role="dialog" aria-modal="true" aria-labelledby="script-create-title">
           <header class="dialog-heading">
-            <div><p class="dialog-kicker">脚本文件</p><h2 id="script-create-title" class="title-2">新建</h2></div>
-            <button class="icon-button" type="button" aria-label="关闭新建" title="关闭新建" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>
+            <div><p class="dialog-kicker">{{ msg('脚本文件') }}</p><h2 id="script-create-title" class="title-2">{{ msg('新建') }}</h2></div>
+            <button class="icon-button" type="button" :aria-label="msg('关闭新建')" :title="msg('关闭新建')" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>
           </header>
           <div class="dialog-body">
-            <p class="body-6">当前目录：<span class="mono">{{ selection.path || 'scripts' }}</span></p>
-            <nav class="create-tabs" role="tablist" aria-label="新建方式">
-              <button type="button" role="tab" :aria-selected="createTab === 'file'" @click="createTab = 'file'">新建文本文件</button>
-              <button type="button" role="tab" :aria-selected="createTab === 'folder'" @click="createTab = 'folder'">新建文件夹</button>
-              <button type="button" role="tab" :aria-selected="createTab === 'import'" @click="createTab = 'import'">导入文件</button>
-              <button type="button" role="tab" :aria-selected="createTab === 'repo'" @click="createTab = 'repo'">从仓库拉取</button>
+            <p class="body-6">{{ msg('当前目录：') }}<span class="mono">{{ selection.path || 'scripts' }}</span></p>
+            <nav class="create-tabs" role="tablist" :aria-label="msg('新建方式')">
+              <button type="button" role="tab" :aria-selected="createTab === 'file'" @click="createTab = 'file'">{{ msg('新建文本文件') }}</button>
+              <button type="button" role="tab" :aria-selected="createTab === 'folder'" @click="createTab = 'folder'">{{ msg('新建文件夹') }}</button>
+              <button type="button" role="tab" :aria-selected="createTab === 'import'" @click="createTab = 'import'">{{ msg('导入文件') }}</button>
+              <button type="button" role="tab" :aria-selected="createTab === 'repo'" @click="createTab = 'repo'">{{ msg('从仓库拉取') }}</button>
             </nav>
             <FileEditor v-if="createTab === 'file' && result && !error" :create-directory="selection.path" :runtime-catalog="runtimeCatalog" @saved="fileSaved" />
             <DirectoryCreator v-if="createTab === 'folder' && result && !error" :directory="selection.path" @created="directoryCreated" />
             <ScriptImporter v-else-if="createTab === 'import' && result && !error" :directory="selection.path" :runtime-catalog="runtimeCatalog" />
             <ScriptRepoPull v-else-if="createTab === 'repo' && result && !error" :directory="selection.path" />
           </div>
-          <div class="dialog-actions"><button class="button-sm" type="button" @click="createOpen = false">关闭</button></div>
+          <div class="dialog-actions"><button class="button-sm" type="button" @click="createOpen = false">{{ msg('关闭') }}</button></div>
         </section>
       </div>
       <ScriptCopyDialog v-if="copyEntry" :path="copyEntry.path" :directory="selection.path" @done="refresh" @close="copyEntry = null" />

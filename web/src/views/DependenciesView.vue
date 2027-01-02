@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Search, Trash2 } from '@lucide/vue'
@@ -40,20 +41,20 @@ const references = ref<StoredReference[]>([])
 const confirmation = ref<{ kind: 'package' | 'runtime'; name: string; action: 'install' | 'uninstall' } | null>(null)
 const labels: Record<string, string> = { queued: '排队中', running: '运行中', succeeded: '已成功', failed: '已失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未知' }
 function runtimeLabel(item: Runtime) {
-  if (item.status === 'available') return '已安装'
-  if (item.status === 'unsupported') return '当前系统不支持'
-  if (item.status === 'error') return '检测失败'
-  return item.install_supported ? '未安装，可安装' : '需要手动配置'
+  if (item.status === 'available') return msg('已安装')
+  if (item.status === 'unsupported') return msg('当前系统不支持')
+  if (item.status === 'error') return msg('检测失败')
+  return item.install_supported ? msg('未安装，可安装') : msg('需要手动配置')
 }
 const python = computed(() => runtimes.value.find(item => item.name === 'python'))
 const chrootText = computed(() => {
   const c = chroot.value
   if (!c?.configured) return ''
-  if (c.ready && c.needs_rebuild) return `已就绪（${c.release ?? 'Debian'}），但模块升级带来了新的 rootfs 版本，重建后才能使用新版本。`
-  if (c.ready) return `已就绪：${c.release ?? 'Debian'} 解包于模块数据目录，任务脚本经 chroot 运行，重启后自动补挂载。`
-  if (c.state === 'absent') return c.module_available ? '尚未安装。可直接解包模块随包的 rootfs（校验通过后进行，不需要联网下载）。' : '当前刷入的模块没有随附 rootfs 归档，请升级到最新模块版本。'
-  if (c.state === 'unknown') return '暂时无法读取运行环境状态，请刷新后重试。'
-  return '运行环境需要修复或重建（校验标记缺失或与随包版本不一致）。'
+  if (c.ready && c.needs_rebuild) return msg('已就绪（{release}），但模块升级带来了新的 rootfs 版本，重建后才能使用新版本。', { release: c.release ?? 'Debian' })
+  if (c.ready) return msg('已就绪：{release} 解包于模块数据目录，任务脚本经 chroot 运行，重启后自动补挂载。', { release: c.release ?? 'Debian' })
+  if (c.state === 'absent') return c.module_available ? msg('尚未安装。可直接解包模块随包的 rootfs（校验通过后进行，不需要联网下载）。') : msg('当前刷入的模块没有随附 rootfs 归档，请升级到最新模块版本。')
+  if (c.state === 'unknown') return msg('暂时无法读取运行环境状态，请刷新后重试。')
+  return msg('运行环境需要修复或重建（校验标记缺失或与随包版本不一致）。')
 })
 const pythonBlocked = computed(() => python.value?.status === 'missing' || python.value?.status === 'unsupported')
 const pending = computed(() => references.value.find(item => ['pending', 'prepared', 'accepted', 'queued', 'running', 'unknown'].includes(item.status ?? 'unknown')))
@@ -228,65 +229,65 @@ defineExpose({ refresh })
 
 <template>
   <section class="dependencies" aria-labelledby="dependencies-title" :aria-busy="loading || writing">
-    <div class="section-heading"><h1 id="dependencies-title" class="heading-6">运行环境</h1><div class="heading-toolbar"><button class="icon-button" type="button" title="重新检测" aria-label="重新检测" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button></div></div>
-    <p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p>
-    <p v-if="loading" class="body-6" role="status">正在检查运行面板的设备</p>
-    <nav class="page-tabs" role="tablist" aria-label="运行环境功能">
-      <button type="button" role="tab" :aria-selected="activeTab === 'runtimes'" @click="activeTab = 'runtimes'">运行环境</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'packages'" @click="activeTab = 'packages'">Python 包</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">安装记录</button>
+    <div class="section-heading"><h1 id="dependencies-title" class="heading-6">{{ msg('运行环境') }}</h1><div class="heading-toolbar"><button class="icon-button" type="button" :title="msg('重新检测')" :aria-label="msg('重新检测')" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button></div></div>
+    <p v-if="error || storageError" class="error body-6" role="alert">{{ msg(error || storageError) }}</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在检查运行面板的设备') }}</p>
+    <nav class="page-tabs" role="tablist" :aria-label="msg('运行环境功能')">
+      <button type="button" role="tab" :aria-selected="activeTab === 'runtimes'" @click="activeTab = 'runtimes'">{{ msg('运行环境') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'packages'" @click="activeTab = 'packages'">{{ msg('Python 包') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">{{ msg('安装记录') }}</button>
     </nav>
     <div v-show="activeTab === 'runtimes'" class="tab-panel">
     <section v-if="chroot?.configured" class="dependency-section" aria-labelledby="chroot-title">
-      <h2 id="chroot-title" class="title-2">Linux 运行环境（模块自带 rootfs，chroot）</h2>
+      <h2 id="chroot-title" class="title-2">{{ msg('Linux 运行环境（模块自带 rootfs，chroot）') }}</h2>
       <p class="body-6">{{ chrootText }}</p>
-      <p v-if="chroot.error" class="body-6">{{ chroot.error }}</p>
+      <p v-if="chroot.error" class="body-6">{{ msg(chroot.error) }}</p>
       <div class="chroot-actions">
-        <button v-if="!chroot.ready && chroot.module_available" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'"><Download :size="18" aria-hidden="true" />安装 Linux 运行环境</button>
-        <button v-else-if="chroot.ready && chroot.needs_rebuild" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'rebuild'"><RefreshCw :size="18" aria-hidden="true" />重建为新版 rootfs</button>
-        <button v-else-if="chroot.ready" class="button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'">校验并补挂载</button>
+        <button v-if="!chroot.ready && chroot.module_available" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'"><Download :size="18" aria-hidden="true" />{{ msg('安装 Linux 运行环境') }}</button>
+        <button v-else-if="chroot.ready && chroot.needs_rebuild" class="primary-button button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'rebuild'"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重建为新版 rootfs') }}</button>
+        <button v-else-if="chroot.ready" class="button-sm" type="button" :disabled="blocked" @click="chrootConfirm = 'install'">{{ msg('校验并补挂载') }}</button>
       </div>
     </section>
-    <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">脚本运行所需程序</h2>
-      <p class="body-6">{{ platform ? `面板运行在 ${runtimePlatformLabel(platform)}。` : '这里显示运行面板的设备上的程序。' }}{{ environment === 'proot' ? '解释器检测与任务脚本经已安装的 proot 容器运行。' : environment === 'chroot' ? '解释器检测与任务脚本经模块自带的 chroot 运行环境执行。' : '' }} 浏览器所在的设备无需安装。</p>
-      <p v-if="pending" class="body-6" role="status">安装或卸载还没结束，或结果尚未确认。<button type="button" class="button-sm" @click="activeTab = 'history'; selected = { requestId: pending.request_id }">查看安装记录</button></p>
+    <section class="dependency-section" aria-labelledby="runtimes-title"><h2 id="runtimes-title" class="title-2">{{ msg('脚本运行所需程序') }}</h2>
+      <p class="body-6">{{ platform ? msg('面板运行在 {platform}。', { platform: runtimePlatformLabel(platform) }) : msg('这里显示运行面板的设备上的程序。') }} {{ environment === 'proot' ? msg('解释器检测与任务脚本经已安装的 proot 容器运行。') : environment === 'chroot' ? msg('解释器检测与任务脚本经模块自带的 chroot 运行环境执行。') : '' }} {{ msg('浏览器所在的设备无需安装。') }}</p>
+      <p v-if="pending" class="body-6" role="status">{{ msg('安装或卸载还没结束，或结果尚未确认。') }}<button type="button" class="button-sm" @click="activeTab = 'history'; selected = { requestId: pending.request_id }">{{ msg('查看安装记录') }}</button></p>
       <ul class="runtime-list">
         <li v-for="(item, index) in runtimes" :key="item.name" class="runtime-row">
           <div><h3 class="title-3">{{ item.label }}</h3><span class="body-6" :data-state="item.status">{{ runtimeLabel(item) }}</span></div>
           <div class="runtime-version" :id="`runtime-detail-${index}`">
             <span v-if="item.version" class="body-6">{{ item.version }}</span>
-            <span v-if="item.reason || runtimeIssue(item)" class="body-6">{{ item.reason || runtimeIssue(item) }}</span>
+            <span v-if="runtimeIssue(item) || item.reason" class="body-6">{{ runtimeIssue(item) || item.reason }}</span>
             <span v-if="item.command" class="mono caption-2">{{ item.command }}</span>
-            <details v-if="item.status === 'error' && item.error && item.error !== item.reason" class="caption-2"><summary>检测详情</summary>{{ item.error }}</details>
+            <details v-if="item.status === 'error' && item.error && item.error !== item.reason" class="caption-2"><summary>{{ msg('检测详情') }}</summary>{{ msg(item.error) }}</details>
           </div>
-          <button v-if="item.status === 'missing' && item.install_supported" class="button-sm" type="button" :aria-label="`安装 ${item.label}`" :aria-describedby="`runtime-detail-${index}`" :disabled="blocked" @click="confirmation = { kind: 'runtime', name: item.name, action: 'install' }"><Download :size="18" aria-hidden="true" />安装</button>
-          <a v-else-if="item.status === 'missing' && item.manual_url" :href="item.manual_url" target="_blank" rel="noopener noreferrer" class="manual-link body-5" :aria-label="`${item.label} 下载和安装说明`" :aria-describedby="`runtime-detail-${index}`"><ExternalLink :size="16" aria-hidden="true" />安装说明</a>
+          <button v-if="item.status === 'missing' && item.install_supported" class="button-sm" type="button" :aria-label="msg('安装 {label}', { label: item.label })" :aria-describedby="`runtime-detail-${index}`" :disabled="blocked" @click="confirmation = { kind: 'runtime', name: item.name, action: 'install' }"><Download :size="18" aria-hidden="true" />{{ msg('安装') }}</button>
+          <a v-else-if="item.status === 'missing' && item.manual_url" :href="item.manual_url" target="_blank" rel="noopener noreferrer" class="manual-link body-5" :aria-label="msg('{label} 下载和安装说明', { label: item.label })" :aria-describedby="`runtime-detail-${index}`"><ExternalLink :size="16" aria-hidden="true" />{{ msg('安装说明') }}</a>
         </li>
       </ul>
     </section>
     </div>
     <div v-show="activeTab === 'packages'" class="tab-panel">
-    <section class="dependency-section" aria-labelledby="packages-title"><div class="section-heading"><h2 id="packages-title" class="title-2">Python 包</h2><span v-if="packages" class="caption-2">{{ packages.total }} 个包</span></div>
-      <div v-if="pythonBlocked" class="body-6" role="status">{{ runtimeIssue(python) }} <button type="button" class="button-sm" @click="activeTab = 'runtimes'">查看 Python 安装方法</button></div>
-      <form class="package-install" @submit.prevent="preparePackage"><div class="field"><label for="dependency-name">包名与版本</label><input id="dependency-name" v-model="packageInput" autocomplete="off" maxlength="200" placeholder="requests[socks]>=2,<3" :disabled="blocked || pythonBlocked" /></div><button type="submit" class="primary-button button-sm" :disabled="blocked || pythonBlocked || !packageInput.trim()"><Download :size="18" aria-hidden="true" />安装包</button></form>
-      <form class="filter-bar package-search" role="search" @submit.prevent="findPackages"><label class="sr-only" for="dependency-search">搜索已安装包</label><input id="dependency-search" type="search" v-model="search" placeholder="搜索已安装包名称" maxlength="200" :disabled="loading" /><button type="submit" class="button-sm" :disabled="loading"><Search :size="15" aria-hidden="true" />搜索</button></form>
-      <p v-if="packageError" class="error body-6" role="status">{{ packageError }}</p>
-      <template v-if="packages"><div class="package-list"><div v-for="item in packages.items" :key="item.name" class="package-row"><span class="body-5">{{ item.name }}</span><span class="mono body-6">{{ item.version }}</span><button class="icon-button" type="button" :title="`卸载 ${item.name}`" :aria-label="`卸载 ${item.name}`" :disabled="blocked" @click="confirmation = { kind: 'package', name: item.name, action: 'uninstall' }"><Trash2 :size="18" aria-hidden="true" /></button></div></div><p v-if="!packages.items.length" class="body-6">{{ query ? '没有匹配的包' : '当前环境没有已安装的包' }}</p><div class="pagination"><button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="loading || page <= 1" @click="changePage(page - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ page }} / {{ pages }}</span><button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="loading || page >= pages" @click="changePage(page + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div></template>
+    <section class="dependency-section" aria-labelledby="packages-title"><div class="section-heading"><h2 id="packages-title" class="title-2">{{ msg('Python 包') }}</h2><span v-if="packages" class="caption-2">{{ msg('{count} 个包', { count: packages.total }) }}</span></div>
+      <div v-if="pythonBlocked" class="body-6" role="status">{{ runtimeIssue(python) }} <button type="button" class="button-sm" @click="activeTab = 'runtimes'">{{ msg('查看 Python 安装方法') }}</button></div>
+      <form class="package-install" @submit.prevent="preparePackage"><div class="field"><label for="dependency-name">{{ msg('包名与版本') }}</label><input id="dependency-name" v-model="packageInput" autocomplete="off" maxlength="200" placeholder="requests[socks]>=2,<3" :disabled="blocked || pythonBlocked" /></div><button type="submit" class="primary-button button-sm" :disabled="blocked || pythonBlocked || !packageInput.trim()"><Download :size="18" aria-hidden="true" />{{ msg('安装包') }}</button></form>
+      <form class="filter-bar package-search" role="search" @submit.prevent="findPackages"><label class="sr-only" for="dependency-search">{{ msg('搜索已安装包') }}</label><input id="dependency-search" type="search" v-model="search" :placeholder="msg('搜索已安装包名称')" maxlength="200" :disabled="loading" /><button type="submit" class="button-sm" :disabled="loading"><Search :size="15" aria-hidden="true" />{{ msg('搜索') }}</button></form>
+      <p v-if="packageError" class="error body-6" role="status">{{ msg(packageError) }}</p>
+      <template v-if="packages"><div class="package-list"><div v-for="item in packages.items" :key="item.name" class="package-row"><span class="body-5">{{ item.name }}</span><span class="mono body-6">{{ item.version }}</span><button class="icon-button" type="button" :title="msg('卸载 {name}', { name: item.name })" :aria-label="msg('卸载 {name}', { name: item.name })" :disabled="blocked" @click="confirmation = { kind: 'package', name: item.name, action: 'uninstall' }"><Trash2 :size="18" aria-hidden="true" /></button></div></div><p v-if="!packages.items.length" class="body-6">{{ query ? msg('没有匹配的包') : msg('当前环境没有已安装的包') }}</p><div class="pagination"><button class="icon-button" type="button" :title="msg('上一页')" :aria-label="msg('上一页')" :disabled="loading || page <= 1" @click="changePage(page - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ page }} / {{ pages }}</span><button class="icon-button" type="button" :title="msg('下一页')" :aria-label="msg('下一页')" :disabled="loading || page >= pages" @click="changePage(page + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div></template>
     </section>
     </div>
     <div v-show="activeTab === 'history'" class="tab-panel">
     <section class="dependency-section" aria-labelledby="install-history-title">
-      <div class="history-heading"><h2 id="install-history-title" class="title-2">安装与卸载历史</h2></div>
-      <div class="filter-bar history-filter-bar"><label class="body-6" for="dependency-history-kind">记录类型</label><select id="dependency-history-kind" v-model="historyKind" aria-label="历史类型" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">Python 包</option><option value="runners.install">运行环境</option><option value="chrootenv.prepare">Linux 运行环境</option></select></div>
-      <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />查看未确认的安装</button>
-      <p v-if="historyError" class="error body-6" role="status">{{ historyError }}</p><p v-else-if="historyLoading" class="body-6" role="status">正在加载记录</p><p v-else-if="!history.length" class="body-6">暂无记录</p>
-      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? '运行环境' : job.kind === 'chrootenv.prepare' ? 'Linux 运行环境' : 'Python 包' }} · {{ job.resource_id }}</span><span class="caption-2">{{ labels[job.status] }} · {{ new Date(job.created_at).toLocaleString() }}</span></button></li></ol>
-      <div v-if="historyTotal" class="pagination"><button class="icon-button" type="button" title="历史上一页" aria-label="历史上一页" :disabled="historyLoading || historyPage <= 1" @click="changeHistoryPage(historyPage - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ historyPage }} / {{ historyPages }}</span><button class="icon-button" type="button" title="历史下一页" aria-label="历史下一页" :disabled="historyLoading || historyPage >= historyPages" @click="changeHistoryPage(historyPage + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div>
+      <div class="history-heading"><h2 id="install-history-title" class="title-2">{{ msg('安装与卸载历史') }}</h2></div>
+      <div class="filter-bar history-filter-bar"><label class="body-6" for="dependency-history-kind">{{ msg('记录类型') }}</label><select id="dependency-history-kind" v-model="historyKind" :aria-label="msg('历史类型')" :disabled="historyLoading" @change="changeHistoryPage(1)"><option value="dependencies.install">{{ msg('Python 包') }}</option><option value="runners.install">{{ msg('运行环境') }}</option><option value="chrootenv.prepare">{{ msg('Linux 运行环境') }}</option></select></div>
+      <button v-if="pending" type="button" class="button-sm" @click="selected = { requestId: pending.request_id }"><Search :size="18" aria-hidden="true" />{{ msg('查看未确认的安装') }}</button>
+      <p v-if="historyError" class="error body-6" role="status">{{ msg(historyError) }}</p><p v-else-if="historyLoading" class="body-6" role="status">{{ msg('正在加载记录') }}</p><p v-else-if="!history.length" class="body-6">{{ msg('暂无记录') }}</p>
+      <ol v-if="history.length" class="install-history"><li v-for="job in history" :key="job.id"><button type="button" class="history-link" @click="openJob(job)"><span class="body-5">{{ job.kind === 'runners.install' ? msg('运行环境') : job.kind === 'chrootenv.prepare' ? msg('Linux 运行环境') : msg('Python 包') }} · {{ job.resource_id }}</span><span class="caption-2">{{ msg(labels[job.status]) }} · {{ new Date(job.created_at).toLocaleString(locale) }}</span></button></li></ol>
+      <div v-if="historyTotal" class="pagination"><button class="icon-button" type="button" :title="msg('历史上一页')" :aria-label="msg('历史上一页')" :disabled="historyLoading || historyPage <= 1" @click="changeHistoryPage(historyPage - 1)"><ChevronLeft :size="18" aria-hidden="true" /></button><span class="caption-2">{{ historyPage }} / {{ historyPages }}</span><button class="icon-button" type="button" :title="msg('历史下一页')" :aria-label="msg('历史下一页')" :disabled="historyLoading || historyPage >= historyPages" @click="changeHistoryPage(historyPage + 1)"><ChevronRight :size="18" aria-hidden="true" /></button></div>
     </section>
     </div>
     <OperationPanel v-if="selected" :request-id="selected.requestId" :operation-id="selected.operationId" job-log @reference-change="changed" @inspect-request="id => selected = { requestId: id }" @inspect-operation="id => selected = { operationId: id }" />
-    <ConfirmDialog v-if="confirmation" :title="confirmation.kind === 'runtime' ? '安装运行所需程序' : confirmation.action === 'uninstall' ? '卸载 Python 包' : '安装 Python 包'" target-label="名称" :target="confirmation.name" version="当前运行环境" :confirm-label="confirmation.action === 'uninstall' ? '开始卸载' : '开始安装'" :disabled="blocked || confirmation.kind === 'package' && pythonBlocked" @cancel="confirmation = null" @confirm="submit"><p class="body-6">{{ confirmation.kind === 'runtime' ? '程序会安装到运行面板的设备。安装结束后，面板会重新检测。' : confirmation.action === 'uninstall' ? '任务使用的 Python 将不再有这个包。' : '这个包会安装到任务使用的 Python 中。' }}</p></ConfirmDialog>
-    <ConfirmDialog v-if="chrootConfirm" :title="chrootConfirm === 'install' ? '安装 Linux 运行环境' : '重建 Linux 运行环境'" target-label="来源" :target="`模块自带 rootfs（${chroot?.module_release ?? chroot?.release ?? 'Debian'}）`" version="锁定校验" :confirm-label="chrootConfirm === 'install' ? '开始解包' : '开始重建'" :disabled="blocked" @cancel="chrootConfirm = null" @confirm="submitChroot"><p class="body-6">{{ chrootConfirm === 'install' ? '面板会先校验随包归档的 SHA-256，再解包到模块数据目录，全程不联网下载，约需 1-3 分钟；完成后即可在下方一键安装 Python 等解释器。' : '旧 rootfs 会先改名保留再重新解包，期间任务脚本回到 Android 原生模式；此前安装的解释器会尝试按记录自动重装（需要网络），失败可在运行环境页重新安装。' }}</p></ConfirmDialog>
+    <ConfirmDialog v-if="confirmation" :title="confirmation.kind === 'runtime' ? msg('安装运行所需程序') : confirmation.action === 'uninstall' ? msg('卸载 Python 包') : msg('安装 Python 包')" :target-label="msg('名称')" :target="confirmation.name" :version="msg('当前运行环境')" :confirm-label="confirmation.action === 'uninstall' ? msg('开始卸载') : msg('开始安装')" :disabled="blocked || confirmation.kind === 'package' && pythonBlocked" @cancel="confirmation = null" @confirm="submit"><p class="body-6">{{ confirmation.kind === 'runtime' ? msg('程序会安装到运行面板的设备。安装结束后，面板会重新检测。') : confirmation.action === 'uninstall' ? msg('任务使用的 Python 将不再有这个包。') : msg('这个包会安装到任务使用的 Python 中。') }}</p></ConfirmDialog>
+    <ConfirmDialog v-if="chrootConfirm" :title="chrootConfirm === 'install' ? msg('安装 Linux 运行环境') : msg('重建 Linux 运行环境')" :target-label="msg('来源')" :target="msg('模块自带 rootfs（{release}）', { release: chroot?.module_release ?? chroot?.release ?? 'Debian' })" :version="msg('锁定校验')" :confirm-label="chrootConfirm === 'install' ? msg('开始解包') : msg('开始重建')" :disabled="blocked" @cancel="chrootConfirm = null" @confirm="submitChroot"><p class="body-6">{{ chrootConfirm === 'install' ? msg('面板会先校验随包归档的 SHA-256，再解包到模块数据目录，全程不联网下载，约需 1-3 分钟；完成后即可在下方一键安装 Python 等解释器。') : msg('旧 rootfs 会先改名保留再重新解包，期间任务脚本回到 Android 原生模式；此前安装的解释器会尝试按记录自动重装（需要网络），失败可在运行环境页重新安装。') }}</p></ConfirmDialog>
   </section>
 </template>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onMounted, ref, useId, watch } from 'vue'
 import { Activity, ChevronLeft, ChevronRight, Search, X } from '@lucide/vue'
 import PickerDialog from './PickerDialog.vue'
@@ -35,7 +36,7 @@ const filtered = computed(() => {
 const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const visibleItems = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const selectedProxy = computed(() => allItems.value.find(p => p.id === selected.value) || null)
-const summary = computed(() => saving.value ? '保存中…' : selectedProxy.value ? selectedProxy.value.name : selected.value ? '已选代理' : '未设置（直连）')
+const summary = computed(() => saving.value ? msg('保存中…') : selectedProxy.value ? selectedProxy.value.name : selected.value ? msg('已选代理') : msg('未设置（直连）'))
 watch(() => props.modelValue, value => { if (value !== undefined) selected.value = value })
 watch(() => cachedProxyBindings.value[props.scope], value => {
   if (!controlled.value && !saving.value) selected.value = value || ''
@@ -102,42 +103,42 @@ async function choose(id: string) {
 
 <template>
   <div class="proxy-scope-wrap">
-    <PickerDialog ref="dialog" :label="label || '使用代理'" :summary="summary" title="选择代理" :disabled="saving" @open="onOpen" @close="onClose">
+    <PickerDialog ref="dialog" :label="label || msg('使用代理')" :summary="summary" :title="msg('选择代理')" :disabled="saving" @open="onOpen" @close="onClose">
       <fieldset class="picker-content" :disabled="saving">
         <div class="field">
-          <label :for="`${uid}-search`">搜索代理</label>
+          <label :for="`${uid}-search`">{{ msg('搜索代理') }}</label>
           <div class="picker-row">
-            <input :id="`${uid}-search`" v-model="q" type="search" placeholder="名称或类型" @input="page = 1" @keydown.enter.prevent />
-            <button type="button" class="icon-button" title="清空搜索" aria-label="清空搜索" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
+            <input :id="`${uid}-search`" v-model="q" type="search" :placeholder="msg('名称或类型')" @input="page = 1" @keydown.enter.prevent />
+            <button type="button" class="icon-button" :title="msg('清空搜索')" :aria-label="msg('清空搜索')" @click="q = ''; page = 1"><Search aria-hidden="true" :size="16" /></button>
           </div>
         </div>
-        <p v-if="loading || !loaded" class="body-6" role="status">正在加载代理列表…</p>
+        <p v-if="loading || !loaded" class="body-6" role="status">{{ msg('正在加载代理列表…') }}</p>
         <template v-if="loaded">
-          <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>直连（不使用代理）</span></label>
+          <label class="direct-option body-6"><input type="radio" :name="uid" :checked="selected === ''" @change="choose('')" /><span>{{ msg('直连（不使用代理）') }}</span></label>
           <ul class="picker-list">
             <li v-for="proxy in visibleItems" :key="proxy.id" class="proxy-option-row">
               <label class="body-6 proxy-option-label">
                 <input type="radio" :name="uid" :checked="selected === proxy.id" :disabled="!proxy.enabled" @change="choose(proxy.id)" />
                 <span class="p-name">{{ proxy.name }}</span>
-                <span class="p-type">{{ proxy.type.toUpperCase() }}{{ proxy.enabled ? '' : ' · 已停用' }}</span>
+                <span class="p-type">{{ proxy.type.toUpperCase() }}<template v-if="!proxy.enabled"> · {{ msg('已停用') }}</template></span>
               </label>
               <span class="p-latency" :class="{ ok: proxyLatencyState(proxy.id).ok === true, bad: proxyLatencyState(proxy.id).ok === false }">{{ proxyLatencyState(proxy.id).text || '' }}</span>
-              <button type="button" class="icon-button proxy-latency-btn" :title="`测试 ${proxy.name} 连接延迟`" :aria-label="`测试 ${proxy.name} 连接延迟`" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
+              <button type="button" class="icon-button proxy-latency-btn" :title="msg('测试 {name} 连接延迟', { name: proxy.name })" :aria-label="msg('测试 {name} 连接延迟', { name: proxy.name })" :disabled="!proxy.enabled || proxyLatencyState(proxy.id).status === 'running'" @click="runLatency(proxy, $event)">
                 <Activity :size="16" :class="{ spin: proxyLatencyState(proxy.id).status === 'running' }" aria-hidden="true" />
               </button>
             </li>
           </ul>
-          <p v-if="!filtered.length" class="body-6">没有符合条件的代理</p>
-          <div class="picker-row body-6"><span>共 {{ filtered.length }} 项，第 {{ page }} / {{ pages }} 页</span>
-            <button type="button" class="icon-button" aria-label="上一页代理" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
-            <button type="button" class="icon-button" aria-label="下一页代理" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
+          <p v-if="!filtered.length" class="body-6">{{ msg('没有符合条件的代理') }}</p>
+          <div class="picker-row body-6"><span>{{ msg('共 {count} 项，第 {page} / {pages} 页', { count: filtered.length, page, pages }) }}</span>
+            <button type="button" class="icon-button" :aria-label="msg('上一页代理')" :disabled="page <= 1" @click="page--"><ChevronLeft :size="18" /></button>
+            <button type="button" class="icon-button" :aria-label="msg('下一页代理')" :disabled="page >= pages" @click="page++"><ChevronRight :size="18" /></button>
           </div>
-          <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />清除代理</button>
+          <button v-if="selected" type="button" class="button-sm" @click="choose('')"><X :size="15" aria-hidden="true" />{{ msg('清除代理') }}</button>
         </template>
       </fieldset>
     </PickerDialog>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-else-if="status" class="success body-6" role="status">{{ status }}</p>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-else-if="status" class="success body-6" role="status">{{ msg(status) }}</p>
     <p v-if="hint" class="caption-2 proxy-scope-hint">{{ hint }}</p>
   </div>
 </template>

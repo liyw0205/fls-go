@@ -1,3 +1,5 @@
+import { msg } from './i18n'
+
 export interface Health {
   status: 'ok'
   version: string
@@ -13,8 +15,8 @@ export interface Health {
 }
 
 export class HealthError extends Error {
-  constructor(message: string, public readonly kind: 'read_error' | 'offline') {
-    super(message)
+  constructor(readonly source: string, readonly kind: 'read_error' | 'offline', readonly params?: Record<string, number>) {
+    super(msg(source, params))
   }
 }
 
@@ -27,7 +29,7 @@ export async function fetchHealth(signal: AbortSignal): Promise<Health> {
     if (error instanceof DOMException && error.name === 'TimeoutError') throw new HealthError('服务检测超时，请稍后重试。', 'read_error')
     throw new HealthError('无法连接服务。', 'offline')
   }
-  if (!response.ok) throw new HealthError(`服务检测失败（状态码 ${response.status}）。`, 'read_error')
+  if (!response.ok) throw new HealthError('服务检测失败（状态码 {status}）。', 'read_error', { status: response.status })
   let payload: unknown
   try {
     payload = await response.json()

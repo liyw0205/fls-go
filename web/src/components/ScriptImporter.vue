@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { FileUp } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -81,15 +82,15 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
 
 <template>
   <section class="script-import" aria-labelledby="script-import-title" :aria-busy="busy">
-    <div class="section-heading"><h2 id="script-import-title" class="title-2">导入文件</h2></div>
-    <p class="body-6">支持单个文件以及 ZIP、TAR、TAR.GZ、TGZ 压缩包，单次最大 64 MB。</p>
+    <div class="section-heading"><h2 id="script-import-title" class="title-2">{{ msg('导入文件') }}</h2></div>
+    <p class="body-6">{{ msg('支持单个文件以及 ZIP、TAR、TAR.GZ、TGZ 压缩包，单次最大 64 MB。') }}</p>
     <form class="import-form" @submit.prevent="submit">
-      <label class="field"><span>选择文件</span><input type="file" :disabled="busy" :aria-describedby="runtimeIssue(runtime) ? 'import-compatibility' : undefined" @change="choose" /></label>
-      <p class="body-6">压缩包会导入到当前目录；单个文件会以原文件名保存。</p>
-      <p v-if="runtimeIssue(runtime)" id="import-compatibility" class="body-6" role="status">{{ runtimeIssue(runtime) }}{{ unsupported ? ' 请选择兼容的文件。' : ' 文件可以先导入。' }}</p>
-      <button type="submit" class="button-sm" :disabled="!canSubmit"><FileUp :size="18" aria-hidden="true" />{{ busy ? '正在导入' : '导入' }}</button>
+      <label class="field"><span>{{ msg('选择文件') }}</span><input type="file" :disabled="busy" :aria-describedby="runtimeIssue(runtime) ? 'import-compatibility' : undefined" @change="choose" /></label>
+      <p class="body-6">{{ msg('压缩包会导入到当前目录；单个文件会以原文件名保存。') }}</p>
+      <p v-if="runtimeIssue(runtime)" id="import-compatibility" class="body-6" role="status">{{ runtimeIssue(runtime) }}{{ unsupported ? msg(' 请选择兼容的文件。') : msg(' 文件可以先导入。') }}</p>
+      <button type="submit" class="button-sm" :disabled="!canSubmit"><FileUp :size="18" aria-hidden="true" />{{ busy ? msg('正在导入') : msg('导入') }}</button>
     </form>
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="operation" class="body-6 import-hint">已开始处理，可在操作记录中查看进度和每项结果。</p></ToastStack>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="operation" class="body-6 import-hint">{{ msg('已开始处理，可在操作记录中查看进度和每项结果。') }}</p></ToastStack>
 
       <OperationPanel v-if="reference" :request-id="reference.request_id" @inspect-request="reference = null" />
 

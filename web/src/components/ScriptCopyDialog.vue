@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Copy, X } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -72,21 +73,21 @@ watch(() => props.path, () => {
     <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="script-copy-title">
       <header class="dialog-heading">
         <div>
-          <p class="dialog-kicker">复制</p>
+          <p class="dialog-kicker">{{ msg('复制') }}</p>
           <h2 id="script-copy-title" class="title-2">{{ baseName }}</h2>
         </div>
-        <button class="icon-button" type="button" aria-label="关闭复制" title="关闭复制" @click="emit('close')"><X :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :aria-label="msg('关闭复制')" :title="msg('关闭复制')" @click="emit('close')"><X :size="18" aria-hidden="true" /></button>
       </header>
       <div class="dialog-body">
-        <p class="body-6">源路径：<span class="mono">{{ path }}</span></p>
-        <label class="field"><span>新路径</span><input v-model="destination" autocomplete="off" spellcheck="false" :disabled="busy" aria-label="复制后的新路径" /></label>
-        <p v-if="!valid" class="caption-2">请输入有效的新路径，不能与原路径相同或互相包含。</p>
-        <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-        <p v-if="result === 'success'" class="body-6" role="status">复制完成。</p>
+        <p class="body-6">{{ msg('源路径：') }}<span class="mono">{{ path }}</span></p>
+        <label class="field"><span>{{ msg('新路径') }}</span><input v-model="destination" autocomplete="off" spellcheck="false" :disabled="busy" :aria-label="msg('复制后的新路径')" /></label>
+        <p v-if="!valid" class="caption-2">{{ msg('请输入有效的新路径，不能与原路径相同或互相包含。') }}</p>
+        <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+        <p v-if="result === 'success'" class="body-6" role="status">{{ msg('复制完成。') }}</p>
       </div>
       <div class="dialog-actions">
-        <button class="button-sm" type="button" :disabled="busy" @click="emit('close')">关闭</button>
-        <button class="primary-action button-sm" type="button" :disabled="!valid || busy" @click="submit"><Copy :size="16" aria-hidden="true" />{{ busy ? '正在复制' : '复制' }}</button>
+        <button class="button-sm" type="button" :disabled="busy" @click="emit('close')">{{ msg('关闭') }}</button>
+        <button class="primary-action button-sm" type="button" :disabled="!valid || busy" @click="submit"><Copy :size="16" aria-hidden="true" />{{ busy ? msg('正在复制') : msg('复制') }}</button>
       </div>
     </section>
   </div>

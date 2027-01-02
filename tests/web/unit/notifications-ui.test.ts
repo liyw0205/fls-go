@@ -74,6 +74,7 @@ it('configures and tests inside the guarded onboarding route, confirms only a su
   try {
     await router.push('/service'); await vi.waitFor(() => expect(button('新建渠道')?.disabled).toBe(false))
     expect(router.currentRoute.value.path).toBe('/onboarding'); expect(root.querySelectorAll('h1')).toHaveLength(1)
+    expect(getComputedStyle(root.querySelector('.delivery-history')!).display).not.toBe('none')
     button('新建渠道').click(); await nextTick(); expect(root.querySelector('[data-channel-type="bot"]')).toBeNull(); root.querySelector<HTMLButtonElement>('[data-channel-type="webhook"]')!.click(); await nextTick(); expect(root.querySelector('#notify-WEBHOOK_URL-empty')).toBeNull(); input('#notify-name', channel.name); input('#notify-WEBHOOK_URL', 'http://127.0.0.1/hook?private=secret')
     root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('[aria-label="测试 First channel"]')?.disabled).toBe(false))
@@ -81,6 +82,8 @@ it('configures and tests inside the guarded onboarding route, confirms only a su
     root.querySelector<HTMLButtonElement>(`[aria-label="查看发送记录 ${systemJob.id}"]`)!.click(); await vi.waitFor(() => expect(root.querySelector('.delivery-detail')?.textContent).toContain('页面打开'))
     expect(button('确认通知配置并继续')).toBeUndefined()
     root.querySelector<HTMLButtonElement>(`[aria-label="查看发送记录 ${job.id}"]`)!.click(); await vi.waitFor(() => expect(button('确认通知配置并继续')?.disabled).toBe(false))
+    expect([...root.querySelectorAll('button')].filter(b => b.textContent?.includes('确认通知配置并继续'))).toHaveLength(1)
+    expect(button('确认通知配置并继续').closest('[role="dialog"]')).toBe(root.querySelector('.delivery-detail'))
     button('确认通知配置并继续').click(); button('确认通知配置并继续').click()
     await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('机器人接入'))
     expect(writes).toBe(3); expect(current.bots.status).toBe('pending'); expect(root.textContent).toContain('已配置')

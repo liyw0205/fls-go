@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
+import { useDialogFocus } from './dialog-focus'
 
 const props = withDefaults(defineProps<{
   title: string
@@ -12,18 +13,13 @@ const props = withDefaults(defineProps<{
 }>(), { closeLabel: '关闭', zIndex: 160 })
 const emit = defineEmits<{ close: [] }>()
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || props.closeDisabled) return
-  event.preventDefault()
-  event.stopPropagation()
-  emit('close')
-}
+const keydown = useDialogFocus(() => { if (!props.closeDisabled) emit('close') })
 </script>
 
 <template>
   <Teleport to="body">
-    <div class="dialog-overlay" :style="{ zIndex: String(zIndex) }" @click.self="!closeDisabled && emit('close')" @keydown="onKeydown">
-      <section class="dialog-card" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="label || title">
+    <div class="dialog-overlay" :style="{ zIndex: String(zIndex) }" @click.self="!closeDisabled && emit('close')">
+      <section ref="dialog" tabindex="-1" @keydown="keydown" class="dialog-card" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="label || title">
         <header class="dialog-heading">
           <div><p v-if="kicker" class="dialog-kicker">{{ kicker }}</p><h2 class="title-2">{{ title }}</h2></div>
           <button type="button" class="icon-button" :aria-label="closeLabel || `关闭${label || title}`" :title="closeLabel || `关闭${label || title}`" :disabled="closeDisabled" @click="emit('close')"><X :size="18" aria-hidden="true" /></button>

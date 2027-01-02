@@ -1,4 +1,5 @@
-import { api, ApiError, newRequestRef, type RequestRef } from './api'
+import { actionMessage, api, ApiError, newRequestRef, type RequestRef } from './api'
+import { msg } from './i18n'
 import { isObject, isOperation, isTaskID, type Operation } from './models'
 import type { StoredReference } from './references'
 
@@ -6,6 +7,47 @@ export const runStatuses = ['queued', 'retry_wait', 'delaying', 'starting', 'run
 export type RunStatus = typeof runStatuses[number]
 export type RunSource = 'manual' | 'cron' | 'retry' | 'debug'
 export type RunStopReason = '' | 'stop_requested' | 'service_shutdown' | 'task_timeout'
+
+export const runStatusLabels: Record<RunStatus, string> = {
+  queued: '排队中', retry_wait: '等待重试', delaying: '延迟中', starting: '启动中', running: '运行中',
+  success: '成功', failed: '失败', timeout: '超时', stopped: '已停止', start_failed: '启动失败', unknown: '未知',
+}
+export const runSourceLabels: Record<RunSource, string> = { manual: '手动', cron: '定时', retry: '重试', debug: '调试' }
+
+// Current runner messages are result codes. Legacy imports can contain arbitrary text.
+const runReasons: Record<string, string> = {
+  restart_unknown: '重启后无法核实执行完成状态',
+  nonzero_exit: '程序以非零退出码结束',
+  log_create_failed: '无法创建运行日志',
+  log_identity_failed: '无法确认运行日志的文件标识',
+  process_tree_pending: '子进程仍未全部退出',
+  execution_evidence_failed: '无法确认运行结果',
+  exit_code_unknown: '无法获取退出码',
+  task_timeout_requested: '任务超时，已请求停止',
+  stop_requested_while_queued: '排队时已请求停止',
+  stop_requested_while_retry_wait: '等待重试时已请求停止',
+  stop_requested_while_delaying: '延迟期间已请求停止',
+  stop_requested_before_start: '启动前已请求停止',
+  cancelled_before_start: '启动前已取消',
+  script_not_found: '任务脚本不存在',
+  script_not_regular: '任务脚本不是普通文件',
+  invalid_task_path: '无法展开任务路径',
+  command_build_failed: '无法生成执行命令',
+  command_parse: '任务命令的引号配对不合法',
+  empty_command: '任务命令为空或包含非法字符',
+  task_path_required: 'task 命令需要跟脚本路径',
+  task_timeout_invalid: 'task -m 超时时长不合法',
+  task_accounts_invalid: 'task 账号变量名或编号不合法',
+  task_single_line_required: '账号选择与 -m 超时需要独立的 task 命令',
+  runner_environment_changed: 'Linux 运行环境状态刚刚变化，请重试本次执行',
+}
+
+export function runMessage(run: Run): string {
+  const code = run.message
+  if (run.legacy_source_id !== undefined || !code) return code
+  const reason = Object.hasOwn(runReasons, code) ? runReasons[code] : actionMessage(code)
+  return reason ? msg('{reason}（{code}）', { reason: msg(reason), code }) : code
+}
 
 export interface Run {
   id: string

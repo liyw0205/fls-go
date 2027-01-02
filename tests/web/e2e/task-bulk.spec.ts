@@ -129,7 +129,7 @@ test('preserves stale-revision failures alongside the successful item receipt', 
   expect(changed.status()).toBe(200)
   const controls = page.getByRole('region', { name: '批量任务管理' })
   await controls.getByRole('button', { name: '预览', exact: true }).click()
-  await expect(controls.getByText('无法处理：stale_revision', { exact: true })).toBeVisible()
+  await expect(controls.getByText('无法处理：任务内容已变化，请刷新页面后再试。', { exact: true })).toBeVisible()
   await controls.getByRole('button', { name: '确认停用 2 项', exact: true }).click()
   const submission = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/api/v1/tasks/bulk'))
   await page.getByRole('alertdialog').getByRole('button', { name: '确认停用', exact: true }).click()

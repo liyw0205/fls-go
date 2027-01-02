@@ -11,8 +11,9 @@ import { api, ApiError, newRequestRef } from '../api'
 import { isCollectionID } from '../collections'
 import { getTask, isOperation, listTasks, type Operation, type Task, type TaskPage, type TaskQuery } from '../models'
 import { dedupFetch, peekCache, putCache, taskCacheKey } from '../page-cache'
-import { previewTaskBulk, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
-import { locale, msg } from '../i18n'
+import { previewTaskBulk, taskPreviewReason, type TaskBulkAction, type TaskBulkPreview } from '../task-bulk'
+import { formatDateTime } from '../datetime'
+import { msg } from '../i18n'
 import {
   addTaskSelection, removeTaskSelection, syncTaskSelectionWithPage, taskBulkSelectionLimit,
   taskFilterKey, toggleTaskSelection, type TaskSelection,
@@ -220,7 +221,7 @@ function applyQuery(value: TaskQuery) {
 }
 
 function safeMessage(cause: unknown): string {
-  return cause instanceof ApiError ? cause.message : msg('无法加载任务列表，请稍后重试。')
+  return cause instanceof ApiError ? cause.message : '无法加载任务列表，请稍后重试。'
 }
 
 function stop() {
@@ -319,7 +320,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
   try {
     updateReference(scope.instanceId, scope.subject, reference.request_id, patch)
   } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法更新操作记录，运行操作暂时不能继续。')
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法更新操作记录，运行操作暂时不能继续。'
     addUnresolved(stored)
     return
   }
@@ -330,7 +331,7 @@ function storeResolution(scope: RunScope, reference: StoredReference, value: Run
 async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal) {
   let stored: StoredReference[]
   try { stored = listReferences(scope.instanceId, scope.subject) } catch {
-    if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法加载操作记录，运行操作暂时不能继续。')
+    if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法加载操作记录，运行操作暂时不能继续。'
     return
   }
   if (!isScopeCurrent(scope, epoch, signal)) return
@@ -357,13 +358,13 @@ async function readRunState(scope: RunScope, epoch: number, signal: AbortSignal)
     if (isCancelled(outcome.reason)) return
     addUnresolved(reference)
     if (!(outcome.reason instanceof ApiError && outcome.reason.kind === 'not_found')) {
-      runError.value = msg('无法确认上次运行结果，运行操作暂时不能继续。')
+      runError.value = '无法确认上次运行结果，运行操作暂时不能继续。'
     }
   }
   if (discovered.ok) {
     replaceRuns([...runs.value.filter(run => run.slot_released), ...discovered.value, ...chainRuns])
   } else if (!isCancelled(discovered.reason)) {
-    runError.value = msg('无法加载运行状态，运行操作暂时不能继续。')
+    runError.value = '无法加载运行状态，运行操作暂时不能继续。'
   }
   schedulePoll()
 }
@@ -412,7 +413,7 @@ async function poll() {
     const id = ids[index]!
     if (outcome.status === 'rejected') {
       if (isCancelled(outcome.reason)) return
-      runError.value = msg('无法刷新运行状态，运行操作暂时不能继续。')
+      runError.value = '无法刷新运行状态，运行操作暂时不能继续。'
       return
     }
     chains.set(id, outcome.value)
@@ -439,7 +440,7 @@ async function poll() {
       replaceRuns([...runs.value.filter(run => run.slot_released), ...active])
     } catch (cause) {
       if (!isScopeCurrent(scope, epoch, signal) || isCancelled(cause)) return
-      runError.value = msg('无法获取当前运行状态，运行操作暂时不能继续。')
+      runError.value = '无法获取当前运行状态，运行操作暂时不能继续。'
       return
     }
   }
@@ -516,7 +517,7 @@ async function refresh() {
     if (cause instanceof ApiError && cause.kind === 'unknown' && cause.reference) {
       try { saveReference(scope.instanceId, scope.subject, { ...cause.reference, target: 'operations.by_request', status: 'unknown' }) }
       catch {
-        if (isScopeCurrent(scope, epoch, signal)) storageError.value = msg('无法保存操作记录，请在面板设置的“操作记录”中查询。')
+        if (isScopeCurrent(scope, epoch, signal)) storageError.value = '无法保存操作记录，请在面板设置的“操作记录”中查询。'
       }
     }
   } finally {
@@ -574,7 +575,7 @@ const taskRunViews = computed(() => {
 function formatDate(value: string | null): string {
   if (!value) return msg('从未运行')
   const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? new Date(parsed).toLocaleString(locale.value === 'en-US' ? 'en-US' : 'zh-CN', { hour12: locale.value !== 'en-US' }) : msg('时间无效')
+  return Number.isFinite(parsed) ? formatDateTime(value) : msg('时间无效')
 }
 
 function foreground(event: Event) {
@@ -605,7 +606,7 @@ async function selectAllMatching() {
       showActionToast('info', msg('筛选结果共 {total} 项，单次批量操作最多选择 {limit} 项，已选满上限。', { total: page.total, limit: taskBulkSelectionLimit }))
     }
   } catch (cause) {
-    if (isScopeCurrent(scope, epoch)) showActionToast('error', safeMessage(cause))
+    if (isScopeCurrent(scope, epoch)) showActionToast('error', msg(safeMessage(cause)))
   } finally {
     if (isScopeCurrent(scope, epoch)) selectingAll.value = false
   }
@@ -617,20 +618,10 @@ function showActionToast(kind: 'info' | 'success' | 'error', message: string) {
   toastTimer = setTimeout(() => { actionToast.value = null }, 5000)
 }
 
-function previewFailure(code?: string): string {
-  const messages: Record<string, string> = {
-    not_found: msg('任务已不存在。'),
-    stale_revision: msg('任务内容已变化，请刷新页面后再试。'),
-    resource_busy: msg('任务当前正忙，请稍后再试。'),
-    collection_conflict: msg('合集状态已变化，请刷新页面后再试。'),
-  }
-  return messages[code ?? ''] ?? msg('当前任务不能执行这个操作。')
-}
-
 function actionFailure(cause: unknown): string {
   if (cause instanceof ApiError) return cause.message
   if (cause instanceof Error) return cause.message
-  return msg('操作未完成，请稍后重试。')
+  return '操作未完成，请稍后重试。'
 }
 
 function setActionBusy(taskId: string, action: TaskBulkAction | null) {
@@ -712,8 +703,8 @@ async function confirmDelete() {
   const task = deleteTask.value
   const preview = deletePreview.value
   if (!task || !preview || deleteSubmitting.value) return
-  if (!preview.items[0]?.can_apply) { deleteError.value = previewFailure(preview.items[0]?.code); return }
-  if (Date.parse(preview.expires_at) <= Date.now()) { deleteError.value = msg('删除确认已过期，请关闭后重试。'); return }
+  if (!preview.items[0]?.can_apply) { deleteError.value = taskPreviewReason(preview.items[0]?.code); return }
+  if (Date.parse(preview.expires_at) <= Date.now()) { deleteError.value = '删除确认已过期，请关闭后重试。'; return }
   deleteSubmitting.value = true
   deleteError.value = ''
   try {
@@ -745,7 +736,7 @@ async function performSingleAction(task: Task, selectedAction: TaskBulkAction, e
       showActionToast('success', msg('已{action}“{name}”', { action: actionLabels.value[selectedAction], name: task.name }))
     }
   } catch (cause) {
-    showActionToast('error', actionFailure(cause))
+    showActionToast('error', msg(actionFailure(cause)))
   } finally {
     setActionBusy(task.id, null)
   }
@@ -813,8 +804,8 @@ defineExpose({ refresh })
     <TaskBulkControls v-if="selectedTasks.length" v-model:action="bulkAction" :tasks="selectedTasks" @completed="selectedTasksMap = new Map(); void refresh()" />
     <p v-if="loading" class="loading-state body-6" role="status">{{ msg('正在加载任务') }}</p>
     <div v-else-if="error" class="read-error" role="alert">
-      <p class="error body-6">{{ error }}</p>
-      <p v-if="storageError" class="error body-6">{{ storageError }}</p>
+      <p class="error body-6">{{ msg(error) }}</p>
+      <p v-if="storageError" class="error body-6">{{ msg(storageError) }}</p>
       <div class="error-actions">
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重试') }}</button>
       </div>
@@ -830,8 +821,8 @@ defineExpose({ refresh })
         </span>
       </div>
       <div v-if="runError || storageError || unresolved.length" class="run-notice" role="alert">
-        <span v-if="runError" class="body-6">{{ runError }}</span>
-        <span v-if="storageError" class="body-6">{{ storageError }}</span>
+        <span v-if="runError" class="body-6">{{ msg(runError) }}</span>
+        <span v-if="storageError" class="body-6">{{ msg(storageError) }}</span>
         <span v-if="unresolved.length" class="body-6">{{ msg('上次运行结果尚未确认，请不要重复操作。') }}</span>
         <button type="button" class="button-sm" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重新加载') }}</button>
       </div>
@@ -938,8 +929,8 @@ defineExpose({ refresh })
             <p class="body-5">{{ msg('确认删除这个任务？') }}</p>
             <p class="caption-2">{{ msg('删除后任务会从列表中移除，已有运行记录会保留。此操作无法撤销。') }}</p>
             <p v-if="deleteLoading" class="caption-2" role="status">{{ msg('正在检查…') }}</p>
-            <p v-else-if="deleteError" class="error caption-2" role="alert">{{ deleteError }}</p>
-            <p v-else-if="deletePreview && !deletePreview.items[0]?.can_apply" class="error caption-2" role="alert">{{ previewFailure(deletePreview.items[0]?.code) }}</p>
+            <p v-else-if="deleteError" class="error caption-2" role="alert">{{ msg(deleteError) }}</p>
+            <p v-else-if="deletePreview && !deletePreview.items[0]?.can_apply" class="error caption-2" role="alert">{{ msg(taskPreviewReason(deletePreview.items[0]?.code)) }}</p>
           </div>
           <footer class="task-dialog-actions">
             <button type="button" class="button-sm" :disabled="deleteSubmitting" @click="closeDeleteDialog">{{ msg('取消') }}</button>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
+import { msg } from '../i18n'
 import { onBeforeUnmount, ref } from 'vue'
 import { Copy, Link2, RefreshCw, Trash2 } from '@lucide/vue'
 import { readAuthState } from '../account-security'
@@ -85,23 +87,23 @@ void load()
 
 <template>
   <section class="task-webhook" aria-labelledby="task-webhook-title">
-    <h3 id="task-webhook-title" class="title-3"><Link2 :size="16" aria-hidden="true" />Webhook 触发</h3>
-    <p class="body-6">持有触发地址的外部系统可调用 <code class="mono">POST {{ triggerURL }}…</code> 直接手动执行本任务（等同面板“执行”，与定时共用排队与并发约束；每分钟最多 6 次）。完整地址只在生成时显示一次。</p>
-    <p v-if="status?.configured && !token" class="body-6" role="status">已配置：创建于 {{ status.created_at }}<span v-if="status.last_used_at">，最近触发 {{ status.last_used_at }}</span>，累计 {{ status.trigger_count }} 次。</p>
-    <p v-if="status && !status.configured && !token" class="body-6" role="status">当前未配置。</p>
+    <h3 id="task-webhook-title" class="title-3"><Link2 :size="16" aria-hidden="true" />{{ msg('Webhook 触发') }}</h3>
+    <p class="body-6">{{ msg('持有触发地址的外部系统可调用') }} <code class="mono">POST {{ triggerURL }}…</code> {{ msg('直接手动执行本任务（等同面板“执行”，与定时共用排队与并发约束；每分钟最多 6 次）。完整地址只在生成时显示一次。') }}</p>
+    <p v-if="status?.configured && !token" class="body-6" role="status">{{ msg('已配置：创建于 {time}', { time: formatDateTime(status.created_at) }) }}<span v-if="status.last_used_at">{{ msg('，最近触发 {time}', { time: formatDateTime(status.last_used_at) }) }}</span>{{ msg('，累计 {count} 次。', { count: status.trigger_count }) }}</p>
+    <p v-if="status && !status.configured && !token" class="body-6" role="status">{{ msg('当前未配置。') }}</p>
     <div v-if="token" class="task-webhook-token">
-      <label class="sr-only" for="webhook-url">Webhook 触发地址</label>
+      <label class="sr-only" for="webhook-url">{{ msg('Webhook 触发地址') }}</label>
       <input id="webhook-url" :value="triggerFull()" type="text" readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()" />
-      <button type="button" class="button-sm" @click="copy"><Copy :size="16" aria-hidden="true" />{{ copied ? '已复制' : '复制' }}</button>
+      <button type="button" class="button-sm" @click="copy"><Copy :size="16" aria-hidden="true" />{{ copied ? msg('已复制') : msg('复制') }}</button>
     </div>
     <div class="task-webhook-actions">
-      <label class="sr-only" for="webhook-password">当前账户密码</label>
-      <input id="webhook-password" v-model="password" type="password" autocomplete="current-password" placeholder="当前账户密码" :disabled="busy" />
-      <button v-if="!status?.configured || token" type="button" class="button-sm primary-button" :disabled="busy" @click="act('issue')">{{ status?.configured ? '重新生成' : '生成 Webhook' }}</button>
-      <button v-else type="button" class="button-sm" :disabled="busy" @click="act('issue')"><RefreshCw :size="16" aria-hidden="true" />轮换</button>
-      <button v-if="status?.configured" type="button" class="button-sm danger-secondary" :disabled="busy" @click="act('revoke')"><Trash2 :size="16" aria-hidden="true" />删除</button>
+      <label class="sr-only" for="webhook-password">{{ msg('当前账户密码') }}</label>
+      <input id="webhook-password" v-model="password" type="password" autocomplete="current-password" :placeholder="msg('当前账户密码')" :disabled="busy" />
+      <button v-if="!status?.configured || token" type="button" class="button-sm primary-button" :disabled="busy" @click="act('issue')">{{ status?.configured ? msg('重新生成') : msg('生成 Webhook') }}</button>
+      <button v-else type="button" class="button-sm" :disabled="busy" @click="act('issue')"><RefreshCw :size="16" aria-hidden="true" />{{ msg('轮换') }}</button>
+      <button v-if="status?.configured" type="button" class="button-sm danger-secondary" :disabled="busy" @click="act('revoke')"><Trash2 :size="16" aria-hidden="true" />{{ msg('删除') }}</button>
     </div>
-    <p v-if="error" class="field-error body-6" role="alert">{{ error }}</p>
+    <p v-if="error" class="field-error body-6" role="alert">{{ msg(error) }}</p>
   </section>
 </template>
 

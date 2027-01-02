@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowLeft, RefreshCw, ShieldAlert } from '@lucide/vue'
@@ -475,7 +476,7 @@ function createReference(): StoredReference | null {
   if (operationReference.value && (operationUncertain.value || operationReference.value.status === 'succeeded')) return operationReference.value
   const reference: StoredReference = { ...newRequestRef(), target: editing.value ? `tasks.update.${target.value}` : 'tasks.create', status: 'unknown' }
   try { saveReference(current.instanceId, current.subject, reference) }
-  catch (cause) { writeError.value = `无法保存操作记录，本次没有提交修改。${message(cause)}`; return null }
+  catch (cause) { writeError.value = msg('无法保存操作记录，本次没有提交修改。{error}', { error: msg(message(cause)) }); return null }
   operationReference.value = reference
   operationUncertain.value = false
   return reference
@@ -573,7 +574,7 @@ async function save(): Promise<void> {
     saveDraft()
     writeError.value = error?.kind === 'unknown'
       ? '无法确认是否保存成功，请先查看操作记录，不要重复操作。'
-      : `${message(cause)} 请先查看操作记录，再决定是否重试。`
+      : msg('{error} 请先查看操作记录，再决定是否重试。', { error: msg(message(cause)) })
   } finally {
     if (epoch === writeGeneration && !disposed) { submitting = false; busy.value = false }
   }
@@ -685,63 +686,63 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
 
 <template>
   <section ref="page" class="task-form-page" aria-labelledby="task-form-title" :aria-busy="loading || busy || checkingNotify">
-    <RouterLink to="/tasks" class="back-link button-sm" @click.prevent="cancel"><ArrowLeft :size="18" aria-hidden="true" />返回任务</RouterLink>
+    <RouterLink to="/tasks" class="back-link button-sm" @click.prevent="cancel"><ArrowLeft :size="18" aria-hidden="true" />{{ msg('返回任务') }}</RouterLink>
     <div class="section-heading form-title-row">
-      <h1 id="task-form-title" class="heading-6">{{ editing ? '编辑任务' : '新建任务' }}</h1>
+      <h1 id="task-form-title" class="heading-6">{{ editing ? msg('编辑任务') : msg('新建任务') }}</h1>
       <div class="heading-toolbar heading-actions">
-        <button class="icon-button" type="button" aria-label="刷新任务配置" title="刷新任务配置" :disabled="loading || busy" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :aria-label="msg('刷新任务配置')" :title="msg('刷新任务配置')" :disabled="loading || busy" @click="refresh"><RefreshCw :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <p v-if="!isEditTarget" class="error body-6" role="alert">任务编号无效。</p>
+    <p v-if="!isEditTarget" class="error body-6" role="alert">{{ msg('任务编号无效。') }}</p>
     <template v-else>
-      <p v-if="loading" class="form-note body-6" role="status">正在加载任务</p>
+      <p v-if="loading" class="form-note body-6" role="status">{{ msg('正在加载任务') }}</p>
       <div v-if="readError" class="read-error" role="alert">
-        <p class="error body-6">{{ readError }}</p>
-        <button type="button" class="button-sm" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />重试</button>
+        <p class="error body-6">{{ msg(readError) }}</p>
+        <button type="button" class="button-sm" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('重试') }}</button>
       </div>
-      <ToastStack><p v-if="writeError" class="error body-6" role="alert">{{ writeError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+      <ToastStack><p v-if="writeError" class="error body-6" role="alert">{{ msg(writeError) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p><p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p></ToastStack>
 
 
 
-        <section v-if="operationReference && operationUncertain" class="operation-recovery" aria-label="保存状态"><p class="body-6">暂时无法确认是否保存成功，请不要重复操作。</p>
+        <section v-if="operationReference && operationUncertain" class="operation-recovery" :aria-label="msg('保存状态')"><p class="body-6">{{ msg('暂时无法确认是否保存成功，请不要重复操作。') }}</p>
 
 
         </section>
 
-      <section v-if="editing && source && sourceRevision" class="task-context" aria-label="任务信息">
-        <p class="body-6">任务 <span class="mono">{{ target }}</span></p>
+      <section v-if="editing && source && sourceRevision" class="task-context" :aria-label="msg('任务信息')">
+        <p class="body-6">{{ msg('任务') }} <span class="mono">{{ target }}</span></p>
               </section>
       <form v-if="!readError" ref="form" novalidate @input="markDirty" @submit.prevent="save">
-        <nav class="form-nav" aria-label="表单分区导航">
-          <button v-for="section in sections" :key="section.id" type="button" class="form-nav-chip body-6" :class="{ active: activeSection === section.id }" :aria-current="activeSection === section.id ? 'true' : undefined" @click="jumpTo(section.id)">{{ section.label }}</button>
+        <nav class="form-nav" :aria-label="msg('表单分区导航')">
+          <button v-for="section in sections" :key="section.id" type="button" class="form-nav-chip body-6" :class="{ active: activeSection === section.id }" :aria-current="activeSection === section.id ? 'true' : undefined" @click="jumpTo(section.id)">{{ msg(section.label) }}</button>
         </nav>
         <section id="task-section-basic" data-section="basic" class="form-section">
-          <h2 class="title-3">基本信息</h2>
+          <h2 class="title-3">{{ msg('基本信息') }}</h2>
           <div class="field-group">
-          <div class="field" data-field="name"><label for="task-name">任务名称 <span aria-hidden="true" class="required">*</span></label><input id="task-name" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ fieldErrors.name }}</p></div>
-          <div class="field" data-field="remark"><label for="task-remark">备注</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ fieldErrors.remark }}</p></div>
+          <div class="field" data-field="name"><label for="task-name">{{ msg('任务名称') }} <span aria-hidden="true" class="required">*</span></label><input id="task-name" v-model="fields.name" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.name)" :aria-describedby="fieldErrors.name ? 'task-name-error' : undefined" /><p v-if="fieldErrors.name" id="task-name-error" class="field-error">{{ msg(fieldErrors.name) }}</p></div>
+          <div class="field" data-field="remark"><label for="task-remark">{{ msg('备注') }}</label><textarea id="task-remark" v-model="fields.remark" rows="3" :disabled="locked" :aria-invalid="Boolean(fieldErrors.remark)" :aria-describedby="fieldErrors.remark ? 'task-remark-error' : undefined"></textarea><p v-if="fieldErrors.remark" id="task-remark-error" class="field-error">{{ msg(fieldErrors.remark) }}</p></div>
           </div>
         <div class="toggle-fields">
-          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>启用任务</span></label>
-          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="locked" /><span>置顶任务</span></label>
+          <label class="checkbox-field body-6"><input v-model="fields.enabled" type="checkbox" :disabled="locked" /><span>{{ msg('启用任务') }}</span></label>
+          <label class="checkbox-field body-6"><input v-model="fields.pinned" type="checkbox" :disabled="locked" /><span>{{ msg('置顶任务') }}</span></label>
         </div>
         </section>
         <section id="task-section-command" data-section="command" class="form-section">
-          <h2 class="title-3">命令与配置</h2>
+          <h2 class="title-3">{{ msg('命令与配置') }}</h2>
         <div class="field" data-field="command" tabindex="-1">
-          <label for="task-command">命令 <span aria-hidden="true" class="required">*</span></label>
-          <textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" placeholder="输入命令" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command) || commandBlocked" :aria-describedby="[fieldErrors.command && 'task-command-error', commandIssue && 'task-command-compatibility'].filter(Boolean).join(' ') || undefined"></textarea>
-          <p v-if="commandIssue" id="task-command-compatibility" class="body-6" role="status">{{ commandIssue }}{{ unsupportedRuntime && !commandBlocked ? ' 你仍可以修改任务的其他设置。' : '' }}</p>
-          <p v-if="fieldErrors.command" id="task-command-error" class="field-error" role="alert">{{ fieldErrors.command }}</p>
+          <label for="task-command">{{ msg('命令') }} <span aria-hidden="true" class="required">*</span></label>
+          <textarea id="task-command" v-model="fields.command" rows="8" autocomplete="off" spellcheck="false" :placeholder="msg('输入命令')" :disabled="locked" :aria-invalid="Boolean(fieldErrors.command) || commandBlocked" :aria-describedby="[fieldErrors.command && 'task-command-error', commandIssue && 'task-command-compatibility'].filter(Boolean).join(' ') || undefined"></textarea>
+          <p v-if="commandIssue" id="task-command-compatibility" class="body-6" role="status">{{ commandIssue }}{{ unsupportedRuntime && !commandBlocked ? msg(' 你仍可以修改任务的其他设置。') : '' }}</p>
+          <p v-if="fieldErrors.command" id="task-command-error" class="field-error" role="alert">{{ msg(fieldErrors.command) }}</p>
         </div>
-        <div class="field" data-field="config_path"><label for="task-config">配置文件路径</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ fieldErrors.config_path }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">配置文件</RouterLink></div>
+        <div class="field" data-field="config_path"><label for="task-config">{{ msg('配置文件路径') }}</label><input id="task-config" v-model="fields.config_path" type="text" autocomplete="off" spellcheck="false" :disabled="locked" :aria-invalid="Boolean(fieldErrors.config_path)" :aria-describedby="fieldErrors.config_path ? 'task-config-error' : undefined" /><p v-if="fieldErrors.config_path" id="task-config-error" class="field-error">{{ msg(fieldErrors.config_path) }}</p><RouterLink v-if="editing && server?.config_path" :to="`/tasks/${server.id}/config`" class="body-6">{{ msg('配置文件') }}</RouterLink></div>
         </section>
         <section id="task-section-schedule" data-section="schedule" class="form-section">
-          <h2 class="title-3">定时规则</h2>
-        <div class="field" data-field="cron"><label for="task-cron">定时规则</label><div class="cron-row"><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="留空表示手动任务" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron) || Boolean(scheduleError)" :aria-describedby="[fieldErrors.cron && 'task-cron-error', scheduleError && 'task-cron-preview-error'].filter(Boolean).join(' ') || undefined" /><button id="task-cron-preview" type="button" class="button-sm" :disabled="locked || !canPreviewSchedule" @click="previewCron">{{ scheduleLoading ? '正在计算' : '预览下次执行' }}</button></div><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ fieldErrors.cron }}</p><p v-else-if="scheduleError" id="task-cron-preview-error" class="field-error" role="alert">{{ scheduleError }}</p><div v-else-if="schedulePreview && schedulePreview.cron === fields.cron.trim()" class="cron-preview" aria-live="polite"><p class="body-6">按面板时间（UTC{{ schedulePreview.timezone_offset_hours >= 0 ? '+' : '' }}{{ schedulePreview.timezone_offset_hours }}）接下来的执行时间：</p><ol><li v-for="run in schedulePreview.next" :key="run.virtual_at">{{ formatDateTime(run.virtual_at) }}</li></ol></div><p v-else class="field-note">支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。</p></div>
+          <h2 class="title-3">{{ msg('定时规则') }}</h2>
+        <div class="field" data-field="cron"><label for="task-cron">{{ msg('定时规则') }}</label><div class="cron-row"><input id="task-cron" v-model="fields.cron" type="text" maxlength="300" autocomplete="off" spellcheck="false" :placeholder="msg('留空表示手动任务')" :disabled="locked" :aria-invalid="Boolean(fieldErrors.cron) || Boolean(scheduleError)" :aria-describedby="[fieldErrors.cron && 'task-cron-error', scheduleError && 'task-cron-preview-error'].filter(Boolean).join(' ') || undefined" /><button id="task-cron-preview" type="button" class="button-sm" :disabled="locked || !canPreviewSchedule" @click="previewCron">{{ scheduleLoading ? msg('正在计算') : msg('预览下次执行') }}</button></div><p v-if="fieldErrors.cron" id="task-cron-error" class="field-error">{{ msg(fieldErrors.cron) }}</p><p v-else-if="scheduleError" id="task-cron-preview-error" class="field-error" role="alert">{{ msg(scheduleError) }}</p><div v-else-if="schedulePreview && schedulePreview.cron === fields.cron.trim()" class="cron-preview" aria-live="polite"><p class="body-6">{{ msg('按面板时间（UTC{offset}）接下来的执行时间：', { offset: (schedulePreview.timezone_offset_hours >= 0 ? '+' : '') + schedulePreview.timezone_offset_hours }) }}</p><ol><li v-for="run in schedulePreview.next" :key="run.virtual_at">{{ formatDateTime(run.virtual_at) }}</li></ol></div><p v-else class="field-note">{{ msg('支持 5 或 6 段定时表达式。启用任务后，面板会按规则自动运行。') }}</p></div>
         </section>
         <section ref="envPanel" id="task-section-runtime" data-section="runtime" class="form-section">
-          <h2 class="title-3">代理与环境变量</h2>
+          <h2 class="title-3">{{ msg('代理与环境变量') }}</h2>
         <ProxyPicker v-model="selectedProxy" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
           <TaskEnvEditor ref="envEditor" :keys="envKeys" :disabled="locked || stale || operationUncertain" @change="onEnvChange" />
         </section>
@@ -749,20 +750,20 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
         <NotificationPicker :key="contextKey" ref="notificationPicker" v-model="selectedNotify" :disabled="locked || stale || operationUncertain" @update:model-value="markDirty" />
         </section>
         <section v-if="editing && source" id="task-section-advanced" data-section="advanced" class="form-section form-advanced" aria-labelledby="advanced-title">
-          <h2 id="advanced-title" class="title-3">其他高级设置</h2>
-          <p class="body-6">本页不修改以下设置，保存后任务保持原值。</p>
+          <h2 id="advanced-title" class="title-3">{{ msg('其他高级设置') }}</h2>
+          <p class="body-6">{{ msg('本页不修改以下设置，保存后任务保持原值。') }}</p>
           <dl>
-            <div><dt>合集</dt><dd>{{ source.collection_id ?? '未设置' }}</dd></div>
-            <div><dt>随机延迟</dt><dd>{{ source.random_delay.mode === 'none' ? '未启用' : source.random_delay.mode === 'default' ? '默认延迟' : `${source.random_delay.seconds} 秒` }}</dd></div>
-            <div><dt>重试</dt><dd>{{ source.retry.attempts }} 次，间隔 {{ source.retry.interval_seconds }} 秒</dd></div>
+            <div><dt>{{ msg('合集') }}</dt><dd>{{ source.collection_id ?? msg('未设置') }}</dd></div>
+            <div><dt>{{ msg('随机延迟') }}</dt><dd>{{ source.random_delay.mode === 'none' ? msg('未启用') : source.random_delay.mode === 'default' ? msg('默认延迟') : msg('{seconds} 秒', { seconds: source.random_delay.seconds }) }}</dd></div>
+            <div><dt>{{ msg('重试') }}</dt><dd>{{ msg('{count} 次，间隔 {interval} 秒', { count: source.retry.attempts, interval: source.retry.interval_seconds }) }}</dd></div>
           </dl>
         </section>
         <section v-if="stale" class="conflict" role="alert" aria-labelledby="conflict-title">
-          <h2 id="conflict-title" class="title-3"><ShieldAlert :size="20" aria-hidden="true" />任务已在别处更新</h2>
-                    <button v-if="!server" type="button" class="button-sm" :disabled="loading" @click="refreshConflict">加载最新内容</button>
-          <div v-else class="conflict-actions"><button type="button" class="button-sm" @click="continueFromServer">保留我的修改并继续编辑</button><button type="button" class="button-sm" @click="adoptServer">载入最新内容</button></div>
+          <h2 id="conflict-title" class="title-3"><ShieldAlert :size="20" aria-hidden="true" />{{ msg('任务已在别处更新') }}</h2>
+                    <button v-if="!server" type="button" class="button-sm" :disabled="loading" @click="refreshConflict">{{ msg('加载最新内容') }}</button>
+          <div v-else class="conflict-actions"><button type="button" class="button-sm" @click="continueFromServer">{{ msg('保留我的修改并继续编辑') }}</button><button type="button" class="button-sm" @click="adoptServer">{{ msg('载入最新内容') }}</button></div>
         </section>
-        <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? '已保存，定时计划尚未生效' : ''" @save="save" @cancel="cancel" />
+        <FormActions :dirty="dirty" :busy="busy || checkingNotify" :disabled="saved || stale || operationUncertain || loading" :status="saved ? msg('已保存，定时计划尚未生效') : ''" @save="save" @cancel="cancel" />
       </form>
       <section v-if="editing && server" id="task-section-webhook" data-section="webhook" class="form-webhook">
         <TaskWebhookCard :task-id="target" />
@@ -771,9 +772,9 @@ defineExpose({ refresh, save, cancel, fields, dirty, saved, operationReference }
     <Teleport to="body">
       <section v-if="confirm" class="confirm-layer" role="presentation" @click.self="answer(false)">
         <div ref="dialog" class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" @keydown="dialogKeydown">
-          <h2 id="confirm-title" class="title-2"><AlertTriangle :size="20" aria-hidden="true" />确认操作</h2>
-          <p class="body-6">{{ confirm.message }}</p>
-          <div class="confirm-actions"><button type="button" class="button-sm" @click="answer(false)">继续编辑</button><button type="button" class="button-sm danger-secondary" @click="answer(true)">确认离开</button></div>
+          <h2 id="confirm-title" class="title-2"><AlertTriangle :size="20" aria-hidden="true" />{{ msg('确认操作') }}</h2>
+          <p class="body-6">{{ msg(confirm.message) }}</p>
+          <div class="confirm-actions"><button type="button" class="button-sm" @click="answer(false)">{{ msg('继续编辑') }}</button><button type="button" class="button-sm danger-secondary" @click="answer(true)">{{ msg('确认离开') }}</button></div>
         </div>
       </section>
     </Teleport>

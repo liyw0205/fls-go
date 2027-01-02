@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Bell, Bot, CheckCircle2, RefreshCw, Server } from '@lucide/vue'
@@ -52,7 +53,7 @@ const canSkip = computed(() => onboarding.phase === 'ready' && onboarding.nextSt
 const notificationAvailable = computed(() => current.value === 'notification' && onboarding.state?.notification.configuration_available === true)
 const botAvailable = computed(() => current.value === 'bots')
 const showRecovery = computed(() => onboarding.phase === 'error' || onboarding.phase === 'blocked')
-const missingApi = computed(() => onboarding.phase === 'error' && onboarding.error.includes('没有首次配置接口'))
+const missingApi = computed(() => onboarding.phase === 'error' && onboarding.missingApi)
 
 async function retry(): Promise<void> {
   await onboarding.load()
@@ -98,10 +99,10 @@ onMounted(() => {
     </div>
 
     <section class="onboarding-surface" :class="{ 'onboarding-surface--notification': notificationAvailable || botAvailable }" :aria-busy="loading || onboarding.busy">
-      <p class="onboarding-kicker">首次配置</p>
-      <h1 ref="heading" class="onboarding-title" tabindex="-1">{{ meta.label }}</h1>
+      <p class="onboarding-kicker">{{ msg('首次配置') }}</p>
+      <h1 ref="heading" class="onboarding-title" tabindex="-1">{{ msg(meta.label) }}</h1>
 
-      <ol class="phase-nav" aria-label="首次配置步骤">
+      <ol class="phase-nav" :aria-label="msg('首次配置步骤')">
         <li
           v-for="(step, index) in steps"
           :key="step.key"
@@ -110,33 +111,33 @@ onMounted(() => {
         >
           <span class="phase-index" aria-hidden="true">{{ index + 1 }}</span>
           <span class="phase-text">
-            <span class="phase-label">{{ step.label }}</span>
-            <span class="phase-status" :data-status="step.status">{{ statusLabel[step.status] }}</span>
+            <span class="phase-label">{{ msg(step.label) }}</span>
+            <span class="phase-status" :data-status="step.status">{{ msg(statusLabel[step.status]) }}</span>
           </span>
         </li>
       </ol>
 
-      <p v-if="loading" class="onboarding-note" role="status">正在加载首次配置状态。</p>
+      <p v-if="loading" class="onboarding-note" role="status">{{ msg('正在加载首次配置状态。') }}</p>
 
       <template v-else-if="onboarding.complete">
         <p class="onboarding-note onboarding-note--done" role="status">
           <CheckCircle2 :size="18" aria-hidden="true" />
-          首次配置步骤已完成。
+          {{ msg('首次配置步骤已完成。') }}
         </p>
         <div class="onboarding-actions">
-          <RouterLink class="onboarding-primary" :to="destination">进入面板</RouterLink>
+          <RouterLink class="onboarding-primary" :to="destination">{{ msg('进入面板') }}</RouterLink>
         </div>
       </template>
 
       <template v-else>
-        <p class="onboarding-detail">{{ meta.detail }}</p>
+        <p class="onboarding-detail">{{ msg(meta.detail) }}</p>
 
-        <p v-if="onboarding.notice" class="onboarding-note" role="status">{{ onboarding.notice }}</p>
+        <p v-if="onboarding.notice" class="onboarding-note" role="status">{{ msg(onboarding.notice) }}</p>
 
         <div v-if="showRecovery" class="onboarding-alert" role="alert">
-          <p>{{ onboarding.error }}</p>
+          <p>{{ msg(onboarding.error) }}</p>
           <p v-if="missingApi && !onboarding.uncertain" class="onboarding-request">
-            <RouterLink :to="destination">直接进入面板</RouterLink>
+            <RouterLink :to="destination">{{ msg('直接进入面板') }}</RouterLink>
           </p>
         </div>
 
@@ -156,10 +157,10 @@ onMounted(() => {
             @click="skipCurrent"
           >
             <RefreshCw v-if="onboarding.busy" :size="16" class="onboarding-spin" aria-hidden="true" />
-            {{ onboarding.busy ? '正在跳过' : actionLabel }}
+            {{ msg(onboarding.busy ? '正在跳过' : actionLabel) }}
           </button>
           <button v-if="showRecovery" type="button" class="onboarding-secondary" :disabled="onboarding.busy" @click="retry">
-            重新加载状态
+            {{ msg('重新加载状态') }}
           </button>
         </div>
 

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "fls-go Subscriptions API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Authenticated subscription management: pull a Git repository on a cron schedule or on demand into scripts/, filter discovered tasks by extensions and whitelist/blacklist, and reconcile managed tasks from tasks.json or a directory scan. Sync runs as a subscriptions.sync Job with an idempotent original Operation; deleting a subscription keeps its tasks. Repository task declarations (tasks.json, Qinglong sample task arrays and script header name/cron comments) are accepted, Qinglong/Quartz cron noise is normalized, and a dependence pattern copies files without scheduling them."
   },
   "servers": [
@@ -334,6 +334,23 @@
         }
       }
     },
+    "/subscriptions/{id}/history": {
+      "parameters": [{"name":"id","in":"path","required":true,"schema":{"$ref":"#/components/schemas/SubscriptionID"}}],
+      "get": {
+        "operationId": "subscriptionSyncHistory",
+        "description": "Newest first. Includes the caller's manual syncs and scheduled outcomes for this subscription. Scheduled rows omit request_id, operation_id and version.",
+        "parameters": [
+          {"name":"page","in":"query","schema":{"type":"integer","minimum":1,"maximum":1000000,"default":1}},
+          {"name":"page_size","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}
+        ],
+        "responses": {
+          "200": {"description":"Sync history","headers":{"Cache-Control":{"schema":{"const":"no-store"}}},"content":{"application/json":{"schema":{"type":"object","required":["ok","data"],"properties":{"ok":{"const":true},"data":{"$ref":"#/components/schemas/HistoryPage"}}}}}},
+          "400":{"$ref":"#/components/responses/Error"},
+          "401":{"$ref":"#/components/responses/Error"},
+          "404":{"$ref":"#/components/responses/Error"}
+        }
+      }
+    },
     "/subscriptions/{id}/sync": {
       "parameters": [
         {
@@ -491,27 +508,44 @@
         "type": "string",
         "pattern": "^job_[0-9a-f]{32}$"
       },
+      "HistoryPage": {
+        "type":"object","required":["items","page","page_size","total"],
+        "properties":{
+          "items":{"type":"array","items":{"$ref":"#/components/schemas/HistoryItem"}},
+          "page":{"type":"integer"},"page_size":{"type":"integer"},"total":{"type":"integer"}
+        }
+      },
+      "HistoryItem": {
+        "type":"object","required":["id","trigger","status","progress","result","code","message","cancel_requested","created_at","updated_at"],
+        "properties":{
+          "id":{"$ref":"#/components/schemas/JobID"},"trigger":{"enum":["manual","scheduled"]},"status":{"type":"string"},
+          "progress":{"type":["object","null"],"properties":{"phase":{"type":"string"},"found":{"type":"integer"}}},
+          "result":{"oneOf":[{"type":"null"},{"$ref":"#/components/schemas/SyncResult"}]},
+          "code":{"type":"string"},"message":{"type":"string"},"cancel_requested":{"type":"boolean"},
+          "created_at":{"type":"string","format":"date-time"},"updated_at":{"type":"string","format":"date-time"},
+          "request_id":{"$ref":"#/components/schemas/RequestID"},"operation_id":{"type":"string"},"version":{"$ref":"#/components/schemas/Version"}
+        }
+      },
+      "SyncResult": {
+        "type":"object","required":["subscription_id","found","matched","created","updated","deleted","unchanged","skipped","busy_skipped"],
+        "properties":{
+          "subscription_id":{"$ref":"#/components/schemas/SubscriptionID"},"path":{"type":"string"},"head":{"type":"string"},"source":{"type":"string"},
+          "found":{"type":"integer"},"matched":{"type":"integer"},"created":{"type":"integer"},"updated":{"type":"integer"},"deleted":{"type":"integer"},
+          "skipped":{"type":"integer"},"dependence":{"type":"integer"},"unchanged":{"type":"integer"},"busy_skipped":{"type":"integer"},
+          "filtered_names":{"type":"array","items":{"type":"string"}},"dependence_files":{"type":"array","items":{"type":"string"}},
+          "busy_names":{"type":"array","items":{"type":"string"}},"warnings":{"type":"array","items":{"type":"string"}}
+        }
+      },
       "SubscriptionInput": {
+        "$ref": "#/components/schemas/SubscriptionFields",
+        "unevaluatedProperties": false
+      },
+      "SubscriptionFields": {
         "type": "object",
-        "additionalProperties": false,
         "required": [
           "name",
           "repository_url",
-          "ref",
-          "target_dir",
-          "cron",
-          "whitelist",
-          "blacklist",
-          "dependence",
-          "extensions",
-          "use_task_json",
-          "auto_add",
-          "auto_remove",
-          "enabled",
-          "task_enabled",
-          "collection_id",
-          "proxy_id",
-          "remark"
+          "target_dir"
         ],
         "properties": {
           "name": {
@@ -588,9 +622,10 @@
         }
       },
       "SubscriptionUpdate": {
+        "unevaluatedProperties": false,
         "allOf": [
           {
-            "$ref": "#/components/schemas/SubscriptionInput"
+            "$ref": "#/components/schemas/SubscriptionFields"
           },
           {
             "type": "object",

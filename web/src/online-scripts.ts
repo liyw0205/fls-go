@@ -22,6 +22,7 @@ export interface OnlineTaskSummary {
 
 export interface OnlineScript {
   id: string
+  version: string
   name: string
   type: 'raw' | 'repo'
   // 空字符串表示脚本源没有给出分类（界面显示为「未分类」）。
@@ -57,7 +58,8 @@ const isTask = (value: unknown): value is OnlineTaskSummary => isObject(value)
   && Array.isArray(value.variable_keys) && value.variable_keys.length <= 200 && value.variable_keys.every(envKey)
 
 const isScript = (value: unknown): value is OnlineScript => isObject(value)
-  && /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(String(value.id)) && safeText(value.name, 200, true)
+	&& /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(String(value.id)) && safeText(value.name, 200, true)
+	&& digest(value.version)
   && (value.type === 'raw' || value.type === 'repo') && safeText(value.link_name, 1000, true)
   && safeText(value.install, 65536)
   && categoryText(value.category)
@@ -77,8 +79,8 @@ const isCatalog = (value: unknown, page: number, pageSize: number): value is Onl
     && Number.isSafeInteger(entry.count) && Number(entry.count) > 0
     && list.findIndex(other => isObject(other) && other.name === entry.name) === index)
 
-const isRefreshSubmission = (value: unknown, status: number, reference: RequestRef): value is OnlineRefreshSubmission => {
-  if (status !== 202 || !isObject(value) || Object.keys(value).length !== 2 || !isOperation(value.operation) || !isJob(value.job)) return false
+export const isRefreshSubmission = (value: unknown, status: number, reference: RequestRef): value is OnlineRefreshSubmission => {
+  if (status !== 202 || !isObject(value) || !isOperation(value.operation) || !isJob(value.job)) return false
   const operation = value.operation
   const job = value.job
   const stateMatches = job.status === 'queued' ? operation.state === 'accepted' : operation.state === job.status

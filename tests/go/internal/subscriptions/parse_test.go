@@ -101,7 +101,7 @@ func TestScanRepositoryFiltersExtensionsAndSkippedDirectories(t *testing.T) {
 	write("node_modules/pkg/index.js", "module.exports = 1\n")
 	write(".git/hooks/pre-commit.sh", "#!/bin/sh\n")
 	write("docs/example.py", "print(1)\n")
-	items, err := scanRepository(root, "demo/scripts", "py,sh", nil)
+	items, _, err := scanRepository(t.Context(), root, "demo/scripts", root, extensionSet("py,sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

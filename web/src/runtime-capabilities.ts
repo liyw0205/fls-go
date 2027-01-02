@@ -1,13 +1,14 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import { listRuntimes, type Runtime, type RuntimeCatalog } from './dependencies'
 import { useSessionStore } from './session'
+import { msg } from './i18n'
 
 const platformLabels: Record<string, string> = {
   linux: 'Linux', termux: 'Termux', android: '原生 Android', proot: 'PRoot 容器',
 }
 
 export function runtimePlatformLabel(platform?: string): string {
-  return platform ? platformLabels[platform] ?? platform : ''
+  return platform ? msg(platformLabels[platform] ?? platform) : ''
 }
 
 const names: Record<string, string> = {
@@ -32,11 +33,12 @@ export function scriptRuntime(catalog: RuntimeCatalog | null, path: string): Run
 
 export function runtimeIssue(runtime: Runtime | undefined): string {
   if (!runtime || runtime.status === 'available') return ''
-  if (runtime.reason) return runtime.reason
-  if (runtime.status === 'unsupported') return `运行面板的设备不支持 ${runtime.label}。`
-  if (runtime.status === 'error') return `无法检测 ${runtime.label}，请到「运行环境」重新检测。`
-  if (!runtime.install_supported) return `运行面板的设备没有可用的 ${runtime.label}，请到「运行环境」查看配置方法。`
-  return `运行面板的设备尚未安装 ${runtime.label}，请到「运行环境」安装。`
+  if (runtime.reason) return msg(runtime.reason)
+  const params = { name: msg(runtime.label) }
+  if (runtime.status === 'unsupported') return msg('运行面板的设备不支持 {name}。', params)
+  if (runtime.status === 'error') return msg('无法检测 {name}，请到「运行环境」重新检测。', params)
+  if (!runtime.install_supported) return msg('运行面板的设备没有可用的 {name}，请到「运行环境」查看配置方法。', params)
+  return msg('运行面板的设备尚未安装 {name}，请到「运行环境」安装。', params)
 }
 
 // Match literal fls-go `task` lines only. Shell syntax and variable expansion
@@ -45,7 +47,7 @@ export function commandRuntime(catalog: RuntimeCatalog | null, command: string, 
   if (!catalog) return undefined
   let missing: Runtime | undefined
   for (const line of command.split(/\r?\n|\r/)) {
-    const match = /^\s*task[ \t]+(?:"([^"\\]*)"|'([^']*)'|([^\s"'\\]+))(?=\s|$)/.exec(line)
+    const match = /^\s*task[ \t]+(?:(?:-l|-m[ \t]+[\d.]+[smhd]?)[ \t]+)*(?:"([^"\\]*)"|'([^']*)'|([^\s"'\\]+))(?=\s|$)/.exec(line)
     const path = match?.[1] ?? match?.[2] ?? match?.[3]
     if (!path || /[$`%]/.test(path)) continue
     const runtime = scriptRuntime(catalog, path)

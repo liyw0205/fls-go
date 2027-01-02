@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
+import { runStatusLabels } from '../runs'
+import { operationKindLabel } from '../operation-labels'
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Eye, RefreshCw, Trash2 } from '@lucide/vue'
@@ -39,9 +42,18 @@ let generation = 0
 const totalPages = computed(() => page.value ? Math.max(1, Math.ceil(page.value.total / page.value.page_size)) : 1)
 const pendingOperation = computed(() => pendingReference.value?.request_id ?? '')
 const actionBlocked = computed(() => writing.value || pendingReference.value !== null)
-const formatDate = (value: string) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', hour12: false }).format(new Date(value))
+const formatDate = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium', hour12: false }).format(new Date(value))
 const formatSize = (value: number) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1024 / 1024).toFixed(1)} MB`
 const sourceLabels: Record<string, string> = { task: '任务运行', legacy: '旧数据迁移', 'dependency-install': 'Python 包安装', 'runtime-install': '运行环境安装', 'online-script-install': '在线脚本安装' }
+
+const statusLabels: Record<string, string> = { ...runStatusLabels, succeeded: '已成功', cancelled: '已取消', partial: '部分完成' }
+function logStatus(status: string) {
+  if (!status) return msg('未记录')
+  return Object.hasOwn(statusLabels, status) ? msg(statusLabels[status]) : status
+}
+function logSource(source: string) {
+  return Object.hasOwn(sourceLabels, source) ? msg(sourceLabels[source]) : source
+}
 
 function scope() {
   return session.instanceId && session.session ? { instanceId: session.instanceId, subject: session.session.subject, session: session.session } : null
@@ -223,85 +235,85 @@ onBeforeUnmount(() => { stopReads(); page.value = null; tail.value = null })
 <template>
   <section class="logs-page" aria-labelledby="logs-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <h1 v-if="!embedded" id="logs-title" class="heading-6">日志管理</h1>
-      <h2 v-else id="logs-title" class="title-2">日志管理</h2>
+      <h1 v-if="!embedded" id="logs-title" class="heading-6">{{ msg('日志管理') }}</h1>
+      <h2 v-else id="logs-title" class="title-2">{{ msg('日志管理') }}</h2>
       <div class="heading-toolbar heading-actions">
-        <SearchDialog v-if="activeTab === 'logs'" label="搜索日志" :model-value="queryInput" placeholder="日志编号、来源或任务名称" :show-reset="Boolean(query)" reset-label="清除" icon-aria-label="打开日志搜索" @update:model-value="queryInput = $event" @submit="applySearch" @reset="queryInput = ''; applySearch()" />
-        <button class="icon-button" type="button" aria-label="刷新日志" title="刷新日志" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
+        <SearchDialog v-if="activeTab === 'logs'" :label="msg('搜索日志')" :model-value="queryInput" :placeholder="msg('日志编号、来源或任务名称')" :show-reset="Boolean(query)" :reset-label="msg('清除')" :icon-aria-label="msg('打开日志搜索')" @update:model-value="queryInput = $event" @submit="applySearch" @reset="queryInput = ''; applySearch()" />
+        <button class="icon-button" type="button" :aria-label="msg('刷新日志')" :title="msg('刷新日志')" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="20" aria-hidden="true" /></button>
       </div>
     </div>
 
-    <nav class="page-tabs" role="tablist" aria-label="日志管理功能">
-      <button type="button" role="tab" :aria-selected="activeTab === 'logs'" @click="activeTab = 'logs'">日志列表</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'policy'" @click="activeTab = 'policy'">自动清理</button>
+    <nav class="page-tabs" role="tablist" :aria-label="msg('日志管理功能')">
+      <button type="button" role="tab" :aria-selected="activeTab === 'logs'" @click="activeTab = 'logs'">{{ msg('日志列表') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'policy'" @click="activeTab = 'policy'">{{ msg('自动清理') }}</button>
     </nav>
 
     <div v-show="activeTab === 'policy'" class="tab-panel">
     <section class="log-policy" aria-labelledby="policy-title">
       <div>
-        <h2 id="policy-title" class="title-3">自动清理</h2>
-        <p class="caption-2">按当前账户设置的保留时长清理。只清理已结束的运行和安装日志；结果未确认、正在运行的任务以及旧版迁移日志会保留。</p>
+        <h2 id="policy-title" class="title-3">{{ msg('自动清理') }}</h2>
+        <p class="caption-2">{{ msg('按当前账户设置的保留时长清理。只清理已结束的运行和安装日志；结果未确认、正在运行的任务以及旧版迁移日志会保留。') }}</p>
       </div>
       <div class="policy-control">
-        <label class="body-6" for="retention-days">保留天数</label>
+        <label class="body-6" for="retention-days">{{ msg('保留天数') }}</label>
         <input id="retention-days" v-model.number="retentionDays" type="number" min="0" max="3650" step="1" :disabled="writing || loading" aria-describedby="retention-hint">
-        <span id="retention-hint" class="caption-2">0 表示关闭</span>
-        <button class="button-sm" type="button" :disabled="actionBlocked || loading || retentionDays === policy.retention_days || !Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650" @click="savePolicy">{{ writing ? '保存中' : '保存策略' }}</button>
+        <span id="retention-hint" class="caption-2">{{ msg('0 表示关闭') }}</span>
+        <button class="button-sm" type="button" :disabled="actionBlocked || loading || retentionDays === policy.retention_days || !Number.isInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650" @click="savePolicy">{{ writing ? msg('保存中') : msg('保存策略') }}</button>
       </div>
-      <p v-if="policy.updated_at" class="caption-2 policy-updated">更新于 {{ formatDate(policy.updated_at) }}</p>
+      <p v-if="policy.updated_at" class="caption-2 policy-updated">{{ msg('更新于 {time}', { time: formatDate(policy.updated_at) }) }}</p>
     </section>
     </div>
     <div v-show="activeTab === 'logs'" class="tab-panel">
 
 
-    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ msg(actionError) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p></ToastStack>
 
 
       <OperationPanel v-if="pendingOperation" :request-id="pendingOperation" :record-reference="false" @reference-change="onReferenceChange" />
 
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <p v-if="loading" class="loading-state body-6" role="status">正在加载日志</p>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-if="loading" class="loading-state body-6" role="status">{{ msg('正在加载日志') }}</p>
     <template v-else-if="page">
-      <div class="list-meta-bar" role="status"><span>共 {{ page.total }} 项</span><span>第 {{ page.page }} / {{ totalPages }} 页</span></div>
-      <div v-if="page.items.length === 0" class="empty-state" role="status">{{ query ? '没有匹配的日志' : '暂无可管理的日志' }}</div>
-      <div v-else class="log-list" aria-label="日志列表">
+      <div class="list-meta-bar" role="status"><span>{{ msg('共 {count} 项', { count: page.total }) }}</span><span>{{ msg('第 {page} / {total} 页', { page: page.page, total: totalPages }) }}</span></div>
+      <div v-if="page.items.length === 0" class="empty-state" role="status">{{ query ? msg('没有匹配的日志') : msg('暂无可管理的日志') }}</div>
+      <div v-else class="log-list" :aria-label="msg('日志列表')">
         <article v-for="item in page.items" :key="item.id" class="log-row">
           <div class="log-info">
-            <div class="log-heading"><h2 class="title-3">{{ item.name || sourceLabels[item.source] || item.source }}</h2><span class="log-source body-6">{{ sourceLabels[item.source] || item.source }}</span></div>
+            <div class="log-heading"><h2 class="title-3">{{ item.resource_type === 'job' && item.name ? msg(operationKindLabel(item.name)) : item.name || logSource(item.source) }}</h2><span class="log-source body-6">{{ logSource(item.source) }}</span></div>
             <dl class="log-meta">
-              <div><dt>编号</dt><dd class="mono">{{ item.id }}</dd></div>
-              <div><dt>状态</dt><dd>{{ item.status || '未记录' }}</dd></div>
-              <div><dt>大小</dt><dd>{{ formatSize(item.size) }}<span v-if="!item.available"> · 文件不可用</span></dd></div>
-              <div><dt>创建时间</dt><dd><time :datetime="item.created_at">{{ formatDate(item.created_at) }}</time></dd></div>
+              <div><dt>{{ msg('编号') }}</dt><dd class="mono">{{ item.id }}</dd></div>
+              <div><dt>{{ msg('状态') }}</dt><dd>{{ logStatus(item.status) }}</dd></div>
+              <div><dt>{{ msg('大小') }}</dt><dd>{{ formatSize(item.size) }}<span v-if="!item.available"> {{ msg('· 文件不可用') }}</span></dd></div>
+              <div><dt>{{ msg('创建时间') }}</dt><dd><time :datetime="item.created_at">{{ formatDate(item.created_at) }}</time></dd></div>
             </dl>
           </div>
           <div class="log-actions">
-            <button class="icon-button" type="button" :aria-label="`查看 ${item.id} 最新日志`" title="查看最新日志" :disabled="!item.available || loading || writing" @click="showTail(item)"><Eye :size="18" aria-hidden="true" /></button>
-            <button class="icon-button danger-button" type="button" :aria-label="`删除 ${item.id} 日志`" title="删除日志" :disabled="!item.deletable || loading || actionBlocked" @click="confirmation = item"><Trash2 :size="18" aria-hidden="true" /></button>
+            <button class="icon-button" type="button" :aria-label="msg('查看 {id} 最新日志', { id: item.id })" :title="msg('查看最新日志')" :disabled="!item.available || loading || writing" @click="showTail(item)"><Eye :size="18" aria-hidden="true" /></button>
+            <button class="icon-button danger-button" type="button" :aria-label="msg('删除 {id} 日志', { id: item.id })" :title="msg('删除日志')" :disabled="!item.deletable || loading || actionBlocked" @click="confirmation = item"><Trash2 :size="18" aria-hidden="true" /></button>
           </div>
         </article>
       </div>
-      <nav v-if="totalPages > 1" class="pagination" aria-label="日志分页">
-        <button class="button-sm" type="button" :disabled="pageNumber <= 1 || loading" @click="pageNumber--; refresh()">上一页</button>
+      <nav v-if="totalPages > 1" class="pagination" :aria-label="msg('日志分页')">
+        <button class="button-sm" type="button" :disabled="pageNumber <= 1 || loading" @click="pageNumber--; refresh()">{{ msg('上一页') }}</button>
         <span class="body-6">{{ pageNumber }} / {{ totalPages }}</span>
-        <button class="button-sm" type="button" :disabled="pageNumber >= totalPages || loading" @click="pageNumber++; refresh()">下一页</button>
+        <button class="button-sm" type="button" :disabled="pageNumber >= totalPages || loading" @click="pageNumber++; refresh()">{{ msg('下一页') }}</button>
       </nav>
     </template>
 
-    <ModalCard v-if="tailLoading || tailError || tail" title="查看日志" kicker="日志管理" label="日志内容" :wide="true" close-label="关闭日志查看" @close="closeTail">
+    <ModalCard v-if="tailLoading || tailError || tail" :title="msg('查看日志')" :kicker="msg('日志管理')" :label="msg('日志内容')" :wide="true" :close-label="msg('关闭日志查看')" @close="closeTail">
       <div class="log-tail-modal">
         <div class="tail-meta-bar">
           <span class="mono caption-2">{{ tail?.id }}</span>
-          <span v-if="tail?.truncated" class="caption-2">日志较长，仅显示最后一部分</span>
-          <a v-if="tail" class="button-sm log-download-btn" :href="`/api/v1/logs/${tail.id}/download`">下载完整日志</a>
+          <span v-if="tail?.truncated" class="caption-2">{{ msg('日志较长，仅显示最后一部分') }}</span>
+          <a v-if="tail" class="button-sm log-download-btn" :href="`/api/v1/logs/${tail.id}/download`">{{ msg('下载完整日志') }}</a>
         </div>
-        <p v-if="tailLoading" class="body-6" role="status">正在加载日志内容…</p>
-        <p v-else-if="tailError" class="error body-6" role="alert">{{ tailError }}</p>
-        <pre v-else-if="tail" class="log-content"><code>{{ tail.text || '日志暂无内容' }}</code></pre>
+        <p v-if="tailLoading" class="body-6" role="status">{{ msg('正在加载日志内容…') }}</p>
+        <p v-else-if="tailError" class="error body-6" role="alert">{{ msg(tailError) }}</p>
+        <pre v-else-if="tail" class="log-content"><code>{{ tail.text || msg('日志暂无内容') }}</code></pre>
       </div>
     </ModalCard>
 
-    <ConfirmDialog v-if="confirmation" title="删除日志" target-label="日志编号" :target="confirmation.id" :version="confirmation.version" confirm-label="删除日志" :disabled="writing" @cancel="confirmation = null" @confirm="confirmDelete"><p class="body-6">删除后会从对应的运行或任务中移除日志；运行状态和操作记录会保留。此操作不可恢复。</p></ConfirmDialog>
+    <ConfirmDialog v-if="confirmation" :title="msg('删除日志')" :target-label="msg('日志编号')" :target="confirmation.id" :version="confirmation.version" :confirm-label="msg('删除日志')" :disabled="writing" @cancel="confirmation = null" @confirm="confirmDelete"><p class="body-6">{{ msg('删除后会从对应的运行或任务中移除日志；运行状态和操作记录会保留。此操作不可恢复。') }}</p></ConfirmDialog>
       </div>
 </section>
 </template>

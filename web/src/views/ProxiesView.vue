@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { useOperationSpin } from '../spin'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Save, Trash2, Activity } from '@lucide/vue'
@@ -167,49 +168,49 @@ defineExpose({ refresh })
 <template>
   <section class="proxies-page" aria-labelledby="proxies-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <h1 v-if="!embedded" id="proxies-title" class="heading-6">代理</h1><h2 v-else id="proxies-title" class="title-2">代理</h2>
+      <h1 v-if="!embedded" id="proxies-title" class="heading-6">{{ msg('代理') }}</h1><h2 v-else id="proxies-title" class="title-2">{{ msg('代理') }}</h2>
       <div v-if="activeTab === 'proxies'" class="heading-toolbar heading-actions">
-        <SearchDialog label="搜索代理" :model-value="q" icon-aria-label="打开代理搜索" submit-label="搜索" @update:model-value="q = $event" @submit="load(1)" />
-        <button class="icon-button" type="button" title="新建代理" aria-label="新建代理" :disabled="blocked" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">新建代理</span></button>
-        <button class="icon-button" type="button" title="刷新代理" aria-label="刷新代理" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
+        <SearchDialog :label="msg('搜索代理')" :model-value="q" :icon-aria-label="msg('打开代理搜索')" :submit-label="msg('搜索')" @update:model-value="q = $event" @submit="load(1)" />
+        <button class="icon-button" type="button" :title="msg('新建代理')" :aria-label="msg('新建代理')" :disabled="blocked" @click="begin(null)"><Plus :size="20" aria-hidden="true" /><span class="sr-only">{{ msg('新建代理') }}</span></button>
+        <button class="icon-button" type="button" :title="msg('刷新代理')" :aria-label="msg('刷新代理')" :disabled="loading || writing" @click="refresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <nav class="page-tabs" role="tablist" aria-label="代理功能">
-      <button type="button" role="tab" :aria-selected="activeTab === 'overview'" @click="switchTab('overview')">代理总览</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="switchTab('proxies')">代理列表</button>
+    <nav class="page-tabs" role="tablist" :aria-label="msg('代理功能')">
+      <button type="button" role="tab" :aria-selected="activeTab === 'overview'" @click="switchTab('overview')">{{ msg('代理总览') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'proxies'" @click="switchTab('proxies')">{{ msg('代理列表') }}</button>
     </nav>
     <div v-show="activeTab === 'overview'"><ProxyOverviewView v-if="activeTab === 'overview'" embedded /></div>
     <div v-show="activeTab === 'proxies'">
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p></ToastStack>
 
 
     <div v-if="pending && !writing && unresolved.has(pending.status ?? 'unknown')" class="body-6" role="status">
-      上次代理操作结果尚未确认，请不要重复操作
+      {{ msg('上次代理操作结果尚未确认，请不要重复操作') }}
       <OperationPanel compact :request-id="pending.request_id" @reference-change="syncReference" />
     </div>
 
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">刷新操作记录</button>
-    <ModalCard v-if="mode" :title="mode === 'create' ? '新建代理' : '编辑代理'" kicker="代理管理" close-label="取消代理编辑" :close-disabled="writing" @close="cancel">
+    <p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p>
+    <button v-if="storageError" type="button" class="button-sm" @click="syncReference">{{ msg('刷新操作记录') }}</button>
+    <ModalCard v-if="mode" :title="mode === 'create' ? msg('新建代理') : msg('编辑代理')" :kicker="msg('代理管理')" :close-label="msg('取消代理编辑')" :close-disabled="writing" @close="cancel">
       <form class="proxy-editor proxy-editor-modal" @submit.prevent="submit(mode!)">
       <fieldset :disabled="blocked">
-        <div class="proxy-fields"><div class="field"><label for="proxy-name">名称</label><input id="proxy-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="proxy-type">类型</label><select id="proxy-type" v-model="form.type"><option v-for="type in proxyTypes" :key="type" :value="type">{{ type.toUpperCase() }}</option></select></div></div>
-        <div class="proxy-fields"><div class="field"><label for="proxy-host">主机</label><input id="proxy-host" v-model="form.host" required autocomplete="off" /></div><div class="field"><label for="proxy-port">端口</label><input id="proxy-port" v-model.number="form.port" required type="number" min="1" max="65535" /></div></div>
-        <div class="field"><label for="proxy-user">用户名</label><input id="proxy-user" v-model="form.username" autocomplete="off" /></div>
-        <SecretPatchField :key="`proxy-password-${editing?.id ?? 'new'}-${form.type}-${editing?.password_set ?? false}`" id="proxy-password" v-model="password" v-model:mode="form.password_mode" :label="`密码${editing?.password_set ? '（已设置）' : '（未设置）'}`" :existing="Boolean(editing?.password_set)" :disabled="blocked" required autocomplete="new-password" />
-        <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>启用代理</span></label>
-        <div class="proxy-editor-actions"><button type="submit" class="button-sm primary-button"><Save :size="16" aria-hidden="true" />{{ writing ? '正在保存' : '保存代理' }}</button><button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity :size="16" aria-hidden="true" />检测当前填写内容</button></div>
+        <div class="proxy-fields"><div class="field"><label for="proxy-name">{{ msg('名称') }}</label><input id="proxy-name" v-model="form.name" required autocomplete="off" /></div><div class="field"><label for="proxy-type">{{ msg('类型') }}</label><select id="proxy-type" v-model="form.type"><option v-for="type in proxyTypes" :key="type" :value="type">{{ type.toUpperCase() }}</option></select></div></div>
+        <div class="proxy-fields"><div class="field"><label for="proxy-host">{{ msg('主机') }}</label><input id="proxy-host" v-model="form.host" required autocomplete="off" /></div><div class="field"><label for="proxy-port">{{ msg('端口') }}</label><input id="proxy-port" v-model.number="form.port" required type="number" min="1" max="65535" /></div></div>
+        <div class="field"><label for="proxy-user">{{ msg('用户名') }}</label><input id="proxy-user" v-model="form.username" autocomplete="off" /></div>
+        <SecretPatchField :key="`proxy-password-${editing?.id ?? 'new'}-${form.type}-${editing?.password_set ?? false}`" id="proxy-password" v-model="password" v-model:mode="form.password_mode" :label="msg(editing?.password_set ? '{label}（已设置）' : '{label}（未设置）', { label: msg('密码') })" :existing="Boolean(editing?.password_set)" :disabled="blocked" required autocomplete="new-password" />
+        <label class="checkbox-field body-6"><input v-model="form.enabled" type="checkbox" /><span>{{ msg('启用代理') }}</span></label>
+        <div class="proxy-editor-actions"><button type="submit" class="button-sm primary-button"><Save :size="16" aria-hidden="true" />{{ writing ? msg('正在保存') : msg('保存代理') }}</button><button type="button" class="button-sm" :disabled="blocked" @click="checkDraft"><Activity :size="16" aria-hidden="true" />{{ msg('检测当前填写内容') }}</button></div>
       </fieldset>
     </form>
     </ModalCard>
-    <p v-if="loading" class="body-6" role="status">正在加载代理</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载代理') }}</p>
     <ul v-if="result" class="proxy-list">
-      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ proxy.enabled ? '启用' : '停用' }} · {{ proxy.task_count }} 项任务</p><p class="mono body-6">{{ proxy.host }}:{{ proxy.port }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="`检测 ${proxy.name}`" :aria-label="`检测 ${proxy.name}`" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="`编辑 ${proxy.name}`" :aria-label="`编辑 ${proxy.name}`" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="`删除 ${proxy.name}`" :aria-label="`删除 ${proxy.name}`" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
+      <li v-for="proxy in result.items" :key="proxy.id"><div class="proxy-info"><h2 class="title-3">{{ proxy.name }}</h2><p class="body-6">{{ proxy.type.toUpperCase() }} · {{ msg(proxy.enabled ? '已启用' : '已停用') }} · {{ msg('{count} 项任务', { count: proxy.task_count }) }}</p><p class="mono body-6">{{ proxy.host }}:{{ proxy.port }}</p></div><div class="proxy-actions"><button type="button" class="icon-button" :title="msg('检测 {name}', { name: proxy.name })" :aria-label="msg('检测 {name}', { name: proxy.name })" :disabled="blocked" @click="checks?.open(proxy)"><Activity aria-hidden="true" /></button><button type="button" class="icon-button" :title="msg('编辑 {name}', { name: proxy.name })" :aria-label="msg('编辑 {name}', { name: proxy.name })" :disabled="blocked" @click="begin(proxy)"><Pencil aria-hidden="true" /></button><button type="button" class="icon-button" :title="msg('删除 {name}', { name: proxy.name })" :aria-label="msg('删除 {name}', { name: proxy.name })" :disabled="blocked || proxy.task_count > 0" @click="deleting = { ...proxy }"><Trash2 aria-hidden="true" /></button></div></li>
     </ul>
-    <p v-if="result && !result.total" class="body-6">{{ q ? '没有符合条件的代理' : '暂无代理' }}</p>
-    <div v-if="result" class="proxy-pagination body-6"><span>共 {{ result.total }} 项，第 {{ page }} / {{ pages }} 页</span><button type="button" class="icon-button" title="上一页代理" aria-label="上一页代理" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" title="下一页代理" aria-label="下一页代理" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
+    <p v-if="result && !result.total" class="body-6">{{ q ? msg('没有符合条件的代理') : msg('暂无代理') }}</p>
+    <div v-if="result" class="proxy-pagination body-6"><span>{{ msg('共 {count} 项，第 {page} / {pages} 页', { count: result.total, page, pages }) }}</span><button type="button" class="icon-button" :title="msg('上一页代理')" :aria-label="msg('上一页代理')" :disabled="loading || writing || page <= 1" @click="load(page - 1)"><ChevronLeft aria-hidden="true" /></button><button type="button" class="icon-button" :title="msg('下一页代理')" :aria-label="msg('下一页代理')" :disabled="loading || writing || page >= pages" @click="load(page + 1)"><ChevronRight aria-hidden="true" /></button></div>
     </div>
-    <ConfirmDialog v-if="deleting" title="删除代理" :target="deleting.name" target-label="代理" :version="String(deleting.revision)" confirm-label="确认删除" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
+    <ConfirmDialog v-if="deleting" :title="msg('删除代理')" :target="deleting.name" :target-label="msg('代理')" :version="String(deleting.revision)" :confirm-label="msg('确认删除')" :disabled="blocked" @cancel="deleting = null" @confirm="submit('delete')" />
     <ProxyChecks ref="checks" />
   </section>
 </template>

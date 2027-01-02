@@ -92,6 +92,43 @@ func registerEnvironmentBatch(router chi.Router, service *envmanage.Service) {
 		w.Header().Set("X-Request-ID", request.RequestID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
 	})
+	router.Post("/api/v1/environment-import/preview", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
+			return
+		}
+		var input envmanage.ImportInput
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		result, err := service.PreviewImport(r.Context(), input)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": result})
+	})
+	router.Post("/api/v1/environment-batch", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
+			return
+		}
+		request, ok := businessRequest(w, r)
+		if !ok {
+			return
+		}
+		var input envmanage.BatchInput
+		if !decodeBusiness(w, r, &input) {
+			return
+		}
+		receipt, err := service.Batch(r.Context(), request, input)
+		if err != nil {
+			businessError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "request_id": request.RequestID, "data": receipt})
+	})
 	router.Post("/api/v1/environment-import", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
 			apiError(w, http.StatusBadRequest, "invalid_request", "不支持查询参数")
@@ -125,6 +162,7 @@ func registerEnvironmentBatch(router chi.Router, service *envmanage.Service) {
 		var input struct {
 			GroupID       *string `json:"group_id"`
 			IncludeValues *bool   `json:"include_values"`
+			Accounts      bool    `json:"accounts"`
 		}
 		if !decodeBusiness(w, r, &input) {
 			return
@@ -137,7 +175,11 @@ func registerEnvironmentBatch(router chi.Router, service *envmanage.Service) {
 		if input.IncludeValues != nil {
 			include = *input.IncludeValues
 		}
-		receipt, err := service.RecordExport(r.Context(), request, groupID, include)
+		record := service.RecordExport
+		if input.Accounts {
+			record = service.RecordAccountsExport
+		}
+		receipt, err := record(r.Context(), request, groupID, include)
 		if err != nil {
 			businessError(w, err)
 			return
@@ -152,7 +194,7 @@ func registerEnvironmentBatch(router chi.Router, service *envmanage.Service) {
 			return
 		}
 		for name, values := range query {
-			if (name != "group_id" && name != "include_values") || len(values) != 1 {
+			if (name != "group_id" && name != "include_values" && name != "scope_hash" && name != "accounts") || len(values) != 1 {
 				apiError(w, http.StatusBadRequest, "invalid_request", "Invalid query parameters")
 				return
 			}
@@ -167,7 +209,29 @@ func registerEnvironmentBatch(router chi.Router, service *envmanage.Service) {
 			}
 			include = parsed
 		}
-		items, err := service.Export(r.Context(), groupID, include)
+		if query.Has("accounts") {
+			accounts, err := strconv.ParseBool(query.Get("accounts"))
+			if err != nil {
+				apiError(w, http.StatusBadRequest, "invalid_request", "Invalid accounts")
+				return
+			}
+			if accounts {
+				items, err := service.ExportAccounts(r.Context(), groupID, include, query.Get("scope_hash"))
+				if err != nil {
+					businessError(w, err)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.Header().Set("Content-Disposition", `attachment; filename="environment-accounts.json"`)
+				if !include {
+					w.Header().Set("Content-Disposition", `attachment; filename="environment-accounts.example.json"`)
+				}
+				_, _ = w.Write([]byte(envmanage.FormatAccounts(items, include)))
+				return
+			}
+		}
+		items, err := service.ExportRecorded(r.Context(), groupID, include, query.Get("scope_hash"))
 		if err != nil {
 			businessError(w, err)
 			return

@@ -323,7 +323,7 @@ func buildPlan(ctx context.Context, db queryer, input source) (importPlan, error
 	sort.Strings(keys)
 	for _, key := range keys {
 		var exists int
-		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM environment WHERE key=?", key).Scan(&exists); err != nil {
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM environment WHERE key=? AND slot=0", key).Scan(&exists); err != nil {
 			return importPlan{}, err
 		}
 		if exists != 0 {

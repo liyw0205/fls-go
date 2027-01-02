@@ -66,14 +66,53 @@ func optionsResourceID(options any) string {
 // LoadTasksByIDsTx loads tasks with their env presence for reconciliation.
 func (s *Service) LoadTasksByIDsTx(ctx context.Context, tx *sql.Tx, ids []string) (map[string]Task, error) {
 	result := make(map[string]Task, len(ids))
-	for _, id := range ids {
-		task, err := s.load(ctx, tx, id)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	// Old subscriptions may retain more than one batch when auto-remove is off.
+	// json_each uses a single bound argument regardless of the number of IDs.
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	const selected = ` IN (SELECT value FROM json_each(?))`
+	rows, err := tx.QueryContext(ctx, taskSelect+"WHERE id"+selected, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		task, err := scanTask(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		result[id] = task
+		result[task.ID] = task
 	}
-	return result, nil
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if _, ok := result[id]; !ok {
+			return nil, operations.ErrNotFound
+		}
+	}
+	rows, err = tx.QueryContext(ctx, "SELECT task_id,key FROM task_env WHERE task_id"+selected, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		env := result[id].EnvSet
+		env[key] = true
+		if len(env) > 200 {
+			return nil, operations.ErrCapacity
+		}
+	}
+	return result, rows.Err()
 }
 
 // CreateTaskTx inserts one validated task inside an existing transaction.
@@ -89,7 +128,7 @@ func (s *Service) CreateTaskTx(ctx context.Context, tx *sql.Tx, input Input) (st
 	if err != nil {
 		return "", err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := s.currentTime().UTC().Format(time.RFC3339Nano)
 	notify, delay, retry := policy(input)
 	enabled := true
 	if input.Enabled != nil {
@@ -107,25 +146,25 @@ func (s *Service) CreateTaskTx(ctx context.Context, tx *sql.Tx, input Input) (st
 // UpdateManagedTaskTx updates a subscription-owned task while preserving its
 // notify/delay/retry policy, manual enabled state and task-level env when the
 // subscription only owns name/command/cron/remark/config_path.
-func (s *Service) UpdateManagedTaskTx(ctx context.Context, tx *sql.Tx, id string, revision int64, name, remark, command, cron string, configPath, collectionID, proxyID *string) error {
-	current, err := s.load(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if current.Revision != revision {
-		return ErrStale
-	}
+func (s *Service) UpdateManagedTaskTx(ctx context.Context, tx *sql.Tx, current Task, name, remark, command, cron string, configPath, collectionID, proxyID *string) error {
 	next := Input{Name: name, Remark: remark, Command: command, Cron: cron, ConfigPath: configPath, CollectionID: collectionID, ProxyID: proxyID, Enabled: &current.Enabled, Notify: current.Notify, RandomDelay: current.RandomDelay, Retry: current.Retry}
-	next, err = normalize(next)
+	next, err := normalize(next)
 	if err != nil {
 		return err
 	}
 	if err := s.refs(ctx, tx, next); err != nil {
 		return err
 	}
-	notify, delay, retry := policy(next)
-	_, err = tx.ExecContext(ctx, `UPDATE tasks SET name=?,remark=?,command=?,cron=?,config_path=?,collection_id=?,proxy_id=?,enabled=?,notify_json=?,delay_json=?,retry_json=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, next.Name, next.Remark, next.Command, next.Cron, next.ConfigPath, next.CollectionID, next.ProxyID, current.Enabled, notify, delay, retry, time.Now().UTC().Format(time.RFC3339Nano), id, revision)
-	return err
+	result, err := tx.ExecContext(ctx, `UPDATE tasks SET name=?,remark=?,command=?,cron=?,config_path=?,collection_id=?,proxy_id=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?`, next.Name, next.Remark, next.Command, next.Cron, next.ConfigPath, next.CollectionID, next.ProxyID, s.currentTime().UTC().Format(time.RFC3339Nano), current.ID, current.Revision)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrStale
+	}
+	return nil
 }
 
 // DeleteManagedTaskTx deletes a non-busy subscription-owned task.

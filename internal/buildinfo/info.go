@@ -15,7 +15,7 @@ var (
 	// SchemaMinVar and SchemaMaxVar mirror schema.Current() so offline package
 	// validators can read compatibility statically from the binary.
 	SchemaMinVar = "0"
-	SchemaMaxVar = "47"
+	SchemaMaxVar = "52"
 )
 
 func init() {

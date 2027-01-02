@@ -58,6 +58,24 @@ func newCleanupHTTPFixture(t *testing.T) cleanupHTTPFixture {
 	return cleanupHTTPFixture{handler: router, service: service}
 }
 
+func TestReceiptRetentionCanRunWithoutHistoryDeletion(t *testing.T) {
+	f := newCleanupHTTPFixture(t)
+	_, token, _ := apiLoginTest(t, f.handler, "bearer")
+	const url = "http://example.test/api/v1/cleanup"
+	for i, body := range []string{`{"history_days":0,"receipt_days":15,"revision":0}`, `{"history_days":0,"revision":1}`} {
+		res := authRequest(t, f.handler, "PUT", url, body, writeHeaders(token, 900+i))
+		assertAuthCode(t, res, 200, "")
+		if !strings.Contains(res.Body.String(), `"receipt_days":15`) || !strings.Contains(res.Body.String(), `"max_operations":4096`) {
+			t.Fatal(res.Body.String())
+		}
+	}
+	res := authRequest(t, f.handler, "POST", url+"/run", `{}`, writeHeaders(token, 902))
+	assertAuthCode(t, res, 200, "")
+	if !strings.Contains(res.Body.String(), `"receipts_archived":0`) {
+		t.Fatal(res.Body.String())
+	}
+}
+
 func TestCleanupHTTPFlowAndAuth(t *testing.T) {
 	f := newCleanupHTTPFixture(t)
 	baseURL := "http://example.test"

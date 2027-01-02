@@ -115,7 +115,13 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 认证页面 `/logs` 按当前账户列出可访问的运行和安装日志，支持搜索、尾读、删除及保留策略设置。契约见[日志管理 OpenAPI 3.1](logs-openapi.json)。保留天数默认0（关闭），范围0..3650；清理器在服务启动时执行一轮，之后每小时检查一次。自动清理只删除过期的已结束非迁移日志，保留占位未释放的 Run、`running/unknown` 等未终态 Job，以及旧版迁移日志。删除只解除日志关联，不删除 Run 或 Job 历史。
 
-运行历史与后台作业记录另有一份按天数的自动清理（面板设置页「运行历史与作业清理」，接口 `GET/PUT /api/v1/cleanup` 与 `POST /api/v1/cleanup/run`，契约见[WebDAV 备份与清理 OpenAPI](webdav-cleanup-openapi.json)）。`history_days` 默认 0 表示关闭，范围 0..3650；保存后后台清理每小时检查一次，也可手动「立即清理一次」（`history_days=0` 时返回 400 `cleanup_disabled`）。清理对象是超过保留天数的**终态运行记录**（`success/failed/timeout/stopped/start_failed`）与**终态后台作业**（`succeeded/failed/cancelled/partial`）及其关联日志；`slot_released=0`、`status='unknown'`、未终态、旧版迁移账本（`legacy_run_owners`）中的记录一律跳过，**任务定义（tasks）不在清理范围内**。清理在事务内按批逐条执行，每轮都会记录上次结果（`runs_deleted/jobs_deleted/logs_deleted/duration_ms`）并持久化。
+运行历史与后台作业记录另有一份按天数的自动清理（面板设置页「运行历史与作业清理」，接口 `GET/PUT /api/v1/cleanup` 与 `POST /api/v1/cleanup/run`，契约见[WebDAV 备份与清理 OpenAPI](webdav-cleanup-openapi.json)）。`history_days` 与新增的 `receipt_days` 均为0..3650，默认0关闭对应策略；当两者都为0时手动运行返回400 `cleanup_disabled`。后台每小时检查一次，也可手动执行。历史记录策略只清理超期的终态 Run/Job 及合格的关联日志；`slot_released=0`、`unknown`、未终态及旧版迁移账本中的记录跳过，任务定义不清理。回执策略只逻辑归档超期、最终成功、无别名且没有确认/执行/文件账本引用的 Operation；记录和审计事件永久保留，只减少活动配额，不释放磁盘空间。容量充足时不清理，满载时也不会删除未知或受保护证据。结果同时返回 `runs_deleted/jobs_deleted/logs_deleted/receipts_archived/duration_ms`。
+
+| 方法/路径 | 输入与行为 |
+| --- | --- |
+| GET `/api/v1/cleanup` | 返回 `history_days/receipt_days/revision/last_result` 与 `capacity.operations/requests/max_operations/max_requests/archived` |
+| PUT `/api/v1/cleanup` | 旧客户端只传 `{history_days,revision}` 时保留已有 `receipt_days`；新客户端可同时更新两种策略 |
+| POST `/api/v1/cleanup/run` | 任一保留策略启用即可执行；回复包含两个策略各自实际处理数量 |
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -128,7 +134,7 @@ Web `/collections` 可搜索、分页和新建合集；详情可编辑名称/备
 
 ## 全局环境变量管理
 
-认证页面 `/environment` 管理实例级全局变量。API 契约见[环境变量 OpenAPI 3.1](environment-openapi.json)。元数据列表只返回键名、是否已设置、revision、更新时间和分组；明文值只能通过下方显式的导出接口按需下载，变量值使用实例密钥加密保存。创建/替换值请求的 `value` 最多16 KiB UTF-8、可为空、不得含 NUL。键名限 ASCII 字母、数字和下划线并以字母或下划线开头，最多200字节；最多保存2000项。
+认证页面 `/environment` 管理实例级全局变量。API 契约见[环境变量 OpenAPI 3.1](environment-openapi.json)。`/api/v1/environment` 和旧 `.env` 导入/导出只投影每个键的默认账号（`slot=0`），保留旧单值客户端行为；新的账号列表接口支持同名多值。元数据列表只返回键名、设置状态、revision、更新时间和分组；明文值只能通过下方显式的导出接口按需下载，变量值使用实例密钥加密保存。创建/替换值请求的 `value` 最多16 KiB UTF-8、可为空、不得含 NUL。键名限 ASCII 字母、数字和下划线并以字母或下划线开头，最多200字节；最多保存2000个账号行。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
@@ -144,27 +150,33 @@ schema46 新增 `environment_groups`，全局环境变量上限由 200 提高到
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
-| GET `/api/v1/environment` | 返回最多 2000 个键名、revision、更新时间和 `group_id`，不含值 |
+| GET `/api/v1/environment` | 返回每个键的 slot 0（旧默认账号），最多 2000 项；返回 ID、键名、revision、更新时间和 `group_id`，不含值 |
 | PUT `/api/v1/environment/{key}` | 扁平 `{value,revision}`，可选 `group_id`（null 清除分组），原请求幂等 |
 | GET `/api/v1/environment-groups` | 分组列表，按名称排序 |
 | POST `/api/v1/environment-groups` | `{name,prefix,remark,revision:0}`，原请求幂等 |
 | PUT `/api/v1/environment-groups/{id}` | `{name,prefix,remark,revision}`，revision 过期返回 409 `stale_revision` |
 | DELETE `/api/v1/environment-groups/{id}` | `{revision}`，分组删除后变量保留并转为未分组 |
-| POST `/api/v1/environment-import` | `{text}` 或 `{items}`、`conflict: skip\|overwrite`、可选 `group_id`；逐键回执只含键名/状态/revision |
-| POST `/api/v1/environment-export` | `{group_id?,include_values?}`；记录只含键名与参数的导出回执 |
-| GET `/api/v1/environment-export?group_id=&include_values=` | 流式 `text/plain; charset=utf-8` `.env` 下载；`include_values=false` 仅输出 `KEY=` 模板 |
+| POST `/api/v1/environment-import/preview` | 只读 `{text}` 或 `{items}` 预览；返回行号、冲突统计和 `preview_hash`，预览不写库 |
+| POST `/api/v1/environment-import` | `{text}` 或 `{items}`、`conflict: skip\|overwrite`、可选 `group_id/preview_hash`；逐项回执只含键名、slot、状态和 revision |
+| POST `/api/v1/environment-batch` | 按稳定 ID + revision 对最多 2000 个账号行原子改组或删除，不传或重录秘密值 |
+| GET `/api/v1/environment-accounts` | 返回所有账号 ID、键名、slot、position、enabled、revision、更新时间和分组，不返回值 |
+| POST `/api/v1/environment-accounts` | 新增同名账号 `{key,value,position?,enabled?,group_id?}`；值按账号 ID 绑定加密 |
+| PATCH `/api/v1/environment-accounts/{id}` | 以 `revision` 局部更新值、启停、顺序或分组；只改元数据不需要输入原值 |
+| POST `/api/v1/environment-export` | `{group_id?,include_values?,accounts?}`；记录绑定导出范围和各行版本，回执不含值 |
+| GET `/api/v1/environment-export?group_id=&include_values=&accounts=&scope_hash=` | 默认下载 `.env`；`accounts=true` 下载 JSON。传 `scope_hash` 时先核对记录中的 ID、revision 和选项，过期返回409；模板输出空值 |
 
 `.env` 文本支持 `KEY=VALUE` 与 `export KEY=VALUE`、单引号原样值、双引号 `\n`/`\t`/`\r`/`\"`/`\\` 转义与多行引号值、`#` 整行注释及空白后 `#` 行尾注释；`@` 与换行按原字符保留。解析错误带行号。导入与单键写入都使用实例密钥加密，执行器读取的仍是 `environment/<key>/value` 密文上下文。契约见[环境变量 OpenAPI](environment-openapi.json)。
 
 ## 在线脚本 API
 
-认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称/分类搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。脚本条目始终带 `category`（源没给则为空字符串），`GET /api/v1/online-scripts` 另返回当前搜索词下的 `categories` 分类汇总（`name` 为空即未分类，按名称排序且未分类在最后，计数不随已选分类变化），页面在搜索框旁提供「全部/各分类/未分类」筛选按钮；分类筛选是大小写不敏感的精确匹配，不做前缀匹配，`category=未分类` 或 `none` 命中源里没给分类的脚本。分类是可选展示元数据：源里缺失、超长（>40 字符）或含控制字符时按空分类处理，不会让整个目录刷新失败，也不会拒绝保存。页面另显示按类型分页的刷新/安装 Job 历史，及浏览器已保存的刷新、导入、安装原请求引用。选择引用只查询主体隔离的原 Operation/Job；未知状态不会重发。Job 历史由 `/api/v1/jobs?kind=...` 提供，仍按主体隔离，不发起操作；导入任务通过本地原请求记录查回其 Operation。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定任务导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
+认证后的 `/online-scripts` 提供内置默认源目录分页、ID/名称/分类搜索和任务模板摘要；只公开模板变量键，不返回变量默认值。脚本条目始终带 `category`（源没给则为空字符串）和该脚本元数据/任务模板的独立 `version`；`source.version` 是整个源目录版本，只用于 raw/repo 安装。任务模板导入必须回传所选脚本自身的 `version`，后端在事务中重核脚本元数据与任务定义摘要，避免合法目录全局版本被误用为单脚本版本。`GET /api/v1/online-scripts` 另返回当前搜索词下的 `categories` 分类汇总（`name` 为空即未分类，按名称排序且未分类在最后，计数不随已选分类变化），页面在搜索框旁提供「全部/各分类/未分类」筛选按钮；分类筛选是大小写不敏感的精确匹配，不做前缀匹配，`category=未分类` 或 `none` 命中源里没给分类的脚本。分类是可选展示元数据：源里缺失、超长（>40 字符）或含控制字符时按空分类处理，不会让整个目录刷新失败，也不会拒绝保存。页面另显示按类型分页的刷新/安装 Job 历史，及浏览器已保存的刷新、导入、安装原请求引用。选择引用只查询主体隔离的原 Operation/Job；未知状态不会重发。Job 历史由 `/api/v1/jobs?kind=...` 提供，仍按主体隔离，不发起操作；导入任务通过本地原请求记录查回其 Operation。刷新通过 `POST /api/v1/online-scripts/refresh` 建立异步 Job，失败时保留上一个有效目录；安装前页面明确展示源提供的安装命令并要求确认。目录版本绑定导入和安装快照，版本变化须刷新后重新选择。接口契约见[在线脚本 OpenAPI 3.1](online-scripts-openapi.json)。
 
 | 方法/路径 | 输入与行为 |
 | --- | --- |
 | GET `/api/v1/online-scripts` | `page/page_size/q/category`；按 ID/名称/分类搜索当前目录，返回内置源版本、模板摘要与分类汇总 |
+| GET/PUT `/api/v1/online-scripts/source` | 查询或切换已保存源；PUT 带原请求身份，保存后自动提交且仅提交一次 `scripts.online_refresh` 作业，202 的 `data.submission` 可按同一回执查询 |
 | POST `/api/v1/online-scripts/refresh` | 空 JSON、原请求身份；202 表示刷新 Job 已受理，不代表目录已发布 |
-| POST `/api/v1/online-scripts/tasks/import` | `script_id/expected_version/task_indexes/enabled`；选取1..100个唯一的一基模板序号 |
+| POST `/api/v1/online-scripts/tasks/import` | `script_id/expected_version/task_indexes/enabled`；`expected_version` 是目录条目自身的 64 位版本摘要，选取1..100个唯一的一基模板序号 |
 | POST `/api/v1/online-scripts/install` | `script_id/catalog_version`；202 表示安装 Job 已受理 |
 | GET `/api/v1/online-scripts/installs/{job_id}/log?lines=200` | 仅本人安装 Job；默认200行、最多1200行及256 KiB |
 
@@ -186,7 +198,10 @@ schema45 新增 `subscriptions` 与 `subscription_tasks`（schema47 追加 `depe
 | PUT `/api/v1/subscriptions/{id}` | 扁平订阅输入 + `revision`；revision 过期返回 409 `stale_revision` |
 | DELETE `/api/v1/subscriptions/{id}` | 请求体 `{revision}`；回执 Result 为 `{id,deleted,tasks_retained}`，任务保留 |
 | GET `/api/v1/subscriptions/{id}/tasks` | 托管任务列表 `{items,total}` |
+| GET `/api/v1/subscriptions/{id}/history?page=&page_size=` | 当前用户的手动记录与该订阅的 scheduler 记录；倒序分页。手动条目附原请求 ID/Operation/version，定时条目不暴露请求映射 |
 | POST `/api/v1/subscriptions/{id}/sync` | 空 JSON、原请求幂等；202 回执 data 为 `{operation,job}`，同一订阅正在同步返回 409 |
+| GET `/api/v1/subscriptions/{id}/manifests` | 只读解析仓库根和 `scripts/` 下受支持的 Python/npm 依赖清单，返回摘要、目标环境、问题和上次安装状态 |
+| POST `/api/v1/subscriptions/{id}/manifests/install` | `{path,digest,environment,confirmed:true}`；清单/运行环境变化或已安装返回 409；202 表示安装作业已受理 |
 
 所有写请求要求 Bearer 或 Cookie+CSRF 会话，回显 `X-Request-ID`；GET 响应带 `Cache-Control: no-store`。目标目录在面板脚本根下按 `files.ValidPath` 规范化，不覆盖同一目录已被其他订阅占用的情况（409 `target_exists`）。接口契约见[订阅管理 OpenAPI 3.1](subscriptions-openapi.json)。
 
@@ -200,7 +215,11 @@ schema45 新增 `subscriptions` 与 `subscription_tasks`（schema47 追加 `depe
 
 `dependence`（对应 `ql repo` 的第 4 个参数）是正则：命中的文件照常随仓库复制进目标目录，但永不生成任务，同步结果里以 `dependence` 计数并写进 `last_message`。白名单/黑名单/依赖三个正则会同时比对任务名、完整命令，以及脚本在仓库内的相对路径和文件名，因此青龙的关键词写法（`a|b`）和锚定到路径的写法（`^(GLaDOS/GLaDOS|V2EX/V2EX)\.py$`、`^notify\.py$`）都能直接沿用。
 
-定时规则会做归一化后再交给面板调度器：`?` 视为 `*`，Quartz 的第 7 段年份（`*`）会被丢弃，来自仓库表达式的数字星期按青龙/Quartz 的「0 与 7 都是周日」重映射到面板沿用旧版的「Monday=0」约定（`0 0 8 * * 1` 落到周一，`1-5` 落到周一至五，名字写法与范围步长同样处理）；无法安全重写的写法原样保留，仍不合法时任务照旧创建为手动触发并在同步结果里给出告警。**注意**：订阅自身的拉库定时只做 `?` 与年份处理，数字星期仍按面板语义（`1` 为周二）解释，避免已保存的订阅被悄悄挪时间。青龙「靠脚本调面板 API 建任务」的仓库不在此机制内，这类仓库需要自带 `tasks.json` 或写头部注释。
+同步历史提供分页的阶段、发现数量、最终 `SyncResult`、失败原因、过滤项、依赖文件及运行中任务占用跳过明细。本人手动同步显示原请求 ID、Operation、version 并可按版本取消；scheduler 触发项只读投影结果，不显示或授权别人的请求映射。
+
+依赖清单只识别 `requirements.txt`、`package.json` 及 `scripts/` 下同名文件。Python 安装通过现有运行环境服务；npm 只装 `dependencies`、禁用 lifecycle scripts、不读取仓库锁文件/配置、不覆盖无面板所有权标记的 `node_modules`。安装前复核清单 digest 与运行环境；同步和安装互斥，已安装同内容不会重复安装，清单变化后需重新查看并确认。Python 包可能包含构建钩子，不能当作沙箱运行；部署前应审查包名/版本和来源。
+
+定时规则会做归一化后再交给面板调度器：`?` 视为 `*`，Quartz 的第 7 段年份（`*`）会被丢弃，来自仓库表达式的数字星期按青龙/Quartz 的「0 与 7 都是周日」重映射到面板沿用旧版的「Monday=0」约定（`0 0 8 * * 1` 落到周一，`1-5` 落到周一至五，名字写法与范围步长同样处理）；无法安全重写的写法原样保留，仍不合法时任务照旧创建为手动触发并在同步结果里给出告警。日期和星期同时限定时按面板语义取交集，并在同步结果中提示该差异。**注意**：订阅自身的拉库定时只做 `?` 与年份处理，数字星期仍按面板语义（`1` 为周二）解释，避免已保存的订阅被悄悄挪时间。青龙「靠脚本调面板 API 建任务」的仓库不在此机制内，这类仓库需要自带 `tasks.json` 或写头部注释。
 
 以下青龙特性没有对应面板概念，不参与转换：定时类型为「间隔」的声明（面板只有 cron，需要写成 cron 表达式）、`task_private`/多用户白名单（面板是单账户）、以及脚本自带的 `task_env` 变量列表（面板的环境变量在全局/任务级管理里维护，订阅不会覆盖任务上的环境变量）。要按仓库同步环境变量时，请改用面板的导入功能。
 
@@ -835,6 +854,8 @@ CLI 默认输出 `inventory`，只检查固定已知路径，不递归搜寻其�
 
 回执结果不是当前资源视图。重启后 prepared/accepted/running 变为 `unknown`，查询仍返回200，不把 unknown 当成功或自动重跑。回执和请求映射各限4096条，事件限128条并预留恢复位；不自动淘汰受保护证据。已有库升级保留旧回执/事件/版本，旧幂等键回填为原请求引用。任务事务和批量作业使用这些回执；任务预览、单次确认和批量 reconcile 已实现。
 
+清理设置保留原 `history_days`，可选新增 `receipt_days`（0..3650天，默认0关闭）。活动配额分别显示 operations 和请求映射的用量；每小时清理仅把超期、最终成功、无别名且不被确认/Run/Job/脚本文件账本引用的回执标记为已归档，从活动计数中释放名额。原 Operation、事件与请求映射永久保留，因此仍可查询并防止重放，归档不会缩小 SQLite 文件或删除审计证据。若所有记录仍有关联或不是成功终态，容量满时不会强制删行；需要人工处理保留策略和受保护引用。
+
 ## 任务与作业 API
 
 ### 操作预览
@@ -872,6 +893,12 @@ CLI 默认输出 `inventory`，只检查固定已知路径，不递归搜寻其�
 Cron 使用5或6位表达式，星期为周一0到周日6，日期与星期条件取交集。读取已存时区和面板时间校准换算面板虚拟时间。`GET /api/v1/schedule/preview?cron=<表达式>&count=<1..20>` 需要 Cookie 或 Bearer 会话，按当前面板时钟返回严格递增的下次执行时间 `{cron,timezone_offset_hours,panel_time_offset_seconds,next:[{virtual_at,real_at}]}`（默认 5 次）；非法表达式返回 400 `invalid_cron`，参数错误返回 400 `invalid_request`，不修改计划、不执行任务、不写回执。面板任务表单提供“预览下次执行”按钮。相同表达式重载保留下次触发时间、刷新任务修订，不因频繁刷新推迟执行。每个到期时间只消费一次；迟到超过1秒跳过并推进下次时间，不补跑积压或停机期间的任务。忙碌、队列满或不支持的代理/通知策略会跳过该次触发，不重试触发本身。已认领的 Cron Run 可按自身策略失败重试，不取消已有待重试任务。
 
 `dispatch_enabled` 表示是否安装执行派发器；`dispatches` 保存最近100次触发诊断，含真实/虚拟计划时间、尝试时间、结果和原 Run/Operation ID，只在内存中保留、重启清空。`ready` 仅表示计划成功应用，不表示所有任务执行成功。实际任务结果读取 Run 与原操作，不能只依据触发诊断。机器可读契约见 [调度 OpenAPI 3.1](scheduler-openapi.json)。
+
+### 青龙 task 账号与选项兼容
+
+仅单行 `task` 命令支持 `-l`、`-m <时长>` 与 `now/conc/desi`。`-l` 保持既有日志行为；`-m` 支持秒及 `s/m/h/d` 后缀与小数，和面板全局超时取较小的正值，0 不会关闭面板上限。三种 `now/conc/desi` 模式不使用随机延迟。账号编号按同名变量的已启用账号行从1开始，可选择单个编号、范围或 `max-N`；省略选择使用所有启用行。普通任务使用每个变量第一个启用账号，任务级变量仍优先。
+
+`conc KEY` 对选择的每个账号启动进程，受面板全局并发额度限制；`desi KEY` 把值按选择顺序用 `&` 连接后执行一次。手动停止和超时作用于整批，失败重试沿用认领时的账号值快照，不因中途启停账号而改变。`--` 后参数保持原始 argv；单个账号值里的 `&` 不拆分。账号值在子进程环境及 stdout/stderr 日志中按字面值过滤；用户手写的命令参数仍保留在原任务/回执命令中，因此不要把凭据写入命令文本。
 
 ### Webhook 触发 API
 
@@ -996,6 +1023,8 @@ schema 3 及之后的检查点包含当时的认证凭证摘要和会话，schem
 - 恢复：`POST /api/v1/backups/webdav/restore`（`{"name":"backup-...zip","contents":[...]}`）。服务从 WebDAV 下载归档到私有临时文件（上限 64 MiB），校验摘要后走与本地归档恢复完全相同的 `backups.restore` 流水线：暂存到用户确认的内容、写入待重启标记、自动重启后应用并完成原 Operation 回执（`restore_restart` → `succeeded`）。下载的临时文件无论成功失败都会删除；正在运行的恢复不会被后续请求并发覆盖（同一时间只允许一个备份/恢复操作，忙时 429 `backup_preview_busy`）。
 - 网络：WebDAV 请求默认直连；如需代理，在 `/proxies` 的「功能模块代理总览」里为「WebDAV 备份」（scope `backup`）绑定网络代理，不绑定或代理不可用时直连。
 - 密码与归档都在本机加密/私有权限保护；WebDAV 服务器端存储的是未加密的 ZIP（含实例密钥和业务数据），请使用受信任且有访问控制的 WebDAV 账号。
+
+每日 WebDAV 自动备份的计划端点是 `GET/PUT /api/v1/backups/webdav/schedule`，用 `{enabled,daily_at,keep_count,revision}` 和修订号保存；写入回执中带计划快照。回执和计划在同一 SQLite 事务里提交，原 request ID / 幂等键 / 相同计划内容重放返回同一 Operation，不会再次增加 revision 或因旧 revision 误报 stale；同一键改变计划返回409。启用要求已配置 WebDAV 连接。服务每15秒核对到点计划，在指定分钟认领一个完整备份作业并按面板日期防重；错过时间不补跑，面板时间回拨也不重复提交。上传及远端长度/摘要验证成功后，只轮转该计划登记的文件，不触碰手动本地备份或未知远端文件。失败通知普通渠道的 `webdav_backup_failed` 事件，详细结果留在备份页。
 
 ### 在线预览与隔离恢复
 

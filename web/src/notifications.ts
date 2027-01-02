@@ -1,4 +1,5 @@
 import { api, ApiError, type RequestRef } from './api'
+import { msg } from './i18n'
 import { isObject, isOperation, isJob, type Operation, type Job } from './models'
 
 const types = ['bark', 'serverj', 'pushplus', 'telegram', 'qywxbot', 'dingding', 'feishu', 'smtp', 'ntfy', 'wxpusher', 'gotify', 'pushdeer', 'webhook', 'bot']
@@ -12,7 +13,7 @@ export interface NotifyDefinition { id: string; name: string; fields: NotifyFiel
 export interface Channel { id: string; name: string; channel: string; enabled: boolean; log_mode: 'full' | 'trimmed'; revision: number; fields: Record<string, string>; secret_set: Record<string, boolean>; proxy_id: string; auth_bound: boolean; task_count: number; default: boolean; created_at: string; updated_at: string }
 export interface ChannelInput { name: string; channel: string; enabled: boolean; log_mode: string; reset_fields: boolean; proxy_id: string; fields: Record<string, { mode: 'keep' | 'replace' | 'clear'; value?: string }> }
 export const notificationChannelLabels: Record<string, string> = { bark: 'Bark', serverj: 'Server 酱', pushplus: 'PushPlus', telegram: 'Telegram', qywxbot: '企业微信', dingding: '钉钉', feishu: '飞书', smtp: 'SMTP', ntfy: 'Ntfy', wxpusher: 'WxPusher', gotify: 'Gotify', pushdeer: 'PushDeer', webhook: 'Webhook', bot: '机器人通知' }
-export function notificationChannelLabel(channel: string): string { return notificationChannelLabels[channel] ?? channel }
+export function notificationChannelLabel(channel: string): string { return notificationChannelLabels[channel] ? msg(notificationChannelLabels[channel]) : channel }
 export interface ValidationIssue { field: string; message: string }
 export interface ChannelValidation { id: string; channel: string; valid: boolean; issues: ValidationIssue[] }
 export function validateChannel(channelID: string, signal?: AbortSignal) {
@@ -27,7 +28,7 @@ export interface DeliverySnapshot { id: string; name: string; channel: string; r
 export interface DeliveryEvent { run_id: string; status: string; retry_attempt: number }
 export const notificationPages = { dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '操作记录', operation: '操作记录详情', tasks: '任务', 'task-new': '新建任务', 'task-edit': '编辑任务', 'task-config': '任务配置', scripts: '脚本文件', collections: '合集', collection: '合集详情', runs: '运行记录', run: '运行详情', proxies: '代理', notifications: '通知', bots: '机器人' } as const
 export type NotificationPage = keyof typeof notificationPages
-export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked'; page?: NotificationPage }
+export interface SystemDeliveryEvent { event_id: string; type: 'page_open' | 'login_locked' | 'webdav_backup_failed'; page?: NotificationPage }
 export interface ScriptDeliveryEvent { run_id: string }
 export interface Delivery { job: Job; snapshot: DeliverySnapshot; retry_of: string; event?: DeliveryEvent; system_event?: SystemDeliveryEvent; script?: ScriptDeliveryEvent }
 export interface DeliveryPage { items: Delivery[]; page: number; page_size: number; total: number; pending_count?: number }
@@ -52,9 +53,10 @@ const event = (v: unknown): v is DeliveryEvent => isObject(v) && exact(v, ['run_
   && typeof v.status === 'string' && ['success', 'failed', 'start_failed', 'timeout', 'stopped', 'unknown'].includes(v.status) && integer(v.retry_attempt) && Number(v.retry_attempt) <= 5
 export const isSystemEvent = (v: unknown): v is SystemDeliveryEvent => isObject(v) && typeof v.event_id === 'string' && /^[a-f0-9]{32}$/.test(v.event_id)
   && (v.type === 'page_open' && exact(v, ['event_id', 'type', 'page']) && typeof v.page === 'string' && Object.hasOwn(notificationPages, v.page)
-    || v.type === 'login_locked' && exact(v, ['event_id', 'type']))
+    || (v.type === 'login_locked' || v.type === 'webdav_backup_failed') && exact(v, ['event_id', 'type']))
 export function systemEventLabel(event: SystemDeliveryEvent): string {
-  return event.type === 'page_open' ? `页面打开 · ${notificationPages[event.page!]}` : '登录失败锁定告警'
+  if (event.type === 'webdav_backup_failed') return msg('WebDAV 自动备份失败')
+  return event.type === 'page_open' ? msg('页面打开 · {page}', { page: msg(notificationPages[event.page!]) }) : msg('登录失败锁定告警')
 }
 const scriptEvent = (v: unknown): v is ScriptDeliveryEvent => isObject(v) && exact(v, ['run_id'])
   && typeof v.run_id === 'string' && /^run_[a-f0-9]{32}$/.test(v.run_id)
@@ -119,6 +121,13 @@ export function listDeliveries(page = 1, signal?: AbortSignal, pageSize = 20) {
 export function getDelivery(deliveryID: string, signal?: AbortSignal) {
   if (!jobID(deliveryID)) throw new ApiError('invalid_request')
   return api.request(`notification-deliveries/${deliveryID}`, (v, status): v is Delivery => status === 200 && isDelivery(v) && v.job.id === deliveryID, { signal })
+}
+export function cancelDelivery(job: Job, reference: RequestRef) {
+  if (!jobID(job.id) || job.resource_type !== 'notification_delivery' || job.cancel_requested || !['queued', 'running'].includes(job.status)) throw new ApiError('invalid_request')
+  return api.request(`jobs/${job.id}/cancel`, (v, status): v is Operation => status === 202 && isOperation(v)
+    && v.kind === 'jobs.cancel' && v.request_id === reference.request_id && v.resource_type === 'job' && v.resource_id === job.id
+    && isObject(v.result) && v.result.job_id === job.id && v.result.cancel_requested === true,
+  { method: 'POST', reference, body: { expected_version: job.version } })
 }
 export function submitDelivery(channel: Channel, reference: RequestRef, retry?: Delivery) {
   const kind = retry?.job.kind ?? 'notifications.test'

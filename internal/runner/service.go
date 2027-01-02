@@ -20,6 +20,7 @@ import (
 	"fls-go/internal/panelsettings"
 	"fls-go/internal/runtimecap"
 	"fls-go/internal/store"
+	"fls-go/internal/taskcommand"
 )
 
 type Service struct {
@@ -31,6 +32,7 @@ type Service struct {
 	notifyCompat     notifyCompat
 	session          string
 	maxActive        int
+	extraSlots       int // concurrent account workers beyond each Run's first slot
 	maxQueued        int
 	mu               sync.Mutex
 	active           map[string]*activeRun
@@ -51,6 +53,9 @@ type activeRun struct {
 	run                             Run
 	principal, operationID, logPath string
 	env                             []string
+	accounts                        *accountSelection
+	extraSlots                      int
+	commandTimeout                  time.Duration
 	execution                       *Execution
 	released                        bool
 	stopRequested                   bool
@@ -293,6 +298,8 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	var timeout int64
 	var delayLimit, delaySeconds int
 	var env []string
+	accounts := &accountSelection{}
+	var commandTimeout time.Duration
 	var notificationPolicy string
 	enabledTypes, err := panelsettings.ReadEnabledTypesTx(ctx, tx)
 	if err != nil {
@@ -309,7 +316,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		if err != nil {
 			return Submission{}, err
 		}
-		env, err = s.environment(ctx, tx, "", "")
+		env, err = s.environment(ctx, tx, "", "", accounts)
 		if err != nil {
 			return Submission{}, err
 		}
@@ -358,13 +365,31 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		if err != nil {
 			return Submission{}, err
 		}
+		if line := strings.TrimSpace(raw); taskcommand.IsTaskLine(line) && !strings.ContainsAny(line, "\r\n") {
+			// Syntax errors still use the normal start_failed diagnostic path.
+			if task, parseErr := taskcommand.Parse(line); parseErr == nil {
+				if task.Mode != "" {
+					delayLimit = 0
+				}
+				if task.Key != "" {
+					accounts.task = task
+				}
+				if d := task.Timeout; d != nil && *d > 0 && (timeout == 0 || *d < time.Duration(timeout)*time.Second) {
+					commandTimeout = *d
+					timeout = int64((*d-1)/time.Second) + 1
+					if timeout > maxTimeoutSeconds {
+						return Submission{}, ErrInvalid
+					}
+				}
+			}
+		}
 		if delayLimit > 0 {
 			delaySeconds, err = s.pickDelay(delayLimit)
 			if err != nil {
 				return Submission{}, err
 			}
 		}
-		env, err = s.environment(ctx, tx, taskID, proxy.String)
+		env, err = s.environment(ctx, tx, taskID, proxy.String, accounts)
 		if err != nil {
 			return Submission{}, err
 		}
@@ -405,7 +430,7 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM runs WHERE slot_released=0 AND status NOT IN ('queued','retry_wait')").Scan(&count); err != nil {
 		return Submission{}, err
 	}
-	queued := count >= s.maxActive || queuedCount > 0
+	queued := count+s.extraSlots >= s.maxActive || queuedCount > 0
 	if queued && queuedCount >= s.maxQueued {
 		return Submission{}, ErrQueue
 	}
@@ -416,6 +441,13 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 	env, err = s.withRunNotification(env, request.Principal, id)
 	if err != nil {
 		return Submission{}, err
+	}
+	// Never let a selector override a task identity, proxy or notification token.
+	if accounts.task.Key != "" && environmentValue(env, accounts.task.Key) != accounts.firstValue() {
+		return Submission{}, ErrInvalid
+	}
+	if accounts.task.Key == "" && len(accounts.defaults) == 0 {
+		accounts = nil
 	}
 	logID, err := randomID("log_")
 	if err != nil {
@@ -506,11 +538,13 @@ func (s *Service) submit(ctx context.Context, request operations.Request, taskID
 		snapshot.ScheduledAt, snapshot.ScheduledVirtualAt = &at, &virtual
 	}
 	active := &activeRun{run: snapshot, principal: request.Principal, operationID: receipt.ID, logPath: logPath, env: env, queued: queued, workerDone: make(chan struct{}), cancel: make(chan struct{}), delayLimit: delayLimit, enabledTypes: enabledTypes}
+	active.accounts, active.commandTimeout = accounts, commandTimeout
 	s.active[id] = active
 	s.wg.Add(1)
 	if queued {
 		s.queue = append(s.queue, active)
 	} else {
+		s.reserveAccounts(active, count)
 		go s.execute(active)
 	}
 	if len(cancelled) > 0 {

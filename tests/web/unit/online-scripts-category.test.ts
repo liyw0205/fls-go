@@ -10,7 +10,7 @@ import OnlineScriptsView from '../../../web/src/views/OnlineScriptsView.vue'
 const instance = 'online-category-instance'
 const ok = (data: unknown, status = 200) => Response.json({ ok: true, data }, { status })
 const script = (id: string, name: string, category: string) => ({
-  id, name, type: 'raw', category, link_name: `${id}.sh`, install: '', doc_link: '', task_count: 0, tasks: [],
+  id, version: 'd'.repeat(64), name, type: 'raw', category, link_name: `${id}.sh`, install: '', doc_link: '', task_count: 0, tasks: [],
 })
 const catalogBody = (overrides: Record<string, unknown> = {}) => ({
   source: { id: 'default', url: 'https://example.test/index.json', version: 'c'.repeat(64), sync_status: 'succeeded', sync_message: '', last_synced_at: null },
@@ -70,7 +70,10 @@ it('sends the category filter and refuses malformed values before any request', 
 
 it('rejects catalog payloads that drop or corrupt the category field', async () => {
   vi.stubGlobal('fetch', vi.fn(async (...args: [string, RequestInit?]) => { void args; return ok(catalogBody()) }))
-  expect((await listOnlineScripts(1, 20, '')).items[0].category).toBe('签到')
+  const listed = await listOnlineScripts(1, 20, '')
+  expect(listed.items[0].category).toBe('签到')
+  expect(listed.items[0].version).toBe('d'.repeat(64))
+  expect(listed.items[0].version).not.toBe(listed.source.version)
 
   const missing = catalogBody({ items: catalogBody().items.map(({ category: _category, ...rest }) => rest) })
   vi.stubGlobal('fetch', vi.fn(async (...args: [string, RequestInit?]) => { void args; return ok(missing) }))

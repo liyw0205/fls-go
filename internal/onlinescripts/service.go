@@ -131,6 +131,26 @@ func (s *Service) List(ctx context.Context, page, pageSize int, query, category 
 	if err := json.Unmarshal([]byte(cache.String), &envelope); err != nil || envelope.Items == nil && cache.String != `{}` || len(envelope.Items) > maxSourceItems {
 		return Catalog{}, ErrCorrupt
 	}
+	versions := make(map[string]string, len(envelope.Items))
+	versionRows, err := s.db.DB.QueryContext(ctx, "SELECT id,version FROM online_scripts WHERE source_id=?", source.ID)
+	if err != nil {
+		return Catalog{}, err
+	}
+	for versionRows.Next() {
+		var id, version string
+		if err := versionRows.Scan(&id, &version); err != nil {
+			versionRows.Close()
+			return Catalog{}, err
+		}
+		if !validDigest(version) {
+			versionRows.Close()
+			return Catalog{}, ErrCorrupt
+		}
+		versions[id] = version
+	}
+	if err := errors.Join(versionRows.Err(), versionRows.Close()); err != nil {
+		return Catalog{}, err
+	}
 	source.Presets = PresetSources()
 	var state struct {
 		Status  string `json:"status"`
@@ -155,6 +175,10 @@ func (s *Service) List(ctx context.Context, page, pageSize int, query, category 
 	wanted := strings.ToLower(strings.TrimSpace(category))
 	for _, item := range envelope.Items {
 		if !validSourceItem(item) {
+			return Catalog{}, ErrCorrupt
+		}
+		item.Version = versions[item.ID]
+		if !validDigest(item.Version) {
 			return Catalog{}, ErrCorrupt
 		}
 		if needle != "" && !strings.Contains(strings.ToLower(item.Name), needle) && !strings.Contains(strings.ToLower(item.ID), needle) && !strings.Contains(strings.ToLower(item.Category), needle) {

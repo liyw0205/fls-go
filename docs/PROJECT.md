@@ -19,7 +19,7 @@
 
 按旧版功能域整理的已实现项、待开发项和优先级见[重构路线图](REFACTOR-ROADMAP.md)。下文记录各模块的实现边界和行为约束。
 
-已实现范围以源码及对应验证记录为准。代理诊断已完成 API、Web 和恢复链路的定向及隔离程序联验；schema23 任务通知、schema24 系统事件、schema25 通知向导及 schema30 Bot 向导确认已通过针对性验证和对应独立程序恢复联验。代理/通知剩余真实浏览器及平台原生验收另列，不以构建成功代替发布验收。
+已实现范围以源码及对应验证记录为准。代理诊断已完成 API、Web 和恢复链路的定向及隔离程序联验；schema23 任务通知、schema24 系统事件、schema25 通知向导及 schema30 Bot 向导确认已通过针对性验证和对应独立程序恢复联验。2027-01-02 本地优化轮次将 48–52 号迁移、订阅历史/依赖安装、WebDAV 自动轮转、回执容量策略、环境变量多账号和双语界面接入主线；真实平台边界与工作流启用状态见[平台验收记录](PLATFORM-ACCEPTANCE.md)，尚未正式发布。
 
 `/security` 账户安全页复用既有密码轮换、TOTP 注册/确认/停用与 Telegram 验证配置/注册/停用 API。敏感信息只保留在页面内存；结果未知的写入保持锁定且不自动重试，成功撤销会话后清空输入并引导重新登录。真实浏览器及平台原生验收另列。
 
@@ -35,7 +35,9 @@ schema37 保留全局环境变量既有密文字节，新增已删除变量的�
 
 schema46 新增 `environment_groups`，全局环境变量上限提升到 2000，变量可归属分组（删除分组仅清空 `group_id`）。`environment.import` 支持 `.env` 文本与结构化条目的 skip/overwrite 批量导入，`environment.export` 回执只记录键名，明文由只读 GET 接口按需流式下载；所有写入继续使用实例密钥加密，回执与浏览器持久化不保存明文。契约见[环境变量 OpenAPI](environment-openapi.json)。
 
-schema45 新增 `subscriptions` 与 `subscription_tasks`，接通订阅管理：按 cron 或手动异步拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名及白/黑名单筛选，依据 `tasks.json` 或扫描结果自动增改删托管任务。同步使用 `subscriptions.sync` Job 与原 Operation 幂等回执，同订阅并发同步受限；运行中任务不被自动删除；删除订阅保留已创建任务。任务来源按 `tasks.json` → 青龙声明（`sample_task.py` 并列数组与脚本头部 `name`/`cron` 注释）→ 目录扫描依次尝试，`dependence` 正则命中的文件只复制不建任务，仓库表达式的星期数字按青龙「0/7=周日」重映射为面板 Monday=0（schema47 增加 `subscriptions.dependence`）。HTTP API 与 Web `/subscriptions` 提供分页、新建/编辑（revision 冲突检测）、立即同步、托管任务查看和删除确认，行为见[运行说明](RUNNING.md#订阅管理-api)。
+schema48 为 schema47 环境变量回填稳定 `env_<32位hex>` ID，并以新表保留 group、revision、密文字节；schema49 新增 WebDAV 自动计划及“已由本策略核验上传”的远端归档登记；schema50 为清理设置增加可选回执保留期、给成功回执添加不可逆逻辑归档标记及引用索引。schema51 将现有每键单值映射为 `slot=0` 默认账号并新增顺序/启停字段；单值 API 仍只读写默认账号，新增账号按稳定 ID 加密，旧执行密文保持可读。schema52 记录订阅依赖安装的已成功 digest，使回执归档后仍能防止重复安装。旧迁移仅追加，升级采用现有迁移事务；迁移验收见下方验证记录。
+
+schema45 新增 `subscriptions` 与 `subscription_tasks`，接通订阅管理：按 cron 或手动异步拉取 Git 仓库到 `scripts/` 下目标目录，按扩展名及白/黑名单筛选，依据 `tasks.json` 或扫描结果自动增改删托管任务。同步使用 `subscriptions.sync` Job 与原 Operation 幂等回执，同订阅并发同步受限；运行中任务不被自动删除；删除订阅保留已创建任务。任务来源按根目录、`scripts/`、子目录清单与青龙声明优先级后退化目录扫描；`dependence` 正则命中的文件只复制不建任务，星期转换/交集提醒见运行说明。Web 订阅页提供分页、管理、按订阅隔离的手动/定时同步历史、阶段与失败明细/取消，以及对 `requirements.txt`/`package.json` 的显式清单审阅和确认安装；行为与安全边界见[运行说明](RUNNING.md#订阅管理-api)。
 
 schema12 新增不可变的原操作与 Run 绑定，旧执行不猜测主体归属。手动执行使用同一认领事务、单任务唯一占位和默认4个全局占位；终态与原 Operation 同事务提交。启动恢复只将未释放执行记为 unknown，不按旧 PID 接管、杀进程或重跑。任务名称/命令快照保留，环境秘密只传入进程、不进入回执。日志下载核对原文件身份；关闭等待本次会话的受管进程与日志资源回收。停止请求按 Run ID 幂等保存，只向本进程持有的句柄发送信号；202 代表请求已保存，不代表停止完成。接口与限制见 [运行说明](RUNNING.md) 和 [执行 API](runs-openapi.json)。
 

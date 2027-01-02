@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { useOperationSpin } from '../spin'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -51,11 +52,21 @@ const selectedHistoryRequest = ref<StoredReference | null>(null)
 const installConfirm = ref<OnlineScript | null>(null)
 const selectedTasks = ref<Record<string, number[]>>({})
 const enableTasks = ref<Record<string, boolean>>({})
-const lastImport = ref('')
+const lastImport = ref<{ imported: number; skipped: number } | null>(null)
 const selection = ref({ page: 1, q: '', category: '' })
 const uncategorizedLabel = '未分类'
+const syncErrors: Record<string, string> = {
+  'Catalog source configuration is invalid': '脚本目录源配置无效',
+  'Online script refresh cancelled': '已取消在线脚本刷新',
+  'Catalog could not be fetched': '无法获取脚本目录',
+  'Catalog response exceeds the size limit': '脚本目录响应超出大小限制',
+  'Catalog response could not be validated': '脚本目录响应校验失败',
+}
+function syncError(value: string) {
+  return Object.hasOwn(syncErrors, value) ? msg(syncErrors[value]) : value
+}
 // 分类 chip 来自目录汇总（后端 name 为空表示未分类，已排在最后）。
-const categoryChips = computed(() => (catalog.value?.categories ?? []).map(entry => ({ value: entry.name || uncategorizedLabel, count: entry.count })))
+const categoryChips = computed(() => (catalog.value?.categories ?? []).map(entry => ({ value: entry.name || uncategorizedLabel, label: entry.name || msg(uncategorizedLabel), count: entry.count })))
 const pages = computed(() => Math.max(1, Math.ceil((catalog.value?.total ?? 0) / 20)))
 const historyPage = ref(1)
 const selectedHistoryOperation = ref('')
@@ -80,10 +91,14 @@ const sourceDialogOpen = ref(false)
 const newSourceName = ref('')
 const newSourceUrl = ref('')
 const switchingSource = ref(false)
+const sourceBusy = computed(() => switchingSource.value || loading.value || writing.value || !!reference.value)
+let sourceGeneration = 0
 
 async function loadCustomSources() {
+  const epoch = ++sourceGeneration
   try {
     const info = await listOnlineSources()
+    if (disposed || epoch !== sourceGeneration) return
     customSources.value = info.custom || []
     customSourcesLoaded = true
     const cur = info.url
@@ -93,56 +108,41 @@ async function loadCustomSources() {
 watch(() => catalog.value?.source.url, url => { if (url) selectedSourceUrl.value = url })
 function openSourceDialog() {
   sourceDialogOpen.value = true
-  if (!customSourcesLoaded) void loadCustomSources()
+  if (!customSourcesLoaded && !switchingSource.value) void loadCustomSources()
 }
 
-async function onSourceChange() {
-  await applySource(selectedSourceUrl.value)
-}
-
-async function addAndUseSource() {
-  if (switchingSource.value) return
+async function applySource(action: 'select' | 'add' | 'delete') {
+  if (sourceBusy.value || !session.authenticated) return
+  const epoch = ++sourceGeneration
+  const valid = () => !disposed && epoch === sourceGeneration
+  const previous = catalog.value?.source.url ?? officialSources[0]!.url
+  const url = action === 'add' ? newSourceUrl.value.trim() : action === 'delete' ? officialSources[0]!.url : selectedSourceUrl.value
   switchingSource.value = true
   error.value = ''
   try {
-    customSources.value = await addCustomScriptSource(newSourceName.value.trim(), newSourceUrl.value.trim())
-    selectedSourceUrl.value = newSourceUrl.value.trim()
-    newSourceName.value = ''
-    newSourceUrl.value = ''
-    showSourceAdd.value = false
-    await applySource(selectedSourceUrl.value)
+    if (action !== 'select') {
+      const sources = action === 'add'
+        ? await addCustomScriptSource(newSourceName.value.trim(), url)
+        : await removeCustomScriptSource(selectedSourceUrl.value)
+      if (!valid()) return
+      customSources.value = sources
+      customSourcesLoaded = true
+    }
+    if (!await submitRefresh(url) || !valid()) {
+      if (valid()) selectedSourceUrl.value = previous
+      return
+    }
+    if (action === 'add') {
+      newSourceName.value = ''
+      newSourceUrl.value = ''
+      showSourceAdd.value = false
+    }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '添加自定义源失败'
-  } finally {
-    switchingSource.value = false
-  }
-}
-
-async function deleteSelectedCustom() {
-  if (switchingSource.value) return
-  switchingSource.value = true
-  try {
-    customSources.value = await removeCustomScriptSource(selectedSourceUrl.value)
-    selectedSourceUrl.value = officialSources[0]!.url
-    await applySource(selectedSourceUrl.value)
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '删除自定义源失败'
-  } finally {
-    switchingSource.value = false
-  }
-}
-
-async function applySource(url: string) {
-  if (switchingSource.value || writing.value) return
-  switchingSource.value = true
-  error.value = ''
-  try {
-    await setOnlineScriptSource(url)
-    await submitRefresh()
-  } catch (e) {
+    if (!valid()) return
+    selectedSourceUrl.value = previous
     error.value = e instanceof Error ? e.message : '切换在线脚本源失败'
   } finally {
-    switchingSource.value = false
+    if (valid()) switchingSource.value = false
   }
 }
 
@@ -163,7 +163,7 @@ function openScript(script: OnlineScript) {
 }
 const statusLabels: Record<string, string> = { pending: '等待处理', prepared: '已准备', accepted: '已接收', queued: '排队中', running: '处理中', succeeded: '已完成', failed: '失败', cancelled: '已取消', partial: '部分完成', unknown: '结果未确认', rejected: '已拒绝' }
 const targetLabels: Record<string, string> = { 'scripts.online_install': '脚本安装', 'scripts.online_refresh': '目录刷新', 'scripts.online_tasks_import': '导入脚本任务' }
-function statusLabel(status?: string) { return statusLabels[status ?? 'unknown'] ?? '结果未确认' }
+function statusLabel(status?: string) { return msg(statusLabels[status ?? 'unknown'] ?? '结果未确认') }
 function message(cause: unknown) { return cause instanceof ApiError ? cause.message : '无法确认在线脚本操作是否完成，请查看操作记录。' }
 function current(instance: string, subject: string, sessionSnapshot: unknown) {
   return !disposed && session.authenticated && session.instanceId === instance && session.session?.subject === subject && session.session === sessionSnapshot
@@ -253,12 +253,8 @@ function selectHistoryJob(job: Job) {
   selectedHistoryKind.value = selectedHistoryOperation.value ? job.kind : ''
 }
 
-let lastLoadedRefStatus = ''
 function loadReference() {
-  if (reference.value && reference.value.status === 'succeeded' && lastLoadedRefStatus !== reference.value.request_id) {
-    lastLoadedRefStatus = reference.value.request_id
-    void load()
-  }
+  const refreshId = reference.value?.target === 'scripts.online_refresh' ? reference.value.request_id : undefined
   reference.value = null
   installReference.value = null
   requestHistory.value = []
@@ -266,6 +262,9 @@ function loadReference() {
   if (!session.authenticated || !session.instanceId || !session.session) { selectedHistoryRequest.value = null; return }
   try {
     const references = listReferences(session.instanceId, session.session.subject)
+    // OperationPanel persists the new state before notifying this page.
+    const completed = refreshId && references.find(item => item.request_id === refreshId)
+    if (completed && ['succeeded', 'failed', 'cancelled', 'partial'].includes(completed.status ?? '')) void load()
     requestHistory.value = references.filter(item => ['scripts.online_install', 'scripts.online_refresh', taskImportTarget, 'online_scripts.tasks.import'].includes(item.target ?? '')).reverse()
     selectedHistoryRequest.value = requestHistory.value.find(item => item.request_id === selectedHistoryRequest.value?.request_id) ?? null
     installReference.value = references.filter(item => item.target === 'scripts.online_install').at(-1) ?? null
@@ -329,18 +328,18 @@ async function submitTaskImport(script: OnlineScript) {
   loadReference()
   writing.value = true
   error.value = ''
-  lastImport.value = ''
+  lastImport.value = null
   const requestController = new AbortController()
   controller?.abort()
   controller = requestController
   try {
-    const operation = await importOnlineTasks(script.id, catalog.value?.source.version ?? '', indexes, enableTasks.value[script.id] ?? false, next, requestController.signal)
+    const operation = await importOnlineTasks(script.id, script.version, indexes, enableTasks.value[script.id] ?? false, next, requestController.signal)
     if (!current(instance, subject, sessionSnapshot)) return
     const result = operation.result as { imported: number; skipped: number }
     updateReference(instance, subject, next.request_id, { operation_id: operation.id, status: operation.state })
     loadReference()
     reference.value = null
-    lastImport.value = `已导入 ${result.imported} 个任务，跳过 ${result.skipped} 个重复任务。`
+    lastImport.value = { imported: result.imported, skipped: result.skipped }
     selectedTasks.value[script.id] = []
   } catch (cause) {
     if (!current(instance, subject, sessionSnapshot)) return
@@ -354,43 +353,63 @@ async function submitTaskImport(script: OnlineScript) {
   }
 }
 
-async function submitRefresh() {
-  if (writing.value || reference.value || !session.instanceId || !session.session) return
+async function submitRefresh(sourceURL?: string) {
+  if (writing.value || reference.value || !session.instanceId || !session.session) return false
   const instance = session.instanceId
   const sessionSnapshot = session.session
   const subject = sessionSnapshot.subject
   const next: StoredReference = { ...newRequestRef(), target: 'scripts.online_refresh', status: 'unknown' }
   try { saveReference(instance, subject, next) }
-  catch (cause) { storageError.value = message(cause); return }
-  reference.value = next
-  loadReference()
+  catch (cause) { storageError.value = message(cause); return false }
   writing.value = true
+  refreshing.value = true
   error.value = ''
   const requestController = new AbortController()
   controller?.abort()
   controller = requestController
   try {
-    const value = await refreshOnlineScripts(next, requestController.signal)
-    if (!current(instance, subject, sessionSnapshot)) return
-    updateReference(instance, subject, next.request_id, { operation_id: value.operation.id, status: value.operation.state })
-    reference.value = { ...next, operation_id: value.operation.id, status: value.operation.state }
-    loadReference()
-    await load()
+    // Switching sources already enqueues a refresh. Track that exact operation.
+    const result = sourceURL === undefined
+      ? { url: undefined, submission: await refreshOnlineScripts(next, requestController.signal) }
+      : await setOnlineScriptSource(sourceURL, next, requestController.signal)
+    if (!current(instance, subject, sessionSnapshot)) return false
+    if (result.url) selectedSourceUrl.value = result.url
+    const { operation } = result.submission
+    updateReference(instance, subject, next.request_id, { operation_id: operation.id, status: operation.state })
+    if (['succeeded', 'failed', 'cancelled', 'partial'].includes(operation.state)) await load()
+    else void loadHistory()
+    return true
   } catch (cause) {
-    if (!current(instance, subject, sessionSnapshot)) return
+    if (!current(instance, subject, sessionSnapshot)) return false
     error.value = message(cause)
-    if (cause instanceof ApiError && ['invalid_request', 'refresh_active', 'queue_full', 'service_stopping'].includes(cause.code ?? '')) {
-      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }); loadReference() }
+    if (cause instanceof ApiError && ['invalid_request', 'invalid_source', 'refresh_active', 'queue_full', 'service_stopping'].includes(cause.code ?? '')) {
+      try { updateReference(instance, subject, next.request_id, { status: 'rejected' }) }
       catch (storageCause) { storageError.value = message(storageCause) }
     }
+    return false
   } finally {
-    if (current(instance, subject, sessionSnapshot)) writing.value = false
+    if (current(instance, subject, sessionSnapshot)) {
+      refreshing.value = false
+      writing.value = false
+      loadReference()
+    }
   }
 }
 
 function searchCatalog() { void router.replace(target(1, search.value.trim(), selection.value.category)) }
 watch(() => route.fullPath, () => { void load() })
 watch([() => session.instanceId, () => session.session], () => {
+  sourceGeneration++
+  switchingSource.value = false
+  refreshing.value = false
+  reference.value = null
+  customSourcesLoaded = false
+  customSources.value = []
+  selectedSourceUrl.value = officialSources[0]!.url
+  sourceDialogOpen.value = false
+  showSourceAdd.value = false
+  newSourceName.value = ''
+  newSourceUrl.value = ''
   controller?.abort()
   historyController?.abort()
   historyGeneration++
@@ -405,7 +424,7 @@ watch([() => session.instanceId, () => session.session], () => {
   installConfirm.value = null
   selectedTasks.value = {}
   enableTasks.value = {}
-  lastImport.value = ''
+  lastImport.value = null
   writing.value = false
   loadReference()
   void load()
@@ -418,135 +437,135 @@ defineExpose({ refresh: load })
 <template>
   <section class="online-scripts" aria-labelledby="online-scripts-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <h1 id="online-scripts-title" class="heading-6">在线脚本</h1>
+      <h1 id="online-scripts-title" class="heading-6">{{ msg('在线脚本') }}</h1>
       <div class="heading-toolbar heading-actions">
-        <SearchDialog v-if="activeTab === 'catalog'" label="搜索脚本" :model-value="search" icon-aria-label="打开脚本搜索" @update:model-value="search = $event" @submit="searchCatalog" />
-        <button type="button" class="icon-button" :class="{ 'has-filter': sourceDialogOpen || customSources.length > 0 }" title="脚本源设置" aria-label="脚本源设置" aria-haspopup="dialog" :aria-expanded="sourceDialogOpen" @click="openSourceDialog"><Layers :size="18" aria-hidden="true" /></button>
-        <button class="icon-button" type="button" title="更新脚本目录" aria-label="更新脚本目录" :disabled="loading || writing || !!reference" @click="submitRefresh"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
+        <SearchDialog v-if="activeTab === 'catalog'" :label="msg('搜索脚本')" :model-value="search" :icon-aria-label="msg('打开脚本搜索')" @update:model-value="search = $event" @submit="searchCatalog" />
+        <button type="button" class="icon-button" :class="{ 'has-filter': sourceDialogOpen || customSources.length > 0 }" :title="msg('脚本源设置')" :aria-label="msg('脚本源设置')" aria-haspopup="dialog" :aria-expanded="sourceDialogOpen" @click="openSourceDialog"><Layers :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :title="msg('更新脚本目录')" :aria-label="msg('更新脚本目录')" :disabled="sourceBusy" @click="submitRefresh()"><RefreshCw :class="{ 'long-rotate-icon': uiSpin }" :size="18" aria-hidden="true" /></button>
       </div>
     </div>
-    <nav class="page-tabs" role="tablist" aria-label="在线脚本功能">
-      <button type="button" role="tab" :aria-selected="activeTab === 'catalog'" @click="activeTab = 'catalog'">脚本目录</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">处理历史</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">本机记录</button>
+    <nav class="page-tabs" role="tablist" :aria-label="msg('在线脚本功能')">
+      <button type="button" role="tab" :aria-selected="activeTab === 'catalog'" @click="activeTab = 'catalog'">{{ msg('脚本目录') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'history'" @click="activeTab = 'history'">{{ msg('处理历史') }}</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'records'" @click="activeTab = 'records'">{{ msg('本机记录') }}</button>
     </nav>
     <Teleport to="body">
       <div v-if="sourceDialogOpen" class="dialog-overlay" @click.self="sourceDialogOpen = false">
-        <section class="dialog-card" role="dialog" aria-modal="true" aria-label="脚本源设置">
+        <section class="dialog-card" role="dialog" aria-modal="true" :aria-label="msg('脚本源设置')">
           <header class="dialog-heading">
-            <div><p class="dialog-kicker">在线脚本</p><h2 class="title-2">脚本目录源</h2></div>
-            <button type="button" class="icon-button" aria-label="关闭脚本源设置" title="关闭脚本源设置" @click="sourceDialogOpen = false">×</button>
+            <div><p class="dialog-kicker">{{ msg('在线脚本') }}</p><h2 class="title-2">{{ msg('脚本目录源') }}</h2></div>
+            <button type="button" class="icon-button" :aria-label="msg('关闭脚本源设置')" :title="msg('关闭脚本源设置')" @click="sourceDialogOpen = false">×</button>
           </header>
           <div class="dialog-body">
-            <p v-if="catalog" class="catalog-meta body-6">当前源共 {{ catalog.total }} 个脚本 · {{ catalog.source.last_synced_at ? `最近更新 ${new Date(catalog.source.last_synced_at).toLocaleString()}` : '尚未更新' }}</p>
+            <p v-if="catalog" class="catalog-meta body-6">{{ msg('当前源共 {count} 个脚本', { count: catalog.total }) }} · {{ catalog.source.last_synced_at ? msg('最近更新 {time}', { time: new Date(catalog.source.last_synced_at).toLocaleString(locale) }) : msg('尚未更新') }}</p>
             <div class="source-dialog-field">
-              <label for="online-source-select" class="body-6">选择脚本源</label>
+              <label for="online-source-select" class="body-6">{{ msg('选择脚本源') }}</label>
               <div class="source-select-row">
-                <select id="online-source-select" v-model="selectedSourceUrl" :disabled="switchingSource || loading || writing" @change="onSourceChange">
-                  <option v-for="(s, i) in officialSources" :key="'official-'+i" :value="s.url">{{ s.name }}</option>
-                  <option v-for="(s, i) in customSources" :key="'custom-'+i" :value="s.url">自定义：{{ s.name }}</option>
-                  <option v-if="selectedSourceUrl && !allSourceOptions.some(s => s.url === selectedSourceUrl)" :value="selectedSourceUrl">自定义源：{{ selectedSourceUrl }}</option>
+                <select id="online-source-select" v-model="selectedSourceUrl" :disabled="sourceBusy" @change="applySource('select')">
+                  <option v-for="(s, i) in officialSources" :key="'official-'+i" :value="s.url">{{ msg(s.name) }}</option>
+                  <option v-for="(s, i) in customSources" :key="'custom-'+i" :value="s.url">{{ msg('自定义：') }}{{ s.name }}</option>
+                  <option v-if="selectedSourceUrl && !allSourceOptions.some(s => s.url === selectedSourceUrl)" :value="selectedSourceUrl">{{ msg('自定义源：') }}{{ selectedSourceUrl }}</option>
                 </select>
-                <button v-if="customSources.some(c => c.url === selectedSourceUrl)" type="button" class="button-sm" title="删除当前自定义源" :disabled="switchingSource" @click="deleteSelectedCustom">删除</button>
-                <button type="button" class="button-sm" :aria-expanded="showSourceAdd" @click="showSourceAdd = !showSourceAdd">{{ showSourceAdd ? '收起' : '添加源' }}</button>
+                <button v-if="customSources.some(c => c.url === selectedSourceUrl)" type="button" class="button-sm" :title="msg('删除当前自定义源')" :disabled="sourceBusy" @click="applySource('delete')">{{ msg('删除') }}</button>
+                <button type="button" class="button-sm" :aria-expanded="showSourceAdd" @click="showSourceAdd = !showSourceAdd">{{ showSourceAdd ? msg('收起') : msg('添加源') }}</button>
               </div>
             </div>
             <div v-if="showSourceAdd" class="source-add-box">
               <div class="source-add-fields">
-                <input v-model="newSourceName" type="text" placeholder="源名称（如：某某的脚本仓库）" aria-label="自定义源名称" maxlength="40" />
-                <input v-model="newSourceUrl" type="url" placeholder="目录地址，如 https://example.com/index.json" aria-label="自定义源目录地址" />
-                <button type="button" class="button-sm primary-button" :disabled="switchingSource || !newSourceName.trim() || !newSourceUrl.trim()" @click="addAndUseSource">保存并使用</button>
+                <input v-model="newSourceName" type="text" :disabled="switchingSource" :placeholder="msg('源名称（如：某某的脚本仓库）')" :aria-label="msg('自定义源名称')" maxlength="40" />
+                <input v-model="newSourceUrl" type="url" :disabled="switchingSource" :placeholder="msg('目录地址，如 https://example.com/index.json')" :aria-label="msg('自定义源目录地址')" />
+                <button type="button" class="button-sm primary-button" :disabled="sourceBusy || !newSourceName.trim() || !newSourceUrl.trim()" @click="applySource('add')">{{ msg('保存并使用') }}</button>
               </div>
-              <p class="caption-2">用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。</p>
+              <p class="caption-2">{{ msg('用于添加他人维护的在线脚本目录（index.json 格式）。保存后会立即切换并刷新目录。') }}</p>
             </div>
             <div class="source-dialog-field">
-              <label class="body-6">下载源加速 / 网络代理</label>
-              <GithubAccelSelect scope="online_scripts" label="脚本加速源/代理" hint="下载 GitHub 脚本、目录与克隆仓库可使用内置加速源或网络代理，选择后立即生效" />
+              <label class="body-6">{{ msg('下载源加速 / 网络代理') }}</label>
+              <GithubAccelSelect scope="online_scripts" :label="msg('脚本加速源/代理')" :hint="msg('下载 GitHub 脚本、目录与克隆仓库可使用内置加速源或网络代理，选择后立即生效')" />
             </div>
           </div>
-          <div class="dialog-actions"><button type="button" class="button-sm" @click="sourceDialogOpen = false">完成</button></div>
+          <div class="dialog-actions"><button type="button" class="button-sm" @click="sourceDialogOpen = false">{{ msg('完成') }}</button></div>
         </section>
       </div>
     </Teleport>
-    <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ catalog.source.sync_message }}</p>
-    <p v-if="loading" class="body-6" role="status">正在加载在线脚本目录</p>
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p><p v-if="lastImport" class="success body-6" role="status">{{ lastImport }}</p></ToastStack>
+    <p v-if="catalog?.source.sync_message && catalog.source.sync_status !== 'succeeded'" class="error body-6" role="status">{{ syncError(catalog.source.sync_message) }}</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载在线脚本目录') }}</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p><p v-if="lastImport" class="success body-6" role="status">{{ msg('已导入 {imported} 个任务，跳过 {skipped} 个重复任务。', lastImport) }}</p></ToastStack>
 
 
 
-      <OperationPanel v-if="reference" :request-id="reference.request_id" @reference-change="loadReference" />
+      <OperationPanel v-if="reference && !refreshing" :request-id="reference.request_id" @reference-change="loadReference" />
       <OperationPanel v-if="installReference" :request-id="installReference.request_id" job-log @reference-change="loadReference" />
 
-    <div v-if="reference" class="list-meta-bar"><span>任务进度可在操作记录中查看；结果未确认时不会自动重新发送。</span></div>
+    <div v-if="reference" class="list-meta-bar"><span>{{ msg('任务进度可在操作记录中查看；结果未确认时不会自动重新发送。') }}</span></div>
     <div class="tab-panel history-panel job-history" v-show="activeTab === 'history'" :aria-busy="historyLoading">
-      <div class="history-tabs"><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_refresh'" @click="changeHistory('scripts.online_refresh')">目录刷新</button><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_install'" @click="changeHistory('scripts.online_install')">脚本安装</button></div>
-      <p v-if="historyError" class="error body-6" role="alert">{{ historyError }}</p>
-      <p v-else-if="historyLoading" class="body-6" role="status">正在加载在线脚本处理记录</p>
-      <p v-else-if="!history || !history.items.length" class="body-6">暂无在线脚本处理记录</p>
+      <div class="history-tabs"><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_refresh'" @click="changeHistory('scripts.online_refresh')">{{ msg('目录刷新') }}</button><button class="button-sm" type="button" :aria-pressed="historyKind === 'scripts.online_install'" @click="changeHistory('scripts.online_install')">{{ msg('脚本安装') }}</button></div>
+      <p v-if="historyError" class="error body-6" role="alert">{{ msg(historyError) }}</p>
+      <p v-else-if="historyLoading" class="body-6" role="status">{{ msg('正在加载在线脚本处理记录') }}</p>
+      <p v-else-if="!history || !history.items.length" class="body-6">{{ msg('暂无在线脚本处理记录') }}</p>
       <ol v-else class="history-list"><li v-for="job in history.items" :key="job.id">
-        <button class="history-entry" type="button" :aria-expanded="selectedHistoryOperation === job.operation_id" @click="selectHistoryJob(job)">{{ job.kind === 'scripts.online_refresh' ? '目录刷新' : '脚本安装' }} · {{ statusLabel(job.status) }} · {{ new Date(job.created_at).toLocaleString() }}</button>
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryOperation === job.operation_id" @click="selectHistoryJob(job)">{{ job.kind === 'scripts.online_refresh' ? msg('目录刷新') : msg('脚本安装') }} · {{ statusLabel(job.status) }} · {{ new Date(job.created_at).toLocaleString(locale) }}</button>
       </li></ol>
       <OperationPanel v-if="selectedHistoryOperation" :operation-id="selectedHistoryOperation" :job-log="selectedHistoryKind === 'scripts.online_install'" />
-      <nav v-if="history && history.total > 20" class="catalog-pagination body-6" aria-label="在线脚本处理历史分页">
-        <button class="button-sm" type="button" :disabled="historyLoading || historyPage <= 1" @click="changeHistory(historyKind, historyPage - 1)">上一页</button><span>{{ historyPage }}</span>
-        <button class="button-sm" type="button" :disabled="historyLoading || historyPage * 20 >= history.total" @click="changeHistory(historyKind, historyPage + 1)">下一页</button>
+      <nav v-if="history && history.total > 20" class="catalog-pagination body-6" :aria-label="msg('在线脚本处理历史分页')">
+        <button class="button-sm" type="button" :disabled="historyLoading || historyPage <= 1" @click="changeHistory(historyKind, historyPage - 1)">{{ msg('上一页') }}</button><span>{{ historyPage }}</span>
+        <button class="button-sm" type="button" :disabled="historyLoading || historyPage * 20 >= history.total" @click="changeHistory(historyKind, historyPage + 1)">{{ msg('下一页') }}</button>
       </nav>
     </div>
     <div class="tab-panel history-panel job-history" v-show="activeTab === 'records'">
-      <div class="list-meta-bar"><span>只显示当前账户在本机保存的记录；查看记录不会重新导入、刷新或安装。</span></div>
+      <div class="list-meta-bar"><span>{{ msg('只显示当前账户在本机保存的记录；查看记录不会重新导入、刷新或安装。') }}</span></div>
       <ul v-if="requestHistory.length" class="history-list"><li v-for="item in requestHistory" :key="item.request_id">
-        <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ targetLabels[item.target ?? ''] ?? item.target ?? '在线脚本操作' }} · {{ statusLabel(item.status) }} · {{ item.request_id }}</button>
+        <button class="history-entry" type="button" :aria-expanded="selectedHistoryRequest?.request_id === item.request_id" @click="selectedHistoryRequest = selectedHistoryRequest?.request_id === item.request_id ? null : item">{{ msg(targetLabels[item.target ?? ''] ?? '在线脚本操作') }} · {{ statusLabel(item.status) }} · {{ item.request_id }}</button>
       </li></ul>
-      <p v-else class="body-6">此浏览器没有已保存的在线脚本操作记录。</p>
+      <p v-else class="body-6">{{ msg('此浏览器没有已保存的在线脚本操作记录。') }}</p>
       <OperationPanel v-if="selectedHistoryRequest" :request-id="selectedHistoryRequest.request_id" :job-log="selectedHistoryRequest.target === 'scripts.online_install'" @reference-change="loadReference" />
     </div>
     <div class="tab-panel" v-show="activeTab === 'catalog'">
     <template v-if="catalog && !error">
-      <nav v-if="categoryChips.length" class="category-chips" aria-label="按分类筛选">
-        <button type="button" class="category-chip" :class="{ active: !selection.category }" :aria-pressed="!selection.category" @click="chooseCategory('')">全部</button>
-        <button v-for="chip in categoryChips" :key="chip.value" type="button" class="category-chip" :class="{ active: selection.category === chip.value }" :aria-pressed="selection.category === chip.value" @click="chooseCategory(chip.value)">{{ chip.value }} <span class="category-count">{{ chip.count }}</span></button>
+      <nav v-if="categoryChips.length" class="category-chips" :aria-label="msg('按分类筛选')">
+        <button type="button" class="category-chip" :class="{ active: !selection.category }" :aria-pressed="!selection.category" @click="chooseCategory('')">{{ msg('全部') }}</button>
+        <button v-for="chip in categoryChips" :key="chip.value" type="button" class="category-chip" :class="{ active: selection.category === chip.value }" :aria-pressed="selection.category === chip.value" @click="chooseCategory(chip.value)">{{ chip.label }} <span class="category-count">{{ chip.count }}</span></button>
       </nav>
-      <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q || selection.category ? '没有符合条件的在线脚本' : '目录为空' }}</p>
-      <ul class="online-list" aria-label="在线脚本列表">
+      <p v-if="!catalog.items.length" class="body-6 empty-catalog">{{ selection.q || selection.category ? msg('没有符合条件的在线脚本') : msg('目录为空') }}</p>
+      <ul class="online-list" :aria-label="msg('在线脚本列表')">
         <li v-for="script in catalog.items" :key="script.id" class="online-card">
           <div class="online-card-main">
-            <div class="script-heading"><h2 class="title-3">{{ script.name }}</h2><span v-if="script.category" class="script-category caption-2">{{ script.category }}</span><span class="script-type caption-2">{{ script.type === 'raw' ? '单文件' : 'Git 仓库' }}</span></div>
-            <p class="body-6 online-card-meta">{{ script.link_name }} · {{ script.task_count }} 个任务模板</p>
+            <div class="script-heading"><h2 class="title-3">{{ script.name }}</h2><span v-if="script.category" class="script-category caption-2">{{ script.category }}</span><span class="script-type caption-2">{{ script.type === 'raw' ? msg('单文件') : msg('Git 仓库') }}</span></div>
+            <p class="body-6 online-card-meta">{{ script.link_name }} · {{ msg('{count} 个任务模板', { count: script.task_count }) }}</p>
           </div>
-          <button class="button-sm" type="button" @click="openScript(script)">查看详情与安装</button>
+          <button class="button-sm" type="button" @click="openScript(script)">{{ msg('查看详情与安装') }}</button>
             <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
-            <section class="online-modal" role="dialog" aria-modal="true" :aria-label="`${script.name}安装与导入`">
+            <section class="online-modal" role="dialog" aria-modal="true" :aria-label="msg('{name}安装与导入', { name: script.name })">
               <header class="online-modal-heading">
-                <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.category ? `${script.category} · ` : '' }}{{ script.link_name }} · {{ script.task_count }} 个任务模板</p></div>
-                <button class="icon-button" type="button" aria-label="关闭脚本详情" @click="expandedScript = null">×</button>
+                <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.category ? `${script.category} · ` : '' }}{{ script.link_name }} · {{ msg('{count} 个任务模板', { count: script.task_count }) }}</p></div>
+                <button class="icon-button" type="button" :aria-label="msg('关闭脚本详情')" @click="expandedScript = null">×</button>
               </header>
-              <nav class="online-modal-tabs" role="tablist" aria-label="脚本详情导航">
-                <button type="button" role="tab" :aria-selected="onlineModalTab === 'install'" @click="onlineModalTab = 'install'">安装说明</button>
-                <button type="button" role="tab" :aria-selected="onlineModalTab === 'tasks'" @click="onlineModalTab = 'tasks'">任务模板 <span>{{ script.tasks.length }}</span></button>
+              <nav class="online-modal-tabs" role="tablist" :aria-label="msg('脚本详情导航')">
+                <button type="button" role="tab" :aria-selected="onlineModalTab === 'install'" @click="onlineModalTab = 'install'">{{ msg('安装说明') }}</button>
+                <button type="button" role="tab" :aria-selected="onlineModalTab === 'tasks'" @click="onlineModalTab = 'tasks'">{{ msg('任务模板') }} <span>{{ script.tasks.length }}</span></button>
               </nav>
               <div class="online-modal-body">
                 <div v-show="onlineModalTab === 'install'" class="online-modal-pane">
-                  <a v-if="script.doc_link" class="doc-link body-6" :href="script.doc_link" target="_blank" rel="noreferrer">查看文档 <ExternalLink :size="14" aria-hidden="true" /></a>
-                  <div v-if="script.install" class="install-command"><h3 class="title-3">安装命令</h3><pre class="task-command"><code>{{ script.install }}</code></pre></div>
-                  <p v-else class="body-6">该脚本没有安装命令，可直接下载脚本文件。</p>
+                  <a v-if="script.doc_link" class="doc-link body-6" :href="script.doc_link" target="_blank" rel="noreferrer">{{ msg('查看文档') }} <ExternalLink :size="14" aria-hidden="true" /></a>
+                  <div v-if="script.install" class="install-command"><h3 class="title-3">{{ msg('安装命令') }}</h3><pre class="task-command"><code>{{ script.install }}</code></pre></div>
+                  <p v-else class="body-6">{{ msg('该脚本没有安装命令，可直接下载脚本文件。') }}</p>
                   <p v-if="runtimeIssue(installRuntime(script))" :id="`install-compatibility-${script.id}`" class="body-6" role="status">{{ runtimeIssue(installRuntime(script)) }}</p>
-                  <div class="install-actions"><button class="button-sm" type="button" :aria-describedby="runtimeIssue(installRuntime(script)) ? `install-compatibility-${script.id}` : undefined" :disabled="writing || installActive || !!reference || installRuntime(script)?.status === 'unsupported'" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? '下载并执行安装命令' : '下载脚本' }}</button></div>
+                  <div class="install-actions"><button class="button-sm" type="button" :aria-describedby="runtimeIssue(installRuntime(script)) ? `install-compatibility-${script.id}` : undefined" :disabled="writing || installActive || !!reference || installRuntime(script)?.status === 'unsupported'" @click="installConfirm = script"><Download :size="18" aria-hidden="true" />{{ script.install ? msg('下载并执行安装命令') : msg('下载脚本') }}</button></div>
                 </div>
                 <div v-show="onlineModalTab === 'tasks'" class="online-modal-pane">
-                  <p v-if="!script.tasks.length" class="body-6">该脚本没有可导入的任务模板。</p>
+                  <p v-if="!script.tasks.length" class="body-6">{{ msg('该脚本没有可导入的任务模板。') }}</p>
                   <ul v-if="script.tasks.length" class="task-list">
                     <li v-for="(task, index) in script.tasks" :key="`${script.id}-${index}`">
                       <label class="task-choice body-5"><input v-if="taskUnsupported(task.command)" type="checkbox" disabled :aria-describedby="`template-compatibility-${script.id}-${index}`" /><input v-else v-model="selectedTasks[script.id]" type="checkbox" :value="index + 1" :disabled="writing || !!reference" :aria-describedby="runtimeIssue(taskRuntime(task.command)) ? `template-compatibility-${script.id}-${index}` : undefined" /><span>{{ task.name }}</span></label>
                       <p v-if="runtimeIssue(taskRuntime(task.command))" :id="`template-compatibility-${script.id}-${index}`" class="body-6">{{ runtimeIssue(taskRuntime(task.command)) }}</p>
-                      <p class="body-6 task-cron">{{ task.cron || '手动执行' }}<span v-if="task.config_path"> · 配置 {{ task.config_path }}</span></p>
+                      <p class="body-6 task-cron">{{ task.cron || msg('手动执行') }}<span v-if="task.config_path"> · {{ msg('配置') }} {{ task.config_path }}</span></p>
                       <pre class="task-command"><code>{{ task.command }}</code></pre>
-                      <p v-if="task.variable_keys.length" class="body-6 variable-keys">变量：{{ task.variable_keys.join('、') }}</p>
+                      <p v-if="task.variable_keys.length" class="body-6 variable-keys">{{ msg('变量：') }}{{ task.variable_keys.join(locale === 'en-US' ? ', ' : '、') }}</p>
                       <p v-if="task.remark" class="body-6 task-remark">{{ task.remark }}</p>
                     </li>
                   </ul>
                   <div v-if="script.tasks.length" class="task-import-actions">
-                    <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />导入后立即启用</label>
-                    <button class="button-sm" type="button" :disabled="!importableIndexes(script).length || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? '正在导入' : '导入所选任务' }}</button>
+                    <label class="enable-on-import body-6"><input v-model="enableTasks[script.id]" type="checkbox" :disabled="writing || !!reference" />{{ msg('导入后立即启用') }}</label>
+                    <button class="button-sm" type="button" :disabled="!importableIndexes(script).length || writing || !!reference" @click="submitTaskImport(script)">{{ writing && reference?.target === taskImportTarget ? msg('正在导入') : msg('导入所选任务') }}</button>
                   </div>
                 </div>
               </div>
@@ -554,14 +573,14 @@ defineExpose({ refresh: load })
           </div>
         </li>
       </ul>
-      <nav v-if="catalog.total" class="catalog-pagination body-6" aria-label="在线脚本分页">
+      <nav v-if="catalog.total" class="catalog-pagination body-6" :aria-label="msg('在线脚本分页')">
         <span>{{ selection.page }} / {{ pages }}</span>
-        <button class="icon-button" type="button" title="上一页" aria-label="上一页" :disabled="selection.page <= 1" @click="router.replace(target(selection.page - 1, selection.q, selection.category))"><ChevronLeft :size="18" aria-hidden="true" /></button>
-        <button class="icon-button" type="button" title="下一页" aria-label="下一页" :disabled="selection.page >= pages" @click="router.replace(target(selection.page + 1, selection.q, selection.category))"><ChevronRight :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :title="msg('上一页')" :aria-label="msg('上一页')" :disabled="selection.page <= 1" @click="router.replace(target(selection.page - 1, selection.q, selection.category))"><ChevronLeft :size="18" aria-hidden="true" /></button>
+        <button class="icon-button" type="button" :title="msg('下一页')" :aria-label="msg('下一页')" :disabled="selection.page >= pages" @click="router.replace(target(selection.page + 1, selection.q, selection.category))"><ChevronRight :size="18" aria-hidden="true" /></button>
       </nav>
     </template>
     </div>
-    <ConfirmDialog v-if="installConfirm && catalog" title="安装在线脚本" target-label="安装目标" :target="installConfirm.link_name" :version="catalog.source.version" confirm-label="开始安装" :disabled="writing || installActive || installRuntime(installConfirm)?.status === 'unsupported'" @cancel="installConfirm = null" @confirm="submitInstall"><p class="body-6">{{ installConfirm.name }}</p><p v-if="runtimeIssue(installRuntime(installConfirm))" class="body-6" role="status">{{ runtimeIssue(installRuntime(installConfirm)) }}</p><p v-if="installConfirm.install" class="body-6">以下命令将在运行面板的设备上执行。请确认你信任此脚本来源。</p><pre v-if="installConfirm.install" class="task-command"><code>{{ installConfirm.install }}</code></pre></ConfirmDialog>
+    <ConfirmDialog v-if="installConfirm && catalog" :title="msg('安装在线脚本')" :target-label="msg('安装目标')" :target="installConfirm.link_name" :version="catalog.source.version" :confirm-label="msg('开始安装')" :disabled="writing || installActive || installRuntime(installConfirm)?.status === 'unsupported'" @cancel="installConfirm = null" @confirm="submitInstall"><p class="body-6">{{ installConfirm.name }}</p><p v-if="runtimeIssue(installRuntime(installConfirm))" class="body-6" role="status">{{ runtimeIssue(installRuntime(installConfirm)) }}</p><p v-if="installConfirm.install" class="body-6">{{ msg('以下命令将在运行面板的设备上执行。请确认你信任此脚本来源。') }}</p><pre v-if="installConfirm.install" class="task-command"><code>{{ installConfirm.install }}</code></pre></ConfirmDialog>
   </section>
 </template>
 

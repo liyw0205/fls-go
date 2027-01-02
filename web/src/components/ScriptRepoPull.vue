@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Download } from '@lucide/vue'
 import { ApiError, newRequestRef } from '../api'
@@ -103,15 +104,15 @@ onBeforeUnmount(() => { generation.value++; controller?.abort() })
 
 <template>
   <section class="repo-pull" aria-labelledby="repo-pull-title" :aria-busy="busy">
-    <div class="section-heading"><h2 id="repo-pull-title" class="title-2">从 Git 仓库下载</h2></div>
+    <div class="section-heading"><h2 id="repo-pull-title" class="title-2">{{ msg('从 Git 仓库下载') }}</h2></div>
     <form class="repo-form" @submit.prevent="submit">
-      <label class="field"><span>Git 仓库地址（HTTPS 或 HTTP）</span><input v-model="repositoryURL" type="url" autocomplete="url" spellcheck="false" :disabled="busy || locked" /></label>
-      <label class="field"><span>目标目录名</span><input v-model="targetName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
-      <label class="field"><span>分支或标签</span><input v-model="refName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
-      <ProxyPicker v-model="proxyID" label="下载代理" :disabled="busy || locked" />
-      <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? '正在下载' : '开始下载' }}</button>
+      <label class="field"><span>{{ msg('Git 仓库地址（HTTPS 或 HTTP）') }}</span><input v-model="repositoryURL" type="url" autocomplete="url" spellcheck="false" :disabled="busy || locked" /></label>
+      <label class="field"><span>{{ msg('目标目录名') }}</span><input v-model="targetName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
+      <label class="field"><span>{{ msg('分支或标签') }}</span><input v-model="refName" autocomplete="off" spellcheck="false" :disabled="busy || locked" /></label>
+      <ProxyPicker v-model="proxyID" :label="msg('下载代理')" :disabled="busy || locked" />
+      <button type="submit" class="button-sm" :disabled="!canSubmit"><Download :size="18" aria-hidden="true" />{{ busy ? msg('正在下载') : msg('开始下载') }}</button>
     </form>
-    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ error || storageError }}</p></ToastStack>
+    <ToastStack><p v-if="error || storageError" class="error body-6" role="alert">{{ msg(error || storageError) }}</p></ToastStack>
     <OperationPanel v-if="reference && receiptReady" :request-id="reference.request_id" @reference-change="loadPending" />
   </section>
 </template>

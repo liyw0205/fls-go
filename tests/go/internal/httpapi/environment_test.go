@@ -31,6 +31,74 @@ func environmentRouterFixture(t *testing.T) (http.Handler, *store.Store) {
 	return NewRouter("environment-test", time.Now(), authentication, operations.New(db), Services{Environment: envmanage.New(db, operations.New(db))}), db
 }
 
+func TestEnvironmentAccountRoundTripAndLegacyWrite(t *testing.T) {
+	handler, _ := environmentRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	const base = "http://example.test/api/v1/environment"
+	read := map[string]string{"Authorization": "Bearer " + token}
+	assertAuthCode(t, authRequest(t, handler, "PUT", base+"/A", `{"value":"first","revision":0}`, writeHeaders(token, 1)), 200, "")
+	created := authRequest(t, handler, "POST", base+"-accounts", `{"key":"A","value":"second-account"}`, writeHeaders(token, 2))
+	assertAuthCode(t, created, 200, "")
+	var response struct {
+		Data struct {
+			ResourceID string `json:"resource_id"`
+		}
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil || response.Data.ResourceID == "" || strings.Contains(created.Body.String(), "second-account") {
+		t.Fatal(created.Body.String())
+	}
+	assertAuthCode(t, authRequest(t, handler, "PUT", base+"/A", `{"value":"changed","revision":1}`, writeHeaders(token, 3)), 200, "")
+	assertAuthCode(t, authRequest(t, handler, "PATCH", base+"-accounts/"+response.Data.ResourceID, `{"revision":1,"enabled":false,"position":3}`, writeHeaders(token, 4)), 200, "")
+	for suffix, want := range map[string]int{"": 1, "-accounts": 2} {
+		list := authRequest(t, handler, "GET", base+suffix, "", read)
+		assertAuthCode(t, list, 200, "")
+		if strings.Count(list.Body.String(), `"key":"A"`) != want || strings.Contains(list.Body.String(), "second-account") {
+			t.Fatal(list.Body.String())
+		}
+	}
+	download := authRequest(t, handler, "GET", base+"-export?accounts=true", "", read)
+	assertAuthCode(t, download, 200, "")
+	var items []struct {
+		Value    string
+		Enabled  bool
+		Position int
+	}
+	if err := json.Unmarshal(download.Body.Bytes(), &items); err != nil || len(items) != 2 || items[0].Value != "changed" || items[1].Value != "second-account" || items[1].Enabled || items[1].Position != 3 {
+		t.Fatal("unexpected account export", err)
+	}
+}
+
+func TestEnvironmentPreviewAndBatchThroughHTTP(t *testing.T) {
+	handler, _ := environmentRouterFixture(t)
+	_, token, _ := apiLoginTest(t, handler, "bearer")
+	const base = "http://example.test/api/v1/environment"
+	const body = `{"text":"TOKEN=synthetic-value","conflict":"skip"}`
+	read := map[string]string{"Authorization": "Bearer " + token}
+	preview := authRequest(t, handler, "POST", base+"-import/preview", body, read)
+	assertAuthCode(t, preview, 200, "")
+	if preview.Header().Get("Cache-Control") != "no-store" || strings.Contains(preview.Body.String(), "synthetic-value") || !strings.Contains(preview.Body.String(), `"created":1`) {
+		t.Fatal("unexpected preview", preview.Body.String())
+	}
+	if strings.Contains(authRequest(t, handler, "GET", base, "", read).Body.String(), "TOKEN") {
+		t.Fatal("preview wrote a variable")
+	}
+	assertAuthCode(t, authRequest(t, handler, "POST", base+"-import", body, writeHeaders(token, 801)), 200, "")
+	var list struct {
+		Data struct{ Items []struct{ ID string } }
+	}
+	response := authRequest(t, handler, "GET", base, "", read)
+	if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil || len(list.Data.Items) != 1 || list.Data.Items[0].ID == "" {
+		t.Fatal("missing identity", response.Body.String())
+	}
+	remove := `{"action":"delete","items":[{"id":"` + list.Data.Items[0].ID + `","revision":1}]}`
+	for range 2 {
+		assertAuthCode(t, authRequest(t, handler, "POST", base+"-batch", remove, writeHeaders(token, 802)), 200, "")
+	}
+	if strings.Contains(authRequest(t, handler, "GET", base, "", read).Body.String(), "TOKEN") {
+		t.Fatal("batch did not remove variable")
+	}
+}
+
 func TestEnvironmentManagementDoesNotExposeValuesAndUsesRevisions(t *testing.T) {
 	handler, db := environmentRouterFixture(t)
 	assertAuthCode(t, authRequest(t, handler, http.MethodGet, "http://example.test/api/v1/environment", "", nil), 401, "")

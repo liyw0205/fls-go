@@ -37,9 +37,9 @@ test('switches the interface to English across shell, task domain and browser ti
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible()
 
-  // Unwrapped domains keep the Chinese source instead of leaking internals.
+  // Backup is now translated rather than intentionally falling back to Chinese.
   await page.getByRole('link', { name: 'Backup & restore' }).click()
-  await expect(page.getByText(/备份|恢复|创建/).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Data backups', exact: true })).toBeVisible()
 
   await page.getByRole('group', { name: 'Language / 语言' }).getByRole('button', { name: '中文' }).click()
   await expect(page.getByRole('heading', { name: '数据备份', exact: true })).toBeVisible()

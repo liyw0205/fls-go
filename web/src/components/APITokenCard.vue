@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Copy, KeySquare, Plus, Trash2 } from '@lucide/vue'
 import { ApiError } from '../api'
@@ -107,7 +108,7 @@ async function copy() {
 }
 
 function scopeLabel(value: APITokenScope) { return value === 'read' ? '只读' : '读写' }
-function lastUsed(value: APIToken) { return value.last_used_at ? new Date(value.last_used_at).toLocaleString() : '尚未使用' }
+function lastUsed(value: APIToken) { return value.last_used_at ? new Date(value.last_used_at).toLocaleString(locale.value) : msg('尚未使用') }
 
 onBeforeUnmount(() => { disposed = true; controller?.abort(); issued.value = ''; password.value = '' })
 void load()
@@ -116,49 +117,49 @@ defineExpose({ reload: load })
 
 <template>
   <section class="security-group" aria-labelledby="api-token-title">
-    <h2 id="api-token-title" class="title-3"><KeySquare aria-hidden="true" />API 令牌</h2>
-    <p class="caption-2">供脚本和外部系统调用面板 API。令牌只显示一次，数据库仅保存摘要；只读令牌只能查询，读写令牌可以执行任务等写操作。令牌不能用于账户与设置管理。</p>
-    <p class="body-6" role="status">已使用 {{ usage }}</p>
+    <h2 id="api-token-title" class="title-3"><KeySquare aria-hidden="true" />{{ msg('API 令牌') }}</h2>
+    <p class="caption-2">{{ msg('供脚本和外部系统调用面板 API。令牌只显示一次，数据库仅保存摘要；只读令牌只能查询，读写令牌可以执行任务等写操作。令牌不能用于账户与设置管理。') }}</p>
+    <p class="body-6" role="status">{{ msg('已使用 {usage}', { usage }) }}</p>
 
-    <p v-if="issued" class="caption-2" role="status">新令牌（仅显示一次）：</p>
+    <p v-if="issued" class="caption-2" role="status">{{ msg('新令牌（仅显示一次）：') }}</p>
     <div v-if="issued" class="token-issued">
-      <label class="sr-only" for="api-token-value">新生成的 API 令牌</label>
+      <label class="sr-only" for="api-token-value">{{ msg('新生成的 API 令牌') }}</label>
       <input id="api-token-value" :value="issued" type="text" readonly spellcheck="false" @focus="($event.target as HTMLInputElement).select()" />
-      <button type="button" class="button-sm" @click="copy"><Copy :size="16" aria-hidden="true" />{{ copied ? '已复制' : '复制' }}</button>
+      <button type="button" class="button-sm" @click="copy"><Copy :size="16" aria-hidden="true" />{{ copied ? msg('已复制') : msg('复制') }}</button>
     </div>
 
     <form class="security-form token-form" @submit.prevent="create">
       <div class="security-grid">
-        <div class="field"><label for="api-token-name">名称</label><input id="api-token-name" v-model="name" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：部署脚本" :disabled="blocked" /></div>
-        <div class="field"><label for="api-token-scope">权限</label><select id="api-token-scope" v-model="scope" :disabled="blocked"><option value="read">只读</option><option value="write">读写</option></select></div>
+        <div class="field"><label for="api-token-name">{{ msg('名称') }}</label><input id="api-token-name" v-model="name" type="text" maxlength="64" autocomplete="off" spellcheck="false" :placeholder="msg('例如：部署脚本')" :disabled="blocked" /></div>
+        <div class="field"><label for="api-token-scope">{{ msg('权限') }}</label><select id="api-token-scope" v-model="scope" :disabled="blocked"><option value="read">{{ msg('只读') }}</option><option value="write">{{ msg('读写') }}</option></select></div>
       </div>
       <div class="security-grid">
-        <div class="field"><label for="api-token-password">当前密码</label><input id="api-token-password" v-model="password" type="password" autocomplete="current-password" :disabled="blocked" /></div>
+        <div class="field"><label for="api-token-password">{{ msg('当前密码') }}</label><input id="api-token-password" v-model="password" type="password" autocomplete="current-password" :disabled="blocked" /></div>
       </div>
-      <button class="button-sm" type="submit" :disabled="!canCreate"><Plus :size="16" aria-hidden="true" />生成令牌</button>
+      <button class="button-sm" type="submit" :disabled="!canCreate"><Plus :size="16" aria-hidden="true" />{{ msg('生成令牌') }}</button>
     </form>
 
-    <p v-if="loading" class="body-6" role="status">正在加载 API 令牌</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载 API 令牌') }}</p>
     <ul v-else-if="tokens.length" class="token-list">
       <li v-for="token in tokens" :key="token.id">
         <div class="token-info">
           <strong>{{ token.name }}</strong>
-          <p class="body-6">{{ scopeLabel(token.scope) }} · 创建于 {{ new Date(token.created_at).toLocaleString() }} · {{ lastUsed(token) }} · 已调用 {{ token.use_count }} 次</p>
+          <p class="body-6">{{ msg(scopeLabel(token.scope)) }} · {{ msg('创建于 {time}', { time: new Date(token.created_at).toLocaleString(locale) }) }} · {{ lastUsed(token) }} · {{ msg('已调用 {count} 次', { count: token.use_count }) }}</p>
         </div>
-        <button type="button" class="icon-button" :aria-label="`删除令牌 ${token.name}`" :title="`删除令牌 ${token.name}`" :disabled="blocked" @click="revoking = token"><Trash2 aria-hidden="true" /></button>
+        <button type="button" class="icon-button" :aria-label="msg('删除令牌 {name}', { name: token.name })" :title="msg('删除令牌 {name}', { name: token.name })" :disabled="blocked" @click="revoking = token"><Trash2 aria-hidden="true" /></button>
       </li>
     </ul>
-    <p v-else-if="!loading" class="body-6" role="status">还没有 API 令牌。</p>
+    <p v-else-if="!loading" class="body-6" role="status">{{ msg('还没有 API 令牌。') }}</p>
 
     <div v-if="revoking" class="token-revoke">
-      <p class="body-6" role="status">删除「{{ revoking.name }}」后，使用该令牌的调用会立即失效。</p>
+      <p class="body-6" role="status">{{ msg('删除「{name}」后，使用该令牌的调用会立即失效。', { name: revoking.name }) }}</p>
       <div class="token-revoke-actions">
-        <button type="button" class="button-sm danger-secondary" :disabled="busy" @click="revoke">确认删除</button>
-        <button type="button" class="button-sm" :disabled="busy" @click="revoking = null">取消</button>
+        <button type="button" class="button-sm danger-secondary" :disabled="busy" @click="revoke">{{ msg('确认删除') }}</button>
+        <button type="button" class="button-sm" :disabled="busy" @click="revoking = null">{{ msg('取消') }}</button>
       </div>
     </div>
-    <p v-if="error" class="field-error body-6" role="alert">{{ error }}</p>
-    <p v-if="notice" class="body-6" role="status">{{ notice }}</p>
+    <p v-if="error" class="field-error body-6" role="alert">{{ msg(error) }}</p>
+    <p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p>
   </section>
 </template>
 
@@ -168,7 +169,7 @@ defineExpose({ reload: load })
 .token-form { margin-top: 0; }
 .token-list { display: grid; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
 .token-list > li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.token-info { min-width: 0; }
+.token-info, .token-revoke { min-width: 0; overflow-wrap: anywhere; }
 .token-info p { margin: 2px 0 0; overflow-wrap: anywhere; }
 .token-revoke { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff7f8; }
 .token-revoke p { margin: 0; }

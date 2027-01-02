@@ -30,7 +30,8 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 		if !ok {
 			return
 		}
-		if _, ok := r.Context().Value(sessionKey{}).(auth.Session); !ok {
+		session, ok := r.Context().Value(sessionKey{}).(auth.Session)
+		if !ok {
 			authError(w, auth.ErrUnauthenticated)
 			return
 		}
@@ -41,7 +42,7 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					reqID := uuidForAutoRefresh()
-					opsReq := operations.Request{RequestID: reqID, Key: reqID, Principal: "admin"}
+					opsReq := operations.Request{RequestID: reqID, Key: reqID, Principal: session.Subject}
 					_, _ = service.Submit(ctx, queue, opsReq)
 				}()
 			})
@@ -175,13 +176,19 @@ func registerOnlineScripts(router chi.Router, service *onlinescripts.Service, ta
 			return
 		}
 		reqID := uuidForAutoRefresh()
-		request := operations.Request{RequestID: reqID, Key: reqID}
-		changed, err := service.SetSourceURL(r.Context(), in.URL)
-		if err != nil {
+		session := r.Context().Value(sessionKey{}).(auth.Session)
+		request := operations.Request{RequestID: reqID, Key: reqID, Principal: session.Subject}
+		if r.Header.Get("X-Request-ID") != "" || r.Header.Get("Idempotency-Key") != "" {
+			var ok bool
+			request, ok = businessRequest(w, r)
+			if !ok {
+				return
+			}
+		}
+		if _, err := service.SetSourceURL(r.Context(), in.URL); err != nil {
 			onlineScriptError(w, err)
 			return
 		}
-		_ = changed
 		submission, err := service.Submit(r.Context(), queue, request)
 		if err != nil {
 			onlineScriptError(w, err)

@@ -36,6 +36,7 @@ async function mountAt(path: string, extraFetch?: (url: string, options: Request
   }))
   const router = createPanelRouter(pinia, createMemoryHistory())
   const root = document.createElement('div'); document.body.append(root)
+  root.id = 'app'
   const app = createApp(PanelApp).use(pinia).use(router)
   app.mount(root)
   await router.push(path)
@@ -96,17 +97,22 @@ it('shows Telegram proxy selector inside its config card as a modal trigger and 
   } finally { view.close() }
 
   const env = await mountAt('/environment', async url => {
-    if (url === '/api/v1/environment') return ok({ items: [{ key: 'FOO_KEY', value_set: true, revision: 1, updated_at: new Date().toISOString(), group_id: null }] })
+    if (url === '/api/v1/environment-accounts') return ok({ items: [{ id: `env_${'1'.repeat(32)}`, key: 'FOO_KEY', slot: 0, enabled: true, position: 0, value_set: true, revision: 1, updated_at: new Date().toISOString(), group_id: null }] })
     return null
   })
   try {
     await vi.waitFor(() => expect(env.root.querySelector('.environment-list')).not.toBeNull())
     const createBtn = Array.from(env.root.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('新建变量'))!
+    createBtn.focus()
     createBtn.click(); await nextTick()
     expect(document.body.querySelector('#environment-key')).not.toBeNull()
-    expect(env.root.querySelector('.environment-list')).toBeNull()
+    expect(env.root.querySelector('.environment-list')).not.toBeNull()
+    expect(env.root.hasAttribute('inert')).toBe(true)
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
     const cancel = document.body.querySelector<HTMLButtonElement>('[aria-label="取消变量编辑"]')!
     cancel.click(); await nextTick()
     expect(env.root.querySelector('.environment-list')).not.toBeNull()
+    expect(env.root.hasAttribute('inert')).toBe(false)
+    expect(createBtn).toBe(document.activeElement)
   } finally { env.close() }
 })

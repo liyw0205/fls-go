@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locale, msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Copy, KeyRound, RefreshCw, ShieldCheck, Smartphone } from '@lucide/vue'
 import { useRouter } from 'vue-router'
@@ -136,7 +137,7 @@ function errorMessage(cause: unknown): string {
     case 'verification_attempts_exhausted': return '验证码错误次数太多，请重新发送验证码。'
     case 'notification_failed': return '验证码发送失败，请检查 Telegram 配置后重试。'
     case 'notification_unknown': return '无法确认验证码是否已发送，系统不会自动重发。'
-    case 'resend_cooldown': return cause.retryAfter ? `发送过于频繁，请在 ${cause.retryAfter} 秒后重试。` : '发送过于频繁，请稍后重试。'
+    case 'resend_cooldown': return cause.retryAfter ? msg('发送过于频繁，请在 {seconds} 秒后重试。', { seconds: cause.retryAfter }) : '发送过于频繁，请稍后重试。'
     case 'maintenance_required': return '登录验证配置需要修复，本次设置没有完成。'
     case 'invalid_request': return '填写内容有误，请检查后重试。'
     case 'totp_already_enabled': return '动态验证码已启用，请先刷新页面状态。'
@@ -155,7 +156,7 @@ async function loginAgain(message: string) {
   notificationChallenge.value = null
   uncertain.value = null
   session.clear()
-  session.error = message
+  session.error = msg(message)
   await router.replace({ name: 'login', query: { return: '/security' } })
 }
 
@@ -171,7 +172,7 @@ async function runRevokingWrite(message: string, write: () => Promise<unknown>) 
   notice.value = ''
   try {
     await write()
-    await loginAgain(`${message}已完成，所有已登录设备都会退出，请重新登录。`)
+    await loginAgain(msg('{action}已完成，所有已登录设备都会退出，请重新登录。', { action: msg(message) }))
   } catch (cause) {
     if (!active) return
     if (!session.authenticated || cause instanceof ApiError && cause.status === 401) {
@@ -355,104 +356,104 @@ onBeforeUnmount(() => {
 <template>
   <section class="security-page" aria-labelledby="security-title" :aria-busy="loading || Boolean(action)">
     <div class="section-heading">
-      <div><h1 id="security-title" class="heading-6">账户安全</h1><p v-if="account" class="caption-2">{{ account.username }}</p></div>
-      <button class="icon-button" type="button" aria-label="刷新账户安全信息" title="刷新账户安全信息" :disabled="loading || Boolean(action) || Boolean(uncertain)" @click="refresh"><RefreshCw aria-hidden="true" /></button>
+      <div><h1 id="security-title" class="heading-6">{{ msg('账户安全') }}</h1><p v-if="account" class="caption-2">{{ account.username }}</p></div>
+      <button class="icon-button" type="button" :aria-label="msg('刷新账户安全信息')" :title="msg('刷新账户安全信息')" :disabled="loading || Boolean(action) || Boolean(uncertain)" @click="refresh"><RefreshCw aria-hidden="true" /></button>
     </div>
 
-    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ error }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
-    <p v-if="loading" class="body-6" role="status">正在加载账户安全状态</p>
+    <ToastStack><p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p><p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p></ToastStack>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载账户安全状态') }}</p>
     <div v-if="uncertain" class="uncertain-state body-6" role="status">
-      <p>有尚未确认的安全操作，系统不会自动重试。</p>
-      <button class="button-sm" type="button" :disabled="Boolean(action)" @click="checkUncertain">{{ uncertain === 'revoking' ? '确认登录状态' : '查看处理方式' }}</button>
+      <p>{{ msg('有尚未确认的安全操作，系统不会自动重试。') }}</p>
+      <button class="button-sm" type="button" :disabled="Boolean(action)" @click="checkUncertain">{{ uncertain === 'revoking' ? msg('确认登录状态') : msg('查看处理方式') }}</button>
     </div>
 
     <template v-if="account">
       <section v-if="account.credentials_version === 2" class="security-group" aria-labelledby="password-title">
-        <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />密码</h2>
-        <p v-if="session.session?.must_change_password" class="error body-6" role="status">你正在使用系统生成的初始密码登录。请先在这里设置一个新密码后再使用面板。</p>
-          <p class="caption-2">修改密码后，所有已登录设备都会退出。</p>
+        <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />{{ msg('密码') }}</h2>
+        <p v-if="session.session?.must_change_password" class="error body-6" role="status">{{ msg('你正在使用系统生成的初始密码登录。请先在这里设置一个新密码后再使用面板。') }}</p>
+          <p class="caption-2">{{ msg('修改密码后，所有已登录设备都会退出。') }}</p>
         <form class="security-form" @submit.prevent="submitPassword">
           <div class="security-grid">
-            <div class="field"><label for="current-password">当前密码</label><input id="current-password" v-model="passwordCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="new-password">新密码</label><input id="new-password" v-model="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="32" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="confirm-password">确认新密码</label><input id="confirm-password" v-model="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="32" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div v-if="account.totp_enabled" class="field"><label for="password-code">当前动态验证码</label><input id="password-code" v-model="passwordCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="current-password">{{ msg('当前密码') }}</label><input id="current-password" v-model="passwordCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="new-password">{{ msg('新密码') }}</label><input id="new-password" v-model="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="32" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="confirm-password">{{ msg('确认新密码') }}</label><input id="confirm-password" v-model="confirmPassword" type="password" autocomplete="new-password" minlength="8" maxlength="32" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div v-if="account.totp_enabled" class="field"><label for="password-code">{{ msg('当前动态验证码') }}</label><input id="password-code" v-model="passwordCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
           </div>
-          <button class="button-sm" type="submit" :disabled="!canRotatePassword"><KeyRound aria-hidden="true" />修改密码</button>
+          <button class="button-sm" type="submit" :disabled="!canRotatePassword"><KeyRound aria-hidden="true" />{{ msg('修改密码') }}</button>
         </form>
       </section>
       <section v-else class="security-group" aria-labelledby="password-title">
-        <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />密码</h2>
-        <p class="caption-2">此账户仍使用旧版登录方式。请先在运行本服务的电脑上完成账户迁移，再回来修改密码。</p>
+        <h2 id="password-title" class="title-3"><KeyRound aria-hidden="true" />{{ msg('密码') }}</h2>
+        <p class="caption-2">{{ msg('此账户仍使用旧版登录方式。请先在运行本服务的电脑上完成账户迁移，再回来修改密码。') }}</p>
       </section>
 
       <section class="security-group" aria-labelledby="totp-title">
-        <h2 id="totp-title" class="title-3"><ShieldCheck aria-hidden="true" />动态验证码</h2>
-        <p class="caption-2">状态：{{ account.totp_enabled ? '已启用' : '未启用' }}</p>
+        <h2 id="totp-title" class="title-3"><ShieldCheck aria-hidden="true" />{{ msg('动态验证码') }}</h2>
+        <p class="caption-2">{{ msg('状态：{state}', { state: msg(account.totp_enabled ? '已启用' : '未启用') }) }}</p>
         <form v-if="!account.totp_enabled && !account.notification_enabled && !totpEnrollment" class="security-form" @submit.prevent="beginTOTP">
-          <div class="security-grid"><div class="field"><label for="totp-current-password">当前密码</label><input id="totp-current-password" v-model="totpCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
-          <button class="button-sm" type="submit" :disabled="!canEnrollTOTP"><ShieldCheck aria-hidden="true" />开始设置</button>
+          <div class="security-grid"><div class="field"><label for="totp-current-password">{{ msg('当前密码') }}</label><input id="totp-current-password" v-model="totpCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
+          <button class="button-sm" type="submit" :disabled="!canEnrollTOTP"><ShieldCheck aria-hidden="true" />{{ msg('开始设置') }}</button>
         </form>
         <div v-if="totpEnrollment" class="enrollment-details body-6">
-          <p>设置密钥只在当前页面保留；刷新或离开页面后，需要重新开始。有效期至 {{ new Date(totpEnrollment.expires_at).toLocaleString() }}。</p>
-          <label for="totp-secret">设置密钥</label>
-          <div class="secret-row"><code id="totp-secret" class="secret-value">{{ totpEnrollment.secret }}</code><button class="icon-button" type="button" aria-label="复制密钥" title="复制密钥" @click="copySecret"><Copy aria-hidden="true" /></button></div>
-          <label for="totp-uri">设置链接</label><code id="totp-uri" class="secret-uri">{{ totpEnrollment.uri }}</code>
+          <p>{{ msg('设置密钥只在当前页面保留；刷新或离开页面后，需要重新开始。有效期至 {time}。', { time: new Date(totpEnrollment.expires_at).toLocaleString(locale) }) }}</p>
+          <label for="totp-secret">{{ msg('设置密钥') }}</label>
+          <div class="secret-row"><code id="totp-secret" class="secret-value">{{ totpEnrollment.secret }}</code><button class="icon-button" type="button" :aria-label="msg('复制密钥')" :title="msg('复制密钥')" @click="copySecret"><Copy aria-hidden="true" /></button></div>
+          <label for="totp-uri">{{ msg('设置链接') }}</label><code id="totp-uri" class="secret-uri">{{ totpEnrollment.uri }}</code>
           <form class="security-form" @submit.prevent="confirmTOTPEnrollment">
-            <div class="security-grid"><div class="field"><label for="totp-confirm-code">动态验证码</label><input id="totp-confirm-code" v-model="totpConfirmCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain) || totpExpired" /></div></div>
-            <button class="button-sm" type="submit" :disabled="!canConfirmTOTP"><ShieldCheck aria-hidden="true" />确认并启用</button>
+            <div class="security-grid"><div class="field"><label for="totp-confirm-code">{{ msg('动态验证码') }}</label><input id="totp-confirm-code" v-model="totpConfirmCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain) || totpExpired" /></div></div>
+            <button class="button-sm" type="submit" :disabled="!canConfirmTOTP"><ShieldCheck aria-hidden="true" />{{ msg('确认并启用') }}</button>
           </form>
         </div>
         <form v-if="account.totp_enabled" class="security-form" @submit.prevent="disableTOTPFactor">
           <div class="security-grid">
-            <div class="field"><label for="totp-disable-password">当前密码</label><input id="totp-disable-password" v-model="totpDisableCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="totp-disable-code">当前动态验证码</label><input id="totp-disable-code" v-model="totpDisableCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="totp-disable-password">{{ msg('当前密码') }}</label><input id="totp-disable-password" v-model="totpDisableCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="totp-disable-code">{{ msg('当前动态验证码') }}</label><input id="totp-disable-code" v-model="totpDisableCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
           </div>
-          <button class="button-sm" type="submit" :disabled="!canDisableTOTP">停用动态验证码</button>
+          <button class="button-sm" type="submit" :disabled="!canDisableTOTP">{{ msg('停用动态验证码') }}</button>
         </form>
-        <p v-if="account.notification_enabled" class="caption-2">通知验证码已启用。请先停用当前验证方式，再设置另一种方式。</p>
+        <p v-if="account.notification_enabled" class="caption-2">{{ msg('通知验证码已启用。请先停用当前验证方式，再设置另一种方式。') }}</p>
       </section>
 
       <section class="security-group" aria-labelledby="notification-title">
-        <h2 id="notification-title" class="title-3"><Smartphone aria-hidden="true" />Telegram 验证</h2>
-        <p class="caption-2">配置：{{ account.notification_configured ? '已保存（不会显示）' : '未配置' }} · 状态：{{ account.notification_enabled ? '已启用' : '未启用' }}</p>
-        <ProxyScopeSelect scope="auth_telegram" label="验证码发送代理" hint="用于发送登录验证 Telegram 验证码时走该网络代理（选择 http/socks5 类型代理）" />
+        <h2 id="notification-title" class="title-3"><Smartphone aria-hidden="true" />{{ msg('Telegram 验证') }}</h2>
+        <p class="caption-2">{{ msg('配置：{config} · 状态：{state}', { config: msg(account.notification_configured ? '已保存（不会显示）' : '未配置'), state: msg(account.notification_enabled ? '已启用' : '未启用') }) }}</p>
+        <ProxyScopeSelect scope="auth_telegram" :label="msg('验证码发送代理')" :hint="msg('用于发送登录验证 Telegram 验证码时走该网络代理（选择 http/socks5 类型代理）')" />
         <form v-if="!account.notification_enabled" class="security-form" @submit.prevent="saveNotificationConfig">
-          <p class="body-6">保存后，所有已登录设备都会退出。请重新登录，再发送验证码。</p>
+          <p class="body-6">{{ msg('保存后，所有已登录设备都会退出。请重新登录，再发送验证码。') }}</p>
           <div class="security-grid">
-            <div class="field"><label for="telegram-chat-id">Telegram 聊天 ID</label><input id="telegram-chat-id" v-model="chatID" type="text" autocomplete="off" maxlength="65" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="telegram-bot-token">机器人 Token</label><input id="telegram-bot-token" v-model="botToken" type="password" autocomplete="new-password" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="telegram-api-base">API 地址（可选）</label><input id="telegram-api-base" v-model="apiBase" type="url" autocomplete="url" maxlength="2048" placeholder="https://api.telegram.org" :disabled="blocked || Boolean(uncertain)" /></div>
-            <div class="field"><label for="telegram-current-password">当前密码</label><input id="telegram-current-password" v-model="notificationConfigCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
-            <div v-if="account.totp_enabled" class="field"><label for="telegram-totp-code">当前动态验证码</label><input id="telegram-totp-code" v-model="notificationConfigCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-chat-id">{{ msg('Telegram 聊天 ID') }}</label><input id="telegram-chat-id" v-model="chatID" type="text" autocomplete="off" maxlength="65" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-bot-token">{{ msg('机器人 Token') }}</label><input id="telegram-bot-token" v-model="botToken" type="password" autocomplete="new-password" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-api-base">{{ msg('API 地址（可选）') }}</label><input id="telegram-api-base" v-model="apiBase" type="url" autocomplete="url" maxlength="2048" placeholder="https://api.telegram.org" :disabled="blocked || Boolean(uncertain)" /></div>
+            <div class="field"><label for="telegram-current-password">{{ msg('当前密码') }}</label><input id="telegram-current-password" v-model="notificationConfigCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div>
+            <div v-if="account.totp_enabled" class="field"><label for="telegram-totp-code">{{ msg('当前动态验证码') }}</label><input id="telegram-totp-code" v-model="notificationConfigCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain)" /></div>
           </div>
-          <button class="button-sm" type="submit" :disabled="!canConfigureNotification"><Smartphone aria-hidden="true" />保存 Telegram 配置</button>
+          <button class="button-sm" type="submit" :disabled="!canConfigureNotification"><Smartphone aria-hidden="true" />{{ msg('保存 Telegram 配置') }}</button>
         </form>
 
         <form v-if="account.notification_configured && !account.notification_enabled && !account.totp_enabled" class="security-form" @submit.prevent="beginNotification">
-          <div class="security-grid"><div class="field"><label for="notification-current-password">当前密码</label><input id="notification-current-password" v-model="notificationEnrollCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
-          <button class="button-sm" type="submit" :disabled="!canEnrollNotification"><Smartphone aria-hidden="true" />发送确认码</button>
+          <div class="security-grid"><div class="field"><label for="notification-current-password">{{ msg('当前密码') }}</label><input id="notification-current-password" v-model="notificationEnrollCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
+          <button class="button-sm" type="submit" :disabled="!canEnrollNotification"><Smartphone aria-hidden="true" />{{ msg('发送确认码') }}</button>
         </form>
 
         <div v-if="notificationChallenge" class="enrollment-details body-6">
-          <p role="status">{{ notificationDelivery }} · 有效期至 {{ new Date(notificationChallenge.expires_at).toLocaleString() }}。刷新或离开页面后需重新发起。</p>
-          <p v-if="notificationChallenge.resend_at">下次允许发送：{{ new Date(notificationChallenge.resend_at).toLocaleString() }}</p>
+          <p role="status">{{ msg(notificationDelivery) }} · {{ msg('有效期至 {time}。刷新或离开页面后需重新发起。', { time: new Date(notificationChallenge.expires_at).toLocaleString(locale) }) }}</p>
+          <p v-if="notificationChallenge.resend_at">{{ msg('下次允许发送：{time}', { time: new Date(notificationChallenge.resend_at).toLocaleString(locale) }) }}</p>
           <form class="security-form" @submit.prevent="confirmNotificationFactor">
-            <div class="security-grid"><div class="field"><label for="notification-code">Telegram 验证码</label><input id="notification-code" v-model="notificationConfirmCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain) || notificationChallenge.delivery_status !== 'sent' || challengeExpired" /></div></div>
-            <button class="button-sm" type="submit" :disabled="!canConfirmNotification"><ShieldCheck aria-hidden="true" />确认并启用</button>
+            <div class="security-grid"><div class="field"><label for="notification-code">{{ msg('Telegram 验证码') }}</label><input id="notification-code" v-model="notificationConfirmCode" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required :disabled="blocked || Boolean(uncertain) || notificationChallenge.delivery_status !== 'sent' || challengeExpired" /></div></div>
+            <button class="button-sm" type="submit" :disabled="!canConfirmNotification"><ShieldCheck aria-hidden="true" />{{ msg('确认并启用') }}</button>
           </form>
         </div>
 
         <form v-if="account.notification_enabled" class="security-form" @submit.prevent="disableNotificationFactor">
-          <div class="security-grid"><div class="field"><label for="notification-disable-password">当前密码</label><input id="notification-disable-password" v-model="notificationDisableCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
-          <button class="button-sm" type="submit" :disabled="!canDisableNotification">停用通知验证码</button>
+          <div class="security-grid"><div class="field"><label for="notification-disable-password">{{ msg('当前密码') }}</label><input id="notification-disable-password" v-model="notificationDisableCurrent" type="password" autocomplete="current-password" required :disabled="blocked || Boolean(uncertain)" /></div></div>
+          <button class="button-sm" type="submit" :disabled="!canDisableNotification">{{ msg('停用通知验证码') }}</button>
         </form>
-        <p v-if="account.totp_enabled" class="caption-2">动态验证码已启用。设置 Telegram 通知时，需要输入新的动态验证码，但不会自动开启通知验证。</p>
+        <p v-if="account.totp_enabled" class="caption-2">{{ msg('动态验证码已启用。设置 Telegram 通知时，需要输入新的动态验证码，但不会自动开启通知验证。') }}</p>
       </section>
 
       <APITokenCard :revision="account.revision" :disabled="blocked || Boolean(uncertain)" />
 
-      <p class="security-footer caption-2">修改密码、启用或关闭验证方式、更改 Telegram 配置后，所有已登录设备都会退出。每次安全操作都需要重新输入验证码。</p>
+      <p class="security-footer caption-2">{{ msg('修改密码、启用或关闭验证方式、更改 Telegram 配置后，所有已登录设备都会退出。每次安全操作都需要重新输入验证码。') }}</p>
     </template>
   </section>
 </template>

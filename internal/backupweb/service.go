@@ -23,6 +23,7 @@ var ErrRestorePending = errors.New("another restore is pending restart")
 
 type Service struct {
 	runtimeRoot string
+	now         func() time.Time
 	previewSlot chan struct{}
 	ops         *operations.Service
 	onRestart   func()
@@ -31,6 +32,13 @@ type Service struct {
 	wg          sync.WaitGroup
 	webdavMu    sync.Mutex
 	webdav      *WebDAVService
+}
+
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 type Preview struct {
@@ -57,7 +65,7 @@ func NewWithRestart(runtimeRoot string, onRestart func(), receipts ...*operation
 	if err := store.CleanupBusinessBackupPreviews(runtimeRoot); err != nil {
 		return nil, err
 	}
-	service := &Service{runtimeRoot: runtimeRoot, previewSlot: make(chan struct{}, 1), onRestart: onRestart}
+	service := &Service{runtimeRoot: runtimeRoot, now: time.Now, previewSlot: make(chan struct{}, 1), onRestart: onRestart}
 	if len(receipts) == 1 {
 		service.ops = receipts[0]
 	}
@@ -173,7 +181,7 @@ func (s *Service) restore(ctx context.Context, request operations.Request, diges
 			OperationID: current.ID, RequestID: request.RequestID, OperationVer: current.Version, StageName: stageName,
 			Contents: chosen, SchemaVersion: backup.SchemaVersion, BackupCreated: backup.CreatedAt,
 			PreviewFormat: backup.FormatVersion, PreviewBytes: backup.TotalBytes, PreviewCount: len(backup.Entries),
-			RequestedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			RequestedAt: s.currentTime().UTC().Format(time.RFC3339Nano),
 		}
 		if err := store.WritePendingBusinessRestore(ctx, s.runtimeRoot, pending); err != nil {
 			_ = store.RemoveRestoreStage(s.runtimeRoot, stageName)

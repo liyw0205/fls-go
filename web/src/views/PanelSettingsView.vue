@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ClipboardList, RefreshCw, Save } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -215,107 +217,107 @@ onBeforeUnmount(() => {
 <template>
   <section class="panel-settings-page" aria-labelledby="settings-title" :aria-busy="loading || writing">
     <div class="section-heading">
-      <div><h1 id="settings-title" class="heading-6">{{ pageTab === 'update' ? '面板更新' : pageTab === 'about' ? '关于' : '面板设置' }}</h1></div>
-      <div v-if="pageTab === 'panel'" class="heading-toolbar"><button class="icon-button" type="button" aria-label="刷新面板设置" title="刷新面板设置" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
+      <div><h1 id="settings-title" class="heading-6">{{ pageTab === 'update' ? msg('面板更新') : pageTab === 'about' ? msg('关于') : msg('面板设置') }}</h1></div>
+      <div v-if="pageTab === 'panel'" class="heading-toolbar"><button class="icon-button" type="button" :aria-label="msg('刷新面板设置')" :title="msg('刷新面板设置')" :disabled="loading || writing || hasUnresolved" @click="refresh"><RefreshCw aria-hidden="true" /></button></div>
     </div>
-    <nav class="page-tabs" role="tablist" aria-label="系统设置分类">
-      <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="switchSubView('panel')">面板设置</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'update'" @click="switchSubView('update')">面板更新</button>
-      <button type="button" role="tab" :aria-selected="pageTab === 'about'" @click="switchSubView('about')">关于</button>
+    <nav class="page-tabs" role="tablist" :aria-label="msg('系统设置分类')">
+      <button type="button" role="tab" :aria-selected="pageTab === 'panel'" @click="switchSubView('panel')">{{ msg('面板设置') }}</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'update'" @click="switchSubView('update')">{{ msg('面板更新') }}</button>
+      <button type="button" role="tab" :aria-selected="pageTab === 'about'" @click="switchSubView('about')">{{ msg('关于') }}</button>
     </nav>
 
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ actionError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p></ToastStack>
+    <p v-if="error" class="error body-6" role="alert">{{ msg(error) }}</p>
+    <ToastStack><p v-if="actionError" class="error body-6" role="alert">{{ msg(actionError) }}</p><p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p></ToastStack>
 
 
-      <div v-if="originalReference && hasUnresolved" class="original-request body-6">正在确认设置是否已保存，请先不要重复提交。
+      <div v-if="originalReference && hasUnresolved" class="original-request body-6">{{ msg('正在确认设置是否已保存，请先不要重复提交。') }}
         <OperationPanel compact :request-id="originalReference.request_id" @reference-change="onReferenceChange" />
       </div>
 
-    <p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p>
-    <button v-if="storageError" class="button-sm" type="button" @click="syncReference">刷新操作记录</button>
+    <p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p>
+    <button v-if="storageError" class="button-sm" type="button" @click="syncReference">{{ msg('刷新操作记录') }}</button>
 
 
     <div v-if="pageTab === 'panel'">
-    <p v-if="loading" class="body-6" role="status">正在加载面板配置</p>
+    <p v-if="loading" class="body-6" role="status">{{ msg('正在加载面板配置') }}</p>
     <section class="settings-group diagnostics-group" aria-labelledby="diagnostics-title">
       <div class="diagnostics-heading">
         <div>
-          <h2 id="diagnostics-title" class="title-3">问题排查</h2>
-          <p class="caption-2">如果某次操作结果还没确认，或想查看之前的操作，可以在这里查看操作记录。</p>
+          <h2 id="diagnostics-title" class="title-3">{{ msg('问题排查') }}</h2>
+          <p class="caption-2">{{ msg('如果某次操作结果还没确认，或想查看之前的操作，可以在这里查看操作记录。') }}</p>
         </div>
-        <RouterLink to="/operations" class="diagnostics-link"><ClipboardList :size="15" aria-hidden="true" />查看操作记录</RouterLink>
+        <RouterLink to="/operations" class="diagnostics-link"><ClipboardList :size="15" aria-hidden="true" />{{ msg('查看操作记录') }}</RouterLink>
       </div>
     </section>
     <section v-if="access" class="settings-group" aria-labelledby="access-title">
-      <h2 id="access-title" class="title-3">面板访问范围</h2>
-      <p class="body-5">{{ accessLabels[access.scope] }} · 端口 {{ access.port }}</p>
-      <p v-if="access.local_url" class="body-6">在运行面板的设备上打开 <code>{{ access.local_url }}</code>。</p>
-      <p v-if="access.scope === 'network'" class="body-6">其他设备使用运行面板的设备的 IP 地址和端口。请只向可信网络开放；如需公网访问，请使用 HTTPS 并限制访问。</p>
-      <p v-if="access.scope === 'local'" class="body-6">面板不直接接受其他设备的连接。</p>
-      <p v-if="access.scope === 'custom'" class="body-6">能否从其他设备访问，取决于启动时指定的地址和网络设置。请只向可信网络开放。</p>
-      <p v-if="runtimeCatalog?.platform === 'android'" class="body-6">原生 Android 模块以 root 身份运行。不需要从其他设备访问时，建议切到仅本机。</p>
-      <p class="caption-2">如需更改，请按你的安装方式调整启动选项；重启服务后生效。</p>
+      <h2 id="access-title" class="title-3">{{ msg('面板访问范围') }}</h2>
+      <p class="body-5">{{ msg('{scope} · 端口 {port}', { scope: msg(accessLabels[access.scope]), port: access.port }) }}</p>
+      <p v-if="access.local_url" class="body-6">{{ msg('在运行面板的设备上打开') }} <code>{{ access.local_url }}</code></p>
+      <p v-if="access.scope === 'network'" class="body-6">{{ msg('其他设备使用运行面板的设备的 IP 地址和端口。请只向可信网络开放；如需公网访问，请使用 HTTPS 并限制访问。') }}</p>
+      <p v-if="access.scope === 'local'" class="body-6">{{ msg('面板不直接接受其他设备的连接。') }}</p>
+      <p v-if="access.scope === 'custom'" class="body-6">{{ msg('能否从其他设备访问，取决于启动时指定的地址和网络设置。请只向可信网络开放。') }}</p>
+      <p v-if="runtimeCatalog?.platform === 'android'" class="body-6">{{ msg('原生 Android 模块以 root 身份运行。不需要从其他设备访问时，建议切到仅本机。') }}</p>
+      <p class="caption-2">{{ msg('如需更改，请按你的安装方式调整启动选项；重启服务后生效。') }}</p>
     </section>
     <section v-if="proxyTrust" class="settings-group" aria-labelledby="proxy-trust-title">
-      <h2 id="proxy-trust-title" class="title-3">受信反向代理</h2>
-      <p class="body-5">{{ proxyTrust.configured_count ? `已配置 ${proxyTrust.configured_count} 个受信 CIDR` : '未启用（默认不信任任何转发头）' }}</p>
-      <p v-if="proxyTrust.configured_cidrs.length" class="body-6">受信地址：<code>{{ proxyTrust.configured_cidrs.join(', ') }}</code></p>
-      <p class="body-6">已采信 {{ proxyTrust.trusted_requests }} 次，未采信 {{ proxyTrust.untrusted_requests }} 次<span v-if="proxyTrust.last_observed_at">；最近一次 {{ proxyTrust.last_observed_at }}：{{ proxyTrust.last_trusted ? '已采信为 HTTPS' : '未采信' }}（直连{{ proxyTrust.last_peer_in_cidr ? '命中' : '未命中' }}受信 CIDR，X-Forwarded-Proto 头数量 {{ proxyTrust.last_forwarded_scheme_count }}）。</span></p>
-      <p class="body-6">该日志只记录是否采信与来源命中情况，不保存客户端地址或转发头内容。</p>
-      <p class="caption-2">由启动参数 --trusted-proxies 配置，重启服务后生效。</p>
+      <h2 id="proxy-trust-title" class="title-3">{{ msg('受信反向代理') }}</h2>
+      <p class="body-5">{{ proxyTrust.configured_count ? msg('已配置 {count} 个受信 CIDR', { count: proxyTrust.configured_count }) : msg('未启用（默认不信任任何转发头）') }}</p>
+      <p v-if="proxyTrust.configured_cidrs.length" class="body-6">{{ msg('受信地址：') }}<code>{{ proxyTrust.configured_cidrs.join(', ') }}</code></p>
+      <p class="body-6">{{ msg('已采信 {yes} 次，未采信 {no} 次', { yes: proxyTrust.trusted_requests, no: proxyTrust.untrusted_requests }) }}<span v-if="proxyTrust.last_observed_at">{{ msg('；最近一次 {time}：{result}（直连{match}受信 CIDR，X-Forwarded-Proto 头数量 {count}）。', { time: formatDateTime(proxyTrust.last_observed_at), result: proxyTrust.last_trusted ? msg('已采信为 HTTPS') : msg('未采信'), match: proxyTrust.last_peer_in_cidr ? msg('命中') : msg('未命中'), count: proxyTrust.last_forwarded_scheme_count }) }}</span></p>
+      <p class="body-6">{{ msg('该日志只记录是否采信与来源命中情况，不保存客户端地址或转发头内容。') }}</p>
+      <p class="caption-2">{{ msg('由启动参数 --trusted-proxies 配置，重启服务后生效。') }}</p>
     </section>
     <form v-if="settings" class="settings-form" @submit.prevent="save">
       <fieldset :disabled="blocked">
         <section class="settings-group" aria-labelledby="clock-title">
-          <h2 id="clock-title" class="title-3">面板时钟</h2>
+          <h2 id="clock-title" class="title-3">{{ msg('面板时钟') }}</h2>
           <div class="settings-grid">
             <div class="field">
-              <label for="timezone-offset">时区偏移（小时）</label>
+              <label for="timezone-offset">{{ msg('时区偏移（小时）') }}</label>
               <input id="timezone-offset" v-model.number="settings.timezone_offset_hours" type="number" min="-23" max="23" step="1" inputmode="numeric" required>
-              <span class="caption-2">定时任务按这里设置的时区计算，不受夏令时影响。</span>
+              <span class="caption-2">{{ msg('定时任务按这里设置的时区计算，不受夏令时影响。') }}</span>
             </div>
             <div class="field">
-              <label for="panel-time-offset">面板时间校准（秒）</label>
+              <label for="panel-time-offset">{{ msg('面板时间校准（秒）') }}</label>
               <input id="panel-time-offset" v-model.number="settings.panel_time_offset_seconds" type="number" min="-9223372036" max="9223372036" step="1" inputmode="numeric" required>
-              <span class="caption-2">影响页面显示时间和定时计算，不改变任务执行超时。</span>
+              <span class="caption-2">{{ msg('影响页面显示时间和定时计算，不改变任务执行超时。') }}</span>
             </div>
           </div>
         </section>
 
         <section class="settings-group" aria-labelledby="execution-title">
-          <h2 id="execution-title" class="title-3">任务运行</h2>
+          <h2 id="execution-title" class="title-3">{{ msg('任务运行') }}</h2>
           <div class="settings-grid">
             <div class="field">
-              <label for="task-timeout">全局执行超时（秒）</label>
+              <label for="task-timeout">{{ msg('全局执行超时（秒）') }}</label>
               <input id="task-timeout" v-model.number="settings.task_timeout_seconds" type="number" min="0" max="9223372036" step="1" inputmode="numeric" required>
-              <span class="caption-2">0 表示不设全局超时；新运行按恢复时的值计时。</span>
+              <span class="caption-2">{{ msg('0 表示不设全局超时；新运行按恢复时的值计时。') }}</span>
             </div>
             <div class="field">
-              <label for="random-delay">默认随机延迟上限（秒）</label>
+              <label for="random-delay">{{ msg('默认随机延迟上限（秒）') }}</label>
               <input id="random-delay" v-model.number="settings.random_delay_seconds" type="number" min="0" max="120" step="1" inputmode="numeric" required>
-              <span class="caption-2">仅应用于选择默认延迟策略的任务；0 表示关闭。</span>
+              <span class="caption-2">{{ msg('仅应用于选择默认延迟策略的任务；0 表示关闭。') }}</span>
             </div>
           </div>
         </section>
 
         <section class="settings-group" aria-labelledby="capacity-title">
-          <h2 id="capacity-title" class="title-3">运行容量</h2>
+          <h2 id="capacity-title" class="title-3">{{ msg('运行容量') }}</h2>
           <div class="settings-grid">
             <div class="field">
-              <label for="max-active-runs">最多同时运行的任务数</label>
+              <label for="max-active-runs">{{ msg('最多同时运行的任务数') }}</label>
               <input id="max-active-runs" v-model.number="settings.max_active_runs" type="number" min="1" max="32" step="1" inputmode="numeric" required>
             </div>
             <div class="field">
-              <label for="max-queued-runs">最多等待执行的任务数</label>
+              <label for="max-queued-runs">{{ msg('最多等待执行的任务数') }}</label>
               <input id="max-queued-runs" v-model.number="settings.max_queued_runs" type="number" min="1" max="100" step="1" inputmode="numeric" required>
             </div>
           </div>
-          <p class="caption-2">减少同时运行的任务数不会中断正在执行的任务；等待中的任务会保留，直到有空位再开始。</p>
+          <p class="caption-2">{{ msg('减少同时运行的任务数不会中断正在执行的任务；等待中的任务会保留，直到有空位再开始。') }}</p>
         </section>
 
         <section class="settings-group" aria-labelledby="script-types-title">
-          <h2 id="script-types-title" class="title-3">允许执行的脚本类型</h2>
+          <h2 id="script-types-title" class="title-3">{{ msg('允许执行的脚本类型') }}</h2>
           <div class="type-options">
             <div v-for="type in scriptTypes" :key="type" class="type-option">
               <label class="body-6" :class="{ 'type-unavailable': typeRuntime(type)?.status === 'unsupported' }">
@@ -325,12 +327,12 @@ onBeforeUnmount(() => {
               <p v-if="runtimeIssue(typeRuntime(type))" :id="`type-${type}-reason`" class="body-6">{{ runtimeIssue(typeRuntime(type)) }}</p>
             </div>
           </div>
-          <p class="caption-2">只影响之后开始的运行，不会中断正在执行的任务。<RouterLink to="/dependencies">查看运行环境</RouterLink></p>
+          <p class="caption-2">{{ msg('只影响之后开始的运行，不会中断正在执行的任务。') }}<RouterLink to="/dependencies">{{ msg('查看运行环境') }}</RouterLink></p>
         </section>
 
         <div class="settings-actions">
-          <button class="button-sm" type="submit" :disabled="!canSave"><Save aria-hidden="true" />{{ writing ? '正在保存' : '保存设置' }}</button>
-          <span v-if="settings && !valid" class="error caption-2" role="alert">配置值超出允许范围。</span>
+          <button class="button-sm" type="submit" :disabled="!canSave"><Save aria-hidden="true" />{{ writing ? msg('正在保存') : msg('保存设置') }}</button>
+          <span v-if="settings && !valid" class="error caption-2" role="alert">{{ msg('配置值超出允许范围。') }}</span>
         </div>
       </fieldset>
     </form>

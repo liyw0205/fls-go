@@ -142,7 +142,7 @@ func (s *Service) updateFileReferenceItems(ctx context.Context, tx *sql.Tx, prin
 		if item.ConfigPath != nil {
 			value = *item.ConfigPath
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE tasks SET config_path=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND config_path=?`, value, time.Now().UTC().Format(time.RFC3339Nano), item.TaskID, item.Revision, item.CurrentPath)
+		result, err := tx.ExecContext(ctx, `UPDATE tasks SET config_path=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND config_path=?`, value, s.currentTime().UTC().Format(time.RFC3339Nano), item.TaskID, item.Revision, item.CurrentPath)
 		if err != nil {
 			return 0, err
 		}

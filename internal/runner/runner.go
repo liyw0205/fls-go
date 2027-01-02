@@ -156,17 +156,25 @@ func (b *Builder) wrapChroot(env ChrootEnvironment, cwd string, args ...string) 
 // execution; nested calls from buildMixed stay unwrapped because the outer
 // shell already runs inside the environment.
 func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
-	parts, err := taskcommand.SplitWords(strings.TrimSpace(line))
-	if err != nil {
+	task, err := taskcommand.Parse(line)
+	switch err {
+	case taskcommand.ErrPath:
+		return Command{}, &BuildError{Code: "task_path_required", Message: "task 命令需要跟脚本路径"}
+	case taskcommand.ErrTimeout:
+		return Command{}, &BuildError{Code: "task_timeout_invalid", Message: "task -m 超时时长不合法"}
+	case taskcommand.ErrAccounts:
+		return Command{}, &BuildError{Code: "task_accounts_invalid", Message: "task 账号变量名或编号不合法"}
+	case nil:
+	default:
 		return Command{}, &BuildError{Code: "command_parse", Message: "任务命令的引号配对不合法"}
 	}
-	if len(parts) < 2 || parts[0] != "task" {
-		return Command{}, &BuildError{Code: "task_path_required", Message: "task 命令需要跟脚本路径"}
+	if !topLevel && (task.Key != "" || task.Timeout != nil) {
+		return Command{}, &BuildError{Code: "task_single_line_required", Message: "账号选择与 -m 超时需要独立的 task 命令"}
 	}
-	if err := runtimecap.CheckType(filepath.Ext(parts[1])); err != nil {
+	if err := runtimecap.CheckType(filepath.Ext(task.Path)); err != nil {
 		return Command{}, &BuildError{Code: "unsupported_platform", Message: err.Error()}
 	}
-	path, diagnostics, err := b.scriptPath(parts[1])
+	path, diagnostics, err := b.scriptPath(task.Path)
 	if err != nil {
 		return Command{}, err
 	}
@@ -177,7 +185,7 @@ func (b *Builder) buildTask(line string, topLevel bool) (Command, error) {
 	if enabled, configured := b.enabled[suffix]; configured && !enabled || b.enabled != nil && !configured {
 		return Command{}, &BuildError{Code: "script_type_disabled", Message: "该脚本类型已停用：." + suffix}
 	}
-	args, viaChroot, err := b.taskArgs(suffix, path, parts[2:])
+	args, viaChroot, err := b.taskArgs(suffix, path, task.Args)
 	if err != nil {
 		return Command{}, err
 	}

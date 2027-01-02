@@ -143,12 +143,13 @@ func (s *Service) CreateGroup(ctx context.Context, request operations.Request, i
 	if err != nil || input.Revision != 0 {
 		return operations.Receipt{}, ErrGroupInvalid
 	}
-	id, err := groupID()
-	if err != nil {
-		return operations.Receipt{}, err
-	}
-	request.Intent = operations.Intent{Kind: "environment.group.create", ResourceType: "environment_group", ResourceID: id, Revisions: map[string]int64{"environment_group": 0}}
+	options, _ := json.Marshal(GroupInput{Name: name, Prefix: prefix, Remark: remark})
+	request.Intent = operations.Intent{Kind: "environment.group.create", ResourceType: "environment_group", Options: options, Revisions: map[string]int64{"environment_group": 0}}
 	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
+		id, err := groupID()
+		if err != nil {
+			return operations.Change{}, err
+		}
 		var count int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM environment_groups WHERE name=?", name).Scan(&count); err != nil {
 			return operations.Change{}, err
@@ -156,7 +157,7 @@ func (s *Service) CreateGroup(ctx context.Context, request operations.Request, i
 		if count > 0 {
 			return operations.Change{}, ErrGroupExists
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
+		now := s.currentTime().UTC().Format(time.RFC3339Nano)
 		if _, err := tx.ExecContext(ctx, "INSERT INTO environment_groups(id,name,prefix,remark,revision,created_at,updated_at) VALUES(?,?,?,?,1,?,?)", id, name, prefix, remark, now, now); err != nil {
 			return operations.Change{}, err
 		}
@@ -174,7 +175,8 @@ func (s *Service) UpdateGroup(ctx context.Context, request operations.Request, i
 	if err != nil || input.Revision < 1 || !validGroupID(id) {
 		return operations.Receipt{}, ErrGroupInvalid
 	}
-	request.Intent = operations.Intent{Kind: "environment.group.update", ResourceType: "environment_group", ResourceID: id, Revisions: map[string]int64{"environment_group": input.Revision}}
+	options, _ := json.Marshal(GroupInput{Name: name, Prefix: prefix, Remark: remark})
+	request.Intent = operations.Intent{Kind: "environment.group.update", ResourceType: "environment_group", ResourceID: id, Options: options, Revisions: map[string]int64{"environment_group": input.Revision}}
 	return s.ops.Execute(ctx, request, func(ctx context.Context, tx *sql.Tx) (operations.Change, error) {
 		current, err := loadGroup(ctx, tx, id)
 		if err != nil {
@@ -190,7 +192,7 @@ func (s *Service) UpdateGroup(ctx context.Context, request operations.Request, i
 		if count > 0 {
 			return operations.Change{}, ErrGroupExists
 		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
+		now := s.currentTime().UTC().Format(time.RFC3339Nano)
 		if _, err := tx.ExecContext(ctx, "UPDATE environment_groups SET name=?,prefix=?,remark=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", name, prefix, remark, now, id, input.Revision); err != nil {
 			return operations.Change{}, err
 		}

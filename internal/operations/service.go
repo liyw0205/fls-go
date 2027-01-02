@@ -152,26 +152,8 @@ func (s *Service) ByRequest(ctx context.Context, principal, id string) (Receipt,
 	return receipt, tx.Commit()
 }
 
-func (s *Service) alias(ctx context.Context, tx *sql.Tx, request Request, receipt Receipt, original bool) error {
-	var id string
-	err := tx.QueryRowContext(ctx, "SELECT operation_id FROM operation_requests WHERE principal=? AND request_id=?", request.Principal, request.RequestID).Scan(&id)
-	if err == nil {
-		if id != receipt.ID {
-			return ErrConflict
-		}
-		return nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM operation_requests").Scan(&count); err != nil {
-		return err
-	}
-	if count >= MaxRequests {
-		return ErrCapacity
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO operation_requests(principal,request_id,operation_id,original,created_at) VALUES(?,?,?,?,?)", request.Principal, request.RequestID, receipt.ID, original, s.now().UTC().Format(time.RFC3339Nano))
+func (s *Service) insertRequest(ctx context.Context, tx *sql.Tx, request Request, receipt Receipt, original bool) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO operation_requests(principal,request_id,operation_id,original,created_at) VALUES(?,?,?,?,?)", request.Principal, request.RequestID, receipt.ID, original, s.now().UTC().Format(time.RFC3339Nano))
 	return err
 }
 
@@ -186,8 +168,17 @@ func (s *Service) claimIntent(ctx context.Context, tx *sql.Tx, request Request, 
 		if receipt.IntentHash != digest || aliasID != "" && aliasID != receipt.ID {
 			return Claim{}, ErrConflict
 		}
-		if err := s.alias(ctx, tx, request, receipt, false); err != nil {
-			return Claim{}, err
+		if aliasID == "" {
+			capacity, err := ReadCapacity(ctx, tx)
+			if err != nil {
+				return Claim{}, err
+			}
+			if capacity.Requests >= MaxRequests {
+				return Claim{}, ErrCapacity
+			}
+			if err := s.insertRequest(ctx, tx, request, receipt, false); err != nil {
+				return Claim{}, err
+			}
 		}
 		return Claim{Receipt: receipt}, nil
 	}
@@ -197,11 +188,11 @@ func (s *Service) claimIntent(ctx context.Context, tx *sql.Tx, request Request, 
 	if aliasID != "" {
 		return Claim{}, ErrConflict
 	}
-	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM operations").Scan(&count); err != nil {
+	capacity, err := ReadCapacity(ctx, tx)
+	if err != nil {
 		return Claim{}, err
 	}
-	if count >= MaxOperations {
+	if capacity.Operations >= MaxOperations || capacity.Requests >= MaxRequests {
 		return Claim{}, ErrCapacity
 	}
 	var random [16]byte
@@ -221,7 +212,7 @@ VALUES(?,?,?,?,?,?,?,'accepted','{}',?,?,?)`, receipt.ID, request.Principal, req
 	if err != nil {
 		return Claim{}, err
 	}
-	if err := s.alias(ctx, tx, request, receipt, true); err != nil {
+	if err := s.insertRequest(ctx, tx, request, receipt, true); err != nil {
 		return Claim{}, err
 	}
 	for _, event := range receipt.Events {

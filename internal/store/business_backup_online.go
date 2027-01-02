@@ -203,6 +203,60 @@ func CreateStoredBusinessBackup(ctx context.Context, runtimeRoot string, content
 		return result, err
 	}
 	defer dir.Close()
+	result, err = createOnlineArchive(ctx, root, dir, selected)
+	if err != nil {
+		return result, err
+	}
+	// Local retention applies only to backups the user chose to keep locally.
+	after, err := listStoredBusinessBackups(ctx, runtimeRoot, 0)
+	if err == nil && len(after) > MaxStoredBusinessBackups {
+		for _, old := range after[MaxStoredBusinessBackups:] {
+			if old.Name != result.Name {
+				_ = DeleteStoredBusinessBackup(ctx, runtimeRoot, old.Name)
+			}
+		}
+	}
+	return result, nil
+}
+
+// WithOnlineBusinessSnapshot uses the online SQLite image and archive writer
+// without publishing to the manual backup list or consuming a retention slot.
+func WithOnlineBusinessSnapshot(ctx context.Context, runtimeRoot string, use func(BusinessBackupFile, *os.File) error) error {
+	root, err := openRuntimeRoot(runtimeRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.Lstat(recoveryPending); err == nil {
+		return ErrRecoveryIncomplete
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	backups, err := privateDirectory(root, "backups", true)
+	if err != nil {
+		return err
+	}
+	defer backups.Close()
+	dir, err := privateDirectory(backups, ".webdav-auto", true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	item, err := createOnlineArchive(ctx, root, dir, BackupContentCategories)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(item.Name)
+	file, err := dir.Open(item.Name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return use(item, file)
+}
+
+func createOnlineArchive(ctx context.Context, root, dir *os.Root, selected []string) (BusinessBackupFile, error) {
+	var result BusinessBackupFile
 	var random [4]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return result, err
@@ -224,16 +278,6 @@ func CreateStoredBusinessBackup(ctx context.Context, runtimeRoot string, content
 	manifest, err := writeBusinessArchive(ctx, root, dir, name, categories, nil)
 	if err != nil {
 		return result, err
-	}
-	// Keep the newest MaxStoredBusinessBackups archives by evicting the oldest
-	// instead of rejecting new backups with 409.
-	after, err := listStoredBusinessBackups(ctx, runtimeRoot, 0)
-	if err == nil && len(after) > MaxStoredBusinessBackups {
-		for _, old := range after[MaxStoredBusinessBackups:] {
-			if old.Name != name {
-				_ = DeleteStoredBusinessBackup(ctx, runtimeRoot, old.Name)
-			}
-		}
 	}
 	info, err := dir.Lstat(name)
 	if err != nil {

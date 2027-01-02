@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { formatDateTime } from '../datetime'
+import { msg } from '../i18n'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw, RotateCw, Square } from '@lucide/vue'
 import { getActivePinia } from 'pinia'
@@ -28,10 +30,10 @@ function fmtBytes(n: number) {
 }
 function fmtUptime(sec: number) {
   const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60)
-  return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分钟'
+  return d ? msg('{d} 天 {h} 小时 {m} 分钟', { d, h, m }) : msg('{h} 小时 {m} 分钟', { h, m })
 }
 const loading = ref(false)
-const error = ref('')
+const error = ref<string | HealthError>('')
 const state = ref<'loading' | 'ready' | 'read_error' | 'offline'>('loading')
 const controls = ref<ServiceControlState | null>(null)
 const controlLoading = ref<'stop' | 'restart' | null>(null)
@@ -83,7 +85,7 @@ async function refresh() {
     if (!signal.aborted) { health.value = record; systemInfo.value = sysInfo; if (service) controls.value = service; state.value = 'ready' }
   } catch (failure) {
     if (!signal.aborted) {
-      error.value = failure instanceof Error ? failure.message : '服务检测失败。'
+      error.value = failure instanceof HealthError ? failure : failure instanceof Error ? failure.message : '服务检测失败。'
       state.value = failure instanceof HealthError ? failure.kind : 'read_error'
     }
   } finally {
@@ -93,7 +95,7 @@ async function refresh() {
 
 async function control(action: 'stop' | 'restart') {
   if (!controls.value?.available || controlLoading.value || unresolved.value || storageError.value) return
-  if (!window.confirm(action === 'stop' ? '确认停止当前服务？' : '确认重启当前服务？')) return
+  if (!window.confirm(action === 'stop' ? msg('确认停止当前服务？') : msg('确认重启当前服务？'))) return
   const scope = referenceContext()
   if (!scope) return
   const reference: StoredReference = { ...newRequestRef(), target: 'service.control', service_instance_id: controls.value.instance_id, status: 'unknown' }
@@ -135,51 +137,51 @@ onBeforeUnmount(() => controller?.abort())
 
 <template>
   <div class="section-heading">
-    <h1 class="heading-6">服务状态</h1>
-    <button class="button-sm" type="button" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />刷新</button>
+    <h1 class="heading-6">{{ msg('服务状态') }}</h1>
+    <button class="button-sm" type="button" :disabled="loading" @click="refresh"><RefreshCw :size="18" aria-hidden="true" />{{ msg('刷新') }}</button>
   </div>
-  <section class="service-panel" aria-label="服务状态" :aria-busy="loading">
+  <section class="service-panel" :aria-label="msg('服务状态')" :aria-busy="loading">
     <p class="status body-5" role="status" :data-state="state">
       <span class="status-indicator" aria-hidden="true"></span>
-      {{ state === 'loading' ? '正在加载' : state === 'ready' ? '已连接' : state === 'offline' ? '离线' : '加载失败' }}
+      {{ state === 'loading' ? msg('正在加载') : state === 'ready' ? msg('已连接') : state === 'offline' ? msg('离线') : msg('加载失败') }}
     </p>
-    <p v-if="error" class="error body-6" role="alert">{{ error }}</p>
-    <ToastStack><p v-if="controlMessage" class="body-6" role="status">{{ controlMessage }}</p><p v-if="storageError" class="error body-6" role="alert">{{ storageError }}</p></ToastStack>
+    <p v-if="error" class="error body-6" role="alert">{{ typeof error === 'string' ? msg(error) : msg(error.source, error.params) }}</p>
+    <ToastStack><p v-if="controlMessage" class="body-6" role="status">{{ msg(controlMessage) }}</p><p v-if="storageError" class="error body-6" role="alert">{{ msg(storageError) }}</p></ToastStack>
 
 
-      <section v-if="pending" class="operation-receipt" aria-label="上次服务控制结果"><p class="body-6">{{ unresolved ? '服务控制结果尚未确认，请不要重复操作。' : previousInstance ? '这是服务重启前的操作结果。' : '最近的服务控制结果' }}</p>
+      <section v-if="pending" class="operation-receipt" :aria-label="msg('上次服务控制结果')"><p class="body-6">{{ unresolved ? msg('服务控制结果尚未确认，请不要重复操作。') : previousInstance ? msg('这是服务重启前的操作结果。') : msg('最近的服务控制结果') }}</p>
 
       <OperationPanel v-if="unresolved" compact :request-id="pending.request_id" @reference-change="syncReference" />
       </section>
 
-    <div v-if="controls?.available" class="button-row" aria-label="服务控制">
-      <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('stop')"><Square :size="16" aria-hidden="true" />{{ controlLoading === 'stop' ? '正在停止' : '停止服务' }}</button>
-      <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('restart')"><RotateCw :size="16" aria-hidden="true" />{{ controlLoading === 'restart' ? '正在重启' : '重启服务' }}</button>
+    <div v-if="controls?.available" class="button-row" :aria-label="msg('服务控制')">
+      <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('stop')"><Square :size="16" aria-hidden="true" />{{ controlLoading === 'stop' ? msg('正在停止') : msg('停止服务') }}</button>
+      <button class="button-sm" type="button" :disabled="controlLoading !== null || unresolved || Boolean(storageError)" @click="control('restart')"><RotateCw :size="16" aria-hidden="true" />{{ controlLoading === 'restart' ? msg('正在重启') : msg('重启服务') }}</button>
     </div>
     <dl v-if="health" class="data-list">
-      <div><dt>版本</dt><dd>{{ health.version }}</dd></div>
-      <div><dt>运行平台</dt><dd>{{ health.platform }}</dd></div>
-      <div><dt>启动时间</dt><dd>{{ health.started_at }}</dd></div>
-      <div><dt>服务编号</dt><dd class="mono">{{ health.instance_id }}</dd></div>
+      <div><dt>{{ msg('版本') }}</dt><dd>{{ health.version }}</dd></div>
+      <div><dt>{{ msg('运行平台') }}</dt><dd>{{ health.platform }}</dd></div>
+      <div><dt>{{ msg('启动时间') }}</dt><dd>{{ formatDateTime(health.started_at) }}</dd></div>
+      <div><dt>{{ msg('服务编号') }}</dt><dd class="mono">{{ health.instance_id }}</dd></div>
     </dl>
     <template v-if="systemInfo">
-      <h2 class="heading-6 sys-subtitle">系统资源</h2>
+      <h2 class="heading-6 sys-subtitle">{{ msg('系统资源') }}</h2>
       <dl class="data-list">
-        <div><dt>CPU 使用率</dt><dd>{{ systemInfo.cpu_usage_percent }}%（{{ systemInfo.cpu_cores }} 核）</dd></div>
-        <div><dt>系统负载 1 / 5 / 15 分钟</dt><dd>{{ systemInfo.load_avg || '—' }}</dd></div>
-        <div><dt>内存使用</dt><dd>{{ fmtBytes(systemInfo.mem_used_bytes) }} / {{ fmtBytes(systemInfo.mem_total_bytes) }}（{{ systemInfo.mem_usage_percent }}%）</dd></div>
-        <div><dt>面板进程占用内存</dt><dd>{{ fmtBytes(systemInfo.process_memory_bytes) }}</dd></div>
-        <div><dt>磁盘已用 / 总量</dt><dd>{{ fmtBytes(systemInfo.disk_used_bytes) }} / {{ fmtBytes(systemInfo.disk_total_bytes) }}</dd></div>
-        <div><dt>磁盘可用</dt><dd>{{ fmtBytes(systemInfo.disk_free_bytes) }}</dd></div>
+        <div><dt>{{ msg('CPU 使用率') }}</dt><dd>{{ msg('{usage}%（{cores} 核）', { usage: systemInfo.cpu_usage_percent, cores: systemInfo.cpu_cores }) }}</dd></div>
+        <div><dt>{{ msg('系统负载 1 / 5 / 15 分钟') }}</dt><dd>{{ systemInfo.load_avg || '—' }}</dd></div>
+        <div><dt>{{ msg('内存使用') }}</dt><dd>{{ fmtBytes(systemInfo.mem_used_bytes) }} / {{ fmtBytes(systemInfo.mem_total_bytes) }}{{ msg('（{usage}%）', { usage: systemInfo.mem_usage_percent }) }}</dd></div>
+        <div><dt>{{ msg('面板进程占用内存') }}</dt><dd>{{ fmtBytes(systemInfo.process_memory_bytes) }}</dd></div>
+        <div><dt>{{ msg('磁盘已用 / 总量') }}</dt><dd>{{ fmtBytes(systemInfo.disk_used_bytes) }} / {{ fmtBytes(systemInfo.disk_total_bytes) }}</dd></div>
+        <div><dt>{{ msg('磁盘可用') }}</dt><dd>{{ fmtBytes(systemInfo.disk_free_bytes) }}</dd></div>
       </dl>
-      <h2 class="heading-6 sys-subtitle">运行环境</h2>
+      <h2 class="heading-6 sys-subtitle">{{ msg('运行环境') }}</h2>
       <dl class="data-list">
-        <div><dt>主机名</dt><dd>{{ systemInfo.hostname }}</dd></div>
-        <div><dt>操作系统</dt><dd>{{ systemInfo.os_name }}</dd></div>
-        <div><dt>主进程 PID</dt><dd class="mono">{{ systemInfo.pid }}</dd></div>
-        <div><dt>面板已运行</dt><dd>{{ fmtUptime(systemInfo.uptime_seconds) }}</dd></div>
-        <div><dt>数据目录</dt><dd class="mono">{{ systemInfo.data_dir }}</dd></div>
-        <div><dt>系统时区</dt><dd>{{ systemInfo.timezone }}</dd></div>
+        <div><dt>{{ msg('主机名') }}</dt><dd>{{ systemInfo.hostname }}</dd></div>
+        <div><dt>{{ msg('操作系统') }}</dt><dd>{{ systemInfo.os_name }}</dd></div>
+        <div><dt>{{ msg('主进程 PID') }}</dt><dd class="mono">{{ systemInfo.pid }}</dd></div>
+        <div><dt>{{ msg('面板已运行') }}</dt><dd>{{ fmtUptime(systemInfo.uptime_seconds) }}</dd></div>
+        <div><dt>{{ msg('数据目录') }}</dt><dd class="mono">{{ systemInfo.data_dir }}</dd></div>
+        <div><dt>{{ msg('系统时区') }}</dt><dd>{{ systemInfo.timezone }}</dd></div>
       </dl>
     </template>
     <div v-else-if="loading" class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { AlertTriangle, Download, FileArchive, Plus, Search, Trash2, Upload, X } from '@lucide/vue'
+import { msg, locale } from '../i18n'
 import { ApiError, newRequestRef } from '../api'
 import {
-  backupContentCategories, backupContentHints, backupContentLabels, backupDownloadURL, createBackup, deleteBackup,
+  backupContentCategories, backupContentHints, backupContentLabels, backupDownloadURL, describeBackupContents, createBackup, deleteBackup,
   getBackupRestoreByRequest, hashBusinessBackup, isBackupRestoreResult, listBackups, previewBusinessBackup,
   restoreBusinessBackup, restoreStoredBackup, type BackupContent, type BackupPreview, type BackupRestoreResult,
   type BackupStorageItem,
@@ -67,7 +68,7 @@ const choiceContents = computed<BackupContent[]>(() => {
 })
 const chosenContents = computed(() => choiceContents.value.filter(category => checked.value[category]))
 
-function msg(cause: unknown) {
+function backupError(cause: unknown) {
   if (cause instanceof ApiError && cause.code === 'invalid_backup') return '备份文件检查失败：文件不完整、版本不兼容，或不是有效的备份文件。'
   if (cause instanceof ApiError && cause.code === 'body_too_large') return '在线预览只支持不超过 64 MB 的备份文件和内容；更大的备份请在本地使用命令行工具检查。'
   if (cause instanceof ApiError && cause.code === 'restore_in_progress') return '另一个恢复任务正在等待重启生效，请稍后再试。'
@@ -113,7 +114,7 @@ async function awaitRestoreActivation(requestId: string, context: NonNullable<Re
               await sleep(1000)
             }
           }
-          notice.value = '服务已重启并加载恢复数据。'
+          notice.value = '恢复未完成，请查看操作记录。'
           return
         }
       } catch { /* server is mid-restart */ }
@@ -128,7 +129,7 @@ function loadReferences() {
   try {
     references.value = listReferences(value.instance, value.subject).filter(item => item.target === 'backups.restore')
     storageError.value = ''
-  } catch (cause) { storageError.value = msg(cause) }
+  } catch (cause) { storageError.value = backupError(cause) }
 }
 async function loadBackups(quiet = false) {
   if (!session.authenticated) { backups.value = []; return }
@@ -145,7 +146,7 @@ async function loadBackups(quiet = false) {
     backupLimit.value = page.limit
   } catch (cause) {
     if (disposed || run !== listEpoch || cause instanceof ApiError && cause.kind === 'cancelled') return
-    listError.value = msg(cause)
+    listError.value = backupError(cause)
   } finally { if (!disposed && run === listEpoch) listLoading.value = false }
 }
 function choose(event: Event) {
@@ -180,7 +181,7 @@ async function submit() {
     notice.value = '备份文件检查通过。本次上传只做预览，不会解压、恢复或替换当前服务。'
   } catch (cause) {
     if (run !== epoch || !same(value)) return
-    error.value = msg(cause)
+    error.value = backupError(cause)
   } finally { if (run === epoch && same(value)) loading.value = false }
 }
 function openCreate() {
@@ -201,7 +202,7 @@ async function submitCreate() {
     backupLimit.value = page.limit
     createOpen.value = false
     notice.value = '备份已创建。'
-  } catch (cause) { error.value = msg(cause) }
+  } catch (cause) { error.value = backupError(cause) }
   finally { createBusy.value = false }
 }
 async function removeBackup() {
@@ -217,7 +218,7 @@ async function removeBackup() {
     await loadBackups(true)
   } catch (cause) {
     deleteTarget.value = null
-    error.value = msg(cause)
+    error.value = backupError(cause)
   } finally { deleteBusy.value = false }
 }
 function prepareRestore() {
@@ -263,7 +264,7 @@ async function restore() {
     if (pending.value || storageError.value) return
     const reference: StoredReference = { ...newRequestRef(), target: 'backups.restore', status: 'unknown' }
     try { saveReference(expected.context.instance, expected.context.subject, reference) }
-    catch (cause) { storageError.value = msg(cause); return }
+    catch (cause) { storageError.value = backupError(cause); return }
     loadReferences()
     selected.value = reference.request_id
     submitted = reference
@@ -280,7 +281,7 @@ async function restore() {
     }
   } catch (cause) {
     if (!isCurrent()) return
-    error.value = msg(cause)
+    error.value = backupError(cause)
     // Only explicit pre-claim rejections can release the local interlock. A
     // lost response, conflicting identity or failed receipt read is ambiguous.
     if (submitted && cause instanceof ApiError && (
@@ -290,7 +291,7 @@ async function restore() {
     )) {
       selected.value = null
       try { updateReference(expected.context.instance, expected.context.subject, submitted.request_id, { status: 'rejected' }) }
-      catch (storageCause) { storageError.value = msg(storageCause); return }
+      catch (storageCause) { storageError.value = backupError(storageCause); return }
     }
     loadReferences()
   } finally { if (run === epoch && same(expected.context)) writing.value = false }
@@ -316,7 +317,7 @@ async function restoreStored() {
     if (pending.value || storageError.value) return
     const reference: StoredReference = { ...newRequestRef(), target: 'backups.restore', status: 'unknown' }
     try { saveReference(context.instance, context.subject, reference) }
-    catch (cause) { storageError.value = msg(cause); return }
+    catch (cause) { storageError.value = backupError(cause); return }
     loadReferences()
     selected.value = reference.request_id
     submitted = reference
@@ -333,11 +334,11 @@ async function restoreStored() {
     }
   } catch (cause) {
     if (!isCurrent()) return
-    error.value = msg(cause)
+    error.value = backupError(cause)
     if (submitted && cause instanceof ApiError && cause.kind !== 'unknown') {
       selected.value = null
       try { updateReference(context.instance, context.subject, submitted.request_id, { status: 'rejected' }) }
-      catch (storageCause) { storageError.value = msg(storageCause); return }
+      catch (storageCause) { storageError.value = backupError(storageCause); return }
     }
     loadReferences()
   } finally { if (run === epoch && same(context)) writing.value = false }
@@ -366,7 +367,7 @@ async function recover(requestId: string) {
       await awaitRestoreActivation(requestId, value, active.signal)
     }
     loadReferences()
-  } catch (cause) { if (current()) error.value = msg(cause) }
+  } catch (cause) { if (current()) error.value = backupError(cause) }
   finally { if (current()) recovering.value = false }
 }
 
@@ -403,57 +404,57 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
 
 <template>
   <section class="backup-page" aria-labelledby="backup-title" :aria-busy="loading || writing || recovering || restarting || createBusy || deleteBusy || listLoading">
-    <div class="section-heading"><div class="backup-title-wrap"><h1 v-if="!embedded" id="backup-title" class="heading-6">数据备份</h1><h2 v-else id="backup-title" class="title-2">数据备份</h2><p class="caption-2">无需停止服务即可创建在线备份（保留最近 {{ backupLimit }} 份，超出自动淘汰最旧备份），恢复会在重启后自动生效。</p></div></div>
-    <div class="backup-warning body-6"><AlertTriangle aria-hidden="true" /><p>创建备份不需要停止服务，最多保留最近 {{ backupLimit }} 份（超出后自动删除最旧的备份）。恢复会在校验通过并自动重启服务后替换所选内容，请确认当前无正在运行的重要任务。</p></div>
-    <ToastStack><p v-if="error || storageError || listError" class="error body-6" role="alert">{{ error || storageError || listError }}</p><p v-if="notice" class="body-6" role="status">{{ notice }}</p><p v-if="writing || restarting" role="status" class="body-6">{{ restarting ? '服务正在重启以应用恢复，请勿关闭或刷新页面。' : '正在检查备份文件并准备恢复，请不要重复操作。' }}</p></ToastStack>
+    <div class="section-heading"><div class="backup-title-wrap"><h1 v-if="!embedded" id="backup-title" class="heading-6">{{ msg('数据备份') }}</h1><h2 v-else id="backup-title" class="title-2">{{ msg('数据备份') }}</h2><p class="caption-2">{{ msg('无需停止服务即可创建在线备份（保留最近 {limit} 份，超出自动淘汰最旧备份），恢复会在重启后自动生效。', { limit: backupLimit }) }}</p></div></div>
+    <div class="backup-warning body-6"><AlertTriangle aria-hidden="true" /><p>{{ msg('创建备份不需要停止服务，最多保留最近 {limit} 份（超出后自动删除最旧的备份）。恢复会在校验通过并自动重启服务后替换所选内容，请确认当前无正在运行的重要任务。', { limit: backupLimit }) }}</p></div>
+    <ToastStack><p v-if="error || storageError || listError" class="error body-6" role="alert">{{ msg(error || storageError || listError) }}</p><p v-if="notice" class="body-6" role="status">{{ msg(notice) }}</p><p v-if="writing || restarting" role="status" class="body-6">{{ msg(restarting ? '服务正在重启以应用恢复，请勿关闭或刷新页面。' : '正在检查备份文件并准备恢复，请不要重复操作。') }}</p></ToastStack>
     <section class="backup-list-section" aria-labelledby="backup-list-title">
       <div class="backup-list-heading">
-        <h2 id="backup-list-title" class="title-3">备份列表 <span class="caption-2">{{ backups.length }} 份</span></h2>
-        <button class="primary-action button-sm" type="button" :disabled="blocked" @click="openCreate"><Plus :size="16" aria-hidden="true" />创建备份</button>
+        <h2 id="backup-list-title" class="title-3">{{ msg('备份列表') }} <span class="caption-2">{{ msg('{count} 份', { count: backups.length }) }}</span></h2>
+        <button class="primary-action button-sm" type="button" :disabled="blocked" @click="openCreate"><Plus :size="16" aria-hidden="true" />{{ msg('创建备份') }}</button>
       </div>
-      <p v-if="listLoading" class="body-6">正在加载备份列表</p>
-      <p v-else-if="!backups.length" class="body-6">还没有备份。</p>
-       <ul v-else class="backup-list" aria-label="备份列表">
+      <p v-if="listLoading" class="body-6">{{ msg('正在加载备份列表') }}</p>
+      <p v-else-if="!backups.length" class="body-6">{{ msg('还没有备份。') }}</p>
+       <ul v-else class="backup-list" :aria-label="msg('备份列表')">
          <li v-for="item in backups" :key="item.name" class="backup-card">
-           <button class="backup-delete icon-button" type="button" :disabled="blocked" :aria-label="`删除备份 ${new Date(item.created_at).toLocaleString()}`" title="删除备份" @click="deleteTarget = item"><Trash2 :size="16" aria-hidden="true" /></button>
+           <button class="backup-delete icon-button" type="button" :disabled="blocked" :aria-label="msg('删除备份 {date}', { date: new Date(item.created_at).toLocaleString(locale) })" :title="msg('删除备份')" @click="deleteTarget = item"><Trash2 :size="16" aria-hidden="true" /></button>
            <div class="backup-info">
-            <strong class="body-5">{{ new Date(item.created_at).toLocaleString() }}</strong>
-            <span class="caption-2">{{ (item.size / 1024 / 1024).toFixed(1) }} MB · {{ item.contents.map(category => backupContentLabels[category]).join('、') || '空备份' }}</span>
+            <strong class="body-5">{{ new Date(item.created_at).toLocaleString(locale) }}</strong>
+            <span class="caption-2">{{ (item.size / 1024 / 1024).toFixed(1) }} MB · {{ describeBackupContents(item.contents) || msg('空备份') }}</span>
           </div>
           <div class="backup-actions">
-            <button class="backup-action button-sm" type="button" :disabled="blocked" @click="prepareStored(item)">恢复</button>
-            <a class="backup-action button-sm" :href="backupDownloadURL(item.name)" :aria-label="`下载备份 ${item.name}`"><Download :size="15" aria-hidden="true" />下载</a>
+            <button class="backup-action button-sm" type="button" :disabled="blocked" @click="prepareStored(item)">{{ msg('恢复') }}</button>
+            <a class="backup-action button-sm" :href="backupDownloadURL(item.name)" :aria-label="msg('下载备份 {name}', { name: item.name })"><Download :size="15" aria-hidden="true" />{{ msg('下载') }}</a>
           </div>
         </li>
       </ul>
     </section>
     <section class="backup-upload" aria-labelledby="backup-upload-title">
-      <h2 id="backup-upload-title" class="title-3">从备份文件恢复</h2>
+      <h2 id="backup-upload-title" class="title-3">{{ msg('从备份文件恢复') }}</h2>
       <form class="backup-form" @submit.prevent="submit">
-        <label for="backup-file" class="body-6"><FileArchive aria-hidden="true" />选择 fls-go 备份文件（ZIP，备份包和内容均不超过 64 MB）</label>
+        <label for="backup-file" class="body-6"><FileArchive aria-hidden="true" />{{ msg('选择 fls-go 备份文件（ZIP，备份包和内容均不超过 64 MB）') }}</label>
         <input id="backup-file" :key="fileInputKey" type="file" accept=".zip,application/zip" :disabled="previewBlocked" @change="choose">
         <p v-if="file" class="caption-2">{{ file.name }} · {{ (file.size / 1024 / 1024).toFixed(1) }} MB</p>
-        <button class="button-sm" type="submit" :disabled="previewBlocked || !file"><Upload aria-hidden="true" />{{ loading ? '正在检查备份文件' : '上传并检查' }}</button>
+        <button class="button-sm" type="submit" :disabled="previewBlocked || !file"><Upload aria-hidden="true" />{{ msg(loading ? '正在检查备份文件' : '上传并检查') }}</button>
       </form>
-      <section v-if="preview" class="preview-card" aria-label="备份检查结果">
-        <h2 class="title-3">备份文件检查通过</h2>
-        <dl><dt>备份格式</dt><dd>{{ preview.format_version }}</dd><dt>创建时间</dt><dd>{{ new Date(preview.created_at).toLocaleString() }}</dd><dt>数据库格式</dt><dd>{{ preview.schema_version }}</dd><dt>备份内容</dt><dd>{{ preview.contents.map(category => backupContentLabels[category]).join('、') || '无内容' }}</dd><dt>条目数</dt><dd>{{ preview.entry_count }}</dd></dl>
-        <p class="caption-2">预览不会显示密钥、内部文件路径或逐项清单，也不代表可以直接启动恢复后的服务。</p>
-        <button class="button-sm" type="button" :disabled="blocked || !preview.contents.length" @click="prepareRestore">恢复所选内容</button>
+      <section v-if="preview" class="preview-card" :aria-label="msg('备份检查结果')">
+        <h2 class="title-3">{{ msg('备份文件检查通过') }}</h2>
+        <dl><dt>{{ msg('备份格式') }}</dt><dd>{{ preview.format_version }}</dd><dt>{{ msg('创建时间') }}</dt><dd>{{ new Date(preview.created_at).toLocaleString() }}</dd><dt>{{ msg('数据库格式') }}</dt><dd>{{ preview.schema_version }}</dd><dt>{{ msg('备份内容') }}</dt><dd>{{ describeBackupContents(preview.contents) || msg('无内容') }}</dd><dt>{{ msg('条目数') }}</dt><dd>{{ preview.entry_count }}</dd></dl>
+        <p class="caption-2">{{ msg('预览不会显示密钥、内部文件路径或逐项清单，也不代表可以直接启动恢复后的服务。') }}</p>
+        <button class="button-sm" type="button" :disabled="blocked || !preview.contents.length" @click="prepareRestore">{{ msg('恢复所选内容') }}</button>
       </section>
     </section>
     <BackupWebDAVCard :backups="backups" :locked="blocked" @restored="loadBackups(true); loadReferences()" />
-    <section v-if="restored" aria-label="恢复结果" class="preview-card">
-      <h2 class="title-3">{{ restored.activated ? '备份已恢复并生效' : '恢复已准备' }}</h2>
-      <dl><dt>恢复编号</dt><dd class="mono">{{ restored.restore_id }}</dd><dt>启用状态</dt><dd>{{ restored.activated ? '已生效' : '待重启' }}</dd><template v-if="restored.preview"><dt>备份内容</dt><dd>{{ restored.preview.contents.map(category => backupContentLabels[category]).join('、') }}</dd><dt>备份时间</dt><dd>{{ new Date(restored.preview.created_at).toLocaleString() }}</dd></template></dl>
-      <p v-if="restored.activated" class="body-6">服务已重启并加载所选恢复内容。如果界面未刷新出最新数据，可手动刷新页面。</p>
+    <section v-if="restored" :aria-label="msg('恢复结果')" class="preview-card">
+      <h2 class="title-3">{{ msg(restored.activated ? '备份已恢复并生效' : '恢复已准备') }}</h2>
+      <dl><dt>{{ msg('恢复编号') }}</dt><dd class="mono">{{ restored.restore_id }}</dd><dt>{{ msg('启用状态') }}</dt><dd>{{ msg(restored.activated ? '已生效' : '待重启') }}</dd><template v-if="restored.preview"><dt>{{ msg('备份内容') }}</dt><dd>{{ describeBackupContents(restored.preview.contents) }}</dd><dt>{{ msg('备份时间') }}</dt><dd>{{ new Date(restored.preview.created_at).toLocaleString(locale) }}</dd></template></dl>
+      <p v-if="restored.activated" class="body-6">{{ msg('服务已重启并加载所选恢复内容。如果界面未刷新出最新数据，可手动刷新页面。') }}</p>
     </section>
-    <section v-if="references.length" aria-label="恢复操作记录">
-      <p v-if="pending" class="body-6" role="status">上次恢复结果尚未确认；仍可上传预览备份文件，确认状态可点「查看恢复状态」。</p>
+    <section v-if="references.length" :aria-label="msg('恢复操作记录')">
+      <p v-if="pending" class="body-6" role="status">{{ msg('上次恢复结果尚未确认；仍可上传预览备份文件，确认状态可点「查看恢复状态」。') }}</p>
       <div v-for="reference in references" :key="reference.request_id" class="restore-reference">
         <span class="mono body-6">{{ reference.request_id }}</span>
-        <span v-if="reference.status === 'rejected'" class="caption-2">未受理</span>
-        <button v-else type="button" :disabled="writing || recovering || loading" @click="recover(reference.request_id)"><Search aria-hidden="true" />查看恢复状态</button>
+        <span v-if="reference.status === 'rejected'" class="caption-2">{{ msg('未受理') }}</span>
+        <button v-else type="button" :disabled="writing || recovering || loading" @click="recover(reference.request_id)"><Search aria-hidden="true" />{{ msg('查看恢复状态') }}</button>
       </div>
     </section>
     <OperationPanel v-if="selected && !writing" :request-id="selected" :record-reference="false" />
@@ -461,46 +462,46 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
       <div v-if="createOpen" class="dialog-overlay" @click.self="createOpen = false">
         <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-create-title">
           <header class="dialog-heading">
-            <div><p class="dialog-kicker">在线备份</p><h2 id="backup-create-title" class="title-2">选择备份内容</h2></div>
-            <button class="icon-button" type="button" aria-label="关闭创建备份" title="关闭创建备份" :disabled="createBusy" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>
+            <div><p class="dialog-kicker">{{ msg('在线备份') }}</p><h2 id="backup-create-title" class="title-2">{{ msg('选择备份内容') }}</h2></div>
+            <button class="icon-button" type="button" :aria-label="msg('关闭创建备份')" :title="msg('关闭创建备份')" :disabled="createBusy" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>
           </header>
           <div class="dialog-body">
-            <p class="caption-2">勾选需要备份的内容。未勾选的内容不会写入备份包。</p>
+            <p class="caption-2">{{ msg('勾选需要备份的内容。未勾选的内容不会写入备份包。') }}</p>
             <label v-for="category in backupContentCategories" :key="category" class="backup-choice">
               <input type="checkbox" :checked="createChecked[category]" :disabled="createBusy" @change="createChecked[category] = ($event.target as HTMLInputElement).checked" />
-              <span><strong>{{ backupContentLabels[category] }}</strong><span class="caption-2">{{ backupContentHints[category] }}</span></span>
+              <span><strong>{{ msg(backupContentLabels[category]) }}</strong><span class="caption-2">{{ msg(backupContentHints[category]) }}</span></span>
             </label>
           </div>
           <div class="dialog-actions">
-            <button class="button-sm" type="button" :disabled="createBusy" @click="createOpen = false">取消</button>
-            <button class="primary-action button-sm" type="button" :disabled="createBusy || !selectedCreateContents.length" @click="submitCreate">{{ createBusy ? '正在创建' : '确定' }}</button>
+            <button class="button-sm" type="button" :disabled="createBusy" @click="createOpen = false">{{ msg('取消') }}</button>
+            <button class="primary-action button-sm" type="button" :disabled="createBusy || !selectedCreateContents.length" @click="submitCreate">{{ msg(createBusy ? '正在创建' : '确定') }}</button>
           </div>
         </section>
       </div>
       <div v-if="restoreChoice" class="dialog-overlay" @click.self="closeRestoreChoice">
         <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-restore-title">
           <header class="dialog-heading">
-            <div><p class="dialog-kicker">恢复备份</p><h2 id="backup-restore-title" class="title-2">选择恢复内容</h2></div>
-            <button class="icon-button" type="button" aria-label="关闭恢复选择" title="关闭恢复选择" :disabled="writing" @click="closeRestoreChoice"><X :size="18" aria-hidden="true" /></button>
+            <div><p class="dialog-kicker">{{ msg('恢复备份') }}</p><h2 id="backup-restore-title" class="title-2">{{ msg('选择恢复内容') }}</h2></div>
+            <button class="icon-button" type="button" :aria-label="msg('关闭恢复选择')" :title="msg('关闭恢复选择')" :disabled="writing" @click="closeRestoreChoice"><X :size="18" aria-hidden="true" /></button>
           </header>
           <div class="dialog-body">
             <p class="body-6 mono">{{ restoreChoice.kind === 'upload' ? restoreChoice.file.name : restoreChoice.item.name }}</p>
-            <p class="caption-2">只会恢复勾选的内容。确认后服务会自动重启并应用所选备份（旧版本数据库备份会自动迁移升级）。</p>
-            <p v-if="!choiceContents.length" class="caption-2">这个备份里没有可恢复的内容。</p>
+            <p class="caption-2">{{ msg('只会恢复勾选的内容。确认后服务会自动重启并应用所选备份（旧版本数据库备份会自动迁移升级）。') }}</p>
+            <p v-if="!choiceContents.length" class="caption-2">{{ msg('这个备份里没有可恢复的内容。') }}</p>
             <label v-for="category in choiceContents" :key="category" class="backup-choice">
               <input type="checkbox" :checked="checked[category]" :disabled="writing" @change="checked[category] = ($event.target as HTMLInputElement).checked" />
-              <span><strong>{{ backupContentLabels[category] }}</strong><span class="caption-2">{{ backupContentHints[category] }}</span></span>
+              <span><strong>{{ msg(backupContentLabels[category]) }}</strong><span class="caption-2">{{ msg(backupContentHints[category]) }}</span></span>
             </label>
           </div>
           <div class="dialog-actions">
-            <button class="button-sm" type="button" :disabled="writing" @click="closeRestoreChoice">取消</button>
-            <button class="primary-action button-sm" type="button" :disabled="blocked || !chosenContents.length" @click="restoreChoice.kind === 'upload' ? restore() : restoreStored()"><Upload :size="16" aria-hidden="true" />确定</button>
+            <button class="button-sm" type="button" :disabled="writing" @click="closeRestoreChoice">{{ msg('取消') }}</button>
+            <button class="primary-action button-sm" type="button" :disabled="blocked || !chosenContents.length" @click="restoreChoice.kind === 'upload' ? restore() : restoreStored()"><Upload :size="16" aria-hidden="true" />{{ msg('确定') }}</button>
           </div>
         </section>
       </div>
     </Teleport>
-    <ConfirmDialog v-if="deleteTarget" title="删除备份" target-label="备份文件" :target="deleteTarget.name" :version="deleteTarget.created_at" confirm-label="确认删除" :disabled="deleteBusy || blocked" @cancel="deleteTarget = null" @confirm="removeBackup">
-      <p class="body-6">删除后无法恢复该备份文件。当前服务和其他备份不受影响。</p>
+    <ConfirmDialog v-if="deleteTarget" :title="msg('删除备份')" :target-label="msg('备份文件')" :target="deleteTarget.name" :version="deleteTarget.created_at" :confirm-label="msg('确认删除')" :disabled="deleteBusy || blocked" @cancel="deleteTarget = null" @confirm="removeBackup">
+      <p class="body-6">{{ msg('删除后无法恢复该备份文件。当前服务和其他备份不受影响。') }}</p>
     </ConfirmDialog>
   </section>
 </template>

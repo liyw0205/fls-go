@@ -15,8 +15,8 @@ watch(() => props.modelValue, value => { q.value = value.q; enabled.value = valu
 
 function submit() {
   const query = q.value.trim()
-  if (encoder.encode(query).byteLength > 200) { error.value = msg('搜索词不能超过 200 字节。'); return }
-  if (query.includes('\u0000')) { error.value = msg('搜索词包含无效字符。'); return }
+  if (encoder.encode(query).byteLength > 200) { error.value = '搜索词不能超过 200 字节。'; return }
+  if (query.includes('\u0000')) { error.value = '搜索词包含无效字符。'; return }
   error.value = ''
   emit('update:modelValue', { ...props.modelValue, q: query, enabled: enabled.value, page: 1 })
 }
@@ -40,7 +40,7 @@ const filtered = computed(() => Boolean(props.modelValue.q) || Boolean(props.mod
     <CollectionPicker class="tf-collection" :model-value="modelValue.collectionId ?? ''" :label="msg('合集筛选')" :disabled="Boolean(error)" @update:model-value="emit('update:modelValue', { ...modelValue, collectionId: $event, page: 1 })" />
     <button type="submit" class="icon-button" :title="msg('搜索')"><Search :size="18" aria-hidden="true" /><span class="sr-only">{{ msg('搜索') }}</span></button>
     <button v-if="filtered" type="button" class="icon-button" :title="msg('清除筛选')" :aria-label="msg('清除筛选')" @click="reset"><RotateCcw :size="17" aria-hidden="true" /><span class="sr-only">{{ msg('清除筛选') }}</span></button>
-    <p v-if="error" id="task-search-error" class="filter-error" role="alert">{{ error }}</p>
+    <p v-if="error" id="task-search-error" class="filter-error" role="alert">{{ msg(error) }}</p>
   </form>
 
 </template>

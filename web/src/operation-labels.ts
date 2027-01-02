@@ -1,3 +1,5 @@
+import { msg } from './i18n'
+
 // Friendly labels for technical operation and job identifiers shown in the UI.
 export const operationStateLabels: Record<string, string> = {
   prepared: '已准备', accepted: '已接收', queued: '排队中', running: '运行中', succeeded: '已成功',
@@ -18,6 +20,9 @@ export const operationKindLabels: Record<string, string> = {
   'environment.create': '新建变量', 'environment.update': '修改变量', 'environment.delete': '删除变量',
   'environment.group.create': '新建环境变量分组', 'environment.group.update': '修改环境变量分组', 'environment.group.delete': '删除环境变量分组',
   'environment.import': '批量导入环境变量', 'environment.export': '导出环境变量',
+  'environment.batch.move': '批量移动变量', 'environment.batch.delete': '批量删除变量',
+  'environment.account.create': '新增变量账号', 'environment.account.update': '修改变量账号',
+  'subscriptions.install': '安装订阅依赖',
   'subscriptions.create': '新建订阅', 'subscriptions.update': '保存订阅', 'subscriptions.delete': '删除订阅', 'subscriptions.sync': '同步订阅',
   'logs.delete': '删除日志', 'logs.policy.update': '更新日志清理设置',
   'notifications.create': '新建通知渠道', 'notifications.update': '保存通知渠道', 'notifications.delete': '删除通知渠道',
@@ -29,13 +34,15 @@ export const operationKindLabels: Record<string, string> = {
   'bots.configure': '保存机器人配置', 'bots.binding.create': '生成机器人身份绑定', 'bots.binding.delete': '删除机器人身份绑定',
   'bots.telegram.command': 'Telegram 指令响应', 'bots.qq.command': 'QQ 机器人指令响应', 'bots.onebot-v11.command': 'OneBot 指令响应',
   'backups.restore': '恢复备份', 'backups.create': '创建备份', 'backups.delete': '删除备份',
+  'backups.webdav_auto': 'WebDAV 自动备份',
+  'backups.webdav.schedule': '保存 WebDAV 自动备份计划',
   'proxies.check_retry': '重新检测代理', 'service.restart': '重启服务', 'settings.panel.update': '保存面板设置', 'onboarding.skip': '跳过首次配置', 'onboarding.configure': '保存首次配置',
   'onboarding.skip.notification': '跳过通知配置', 'onboarding.skip.bots': '跳过机器人配置',
   'onboarding.configure.notification': '保存通知配置', 'onboarding.configure.bots': '保存机器人配置',
 }
 
 
-export function operationKindLabel(kind: string): string { return operationKindLabels[kind] ?? kind }
+export function operationKindLabel(kind: string): string { return msg(operationKindLabels[kind] ?? kind) }
 
 const targetPageNames: Record<string, string> = {
   dashboard: '仪表盘', onboarding: '首次配置', service: '服务状态', operations: '操作记录', operation: '操作记录',
@@ -46,10 +53,11 @@ const targetPageNames: Record<string, string> = {
 }
 
 export function referenceTargetLabel(target?: string): string {
-  if (!target) return '未命名操作'
+  if (!target) return msg('未命名操作')
+  if (target.startsWith('subscriptions.sync.sub_')) return msg('同步订阅')
   const pageMatch = target.match(/^notifications\.page_open\.(.+)$/)
-  if (pageMatch) return `页面打开提醒（${targetPageNames[pageMatch[1]] ?? pageMatch[1]}）`
-  if (target === 'jobs.proxy_check') return '代理连接/质量检测'
-  if (target === 'jobs.proxy_check_retry') return '重新检测代理'
-  return operationKindLabels[target] ?? target
+  if (pageMatch) return msg('页面打开提醒（{page}）', { page: msg(targetPageNames[pageMatch[1]] ?? pageMatch[1]) })
+  if (target === 'jobs.proxy_check') return msg('代理连接/质量检测')
+  if (target === 'jobs.proxy_check_retry') return msg('重新检测代理')
+  return operationKindLabel(target)
 }
