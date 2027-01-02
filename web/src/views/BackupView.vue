@@ -16,6 +16,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import BackupWebDAVCard from '../components/BackupWebDAVCard.vue'
 import OperationPanel from '../components/OperationPanel.vue'
 import ToastStack from '../components/ToastStack.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 
 const props = defineProps<{ embedded?: boolean }>()
 
@@ -37,6 +38,7 @@ const backupLimit = ref(5)
 const listLoading = ref(false)
 const listError = ref('')
 const createOpen = ref(false)
+const createDialog = useDialogLayer(() => { createOpen.value = false })
 const createChecked = ref<Record<string, boolean>>({})
 const createBusy = ref(false)
 const deleteTarget = ref<BackupStorageItem | null>(null)
@@ -47,6 +49,7 @@ const restoreChoice = ref<
   | { kind: 'stored'; item: BackupStorageItem }
   | null
 >(null)
+const restoreDialog = useDialogLayer(() => closeRestoreChoice())
 const fileInputKey = ref(0)
 let controller: AbortController | null = null
 let recoveryController: AbortController | null = null
@@ -460,7 +463,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
     <OperationPanel v-if="selected && !writing" :request-id="selected" :record-reference="false" />
     <Teleport to="body">
       <div v-if="createOpen" class="dialog-overlay" @click.self="createOpen = false">
-        <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-create-title">
+        <section :ref="createDialog.dialog" class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-create-title" @keydown="createDialog.keydown">
           <header class="dialog-heading">
             <div><p class="dialog-kicker">{{ msg('在线备份') }}</p><h2 id="backup-create-title" class="title-2">{{ msg('选择备份内容') }}</h2></div>
             <button class="icon-button" type="button" :aria-label="msg('关闭创建备份')" :title="msg('关闭创建备份')" :disabled="createBusy" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>
@@ -479,7 +482,7 @@ onBeforeUnmount(() => { disposed = true; epoch++; recoveryEpoch++; listEpoch++; 
         </section>
       </div>
       <div v-if="restoreChoice" class="dialog-overlay" @click.self="closeRestoreChoice">
-        <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-restore-title">
+        <section :ref="restoreDialog.dialog" class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="backup-restore-title" @keydown="restoreDialog.keydown">
           <header class="dialog-heading">
             <div><p class="dialog-kicker">{{ msg('恢复备份') }}</p><h2 id="backup-restore-title" class="title-2">{{ msg('选择恢复内容') }}</h2></div>
             <button class="icon-button" type="button" :aria-label="msg('关闭恢复选择')" :title="msg('关闭恢复选择')" :disabled="writing" @click="closeRestoreChoice"><X :size="18" aria-hidden="true" /></button>

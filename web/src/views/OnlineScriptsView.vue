@@ -13,6 +13,7 @@ import GithubAccelSelect from '../components/GithubAccelSelect.vue'
 import type { Job } from '../models'
 import { useSessionStore } from '../session'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 import ToastStack from '../components/ToastStack.vue'
 import SearchDialog from '../components/SearchDialog.vue'
 import { commandRuntime, runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
@@ -88,6 +89,8 @@ const allSourceOptions = computed(() => [...officialSources, ...customSources.va
 const selectedSourceUrl = ref(officialSources[0]!.url)
 const showSourceAdd = ref(false)
 const sourceDialogOpen = ref(false)
+const sourceDialog = useDialogLayer(() => { sourceDialogOpen.value = false })
+const detailDialog = useDialogLayer(() => { expandedScript.value = null })
 const newSourceName = ref('')
 const newSourceUrl = ref('')
 const switchingSource = ref(false)
@@ -451,7 +454,7 @@ defineExpose({ refresh: load })
     </nav>
     <Teleport to="body">
       <div v-if="sourceDialogOpen" class="dialog-overlay" @click.self="sourceDialogOpen = false">
-        <section class="dialog-card" role="dialog" aria-modal="true" :aria-label="msg('脚本源设置')">
+        <section :ref="sourceDialog.dialog" class="dialog-card" role="dialog" aria-modal="true" :aria-label="msg('脚本源设置')" @keydown="sourceDialog.keydown">
           <header class="dialog-heading">
             <div><p class="dialog-kicker">{{ msg('在线脚本') }}</p><h2 class="title-2">{{ msg('脚本目录源') }}</h2></div>
             <button type="button" class="icon-button" :aria-label="msg('关闭脚本源设置')" :title="msg('关闭脚本源设置')" @click="sourceDialogOpen = false">×</button>
@@ -534,7 +537,7 @@ defineExpose({ refresh: load })
           </div>
           <button class="button-sm" type="button" @click="openScript(script)">{{ msg('查看详情与安装') }}</button>
             <div v-show="expandedScript === script.id" class="online-modal-backdrop" @click.self="expandedScript = null">
-            <section class="online-modal" role="dialog" aria-modal="true" :aria-label="msg('{name}安装与导入', { name: script.name })">
+            <section :ref="expandedScript === script.id ? detailDialog.dialog : undefined" class="online-modal" role="dialog" aria-modal="true" :aria-label="msg('{name}安装与导入', { name: script.name })" @keydown="detailDialog.keydown">
               <header class="online-modal-heading">
                 <div><h2 class="title-2">{{ script.name }}</h2><p class="caption-2">{{ script.category ? `${script.category} · ` : '' }}{{ script.link_name }} · {{ msg('{count} 个任务模板', { count: script.task_count }) }}</p></div>
                 <button class="icon-button" type="button" :aria-label="msg('关闭脚本详情')" @click="expandedScript = null">×</button>

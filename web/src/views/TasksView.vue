@@ -25,6 +25,7 @@ import {
 } from '../runs'
 import { useSessionStore } from '../session'
 import { commandRuntime, runtimeIssue, useRuntimeCatalog } from '../runtime-capabilities'
+import { useDialogLayer } from '../components/dialog-focus'
 
 const route = useRoute()
 const router = useRouter()
@@ -87,6 +88,7 @@ const actionLabels = computed<Record<TaskBulkAction, string>>(() => ({ enable: m
 const actionBusy = ref<Record<string, TaskBulkAction>>({})
 const actionToast = ref<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null)
 const detailTask = ref<Task | null>(null)
+const detailDialog = useDialogLayer(() => { detailTask.value = null })
 const logTaskId = ref('')
 const logTask = computed(() => result.value?.items.find(task => task.id === logTaskId.value))
 const lastResultLabels = computed<Record<Task['last_run_status'] & string, string>>(() => ({ queued: msg('排队中'), retry_wait: msg('等待重试'), delaying: msg('延迟等待'), starting: msg('正在启动'), running: msg('运行中'), success: msg('成功'), failed: msg('失败'), timeout: msg('超时'), stopped: msg('已停止'), start_failed: msg('启动失败'), unknown: msg('未知') }))
@@ -128,6 +130,7 @@ function openTaskLog(task: Task) {
   if (!activeRun(task)) void refreshBrief(task)
 }
 const deleteTask = ref<Task | null>(null)
+const deleteDialog = useDialogLayer(() => closeDeleteDialog())
 const deletePreview = ref<TaskBulkPreview | null>(null)
 const deleteLoading = ref(false)
 const deleteSubmitting = ref(false)
@@ -889,7 +892,7 @@ defineExpose({ refresh })
               
       </div>
       <div v-if="detailTask" class="task-overlay" @click.self="detailTask = null">
-        <section class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title">
+        <section :ref="detailDialog.dialog" class="task-dialog task-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="task-detail-title" @keydown="detailDialog.keydown">
           <header class="task-dialog-heading">
             <div>
               <p class="task-dialog-kicker">{{ msg('任务详情') }}</p>
@@ -917,7 +920,7 @@ defineExpose({ refresh })
     </Teleport>
     <Teleport to="body">
       <div v-if="deleteTask" class="task-overlay" @click.self="closeDeleteDialog">
-        <section class="task-dialog" role="alertdialog" aria-modal="true" aria-labelledby="task-delete-title">
+        <section :ref="deleteDialog.dialog" class="task-dialog" role="alertdialog" aria-modal="true" aria-labelledby="task-delete-title" @keydown="deleteDialog.keydown">
           <header class="task-dialog-heading">
             <div>
               <p class="task-dialog-kicker">{{ msg('删除任务') }}</p>

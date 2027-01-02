@@ -15,6 +15,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
 import ToastStack from '../components/ToastStack.vue'
 import ProxyScopeSelect from '../components/ProxyScopeSelect.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 
 const props = defineProps<{ onboarding?: boolean; disabled?: boolean; configurationAvailable?: boolean; embedded?: boolean }>()
 const emit = defineEmits<{ busyChange: [busy: boolean]; configure: [configuration: BotConfiguration] }>()
@@ -31,6 +32,8 @@ const llmOpen = ref(false)
 const personaLength = computed(() => llmForm.persona.length)
 const bindingOpen = ref(false)
 const llmForm = reactive({ base_url: '', model: '', mode: 'keep' as BotInput['bot_token']['mode'], key: '', persona: '' })
+const bindingDialog = useDialogLayer(() => { bindingOpen.value = false })
+const llmDialog = useDialogLayer(() => { llmOpen.value = false })
 const secretLabel = computed(() => selected.value === 'qq' ? 'Client Secret' : selected.value === 'onebot-v11' ? msg('接入 Token') : msg('机器人 Token'))
 const endpoint = `${window.location.origin.replace(/^http/, 'ws')}/ws`
 const user = ref(''), chat = ref(''), bindingCode = ref(''), expiry = ref(''), deleting = ref<BotBinding | null>(null), testJob = ref<Job | null>(null)
@@ -292,7 +295,7 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
     </form>
     <Teleport to="body">
       <div v-if="bindingOpen && current" class="bot-overlay" @click.self="bindingOpen = false">
-        <section class="bot-dialog" role="dialog" aria-modal="true" aria-labelledby="bot-bindings-title">
+        <section :ref="bindingDialog.dialog" class="bot-dialog" role="dialog" aria-modal="true" aria-labelledby="bot-bindings-title" @keydown="bindingDialog.keydown">
           <header class="bot-dialog-heading">
             <div>
               <h2 id="bot-bindings-title" class="title-2">{{ msg('身份绑定') }}</h2>
@@ -311,7 +314,7 @@ onBeforeUnmount(() => { disposed = true; generation++; llmGeneration++; controll
     </Teleport>
     <Teleport to="body">
       <div v-if="llmOpen && !onboarding" class="bot-overlay" @click.self="llmOpen = false">
-        <section class="bot-dialog llm-settings" role="dialog" aria-modal="true" aria-labelledby="bot-llm-title">
+        <section :ref="llmDialog.dialog" class="bot-dialog llm-settings" role="dialog" aria-modal="true" aria-labelledby="bot-llm-title" @keydown="llmDialog.keydown">
           <header class="bot-dialog-heading">
             <div>
               <div class="llm-heading-line"><h2 id="bot-llm-title" class="title-2">{{ msg('AI 对话') }}</h2><span class="caption-2">{{ llm?.configured ? msg('已配置') : msg('未配置') }}</span></div>

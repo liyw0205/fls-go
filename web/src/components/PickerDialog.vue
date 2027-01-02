@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { X } from '@lucide/vue'
+import { useDialogLayer } from './dialog-focus'
 
 // 选择类控件统一使用的浮窗：卡片里只留一行触发按钮，搜索/分页/选择
 // 放进叠加层，避免在表单中间撑出一大段内容把后续字段挤走。
@@ -17,6 +18,7 @@ const emit = defineEmits<{ open: []; close: [] }>()
 const opened = ref(false)
 const trigger = ref<HTMLButtonElement | null>(null)
 const closeLabel = () => `关闭${props.title}`
+const dialogLayer = useDialogLayer(() => close())
 
 function listener(event: KeyboardEvent) {
   if (event.key === 'Escape') close()
@@ -50,7 +52,7 @@ defineExpose({ close, opened })
     </button>
     <Teleport to="body">
       <div v-if="opened" class="dialog-overlay" style="z-index: 200" @click.self="close">
-        <section class="dialog-card" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="title">
+        <section :ref="dialogLayer.dialog" class="dialog-card" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="title" @keydown="dialogLayer.keydown">
           <header class="dialog-heading">
             <div><p v-if="label !== title" class="dialog-kicker">{{ label }}</p><h2 class="title-2">{{ title }}</h2></div>
             <button type="button" class="icon-button" :aria-label="closeLabel()" :title="closeLabel()" @click="close"><X :size="18" aria-hidden="true" /></button>

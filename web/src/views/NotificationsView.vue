@@ -29,6 +29,7 @@ function sensitiveRequired(channel: string, key: string): boolean {
 }
 
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 import OperationPanel from '../components/OperationPanel.vue'
 import SecretPatchField from '../components/SecretPatchField.vue'
 import ToastStack from '../components/ToastStack.vue'
@@ -58,6 +59,9 @@ const loading = ref(false), writing = ref(false), error = ref(''), actionError =
 const uiSpin = useOperationSpin(loading)
 const pending = ref<StoredReference | null>(null)
 const editing = ref<Channel | null>(null), editor = ref(false), chooser = ref(false), deleting = ref<Channel | null>(null)
+const chooserDialog = useDialogLayer(() => closeChooser())
+const editorDialog = useDialogLayer(() => cancel())
+const deliveryDialog = useDialogLayer(() => { selected.value = null })
 const selected = ref<Delivery | null>(null), retry = ref<{ delivery: Delivery; channel: Channel } | null>(null)
 const cancelling = ref<Job | null>(null)
 const inFlight = (job: Job) => job.status === 'queued' || job.status === 'running'
@@ -391,7 +395,7 @@ defineExpose({ refresh })
 
     <button v-if="storageError" type="button" class="button-sm" @click="sync">{{ msg('刷新操作记录') }}</button>
     <div v-if="chooser" class="notify-overlay" @click.self="closeChooser">
-      <section class="notify-dialog notify-type-dialog" role="dialog" aria-modal="true" aria-labelledby="notify-type-title">
+      <section :ref="chooserDialog.dialog" class="notify-dialog notify-type-dialog" role="dialog" aria-modal="true" aria-labelledby="notify-type-title" @keydown="chooserDialog.keydown">
         <header class="notify-dialog-heading">
           <div><p class="notify-dialog-kicker">{{ msg('新建渠道') }}</p><h2 id="notify-type-title" class="title-2">{{ msg('选择渠道类型') }}</h2></div>
           <button class="icon-button" type="button" :aria-label="msg('关闭渠道类型选择')" :title="msg('关闭')" :disabled="writing" @click="closeChooser">×</button>
@@ -409,7 +413,7 @@ defineExpose({ refresh })
     </div>
 
     <div v-if="editor" class="notify-overlay" @click.self="cancel">
-      <section class="notify-dialog notify-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="notify-editor-title">
+      <section :ref="editorDialog.dialog" class="notify-dialog notify-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="notify-editor-title" @keydown="editorDialog.keydown">
         <header class="notify-dialog-heading">
           <div><p class="notify-dialog-kicker">{{ editing ? msg('编辑渠道') : msg('新建渠道') }}</p><h2 id="notify-editor-title" class="title-2">{{ typeName }}</h2><p class="caption-2">{{ msg('渠道类型已固定，不能在这里切换。') }}</p></div>
           <button class="icon-button" type="button" :aria-label="msg('关闭渠道编辑')" :title="msg('关闭')" :disabled="writing" @click="cancel">×</button>
@@ -522,7 +526,7 @@ defineExpose({ refresh })
       </template>
     </section>
     <div v-if="selected" class="delivery-detail-overlay" @click.self="selected = null">
-      <section class="delivery-detail notify-dialog body-6" role="dialog" aria-modal="true" :aria-label="msg('发送详情')">
+      <section :ref="deliveryDialog.dialog" class="delivery-detail notify-dialog body-6" role="dialog" aria-modal="true" :aria-label="msg('发送详情')" @keydown="deliveryDialog.keydown">
         <header class="notify-dialog-heading">
           <div><h3 class="title-2">{{ selected.snapshot.name }} · {{ msg(labels[selected.job.status] ?? selected.job.status) }}</h3><p class="caption-2">{{ notificationChannelLabel(selected.snapshot.channel) }} · {{ formatTime(selected.job.created_at) }}</p></div>
           <button type="button" class="icon-button" :aria-label="msg('关闭发送详情')" :title="msg('关闭')" @click="selected = null">×</button>

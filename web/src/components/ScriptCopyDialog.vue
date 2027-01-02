@@ -6,6 +6,7 @@ import { ApiError, newRequestRef } from '../api'
 import { saveReference, updateReference, type StoredReference } from '../references'
 import { copyScript, isCopyOperation, validScriptPath } from '../scripts'
 import { useSessionStore } from '../session'
+import { useDialogLayer } from './dialog-focus'
 
 const props = defineProps<{ path: string; directory: string }>()
 const emit = defineEmits<{ close: []; done: [] }>()
@@ -15,6 +16,7 @@ const destination = ref(props.directory ? `${props.directory}/${baseName.value}-
 const busy = ref(false)
 const error = ref('')
 const result = ref<'success' | 'failed' | ''>('')
+const dialogLayer = useDialogLayer(() => emit('close'))
 let controller: AbortController | null = null
 let disposed = false
 
@@ -70,7 +72,7 @@ watch(() => props.path, () => {
 
 <template>
   <div class="dialog-overlay" @click.self="emit('close')">
-    <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="script-copy-title">
+    <section :ref="dialogLayer.dialog" class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="script-copy-title" @keydown="dialogLayer.keydown">
       <header class="dialog-heading">
         <div>
           <p class="dialog-kicker">{{ msg('复制') }}</p>

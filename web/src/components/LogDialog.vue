@@ -4,9 +4,11 @@ import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Download, RefreshCw, X } from '@lucide/vue'
 import { ApiError } from '../api'
 import { tailLogLines } from '../logs'
+import { useDialogLayer } from './dialog-focus'
 
 const props = defineProps<{ logId: string; title: string; live?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
+const dialogLayer = useDialogLayer(() => emit('close'))
 
 const text = ref('')
 const output = ref<HTMLElement | null>(null)
@@ -100,7 +102,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="dialog-overlay" @keydown.esc="emit('close')" @click.self="emit('close')">
-    <section class="dialog-card wide log-dialog" role="dialog" aria-modal="true" aria-labelledby="run-log-title">
+    <section :ref="dialogLayer.dialog" class="dialog-card wide log-dialog" role="dialog" aria-modal="true" aria-labelledby="run-log-title" @keydown="dialogLayer.keydown">
       <header class="dialog-heading">
         <div>
           <p class="dialog-kicker">{{ msg('运行日志') }}</p>

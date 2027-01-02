@@ -5,6 +5,7 @@ import { Info, ChevronLeft, ChevronRight, Download, ExternalLink, RefreshCw, Scr
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import RunHistoryFilters from '../components/RunHistoryFilters.vue'
 import LogDialog from '../components/LogDialog.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 import { ApiError } from '../api'
 import { listRunHistory, parseRunHistorySearch, runHistoryExportURL, type RunHistoryQuery } from '../run-history'
 import { peekCache, putCache } from '../page-cache'
@@ -21,6 +22,7 @@ const error = ref('')
 const invalidFilter = ref(false)
 const logRun = ref<Run | null>(null)
 const detailRun = ref<Run | null>(null)
+const detailDialog = useDialogLayer(() => { detailRun.value = null })
 let controller: AbortController | null = null
 let generation = 0
 
@@ -222,7 +224,7 @@ defineExpose({ refresh })
       </template>
     </template>
     <div v-if="detailRun" class="dialog-overlay" @click.self="detailRun = null">
-      <section class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="run-detail-dialog-title">
+      <section :ref="detailDialog.dialog" class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="run-detail-dialog-title" @keydown="detailDialog.keydown">
         <header class="dialog-heading">
           <div>
             <p class="dialog-kicker">{{ msg('运行详情') }}</p>

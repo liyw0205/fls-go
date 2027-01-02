@@ -9,6 +9,7 @@ import {
 import { renderMarkdown } from '../markdown'
 import { getServiceProxies } from '../service-proxies'
 import GithubAccelSelect from './GithubAccelSelect.vue'
+import { useDialogLayer } from './dialog-focus'
 
 const info = ref<UpdateInfo | null>(null)
 const releases = ref<UpdateRelease[]>([])
@@ -21,6 +22,7 @@ const state = ref<UpdateState>({ id: '', phase: 'idle', version: '', bytes: 0, t
 const reconnecting = ref(false)
 const reconnectFailed = ref(false)
 const showChangelog = ref(false)
+const changelogDialog = useDialogLayer(() => { showChangelog.value = false })
 
 let timer: ReturnType<typeof setInterval> | undefined
 let pollEpoch = 0
@@ -195,7 +197,7 @@ onBeforeUnmount(() => { stopPolling(); pollEpoch++ })
 
     <Teleport to="body">
       <div v-if="showChangelog && selectedRelease" class="changelog-backdrop" @click.self="showChangelog = false" @keydown.esc="showChangelog = false">
-        <section class="changelog-dialog" role="dialog" aria-modal="true" :aria-label="msg('更新日志 {version}', { version: selectedRelease.tag_name })">
+        <section :ref="changelogDialog.dialog" class="changelog-dialog" role="dialog" aria-modal="true" :aria-label="msg('更新日志 {version}', { version: selectedRelease.tag_name })" @keydown="changelogDialog.keydown">
           <header class="changelog-dialog-header">
             <h3 class="heading-6">{{ msg('更新日志 · {version}', { version: selectedRelease.tag_name }) }}</h3>
             <button type="button" class="icon-button" :aria-label="msg('关闭更新日志')" @click="showChangelog = false"><X :size="20" /></button>

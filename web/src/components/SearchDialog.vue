@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref, useId } from 'vue'
 import { Search, X } from '@lucide/vue'
+import { useDialogLayer } from './dialog-focus'
 
 const props = withDefaults(defineProps<{
   label: string
@@ -22,6 +23,7 @@ const emit = defineEmits<{
 
 const uid = useId()
 const open = ref(false)
+const dialogLayer = useDialogLayer(() => closeDialog())
 
 async function openDialog() {
   open.value = true
@@ -63,7 +65,7 @@ function onKeydown(event: KeyboardEvent) {
   </button>
   <Teleport to="body">
     <div v-if="open" class="dialog-overlay" style="z-index: 200" @click.self="closeDialog" @keydown="onKeydown">
-      <section class="dialog-card search-dialog-card" role="dialog" aria-modal="true" :aria-label="props.label">
+      <section :ref="dialogLayer.dialog" class="dialog-card search-dialog-card" role="dialog" aria-modal="true" :aria-label="props.label" @keydown="dialogLayer.keydown">
         <header class="dialog-heading">
           <div><p class="dialog-kicker">筛选</p><h2 class="title-2">{{ props.label }}</h2></div>
           <button type="button" class="icon-button" :aria-label="`关闭${props.label}`" :title="`关闭${props.label}`" @click="closeDialog">

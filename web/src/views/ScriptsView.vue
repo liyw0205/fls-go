@@ -13,6 +13,7 @@ import ScriptRepoPull from '../components/ScriptRepoPull.vue'
 import ScriptDebug from '../components/ScriptDebug.vue'
 import ScriptCopyDialog from '../components/ScriptCopyDialog.vue'
 import SearchDialog from '../components/SearchDialog.vue'
+import { useDialogLayer } from '../components/dialog-focus'
 import { listScriptTree, parseScriptsSearch, readScriptFile, scriptDownloadURL, type ScriptEntry, type ScriptTree } from '../scripts'
 import { useSessionStore } from '../session'
 import { runtimeIssue, scriptRuntime, useRuntimeCatalog } from '../runtime-capabilities'
@@ -33,6 +34,8 @@ const openMenu = ref<string | null>(null)
 const dialog = ref<{ kind: 'edit' | 'debug' | 'rename' | 'move' | 'delete'; entry: Pick<ScriptEntry, 'name' | 'path'> } | null>(null)
 const copyEntry = ref<ScriptEntry | null>(null)
 const createOpen = ref(false)
+const actionDialog = useDialogLayer(() => { if (dialog.value?.kind !== 'edit') closeAction() })
+const createDialog = useDialogLayer(() => { createOpen.value = false })
 const createTab = ref<'file' | 'folder' | 'import' | 'repo'>('file')
 const actionError = ref('')
 const pages = computed(() => Math.max(1, Math.ceil((result.value?.total ?? 0) / 20)))
@@ -219,7 +222,7 @@ defineExpose({ refresh: refreshPage })
               
       </div>
       <div v-if="dialog" class="dialog-overlay" @click.self="dialog.kind !== 'edit' && closeAction()">
-        <section class="dialog-card wide script-dialog" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
+        <section :ref="actionDialog.dialog" class="dialog-card wide script-dialog" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title" @keydown="actionDialog.keydown">
           <header class="dialog-heading">
             <div><p class="dialog-kicker">{{ msg('脚本文件') }}</p><h2 id="script-dialog-title" class="title-2">{{ msg(dialogTitle) }} {{ dialog.entry.name }}</h2></div>
             <button class="icon-button" type="button" :aria-label="msg('关闭脚本操作')" :title="msg('关闭脚本操作')" @click="closeAction"><X :size="18" aria-hidden="true" /></button>
@@ -232,7 +235,7 @@ defineExpose({ refresh: refreshPage })
         </section>
       </div>
       <div v-if="createOpen" class="dialog-overlay" @click.self="createOpen = false">
-        <section class="dialog-card wide" role="dialog" aria-modal="true" aria-labelledby="script-create-title">
+        <section :ref="createDialog.dialog" class="dialog-card wide" role="dialog" aria-modal="true" aria-labelledby="script-create-title" @keydown="createDialog.keydown">
           <header class="dialog-heading">
             <div><p class="dialog-kicker">{{ msg('脚本文件') }}</p><h2 id="script-create-title" class="title-2">{{ msg('新建') }}</h2></div>
             <button class="icon-button" type="button" :aria-label="msg('关闭新建')" :title="msg('关闭新建')" @click="createOpen = false"><X :size="18" aria-hidden="true" /></button>

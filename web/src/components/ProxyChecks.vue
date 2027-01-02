@@ -8,11 +8,13 @@ import type { ProxyConfig, ProxyInput } from '../proxies'
 import { listReferences, saveReference, updateReference } from '../references'
 import { useSessionStore } from '../session'
 import OperationPanel from './OperationPanel.vue'
+import { useDialogLayer } from './dialog-focus'
 
 const emit = defineEmits<{ 'lock-change': [locked: boolean] }>()
 const session = useSessionStore()
 
 const opened = ref(false)
+const dialogLayer = useDialogLayer(() => close())
 const targetProxy = ref<ProxyConfig | null>(null)
 const draftConfig = ref<ProxyInput | null>(null)
 const draftBase = ref<ProxyConfig | null>(null)
@@ -167,7 +169,7 @@ defineExpose({ open, check: open })
 <template>
   <Teleport to="body">
     <div v-if="opened" class="check-backdrop" @click.self="close">
-      <section class="check-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle">
+      <section :ref="dialogLayer.dialog" class="check-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle" @keydown="dialogLayer.keydown">
         <header class="check-dialog-header">
           <div><h3 class="title-2">{{ dialogTitle }}</h3><p class="caption-2">{{ msg('选择检测模式后点击「开始检测」，不会自动发起测试。') }}</p></div>
           <button type="button" class="icon-button" :aria-label="msg('关闭代理检测浮窗')" :title="msg('关闭')" @click="close"><X :size="18" aria-hidden="true" /></button>
