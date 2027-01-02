@@ -32,7 +32,9 @@ export interface E2EServer {
   stop: () => Promise<void>
 }
 
-export async function startServer(skipOnboarding = true): Promise<E2EServer> {
+// createAdmin=false leaves a fresh instance uninitialized so the /setup page
+// can be exercised in a real browser before any account exists.
+export async function startServer(skipOnboarding = true, createAdmin = true): Promise<E2EServer> {
   const binary = e2eBinaryPath()
   if (!existsSync(binary)) throw new Error(`E2E binary is missing (expected globalSetup to build it): ${binary}`)
   const dataDir = mkdtempSync(join(e2eDataRoot(), 'case-'))
@@ -73,6 +75,7 @@ export async function startServer(skipOnboarding = true): Promise<E2EServer> {
   }
 
   let storageState: StorageState | undefined
+  if (!createAdmin) return { baseURL, dataDir, stop }
   try {
     const api = await playwrightRequest.newContext({ baseURL, extraHTTPHeaders: { Origin: baseURL } })
     const setup = await api.post('/api/v1/auth/setup', { data: { username: e2eUsername, password: e2ePassword } })
